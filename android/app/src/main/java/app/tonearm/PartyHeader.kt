@@ -38,6 +38,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.PartyTv
 import uniffi.tonearm_android.PartyView
 import uniffi.tonearm_android.QrMatrix
 import uniffi.tonearm_android.Tonearm as Core
@@ -141,7 +142,8 @@ class PartyUi {
  * The Party at the top of the queue. Not in one: Start a Party and Join a
  * Party (a code, a link or a QR scan). In one, a single row: the members'
  * avatars and the Party's name (both open the members), Invite, and ⋯ for
- * Members and End (Leave for a guest). Under it the invite card when shown,
+ * Members and End (Leave for a guest), and for the host casting to Tonearm's
+ * own receiver, what the TV shows of the Party. Under it the invite card when shown,
  * and for the host a compact "Let others change what's playing".
  */
 @Composable
@@ -236,8 +238,19 @@ fun PartyHeader(core: Core, ui: PartyUi, modifier: Modifier = Modifier) {
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.dots, size = 22.sp, filled = true) }
                 if (ui.menu) {
+                    // Read when the menu opens: whether it casts changes without the Party changing.
+                    var tv by remember { mutableStateOf(core.partyTv()) }
                     PartyMenu(
                         host = p.host,
+                        tv = tv.takeIf { it.available },
+                        onTv = { part, on ->
+                            tv = when (part) {
+                                0 -> tv.copy(qr = on)
+                                1 -> tv.copy(members = on)
+                                else -> tv.copy(queue = on)
+                            }
+                            scope.launch(Dispatchers.IO) { core.setPartyTv(part.toUInt(), on) }
+                        },
                         onDismiss = { ui.menu = false },
                         onMembers = { ui.menu = false; ui.members = !ui.members },
                         onEnd = { ui.menu = false; scope.launch(Dispatchers.IO) { core.partyEnd() } },
@@ -290,7 +303,14 @@ private fun partyLine(p: PartyView): String = when {
 /** ⋯: Members, and End the Party (Leave for a guest), in a small card
  *  under the button, as the desktop's menu. */
 @Composable
-private fun PartyMenu(host: Boolean, onDismiss: () -> Unit, onMembers: () -> Unit, onEnd: () -> Unit) {
+private fun PartyMenu(
+    host: Boolean,
+    tv: PartyTv?,
+    onTv: (Int, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onMembers: () -> Unit,
+    onEnd: () -> Unit,
+) {
     val y = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
     androidx.compose.ui.window.Popup(
         alignment = Alignment.TopEnd,
@@ -303,6 +323,15 @@ private fun PartyMenu(host: Boolean, onDismiss: () -> Unit, onMembers: () -> Uni
                 .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel)).padding(vertical = 6.dp),
         ) {
             MenuChoice("Members", Tonearm.text, onMembers)
+            if (tv != null) {
+                // What the TV shows, for the host casting to Tonearm's own receiver.
+                Dim("On the TV", 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
+                Column(Modifier.padding(horizontal = 12.dp)) {
+                    PartyToggle("Join QR code", tv.qr) { onTv(0, !tv.qr) }
+                    PartyToggle("Members", tv.members) { onTv(1, !tv.members) }
+                    PartyToggle("Up next", tv.queue) { onTv(2, !tv.queue) }
+                }
+            }
             MenuChoice(if (host) "End the Party" else "Leave the Party", Color(0xFFFF8095), onEnd)
         }
     }

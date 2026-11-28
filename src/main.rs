@@ -6438,6 +6438,7 @@ translate: Cell::new(load_translate()),
     on!(on_party_copy_link, |app| app.party_copy_link());
     on!(on_party_end, |app| app.party_end());
     on!(on_party_set_others, |app, on| app.party_set_others(on));
+    on!(on_party_tv_toggled, |app, part| app.party_set_tv(part));
     on!(on_party_remove, |app, id| app.party_remove(id.to_string()));
     on!(on_tonearm_sign_out, |app| app.tonearm_sign_out());
     on!(on_tonearm_remove_device, |app, index| app.tonearm_remove_device(index.max(0) as usize));

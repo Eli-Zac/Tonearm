@@ -22,7 +22,7 @@ pub use find::Finder;
 #[cfg(not(windows))]
 pub use find::{lost, seen};
 pub use session::{
-    lyrics_key, status, Event, LyricLine, NowPlaying, PartyMember, PartyScreen, QueueSong, ScreenParts, Session,
+    lyrics_key, status, Event, LyricLine, NowPlaying, PartyMember, PartyScreen, QueueSong, ScreenParts, Session, TvToggles,
 };
 pub use stream::{Feed, Pipe};
 #[cfg(test)]

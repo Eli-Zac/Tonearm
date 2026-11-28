@@ -113,6 +113,7 @@ impl App {
         self.ui.set_cast_devices(ModelRc::new(VecModel::from(rows)));
         self.ui.set_cast_active(active.map_or(-1, |i| i as i32));
         self.ui.set_cast_connecting(connecting);
+        self.show_party_tv();
     }
 
     /// A line of the cast menu: a device, or -1 for this computer.
@@ -296,13 +297,19 @@ impl App {
     /// Which parts of the device's screen show. One place decides, for the
     /// settings and the Party menu to slot into.
     fn cast_parts(&self) -> cast::ScreenParts {
-        cast::ScreenParts {
+        let settings = cast::ScreenParts {
             lyrics: self.ui.get_cast_lyrics() == 1,
             cover: self.ui.get_cast_cover() == 1,
             titles: self.ui.get_cast_titles() == 1,
             queue: self.ui.get_cast_queue() == 1,
             ..cast::ScreenParts::default()
-        }
+        };
+        cast::ScreenParts::decide(settings, self.party_tv())
+    }
+
+    /// Whether the cast is to Tonearm's own receiver, which shows these.
+    pub(crate) fn cast_shows_songs(&self) -> bool {
+        self.casting.borrow().session.as_ref().is_some_and(|s| s.shows_songs())
     }
 
     /// A switch in Settings changed (or a sync changed it): the TV follows

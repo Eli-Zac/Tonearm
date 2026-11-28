@@ -5525,6 +5525,13 @@ export component AppWindow inherits Window {
     // The host ends the Party; a guest leaves it.
     callback party-end();
     callback party-set-others(bool);
+    // The host's menu, while casting to Tonearm's own receiver: what the TV
+    // shows of the Party. Which one: 0 join QR code, 1 members, 2 up next.
+    in property <bool> party-tv;
+    in property <bool> party-tv-qr;
+    in property <bool> party-tv-members;
+    in property <bool> party-tv-queue;
+    callback party-tv-toggled(int);
     callback party-remove(string);
 
     callback tonearm-open();
@@ -7691,7 +7698,8 @@ export component AppWindow inherits Window {
                             x: parent.width - self.width;
                             y: parent.height + 4px;
                             width: 200px;
-                            height: 2 * 34px + 2px + 10px;
+                            height: 2 * 34px + 2px + 10px + (root.party-tv ? 26px + 3 * 40px + 6px : 0px);
+                            close-policy: close-on-click-outside;
                             Rectangle {
                                 border-radius: 12px;
                                 background: Theme.raised;
@@ -7704,12 +7712,40 @@ export component AppWindow inherits Window {
                                     spacing: 2px;
                                     PartyMenuLine {
                                         text: "Members";
-                                        clicked => { root.party-members-open = !root.party-members-open; }
+                                        clicked => { root.party-members-open = !root.party-members-open; party-menu.close(); }
+                                    }
+                                    if root.party-tv: VerticalLayout {
+                                        spacing: 0px;
+                                        padding-left: 5px;
+                                        Text {
+                                            text: "On the TV";
+                                            color: Theme.dim;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            height: 26px;
+                                            horizontal-alignment: left;
+                                            vertical-alignment: bottom;
+                                        }
+                                        SlimToggle {
+                                            title: "Join QR code";
+                                            on: root.party-tv-qr;
+                                            toggled => { root.party-tv-toggled(0); }
+                                        }
+                                        SlimToggle {
+                                            title: "Members";
+                                            on: root.party-tv-members;
+                                            toggled => { root.party-tv-toggled(1); }
+                                        }
+                                        SlimToggle {
+                                            title: "Up next";
+                                            on: root.party-tv-queue;
+                                            toggled => { root.party-tv-toggled(2); }
+                                        }
                                     }
                                     PartyMenuLine {
                                         text: root.party-host ? "End the Party" : "Leave the Party";
                                         danger: true;
-                                        clicked => { root.party-end(); }
+                                        clicked => { root.party-end(); party-menu.close(); }
                                     }
                                 }
                             }

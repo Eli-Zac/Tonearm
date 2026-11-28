@@ -62,6 +62,22 @@ struct Here {
     songs: Vec<(Song, Option<String>)>,
 }
 
+/// The "On the TV" toggles in the Party menu.
+#[derive(uniffi::Record, Clone)]
+pub struct PartyTv {
+    /// Show them: this phone hosts, and casts to Tonearm's own receiver.
+    pub available: bool,
+    pub qr: bool,
+    pub members: bool,
+    pub queue: bool,
+}
+
+/// The host's picks for the TV, while this phone hosts a Party.
+pub(crate) fn tv_toggles() -> Option<tonearm_core::cast::TvToggles> {
+    PARTY.lock().unwrap().as_ref().filter(|h| h.ticket.host)?;
+    Some(*TV.lock().unwrap())
+}
+
 /// What a guest shows in place of its own player.
 pub(crate) struct Remote {
     pub songs: Vec<Song>,
@@ -79,6 +95,10 @@ static VERSION: AtomicU64 = AtomicU64::new(0);
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Who added each queued song, by video id: the member's name.
 static ADDERS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// What the host picked in the Party menu for the TV. Memory only: every
+/// new Party starts with all on.
+static TV: Mutex<tonearm_core::cast::TvToggles> =
+    Mutex::new(tonearm_core::cast::TvToggles { qr: true, members: true, queue: true });
 /// The Party thread for the current Party should stop.
 static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
@@ -235,6 +255,33 @@ impl Tonearm {
         }
         ADDERS.lock().unwrap().take();
         bump();
+        self.cast_parts_changed();
+    }
+
+    /// The "On the TV" toggles, for the Party's ⋯ menu.
+    pub fn party_tv(&self) -> PartyTv {
+        let tv = *TV.lock().unwrap();
+        PartyTv {
+            available: tv_toggles().is_some() && self.cast_shows_songs(),
+            qr: tv.qr,
+            members: tv.members,
+            queue: tv.queue,
+        }
+    }
+
+    /// Sets one of them (0 the join QR code, 1 members, 2 up next) and
+    /// shows it on the TV at once.
+    pub fn set_party_tv(&self, part: u32, on: bool) {
+        {
+            let mut tv = TV.lock().unwrap();
+            match part {
+                0 => tv.qr = on,
+                1 => tv.members = on,
+                2 => tv.queue = on,
+                _ => {}
+            }
+        }
+        self.cast_parts_changed();
     }
 
     pub fn party_set_others(&self, on: bool) {
@@ -258,6 +305,7 @@ impl Tonearm {
         let stop = Arc::new(AtomicBool::new(false));
         *STOP.lock().unwrap() = Some(stop.clone());
         *ADDERS.lock().unwrap() = Some(HashMap::new());
+        *TV.lock().unwrap() = Default::default();
         *PARTY.lock().unwrap() = Some(Here {
             ticket: ticket.clone(),
             live: live.clone(),
@@ -275,6 +323,7 @@ impl Tonearm {
             note(format!("You joined {}", ticket.name));
         }
         bump();
+        self.cast_parts_changed();
         let me = self.clone();
         std::thread::Builder::new()
             .name("party-phone".into())
@@ -368,6 +417,7 @@ impl Tonearm {
             // A guest's own queue and song come back.
             self.changed();
             bump();
+            self.cast_parts_changed();
             return false;
         }
         true

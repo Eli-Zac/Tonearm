@@ -278,7 +278,12 @@ impl Tonearm {
     /// Which parts of the device's screen show. One place decides, for the
     /// settings and the Party menu to slot into.
     fn cast_parts(&self) -> cast::ScreenParts {
-        cast::ScreenParts::from_settings()
+        cast::ScreenParts::decide(cast::ScreenParts::from_settings(), crate::party::tv_toggles())
+    }
+
+    /// Whether the cast is to Tonearm's own receiver, which shows these.
+    pub(crate) fn cast_shows_songs(&self) -> bool {
+        with(|c| c.session.as_ref().is_some_and(|s| s.shows_songs()))
     }
 
     /// A switch changed: the TV follows at once.

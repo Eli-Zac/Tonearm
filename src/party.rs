@@ -47,6 +47,9 @@ pub(crate) struct Here {
     /// A guest's own queue while the host's shows. None until the host's
     /// first song comes.
     own: Option<Own>,
+    /// The host's picks for what the TV shows of the Party. Memory only: a
+    /// new Party starts with all on.
+    tv: tonearm_core::cast::TvToggles,
 }
 
 /// Avatar colours, picked by name, as the car's avatars are.
@@ -181,7 +184,10 @@ impl App {
             state: Value::Null,
             clock: None,
             own: None,
+            tv: Default::default(),
         });
+        self.show_party_tv();
+        self.cast_parts_changed();
         let weak = Rc::downgrade(self);
         self.party_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             if let Some(app) = weak.upgrade() {
@@ -200,6 +206,8 @@ impl App {
             self.party_own_back(own);
         }
         self.ui.set_party_on(false);
+        self.show_party_tv();
+        self.cast_parts_changed();
         self.ui.set_party_members(ModelRc::default());
         self.ui.set_party_note("".into());
         self.ui.set_party_invite_open(false);
@@ -248,6 +256,38 @@ impl App {
             here.live.send(json!({ "type": "settings", "others_control": on }));
         }
         self.ui.set_party_others(on);
+    }
+
+    /// The host's picks for the TV, while this computer hosts. None for a
+    /// guest or no Party.
+    pub(crate) fn party_tv(&self) -> Option<tonearm_core::cast::TvToggles> {
+        self.party.borrow().as_ref().filter(|h| h.ticket.host).map(|h| h.tv)
+    }
+
+    /// Shows the "On the TV" toggles in the Party menu: to the host, while
+    /// casting to Tonearm's own receiver.
+    pub(crate) fn show_party_tv(&self) {
+        let tv = self.party_tv();
+        let casting = self.cast_shows_songs();
+        self.ui.set_party_tv(tv.is_some() && casting);
+        let tv = tv.unwrap_or_default();
+        self.ui.set_party_tv_qr(tv.qr);
+        self.ui.set_party_tv_members(tv.members);
+        self.ui.set_party_tv_queue(tv.queue);
+    }
+
+    /// One of the three: 0 the join QR code, 1 members, 2 up next.
+    pub(crate) fn party_set_tv(&self, part: i32) {
+        if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.ticket.host) {
+            match part {
+                0 => here.tv.qr = !here.tv.qr,
+                1 => here.tv.members = !here.tv.members,
+                2 => here.tv.queue = !here.tv.queue,
+                _ => {}
+            }
+        }
+        self.show_party_tv();
+        self.cast_parts_changed();
     }
 
     pub(crate) fn party_remove(self: &Rc<Self>, id: String) {

@@ -217,6 +217,35 @@ impl ScreenParts {
     }
 }
 
+/// What the host of a Party picked in the Party menu for the TV: the join
+/// QR code, the members and the queue. All on for each new Party, and kept
+/// in memory only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TvToggles {
+    pub qr: bool,
+    pub members: bool,
+    pub queue: bool,
+}
+
+impl Default for TvToggles {
+    fn default() -> Self {
+        TvToggles { qr: true, members: true, queue: true }
+    }
+}
+
+impl ScreenParts {
+    /// The parts to show: Settings' lyrics, cover and titles always. While
+    /// hosting a Party (`party` is the host's toggles), the QR, members and
+    /// queue are the Party menu's; otherwise the queue is Settings' and
+    /// the rest are on (nothing shows of a Party that isn't there).
+    pub fn decide(settings: ScreenParts, party: Option<TvToggles>) -> ScreenParts {
+        match party {
+            Some(tv) => ScreenParts { qr: tv.qr, members: tv.members, queue: tv.queue, ..settings },
+            None => ScreenParts { qr: true, members: true, ..settings },
+        }
+    }
+}
+
 /// A song waiting in the queue, for the receiver's screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueueSong {
@@ -1053,6 +1082,19 @@ mod tests {
         for key in ["cover", "titles", "queue", "qr", "members"] {
             assert_eq!(message["show"][key], true, "{key}");
         }
+    }
+
+    #[test]
+    fn hosting_hands_the_queue_qr_and_members_to_the_party_menu() {
+        let settings = ScreenParts { lyrics: false, cover: false, titles: true, queue: false, qr: false, members: false };
+        // No Party: Settings' queue, QR and members on.
+        let none = ScreenParts::decide(settings, None);
+        assert_eq!(none, ScreenParts { lyrics: false, cover: false, titles: true, queue: false, qr: true, members: true });
+        // Hosting: the Party's three decide, Settings keeps the other three.
+        let tv = TvToggles { qr: false, members: true, queue: true };
+        let host = ScreenParts::decide(settings, Some(tv));
+        assert_eq!(host, ScreenParts { lyrics: false, cover: false, titles: true, queue: true, qr: false, members: true });
+        assert_eq!(TvToggles::default(), TvToggles { qr: true, members: true, queue: true });
     }
 
     #[test]
