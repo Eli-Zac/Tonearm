@@ -278,7 +278,17 @@ impl Tonearm {
     /// Which parts of the device's screen show. One place decides, for the
     /// settings and the Party menu to slot into.
     fn cast_parts(&self) -> cast::ScreenParts {
-        cast::ScreenParts::default()
+        cast::ScreenParts::from_settings()
+    }
+
+    /// A switch changed: the TV follows at once.
+    pub(crate) fn cast_parts_changed(&self) {
+        let parts = self.cast_parts();
+        with(|c| {
+            if let Some(session) = &c.session {
+                session.show(parts);
+            }
+        });
     }
 
     /// Tells Tonearm's own receiver the song playing, about once a second,

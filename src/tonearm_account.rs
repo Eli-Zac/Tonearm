@@ -224,6 +224,10 @@ impl App {
                     self.ui.set_translate_choice(settings::translate() as i32);
                     self.translate_lyrics();
                 }
+                key if settings::CAST_KEYS.contains(&key) => {
+                    self.show_cast_parts();
+                    self.cast_parts_changed();
+                }
                 "cover-choices" => {
                     let choices = settings::cover_choices();
                     if choices != self.cover_choices.get() {

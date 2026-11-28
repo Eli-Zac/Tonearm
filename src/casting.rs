@@ -296,7 +296,43 @@ impl App {
     /// Which parts of the device's screen show. One place decides, for the
     /// settings and the Party menu to slot into.
     fn cast_parts(&self) -> cast::ScreenParts {
-        cast::ScreenParts::default()
+        cast::ScreenParts {
+            lyrics: self.ui.get_cast_lyrics() == 1,
+            cover: self.ui.get_cast_cover() == 1,
+            titles: self.ui.get_cast_titles() == 1,
+            queue: self.ui.get_cast_queue() == 1,
+            ..cast::ScreenParts::default()
+        }
+    }
+
+    /// A switch in Settings changed (or a sync changed it): the TV follows
+    /// at once.
+    pub(crate) fn cast_parts_changed(&self) {
+        let parts = self.cast_parts();
+        if let Some(session) = &self.casting.borrow().session {
+            session.show(parts);
+        }
+    }
+
+    /// Shows the saved cast screen switches in Settings.
+    pub(crate) fn show_cast_parts(&self) {
+        use tonearm_core::settings::cast_part;
+        let on = |key| i32::from(cast_part(key));
+        self.ui.set_cast_lyrics(on("cast-lyrics"));
+        self.ui.set_cast_cover(on("cast-cover"));
+        self.ui.set_cast_titles(on("cast-titles"));
+        self.ui.set_cast_queue(on("cast-queue"));
+    }
+
+    /// One of the four switches, by its place in `settings::CAST_KEYS`.
+    pub(crate) fn set_cast_part(&self, part: i32, choice: i32) {
+        let Some(&key) = usize::try_from(part).ok().and_then(|i| tonearm_core::settings::CAST_KEYS.get(i)) else {
+            return;
+        };
+        let on = choice == 1;
+        self.disk.run(move || tonearm_core::settings::set_cast_part(key, on));
+        self.cast_parts_changed();
+        self.sync_settings_soon();
     }
 
     /// The next songs, sent when they differ from what the device has.

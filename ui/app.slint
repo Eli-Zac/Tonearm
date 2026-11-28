@@ -5459,6 +5459,13 @@ export component AppWindow inherits Window {
     // 0 off, 1 on: songs changed by hand crossfade with that length too.
     in-out property <int> crossfade-manual-choice: 0;
     callback crossfade-manual-choice-changed(int);
+    // 0 off, 1 on: what the TV shows when casting. Lyrics, album cover,
+    // song titles and up next. The callback has which one (0 to 3).
+    in-out property <int> cast-lyrics: 1;
+    in-out property <int> cast-cover: 1;
+    in-out property <int> cast-titles: 1;
+    in-out property <int> cast-queue: 1;
+    callback cast-part-changed(int, int);
     // What each view shows for the cover. Panel: Spotify Canvas, Animated
     // cover or Static cover. Expanded: Animated cover or Static cover.
     in-out property <int> panel-cover: 1;
@@ -6362,7 +6369,7 @@ export component AppWindow inherits Window {
                     SubpageRow {
                         icon: Icons.sparkle;
                         title: "Customization";
-                        subtitle: "Covers in Now playing, and lyrics translation";
+                        subtitle: "Covers in Now playing, lyrics translation and the cast screen";
                         clicked => { root.settings-page = 3; }
                     }
                     SubpageRow {
@@ -6707,6 +6714,63 @@ export component AppWindow inherits Window {
                                     options: ["Off", "English", "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Indonesian"];
                                     selected <=> root.translate-choice;
                                     changed(i) => { root.translate-choice-changed(i); }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        max-width: 880px;
+                        spacing: 4px;
+                        padding-top: 8px;
+                        Text {
+                            text: "Cast screen";
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: "What the TV shows when you cast to it.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 12px;
+                            SettingRow {
+                                title: "Lyrics";
+                                Dropdown {
+                                    options: ["Off", "On"];
+                                    selected <=> root.cast-lyrics;
+                                    changed(i) => { root.cast-part-changed(0, i); }
+                                }
+                            }
+                            SettingRow {
+                                title: "Album cover";
+                                Dropdown {
+                                    options: ["Off", "On"];
+                                    selected <=> root.cast-cover;
+                                    changed(i) => { root.cast-part-changed(1, i); }
+                                }
+                            }
+                            SettingRow {
+                                title: "Song titles";
+                                Dropdown {
+                                    options: ["Off", "On"];
+                                    selected <=> root.cast-titles;
+                                    changed(i) => { root.cast-part-changed(2, i); }
+                                }
+                            }
+                            SettingRow {
+                                title: "Up next";
+                                Dropdown {
+                                    options: ["Off", "On"];
+                                    selected <=> root.cast-queue;
+                                    changed(i) => { root.cast-part-changed(3, i); }
                                 }
                             }
                         }

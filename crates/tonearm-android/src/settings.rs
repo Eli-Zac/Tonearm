@@ -124,6 +124,22 @@ impl Tonearm {
         self.gained.store(0, Ordering::SeqCst);
     }
 
+    // ---------------------------------------------------------- cast screen
+
+    /// Whether a part of the cast screen shows: 0 lyrics, 1 album cover,
+    /// 2 song titles, 3 up next.
+    pub fn cast_part(&self, part: u32) -> bool {
+        core::CAST_KEYS.get(part as usize).is_none_or(|key| core::cast_part(key))
+    }
+
+    /// Switches a part of the cast screen, on the TV too if casting.
+    pub fn set_cast_part(&self, part: u32, on: bool) {
+        if let Some(key) = core::CAST_KEYS.get(part as usize) {
+            core::set_cast_part(key, on);
+            self.cast_parts_changed();
+        }
+    }
+
     // ------------------------------------------------------- customization
 
     /// What Now Playing shows for the cover: the desktop's choice for

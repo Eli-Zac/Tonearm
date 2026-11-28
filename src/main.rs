@@ -6454,6 +6454,7 @@ translate: Cell::new(load_translate()),
     on!(on_clear_cache, |app| app.clear_cache());
     on!(on_crossfade_choice_changed, |app, choice| app.set_crossfade_choice(choice));
     on!(on_crossfade_manual_choice_changed, |app, choice| app.set_crossfade_manual_choice(choice));
+    on!(on_cast_part_changed, |app, part, choice| app.set_cast_part(part, choice));
     on!(on_panel_cover_changed, |app, choice| {
         let wide = app.cover_choices.get().1;
         app.set_cover_choice(choice, wide);
@@ -6506,6 +6507,7 @@ translate: Cell::new(load_translate()),
     );
     app.ui.set_crossfade_manual_choice(i32::from(app.crossfade_manual.get()));
     app.ui.set_translate_choice(app.translate.get() as i32);
+    app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());
     let (panel_cover, wide_cover) = app.cover_choices.get();
     app.ui.set_panel_cover(panel_cover);

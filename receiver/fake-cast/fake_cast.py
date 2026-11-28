@@ -503,7 +503,11 @@ def open_window():
     profile = HERE / "edge-tv"
     subprocess.Popen([edge, f"--user-data-dir={profile}", f"--app=http://127.0.0.1:{PAGE_PORT}/",
                       "--window-size=1280,760", "--autoplay-policy=no-user-gesture-required",
-                      "--no-first-run", "--no-default-browser-check"])
+                      "--no-first-run", "--no-default-browser-check",
+                      # Keeps painting when another window covers it, so
+                      # screenshots show the page as it is now.
+                      "--disable-features=CalculateNativeWinOcclusion", "--disable-renderer-backgrounding",
+                      "--disable-backgrounding-occluded-windows"])
 
 
 async def main():

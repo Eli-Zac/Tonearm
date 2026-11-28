@@ -202,6 +202,21 @@ impl Default for ScreenParts {
     }
 }
 
+impl ScreenParts {
+    /// The four parts Settings has switches for, as saved. The QR and the
+    /// members are left on.
+    pub fn from_settings() -> ScreenParts {
+        use crate::settings::cast_part;
+        ScreenParts {
+            lyrics: cast_part("cast-lyrics"),
+            cover: cast_part("cast-cover"),
+            titles: cast_part("cast-titles"),
+            queue: cast_part("cast-queue"),
+            ..ScreenParts::default()
+        }
+    }
+}
+
 /// A song waiting in the queue, for the receiver's screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueueSong {

@@ -139,6 +139,7 @@ impl Tonearm {
                     self.levelling.store(tonearm_core::settings::levelling(), std::sync::atomic::Ordering::SeqCst);
                     self.gained.store(0, std::sync::atomic::Ordering::SeqCst);
                 }
+                key if tonearm_core::settings::CAST_KEYS.contains(&key) => self.cast_parts_changed(),
                 _ => {}
             }
         }

@@ -260,7 +260,7 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     SubpageRow(title = "Playback", subtitle = "Crossfade and volume levelling", icon = Icons.speakerHigh) {
         onOpen(SettingsPages.playback)
     }
-    SubpageRow(title = "Customization", subtitle = "Covers in Now playing, and lyrics translation", icon = Icons.sparkle) {
+    SubpageRow(title = "Customization", subtitle = "Covers in Now playing, lyrics translation and the cast screen", icon = Icons.sparkle) {
         onOpen(SettingsPages.customization)
     }
     SubpageRow(title = "Storage and history", subtitle = "Song cache, and what Tonearm remembers you played", icon = Icons.download) {
@@ -456,6 +456,24 @@ private fun CustomizationPage(core: Core) {
                 core.setTranslate(it.toUInt())
                 Prefs.changed()
                 Prefs.syncSoon(core)
+            }
+        }
+    }
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Title("Cast screen", size = 20.sp, weight = FontWeight.ExtraBold)
+        Text(
+            "What the TV shows when you cast to it.",
+            color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
+        )
+    }
+    for ((part, title) in listOf("Lyrics", "Album cover", "Song titles", "Up next").withIndex()) {
+        Card {
+            SettingRow(title, null, Modifier.padding(20.dp)) {
+                val on = remember(Prefs.version) { core.castPart(part.toUInt()) }
+                ChoiceDropdown(title, listOf("Off", "On"), if (on) 1 else 0) {
+                    core.setCastPart(part.toUInt(), it == 1)
+                    Prefs.syncSoon(core)
+                }
             }
         }
     }

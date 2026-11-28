@@ -41,6 +41,23 @@ pub fn set_crossfade_manual(on: bool) {
     let _ = store::save("crossfade-manual", if on { "1" } else { "0" });
 }
 
+/// What the TV shows when casting to Tonearm's receiver: lyrics, album
+/// cover, song titles and the queue. Each is on until turned off, and
+/// syncs through the account as "1" or "0".
+pub const CAST_KEYS: [&str; 4] = ["cast-lyrics", "cast-cover", "cast-titles", "cast-queue"];
+
+/// Whether a part of the cast screen (one of `CAST_KEYS`) shows.
+pub fn cast_part(key: &str) -> bool {
+    store::load(key).is_none_or(|text| text.trim() != "0")
+}
+
+/// Saves whether a part of the cast screen shows.
+pub fn set_cast_part(key: &str, on: bool) {
+    if CAST_KEYS.contains(&key) {
+        let _ = store::save(key, if on { "1" } else { "0" });
+    }
+}
+
 /// Volume levelling choices in Settings: the loudness each aims for, in
 /// LKFS, and how far it may lift a quiet song, in dB. Off is first.
 pub const LEVELLING: [(f32, f32); 4] = [(0.0, 0.0), (-19.0, 0.0), (-14.0, 0.0), (-11.0, 4.0)];
