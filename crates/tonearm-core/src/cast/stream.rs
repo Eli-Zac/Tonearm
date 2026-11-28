@@ -28,6 +28,12 @@ const START_LEAD: f64 = 2.0;
 /// It also caps how far ahead of a device that reports oddly the stream can
 /// run, and so how long a skip or pause waits behind what is already sent.
 const SLACK: f64 = 3.0;
+/// How far before `Clock::base` a report must fall to read as a device
+/// whose clock started again from zero with this connection, as a receiver
+/// page that reloads does. A clock that carries on never reports before
+/// where it stood when the connection began, so this only has to clear the
+/// jitter of a report and of the base worked out from the last one.
+const RESTARTED: f64 = 0.5;
 /// Frames written at a time: about 10 ms.
 const FRAMES: usize = 512;
 
@@ -63,8 +69,13 @@ struct Clock {
     open: f64,
     heard: Option<Heard>,
     /// Where the device's clock stood when this connection began. A device
-    /// that fetches the stream again keeps counting from where it was.
+    /// that fetches the stream again keeps counting from where it was,
+    /// unless its reports show the clock started again (see `RESTARTED`).
     base: f64,
+    /// Bases dropped for a clock that started again, not yet taken by the
+    /// session. What it told the receiver about the stream counted from
+    /// them, and has to move back by as much (see `Pipe::take_rebase`).
+    dropped: Option<f64>,
 }
 
 impl Clock {
@@ -169,6 +180,19 @@ impl Pipe {
             self.started.store(true, Ordering::SeqCst);
         }
         let mut clock = self.clock.lock().unwrap();
+        // A report well before the base, at a point this connection could
+        // have reached on its own, is a clock that began again at zero: a
+        // reloaded page's audio starts over. Counted from the old base it
+        // reads as the device far behind, and the stream starves it. The
+        // second check keeps a device that only stalled before fetching
+        // again, and so sits a little short of the base, on the old count.
+        if seconds - clock.base < -RESTARTED && seconds <= clock.sent + RESTARTED {
+            let base = clock.base;
+            *clock.dropped.get_or_insert(0.0) += base;
+            clock.base = 0.0;
+            // The last report was counted from the old base.
+            clock.heard = None;
+        }
         let seconds = seconds - clock.base;
         let (moved, moved_open) = match &clock.heard {
             Some(h) if (seconds - h.seconds).abs() < 0.01 => (h.moved, h.moved_open),
@@ -197,6 +221,13 @@ impl Pipe {
         clock.base + clock.sent
     }
 
+    /// How far `stream_seconds` moved back since last asked, when the
+    /// device's clock started again from zero. Anything already counted
+    /// on the old clock moves back by the same.
+    pub fn take_rebase(&self) -> Option<f64> {
+        self.clock.lock().unwrap().dropped.take()
+    }
+
     /// Ends the stream and the server. The feed stays, so the engine does
     /// not take the end of the cast for the end of the song: the song waits
     /// to move back to this computer.
@@ -208,6 +239,25 @@ impl Pipe {
     /// Windows Firewall is turning it away.
     pub fn reached(&self) -> bool {
         self.connection.load(Ordering::SeqCst) > 0
+    }
+
+    /// Starts the clock over for a new connection from the device.
+    fn begin(&self) {
+        let mut clock = self.clock.lock().unwrap();
+        let base = clock.base
+            + clock.heard.as_ref().map_or(0.0, |h| {
+                h.seconds + if h.playing { h.at.elapsed().as_secs_f64() } else { 0.0 }
+            });
+        // A drop not yet taken still has to reach the session.
+        let dropped = clock.dropped.take();
+        *clock = Clock {
+            base,
+            dropped,
+            ..Clock::default()
+        };
+        // A new connection is often a new media element, which won't start
+        // on less than the first lead either.
+        self.started.store(false, Ordering::SeqCst);
     }
 
     fn is_closed(&self) -> bool {
@@ -313,17 +363,7 @@ fn answer(mut stream: TcpStream, path: &str, pipe: &Pipe) -> std::io::Result<()>
     }
     let rate = pipe.rate();
     let id = pipe.connection.fetch_add(1, Ordering::SeqCst) + 1;
-    {
-        let mut clock = pipe.clock.lock().unwrap();
-        let base = clock.base
-            + clock.heard.as_ref().map_or(0.0, |h| {
-                h.seconds + if h.playing { h.at.elapsed().as_secs_f64() } else { 0.0 }
-            });
-        *clock = Clock {
-            base,
-            ..Clock::default()
-        };
-    }
+    pipe.begin();
     stream.write_all(&wav_header(rate))?;
 
     let mut samples = vec![0f32; FRAMES * 2];
@@ -416,6 +456,84 @@ fn old_stalls_do_not_pile_up() {
     clock.heard.as_mut().unwrap().moved = 90.0;
     clock.heard.as_mut().unwrap().moved_open = 100.0;
     assert!((clock.played() - 92.0).abs() < 0.1, "{}", clock.played());
+}
+
+/// A device that fetches the stream again and keeps its clock: reports
+/// count on from where it was, and what it has played follows them.
+#[test]
+fn a_clock_that_carries_on_keeps_its_base() {
+    let pipe = Pipe::new();
+    pipe.heard(100.0, false);
+    pipe.begin();
+    pipe.clock.lock().unwrap().sent = 2.0;
+    pipe.heard(101.0, false);
+    let clock = pipe.clock.lock().unwrap();
+    assert!((clock.base - 100.0).abs() < 1e-9, "{}", clock.base);
+    assert!((clock.played() - 1.0).abs() < 0.1, "{}", clock.played());
+    drop(clock);
+    assert!((pipe.stream_seconds() - 102.0).abs() < 1e-9, "{}", pipe.stream_seconds());
+}
+
+/// A reloaded receiver page starts its clock from zero. Its reports are
+/// taken as they are, so the stream feeds it rather than waiting for it to
+/// catch up with the old count.
+#[test]
+fn a_clock_that_starts_again_drops_its_base() {
+    let pipe = Pipe::new();
+    pipe.heard(100.0, false);
+    pipe.begin();
+    pipe.clock.lock().unwrap().sent = 2.0;
+    pipe.heard(0.5, false);
+    let clock = pipe.clock.lock().unwrap();
+    assert_eq!(clock.base, 0.0);
+    assert!((clock.played() - 0.5).abs() < 0.1, "{}", clock.played());
+    // Less than the lead is out, so the stream sends more.
+    assert!(clock.sent - clock.played() < START_LEAD);
+    drop(clock);
+    assert!((pipe.stream_seconds() - 2.0).abs() < 1e-9, "{}", pipe.stream_seconds());
+    // Later reports go on from zero.
+    pipe.heard(1.5, false);
+    assert!((pipe.clock.lock().unwrap().played() - 1.5).abs() < 0.1);
+}
+
+/// The session hears once how far the stream's count moved back when the
+/// device's clock started again, so it can move what it told the receiver.
+/// A clock that carries on moves nothing.
+#[test]
+fn a_dropped_base_is_told_once() {
+    let pipe = Pipe::new();
+    pipe.heard(100.0, false);
+    pipe.begin();
+    pipe.clock.lock().unwrap().sent = 2.0;
+    pipe.heard(101.0, false);
+    assert_eq!(pipe.take_rebase(), None);
+    pipe.heard(0.5, false);
+    pipe.heard(1.0, false);
+    assert_eq!(pipe.take_rebase(), Some(100.0));
+    assert_eq!(pipe.take_rebase(), None);
+}
+
+/// A device that stalled before fetching again reports a little short of
+/// the base, at a point this connection has not reached: it kept its clock.
+#[test]
+fn a_stalled_clock_keeps_its_base() {
+    let pipe = Pipe::new();
+    pipe.heard(100.0, false);
+    pipe.begin();
+    pipe.clock.lock().unwrap().sent = 2.0;
+    pipe.heard(98.0, false);
+    assert!((pipe.clock.lock().unwrap().base - 100.0).abs() < 1e-9);
+}
+
+/// Each connection waits for the device to play again before the lead
+/// shortens.
+#[test]
+fn a_new_connection_starts_on_the_first_lead() {
+    let pipe = Pipe::new();
+    pipe.heard(1.0, true);
+    assert!(pipe.started.load(Ordering::SeqCst));
+    pipe.begin();
+    assert!(!pipe.started.load(Ordering::SeqCst));
 }
 
 /// A test feed: a tone that ends after `left` samples.

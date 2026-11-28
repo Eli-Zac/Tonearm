@@ -834,6 +834,11 @@ impl Cast {
                     let state = status["playerState"].as_str().unwrap_or("");
                     if let Some(seconds) = status["currentTime"].as_f64() {
                         self.pipe.heard(seconds, state == "PLAYING");
+                        // Taken here, before the next song is read, so the
+                        // anchor moved is one stamped on the old count.
+                        if let Some(dropped) = self.pipe.take_rebase() {
+                            screen.rebase(dropped);
+                        }
                     }
                     match state {
                         "PLAYING" if !playing => {
@@ -951,6 +956,25 @@ impl Screen {
         }
     }
 
+    /// The device's clock started again, `dropped` seconds back, as a
+    /// reloaded receiver page's does. The anchor moves onto the new count,
+    /// and the song shown goes again at once: the receiver still holds the
+    /// old one, and its lyrics would stand still until the next change.
+    fn rebase(&mut self, dropped: f64) {
+        if let Some((_, _, stream)) = self.anchor.as_mut() {
+            *stream -= dropped;
+        }
+        if self.change.is_none() {
+            if let Some((shown, at)) = &self.shown {
+                let mut now = shown.clone();
+                if !now.paused {
+                    now.position += at.elapsed().as_secs_f32();
+                }
+                self.change = Some(now);
+            }
+        }
+    }
+
     /// What to send now, if anything.
     fn due(&mut self) -> Option<NowPlaying> {
         let now = match self.change.take() {
@@ -1023,6 +1047,24 @@ mod tests {
         assert!(screen.due().is_some_and(|n| n.paused));
         screen.update(song("a", 60.0, true), Duration::ZERO);
         assert!(screen.due().is_some_and(|n| n.position == 60.0));
+    }
+
+    #[test]
+    fn a_restarted_clock_moves_the_anchor_and_resends() {
+        let mut screen = Screen::default();
+        screen.anchor = Some(("a".into(), 30.0, 120.0));
+        // Nothing shown yet: the anchor moves, and goes with the first send.
+        screen.rebase(100.0);
+        assert!(screen.due().is_none());
+        assert_eq!(screen.anchor.as_ref().map(|a| a.2), Some(20.0));
+        screen.update(song("a", 30.0, true), Duration::ZERO);
+        assert!(screen.due().is_some());
+        assert!(screen.due().is_none());
+        // Shown and unchanged: it goes again on the new count.
+        screen.rebase(20.0);
+        assert_eq!(screen.anchor.as_ref().map(|a| a.2), Some(0.0));
+        assert!(screen.due().is_some_and(|n| n.id == "a" && n.paused && n.position == 30.0));
+        assert!(screen.due().is_none());
     }
 
     #[test]
