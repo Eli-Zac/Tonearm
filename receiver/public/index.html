@@ -209,11 +209,22 @@
   /* The right-hand rail: the Party's QR code and members, and the next
      songs. It takes the room it needs and the rest reflows beside it. */
   .rail {
-    flex: none; width: 34vh;
+    flex: none; width: 36vh;
     display: flex; flex-direction: column; gap: 3.4vh;
-    max-height: 92vh; overflow: hidden;
+    max-height: 94vh; overflow: hidden;
   }
-  .railed .stage { gap: 4vw; padding: 0 4vw; }
+  /* A soft dark wash behind the rail, so it reads apart from the lyrics.
+     It fades in from nothing (no edge) and the backdrop shows through. It
+     sits outside the stage, so the stage's drift never moves it. */
+  .rail-wash {
+    position: absolute; top: 0; bottom: 0; right: 0; width: 62vh; z-index: 2;
+    pointer-events: none; opacity: 0; transition: opacity 0.6s ease;
+    background: linear-gradient(90deg,
+      rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.05) 22%, rgba(0, 0, 0, 0.13) 45%,
+      rgba(0, 0, 0, 0.22) 70%, rgba(0, 0, 0, 0.3) 100%);
+  }
+  .railed .rail-wash { opacity: 1; }
+  .railed .stage { gap: 4vw; padding: 0 3.2vw 0 4vw; }
   .railed .song { gap: 4vw; }
   .railed .cover { width: 38vh; height: 38vh; }
   .railed .text { width: 46vh; }
@@ -232,8 +243,8 @@
   .join { display: flex; flex-direction: column; align-items: center; }
   .qr { background: #fff; border-radius: 1.4vh; line-height: 0; overflow: hidden; box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.4); }
   .qr canvas { display: block; }
-  .code { margin-top: 1.8vh; font-size: 4.6vh; font-weight: 800; letter-spacing: 0.08em; }
-  .scan { margin-top: 0.4vh; font-size: 2.4vh; font-weight: 500; color: var(--soft); }
+  .code { margin-top: 1.8vh; font-size: 5.4vh; font-weight: 800; letter-spacing: 0.08em; }
+  .scan { margin-top: 0.6vh; font-size: 3.6vh; font-weight: 600; color: var(--soft); }
   .members { display: grid; grid-template-columns: 1fr 1fr; gap: 1.4vh 1.2vh; margin-top: 2.4vh; }
   .join[hidden] + .members { margin-top: 0; }
   .member { display: flex; align-items: center; gap: 1.1vh; min-width: 0; }
@@ -260,15 +271,22 @@
     font-size: 2.2vh; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
     color: var(--soft); height: 3vh; line-height: 3vh;
   }
+  /* Every row is the same height (a title can take two lines), so a longer
+     title never moves the rows after it. The list's own height is set by
+     `fitQueue` to the rows that fit, so it never changes with the songs. */
   .queue-list { margin-top: 0.8vh; }
-  .song-row { display: flex; align-items: center; gap: 1.6vh; height: 7vh; margin-bottom: 1.6vh; }
+  .song-row { display: flex; align-items: center; gap: 1.6vh; height: 8.6vh; margin-bottom: 1.2vh; }
   .song-row .thumb {
     flex: none; position: relative; overflow: hidden; width: 7vh; height: 7vh;
     border-radius: 0.8vh; background: var(--faint);
   }
   .song-row .meta { flex: 1; min-width: 0; }
-  .song-row .t, .song-row .a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .song-row .t { font-size: 2.5vh; font-weight: 700; line-height: 1.2; }
+  .song-row .a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* The title may take two lines, then ends in an ellipsis. */
+  .song-row .t {
+    font-size: 2.4vh; font-weight: 700; line-height: 1.15; overflow: hidden; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  }
   .song-row .a { font-size: 2vh; font-weight: 500; color: var(--soft); line-height: 1.25; }
   .song-row .avatar { width: 3.8vh; height: 3.8vh; font-size: 1.9vh; }
 
@@ -285,6 +303,7 @@
 <canvas class="flow hidden" id="flow-a" width="64" height="64"></canvas>
 <canvas class="flow hidden" id="flow-b" width="64" height="64"></canvas>
 <div class="shade"></div>
+<div class="rail-wash"></div>
 <div class="stage" id="stage">
   <div class="song" id="song">
     <div class="cover" id="cover"></div>
@@ -509,44 +528,129 @@
     if (looks) replay($('song'));
   }
 
-  function setQueue(songs) {
-    const next = (Array.isArray(songs) ? songs : []).filter((s) => s && typeof s === 'object').slice(0, 10);
-    if (JSON.stringify(next) === JSON.stringify(queued)) return;
-    queued = next;
-    $('queue-list').textContent = '';
-    for (const s of queued.slice(0, QUEUE_ROWS)) {
-      const row = document.createElement('div');
-      row.className = 'song-row';
-      const thumb = document.createElement('div');
-      thumb.className = 'thumb';
-      addPicture(thumb, s.cover);
-      const meta = document.createElement('div');
-      meta.className = 'meta';
-      const t = document.createElement('div');
-      t.className = 't';
-      t.textContent = s.title || '';
-      const a = document.createElement('div');
-      a.className = 'a';
-      a.textContent = s.artist || '';
-      meta.append(t, a);
-      row.append(thumb, meta);
+  // The queue's rows by song, kept from one QUEUE to the next: a song that
+  // is still in the list keeps its row and its loaded picture, which only
+  // moves. Only rows for new songs are made, and only rows for songs that
+  // left are dropped, so the list never empties and refills.
+  const queueRows = new Map();
+  let emptyingQueue = 0;
+
+  // A row's key: the song's id, or its words when it has none. The same song
+  // queued twice gets a number, so every row has its own.
+  function queueKeys(songs) {
+    const seen = new Map();
+    return songs.map((s) => {
+      const base = s.id != null ? 'id:' + s.id : 'song:' + (s.title || '') + '|' + (s.artist || '');
+      const n = seen.get(base) || 0;
+      seen.set(base, n + 1);
+      return n ? base + '#' + n : base;
+    });
+  }
+
+  function queueRow(key) {
+    const row = document.createElement('div');
+    row.className = 'song-row';
+    row.dataset.key = key;
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const t = document.createElement('div');
+    t.className = 't';
+    const a = document.createElement('div');
+    a.className = 'a';
+    meta.append(t, a);
+    row.append(thumb, meta);
+    row.parts = { thumb, t, a, who: null, adder: null };
+    return row;
+  }
+
+  function fillQueueRow(row, s) {
+    const { thumb, t, a } = row.parts;
+    setPicture(thumb, s.cover);
+    if (t.textContent !== (s.title || '')) t.textContent = s.title || '';
+    if (a.textContent !== (s.artist || '')) a.textContent = s.artist || '';
+    const adder = s.added_by ? s.added_by + '\n' + (s.added_by_avatar || '') : '';
+    if (adder !== row.parts.adder) {
+      row.parts.adder = adder;
+      if (row.parts.who) row.parts.who.remove();
+      row.parts.who = null;
       if (s.added_by) {
         const who = avatarEl(s.added_by, s.added_by_avatar);
         who.title = 'Added by ' + s.added_by;
         row.append(who);
+        row.parts.who = who;
       }
-      $('queue-list').append(row);
     }
+  }
+
+  function setQueue(songs) {
+    const next = (Array.isArray(songs) ? songs : []).filter((s) => s && typeof s === 'object').slice(0, 10);
+    // An empty list straight after a full one is most likely the gap between
+    // two songs' lists. Rows going and coming back would move the whole
+    // screen, so an empty list waits a moment to see if another follows.
+    if (!next.length && queued.length) {
+      if (!emptyingQueue) emptyingQueue = setTimeout(() => { emptyingQueue = 0; applyQueue([]); }, 2500);
+      return;
+    }
+    if (emptyingQueue) { clearTimeout(emptyingQueue); emptyingQueue = 0; }
+    applyQueue(next);
+  }
+
+  function applyQueue(next) {
+    if (JSON.stringify(next) === JSON.stringify(queued)) return;
+    queued = next;
+    const list = $('queue-list');
+    const shownSongs = queued.slice(0, QUEUE_ROWS);
+    const keys = queueKeys(shownSongs);
+    // Where the rows that stay were, to slide them to where they go.
+    const was = new Map();
+    for (const row of list.children) if (!row.hidden) was.set(row.dataset.key, row.getBoundingClientRect().top);
+    const wanted = new Set(keys);
+    for (const [key, row] of queueRows) {
+      if (!wanted.has(key)) { row.remove(); queueRows.delete(key); }
+    }
+    shownSongs.forEach((s, i) => {
+      let row = queueRows.get(keys[i]);
+      const fresh = !row;
+      if (fresh) {
+        row = queueRow(keys[i]);
+        queueRows.set(keys[i], row);
+      }
+      fillQueueRow(row, s);
+      if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
+      if (fresh) row.classList.add('fade-in');
+    });
     layoutRail();
+    for (const row of list.children) {
+      const before = was.get(row.dataset.key);
+      if (before == null || row.hidden) continue;
+      const shift = before - row.getBoundingClientRect().top;
+      if (Math.abs(shift) > 1) {
+        row.animate([{ transform: 'translateY(' + shift + 'px)' }, { transform: 'none' }],
+          { duration: 450, easing: 'cubic-bezier(0.22, 0.8, 0.24, 1)' });
+      }
+    }
   }
 
   function setParty(next) {
     const value = next && typeof next === 'object' ? next : null;
     if (JSON.stringify(value) === JSON.stringify(party)) return;
+    const before = party;
     party = value;
-    $('party-name').textContent = party && party.name ? party.name : '';
-    $('party-name').hidden = !(party && party.name);
-    $('code').textContent = party && party.code ? party.code : '';
+    const name = party && party.name ? party.name : '';
+    if ($('party-name').textContent !== name) $('party-name').textContent = name;
+    $('party-name').hidden = !name;
+    const code = party && party.code ? party.code : '';
+    if ($('code').textContent !== code) $('code').textContent = code;
+    // The members are redrawn only when they are not the ones on show.
+    const membersOf = (p) => JSON.stringify(p && Array.isArray(p.members) ? p.members : []);
+    if (membersOf(before) !== membersOf(party) || !$('members').childNodes.length) drawMembers();
+    drawQr();
+    layoutRail();
+  }
+
+  function drawMembers() {
     const box = $('members');
     box.textContent = '';
     const members = party && Array.isArray(party.members) ? party.members : [];
@@ -576,8 +680,6 @@
       more.textContent = '+' + (ordered.length - MEMBERS_SHOWN) + ' more';
       box.append(more);
     }
-    drawQr();
-    layoutRail();
   }
 
   // Which of the rail's parts show, and how many songs fit under the Party.
@@ -597,22 +699,40 @@
     fitQueue(queueOn);
   }
 
+  // How many rows the queue has room for, kept between calls: the Party's
+  // measured height can wobble by a pixel or two (a font arriving), and a
+  // count that flips back and forth would make the rows come and go.
+  let fitRows = null;
+  const ROW_PITCH = 9.8;
+
   function fitQueue(on) {
     if (on === undefined) on = parts.queue && queued.length > 0;
     const vh = window.innerHeight / 100;
-    let rows = Math.min(QUEUE_ROWS, queued.length);
-    if (!$('party').hidden) {
+    let rows = QUEUE_ROWS;
+    if (!$('party').hidden && $('party').offsetHeight > 0) {
       // The rail's height, less the Party, the gap and the heading.
-      const room = 92 * vh - $('party').offsetHeight - 3.4 * vh - 3.8 * vh;
-      rows = Math.max(0, Math.min(rows, Math.floor(room / (8.6 * vh))));
+      const room = 94 * vh - $('party').offsetHeight - 3.4 * vh - 3.8 * vh;
+      const fits = room / (ROW_PITCH * vh);
+      // Held while the room stays within a little of the count's.
+      if (fitRows == null || fits < fitRows - 0.2 || fits >= fitRows + 1.2) fitRows = Math.floor(fits);
+      rows = Math.max(0, Math.min(QUEUE_ROWS, fitRows));
+    } else if ($('party').hidden) {
+      fitRows = null;
     }
-    $('queue-list').childNodes.forEach((row, i) => { row.hidden = i >= rows; });
+    // The list keeps the height of the rows that fit, whatever is queued, so
+    // a shorter list never moves the rail.
+    const height = (rows * ROW_PITCH) + 'vh';
+    if ($('queue-list').style.height !== height) $('queue-list').style.height = height;
+    $('queue-list').childNodes.forEach((row, i) => { if (row.hidden !== i >= rows) row.hidden = i >= rows; });
     reveal($('queue'), on && rows > 0);
   }
   setInterval(() => fitQueue(), 500);
 
   // The Party's QR code: black on white with a four module quiet border,
-  // one whole number of pixels a module so every edge is crisp.
+  // one whole number of pixels a module so every edge is crisp. It is drawn
+  // again only when the code, or the size it is drawn at, changes: drawing
+  // clears the canvas, which would show as a blink.
+  let qrDrawn = '';
   function drawQr() {
     const qr = party && party.qr;
     const canvas = $('qr');
@@ -620,6 +740,9 @@
     const dpr = window.devicePixelRatio || 1;
     const modules = qr.size + 8;
     const scale = Math.max(1, Math.floor(window.innerHeight * 0.27 * dpr / modules));
+    const drawn = qr.size + ':' + scale + ':' + dpr + ':' + qr.dark;
+    if (drawn === qrDrawn) return;
+    qrDrawn = drawn;
     canvas.width = canvas.height = modules * scale;
     canvas.style.width = canvas.style.height = (modules * scale / dpr) + 'px';
     const g = canvas.getContext('2d');
@@ -634,15 +757,24 @@
     }
   }
 
-  // A picture that fades in over its held place, which stays as it was.
-  function addPicture(holder, url) {
-    if (!url) return;
+  // A picture that fades in over its held place, which stays as it was. It
+  // loads off the page and is added once it has, so there is never an empty
+  // frame. A new picture for a holder fades in over the one it replaces.
+  function setPicture(holder, url) {
+    if ((holder.url || '') === (url || '')) return;
+    holder.url = url || '';
+    const old = [...holder.querySelectorAll('img')];
+    if (!url) { old.forEach((img) => img.remove()); return; }
     const img = new Image();
     img.alt = '';
-    img.onload = () => img.classList.add('loaded');
-    img.onerror = () => img.remove();
+    img.onload = () => {
+      if (holder.url !== url) return;
+      holder.append(img);
+      void img.offsetWidth;
+      img.classList.add('loaded');
+      setTimeout(() => old.forEach((o) => o.remove()), 450);
+    };
     img.src = url;
-    holder.append(img);
   }
 
   // A person: their picture, or while it loads or when there is none,
