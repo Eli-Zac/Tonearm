@@ -609,6 +609,18 @@ impl Tonearm {
     }
 }
 
+/// The Party this phone hosts, for a cast's screen: its name, code and
+/// who is in it, the host first. None for a guest or no Party: a guest
+/// never plays the audio, so never casts.
+pub(crate) fn party_for_cast() -> Option<(String, String, Vec<tonearm_core::cast::PartyMember>)> {
+    let party = PARTY.lock().unwrap();
+    let here = party.as_ref().filter(|h| h.ticket.host)?;
+    let member = |m: &Member| tonearm_core::cast::PartyMember { name: m.name.clone(), avatar: None, host: m.host };
+    let mut members: Vec<_> = here.members.iter().filter(|m| m.host).map(member).collect();
+    members.extend(here.members.iter().filter(|m| !m.host && m.online).map(member));
+    Some((here.ticket.name.clone(), here.ticket.code.clone(), members))
+}
+
 /// A guest's line under the Party's name.
 fn playing_line(state: &Value) -> String {
     let song = &state["song"];

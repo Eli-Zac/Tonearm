@@ -28,7 +28,15 @@ pub struct Casting {
     generation: u64,
     /// The lyrics the device has, as `lyrics_key` names them.
     lyrics_sent: Option<String>,
+    /// The queue the device has, to send only changes.
+    queue_sent: Option<Vec<cast::QueueSong>>,
+    /// The Party the device has: its name, code and members. Some(None)
+    /// is "no Party" sent.
+    party_sent: Option<Option<PartyKey>>,
 }
+
+/// What of a Party the device shows, to tell when it changed.
+type PartyKey = (String, String, Vec<cast::PartyMember>);
 
 /// What this computer is called on the network, for the device to show.
 fn computer_name() -> String {
@@ -37,6 +45,30 @@ fn computer_name() -> String {
         .filter(|n| !n.is_empty())
         .map(|n| format!("Playing from {n}"))
         .unwrap_or_else(|| "Playing from this computer".into())
+}
+
+/// The artists of a song, as the device shows them.
+fn artist_of(item: &crate::Item) -> String {
+    if item.artists.is_empty() {
+        item.subtitle.split(" • ").next().unwrap_or_default().to_string()
+    } else {
+        item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// A song's cover as a link the device can fetch, or empty (a downloaded
+/// song's cover is a file here, out of its reach).
+fn cover_of(item: &crate::Item, size: u32) -> String {
+    let cover = if item.thumb.starts_with("//") {
+        format!("https:{}", item.thumb)
+    } else {
+        crate::images::sized(&item.thumb, size)
+    };
+    if cover.starts_with("http") {
+        cover
+    } else {
+        String::new()
+    }
 }
 
 impl App {
@@ -113,9 +145,12 @@ impl App {
         // The song stops here at once and carries on from the same place
         // on the device once it plays.
         self.audio.route(Some(pipe));
+        session.show(self.cast_parts());
         {
             let mut casting = self.casting.borrow_mut();
             casting.session = Some(session);
+            casting.queue_sent = None;
+            casting.party_sent = None;
             casting.connecting = true;
             casting.local_volume = Some(self.ui.get_volume());
         }
@@ -129,11 +164,21 @@ impl App {
         }
         match event {
             cast::Event::Playing => {
-                let mut casting = self.casting.borrow_mut();
-                casting.connecting = false;
-                // Lyrics sent while the device was starting may be lost.
-                casting.lyrics_sent = None;
-                drop(casting);
+                {
+                    let mut guard = self.casting.borrow_mut();
+                    let casting = &mut *guard;
+                    casting.connecting = false;
+                    // Lyrics sent while the device was starting may be lost.
+                    casting.lyrics_sent = None;
+                    casting.queue_sent = None;
+                    casting.party_sent = None;
+                    // The queue and Party go now too, so a cast started while
+                    // paused shows them without waiting for the playhead.
+                    if let Some(session) = casting.session.as_ref().filter(|s| s.shows_songs()) {
+                        self.cast_queue(session, &mut casting.queue_sent);
+                        self.cast_party(session, &mut casting.party_sent);
+                    }
+                }
                 self.show_cast_devices();
             }
             // The slider follows the device. Setting it here sends nothing
@@ -202,20 +247,14 @@ impl App {
         let Some(session) = casting.session.as_ref().filter(|s| s.shows_songs()) else {
             return;
         };
+        self.cast_queue(session, &mut casting.queue_sent);
+        self.cast_party(session, &mut casting.party_sent);
         let player = self.player.borrow();
         let Some(item) = player.queue.get(player.index) else {
             return;
         };
-        let artist = if item.artists.is_empty() {
-            item.subtitle.split(" • ").next().unwrap_or_default().to_string()
-        } else {
-            item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-        };
-        let cover = if item.thumb.starts_with("//") {
-            format!("https:{}", item.thumb)
-        } else {
-            crate::images::sized(&item.thumb, 720)
-        };
+        let artist = artist_of(item);
+        let cover = cover_of(item, 720);
         let id = item.video_id.clone().unwrap_or_else(|| item.title.clone());
         // The song's synced lyrics, once they're found.
         let lyrics = self.lyrics.borrow();
@@ -247,11 +286,57 @@ impl App {
             artist,
             album: item.album.as_ref().map(|(name, _)| name.clone()).unwrap_or_default(),
             // A downloaded song's cover is a file here, out of the device's reach.
-            cover: if cover.starts_with("http") { cover } else { String::new() },
+            cover,
             duration,
             position: seconds,
             paused: !playing,
         });
+    }
+
+    /// Which parts of the device's screen show. One place decides, for the
+    /// settings and the Party menu to slot into.
+    fn cast_parts(&self) -> cast::ScreenParts {
+        cast::ScreenParts::default()
+    }
+
+    /// The next songs, sent when they differ from what the device has.
+    fn cast_queue(&self, session: &cast::Session, sent: &mut Option<Vec<cast::QueueSong>>) {
+        let songs: Vec<cast::QueueSong> = {
+            let player = self.player.borrow();
+            player
+                .queue
+                .iter()
+                .skip(player.index + 1)
+                .take(10)
+                .map(|item| {
+                    let by = self.party_adder_name(item);
+                    cast::QueueSong {
+                        id: item.video_id.clone().unwrap_or_else(|| item.title.clone()),
+                        title: item.title.clone(),
+                        artist: artist_of(item),
+                        cover: cover_of(item, 160),
+                        added_by: by,
+                        added_by_avatar: None,
+                    }
+                })
+                .collect()
+        };
+        if sent.as_ref() != Some(&songs) {
+            session.queue(&songs);
+            *sent = Some(songs);
+        }
+    }
+
+    /// The Party this computer hosts, or none, sent when it changes.
+    fn cast_party(&self, session: &cast::Session, sent: &mut Option<Option<PartyKey>>) {
+        let key = self.party_for_cast();
+        if sent.as_ref() != Some(&key) {
+            match &key {
+                Some((name, code, members)) => session.party(Some(&cast::PartyScreen::new(name, code, members.clone()))),
+                None => session.party(None),
+            }
+            *sent = Some(key);
+        }
     }
 
     /// This computer's volume, also while the slider shows the device's.

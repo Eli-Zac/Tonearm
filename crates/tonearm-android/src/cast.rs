@@ -42,6 +42,9 @@ pub struct CastState {
     pub volume: f32,
 }
 
+/// What of a Party the device shows, to tell when it changed.
+type PartyKey = (String, String, Vec<cast::PartyMember>);
+
 #[derive(Default)]
 struct Casting {
     finder: Option<cast::Finder>,
@@ -62,6 +65,11 @@ struct Casting {
     lyrics_asked: Option<String>,
     /// When the device was last told the song playing.
     told: Option<Instant>,
+    /// The queue the device has, to send only changes.
+    queue_sent: Option<Vec<cast::QueueSong>>,
+    /// The Party the device has: its name, code and members. Some(None)
+    /// is "no Party" sent.
+    party_sent: Option<Option<PartyKey>>,
     /// Said once, then taken by the app as a toast.
     note: Option<String>,
 }
@@ -165,13 +173,17 @@ impl Tonearm {
         with(|c| {
             c.generation += 1;
             let generation = c.generation;
-            c.session = Some(cast::Session::start(
+            let session = cast::Session::start(
                 device,
                 pipe,
                 TITLE.into(),
                 format!("Playing from {phone}"),
                 move |event| cast_event(&me, generation, event),
-            ));
+            );
+            session.show(self.cast_parts());
+            c.session = Some(session);
+            c.queue_sent = None;
+            c.party_sent = None;
             c.connecting = true;
             c.volume = 1.0;
             c.lyrics_sent = None;
@@ -263,6 +275,12 @@ impl Tonearm {
         self.audio.status.lag_ms.load(Ordering::SeqCst)
     }
 
+    /// Which parts of the device's screen show. One place decides, for the
+    /// settings and the Party menu to slot into.
+    fn cast_parts(&self) -> cast::ScreenParts {
+        cast::ScreenParts::default()
+    }
+
     /// Tells Tonearm's own receiver the song playing, about once a second,
     /// and its synced lyrics once found. From the queue thread's tick.
     pub(crate) fn cast_now_playing(self: &Arc<Self>) {
@@ -347,8 +365,35 @@ impl Tonearm {
                     .collect(),
             )
         });
+        let next: Vec<crate::Song> = {
+            let queue = self.queue.lock().unwrap();
+            queue.items().iter().skip(queue.index() + 1).take(10).cloned().collect()
+        };
+        let upcoming: Vec<cast::QueueSong> = next
+            .iter()
+            .map(|s| cast::QueueSong {
+                id: s.video_id.clone(),
+                title: s.title.clone(),
+                artist: s.artist.clone(),
+                cover: if s.cover.starts_with("http") { s.cover.clone() } else { String::new() },
+                added_by: self.party_adder(s.video_id.clone()),
+                added_by_avatar: None,
+            })
+            .collect();
+        let party = crate::party::party_for_cast();
         with(|c| {
             let Some(session) = &c.session else { return };
+            if c.queue_sent.as_ref() != Some(&upcoming) {
+                session.queue(&upcoming);
+                c.queue_sent = Some(upcoming);
+            }
+            if c.party_sent.as_ref() != Some(&party) {
+                match &party {
+                    Some((name, code, members)) => session.party(Some(&cast::PartyScreen::new(name, code, members.clone()))),
+                    None => session.party(None),
+                }
+                c.party_sent = Some(party);
+            }
             if let Some((key, lines)) = lines {
                 if c.lyrics_sent.as_deref() != Some(key.as_str()) {
                     session.lyrics(&song.video_id, &lines);

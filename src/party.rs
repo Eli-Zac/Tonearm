@@ -282,6 +282,29 @@ impl App {
         }
     }
 
+    /// The name of who in the Party added a queued song. None when nobody
+    /// did: the host's own, the radio's and autoplay's are never marked.
+    pub(crate) fn party_adder_name(&self, item: &Item) -> Option<String> {
+        let party = self.party.borrow();
+        item.video_id.as_ref().and_then(|id| party.as_ref()?.adders.get(id)).cloned()
+    }
+
+    /// The Party this computer hosts, for a cast's screen: its name, code
+    /// and who is in it, the host first. None for a guest or no Party: a
+    /// guest never plays the audio, so never casts.
+    pub(crate) fn party_for_cast(&self) -> Option<(String, String, Vec<tonearm_core::cast::PartyMember>)> {
+        let party = self.party.borrow();
+        let here = party.as_ref().filter(|h| h.ticket.host)?;
+        let member = |m: &Member| tonearm_core::cast::PartyMember {
+            name: m.name.clone(),
+            avatar: None,
+            host: m.host,
+        };
+        let mut members: Vec<_> = here.members.iter().filter(|m| m.host).map(member).collect();
+        members.extend(here.members.iter().filter(|m| !m.host && m.online).map(member));
+        Some((here.ticket.name.clone(), here.ticket.code.clone(), members))
+    }
+
     fn party_show_members(&self, members: &[Member]) {
         let rows: Vec<crate::PartyMember> = members
             .iter()
