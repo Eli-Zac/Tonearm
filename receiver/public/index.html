@@ -7,6 +7,13 @@
   cover, title, artist and progress, with the song's synced lyrics beside
   them when it has any. It also puts the song in the media status, so
   speakers, smart clocks and the Google Home app show it too.
+
+  Three more messages shape the screen, and the page keeps the latest of
+  each, so the order they arrive in doesn't matter:
+    SCREEN  which parts show: lyrics, cover, titles, queue, qr, members
+            (a part not named shows)
+    QUEUE   the next songs, for the "Up next" list in the right-hand rail
+    PARTY   null, or the Party's name, code, QR and members, for the rail
 -->
 <html lang="en">
 <head>
@@ -179,7 +186,95 @@
     50% { opacity: 1; transform: scale(1.1); }
   }
 
+  /* The screen's parts. Tonearm says which show (SCREEN) and the page
+     lays out what is left. A part that is hidden takes no room. */
+  [hidden] { display: none !important; }
+  .nocover .cover { display: none; }
+  .notitles #names { display: none; }
+  /* Titles hidden and the cover too: the progress alone is the song's. */
+  .notitles .progress { margin-top: 0; }
+
+  /* Cover and titles both hidden: no song column. The lyrics centre, and
+     the progress is a slim bar along the bottom edge. */
+  .bare .song, .bare .text { display: contents; }
+  .bare .progress {
+    position: absolute; left: 0; right: 0; bottom: 0; margin: 0; max-width: none;
+    display: flex; flex-direction: column-reverse;
+  }
+  .bare .bar { height: 0.6vh; border-radius: 0; }
+  .bare .times { margin: 0 0 0.6vh; padding: 0 3vw; font-size: 1.8vh; }
+  .bare.lyrical .lyrics { flex: 0 1 92vh; }
+  .bare.railed.lyrical .lyrics { flex: 1 1 0; }
+
+  /* The right-hand rail: the Party's QR code and members, and the next
+     songs. It takes the room it needs and the rest reflows beside it. */
+  .rail {
+    flex: none; width: 34vh;
+    display: flex; flex-direction: column; gap: 3.4vh;
+    max-height: 92vh; overflow: hidden;
+  }
+  .railed .stage { gap: 4vw; padding: 0 4vw; }
+  .railed .song { gap: 4vw; }
+  .railed .cover { width: 38vh; height: 38vh; }
+  .railed .text { width: 46vh; }
+  .railed .title { font-size: 5.4vh; }
+  .railed .artist { font-size: 3vh; }
+  .railed .progress { max-width: none; }
+  .railed.lyrical .song { width: 40vh; gap: 0; }
+  .railed.lyrical .cover { width: 40vh; height: 40vh; }
+  .railed.lyrical .text { width: auto; }
+  .railed.lyrical .title { font-size: 4.2vh; }
+  .railed.lyrical .artist { font-size: 2.8vh; }
+  .railed.lyrical .lyrics { flex: 1 1 0; max-width: 92vh; }
+  .railed.waiting .song { width: auto; }
+
+  .party-name { font-size: 3vh; font-weight: 700; margin-bottom: 1.6vh; }
+  .join { display: flex; flex-direction: column; align-items: center; }
+  .qr { background: #fff; border-radius: 1.4vh; line-height: 0; overflow: hidden; box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.4); }
+  .qr canvas { display: block; }
+  .code { margin-top: 1.8vh; font-size: 4.6vh; font-weight: 800; letter-spacing: 0.08em; }
+  .scan { margin-top: 0.4vh; font-size: 2.4vh; font-weight: 500; color: var(--soft); }
+  .members { display: grid; grid-template-columns: 1fr 1fr; gap: 1.4vh 1.2vh; margin-top: 2.4vh; }
+  .join[hidden] + .members { margin-top: 0; }
+  .member { display: flex; align-items: center; gap: 1.1vh; min-width: 0; }
+  .member .who { min-width: 0; line-height: 1.15; }
+  .member .name { font-size: 2.4vh; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .member .tag { font-size: 1.6vh; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--soft); }
+  .member.more { font-size: 2.2vh; font-weight: 500; color: var(--soft); }
+
+  /* A round picture, with its place held (a faint disc, or the name's
+     first letter) so nothing moves when the picture arrives. */
+  .avatar {
+    flex: none; position: relative; overflow: hidden; border-radius: 50%;
+    width: 4.6vh; height: 4.6vh; background: var(--faint);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 2.2vh; font-weight: 800;
+  }
+  .avatar img, .thumb img {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    opacity: 0; transition: opacity 0.4s ease;
+  }
+  .avatar img.loaded, .thumb img.loaded { opacity: 1; }
+
+  .queue-head {
+    font-size: 2.2vh; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--soft); height: 3vh; line-height: 3vh;
+  }
+  .queue-list { margin-top: 0.8vh; }
+  .song-row { display: flex; align-items: center; gap: 1.6vh; height: 7vh; margin-bottom: 1.6vh; }
+  .song-row .thumb {
+    flex: none; position: relative; overflow: hidden; width: 7vh; height: 7vh;
+    border-radius: 0.8vh; background: var(--faint);
+  }
+  .song-row .meta { flex: 1; min-width: 0; }
+  .song-row .t, .song-row .a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .song-row .t { font-size: 2.5vh; font-weight: 700; line-height: 1.2; }
+  .song-row .a { font-size: 2vh; font-weight: 500; color: var(--soft); line-height: 1.25; }
+  .song-row .avatar { width: 3.8vh; height: 3.8vh; font-size: 1.9vh; }
+
   .swap { animation: swap 0.6s ease; }
+  .fade-in { animation: fade-in 0.35s ease; }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes swap {
     from { opacity: 0; transform: translateY(1.2vh); }
     to { opacity: 1; transform: none; }
@@ -206,6 +301,21 @@
     </div>
   </div>
   <div class="lyrics" id="lyrics"><div class="lines" id="lines"></div></div>
+  <aside class="rail" id="rail" hidden>
+    <section id="party" hidden>
+      <div class="party-name" id="party-name"></div>
+      <div class="join" id="join" hidden>
+        <div class="qr"><canvas id="qr"></canvas></div>
+        <div class="code" id="code"></div>
+        <div class="scan">Scan to join</div>
+      </div>
+      <div class="members" id="members" hidden></div>
+    </section>
+    <section id="queue" hidden>
+      <div class="queue-head">Up next</div>
+      <div class="queue-list" id="queue-list"></div>
+    </section>
+  </aside>
 </div>
 <audio id="sink"></audio>
 
@@ -363,6 +473,201 @@
   const lyrics = new Map();
   // `spans` has each row's timed syllables, as `syllables` makes them.
   let shown = { id: null, rows: [], elements: [], spans: [], now: -1 };
+
+  // Which parts of the screen show, as Tonearm last said (SCREEN). A part
+  // it doesn't name shows. The queue and Party are the latest of theirs.
+  const PARTS = ['lyrics', 'cover', 'titles', 'queue', 'qr', 'members'];
+  const parts = { lyrics: true, cover: true, titles: true, queue: true, qr: true, members: true };
+  let queued = [];
+  let party = null;
+  // The most rows the queue shows. Fewer when the Party takes room.
+  const QUEUE_ROWS = 5;
+  const MEMBERS_SHOWN = 6;
+
+  // Shows or hides a part, with a short fade in when it appears.
+  function reveal(element, on) {
+    const was = !element.hidden;
+    element.hidden = !on;
+    if (on && !was) {
+      element.classList.remove('fade-in');
+      void element.offsetWidth;
+      element.classList.add('fade-in');
+    }
+  }
+
+  function setParts(show) {
+    const next = {};
+    for (const key of PARTS) next[key] = !show || show[key] !== false;
+    if (PARTS.every((key) => next[key] === parts[key])) return;
+    const looks = next.cover !== parts.cover || next.titles !== parts.titles;
+    Object.assign(parts, next);
+    document.body.classList.toggle('nocover', !parts.cover);
+    document.body.classList.toggle('notitles', !parts.titles);
+    document.body.classList.toggle('bare', !parts.cover && !parts.titles);
+    showLyrics();
+    layoutRail();
+    if (looks) replay($('song'));
+  }
+
+  function setQueue(songs) {
+    const next = (Array.isArray(songs) ? songs : []).filter((s) => s && typeof s === 'object').slice(0, 10);
+    if (JSON.stringify(next) === JSON.stringify(queued)) return;
+    queued = next;
+    $('queue-list').textContent = '';
+    for (const s of queued.slice(0, QUEUE_ROWS)) {
+      const row = document.createElement('div');
+      row.className = 'song-row';
+      const thumb = document.createElement('div');
+      thumb.className = 'thumb';
+      addPicture(thumb, s.cover);
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const t = document.createElement('div');
+      t.className = 't';
+      t.textContent = s.title || '';
+      const a = document.createElement('div');
+      a.className = 'a';
+      a.textContent = s.artist || '';
+      meta.append(t, a);
+      row.append(thumb, meta);
+      if (s.added_by) {
+        const who = avatarEl(s.added_by, s.added_by_avatar);
+        who.title = 'Added by ' + s.added_by;
+        row.append(who);
+      }
+      $('queue-list').append(row);
+    }
+    layoutRail();
+  }
+
+  function setParty(next) {
+    const value = next && typeof next === 'object' ? next : null;
+    if (JSON.stringify(value) === JSON.stringify(party)) return;
+    party = value;
+    $('party-name').textContent = party && party.name ? party.name : '';
+    $('party-name').hidden = !(party && party.name);
+    $('code').textContent = party && party.code ? party.code : '';
+    const box = $('members');
+    box.textContent = '';
+    const members = party && Array.isArray(party.members) ? party.members : [];
+    // Host first, whatever order they came in.
+    const ordered = members.filter((m) => m.host).concat(members.filter((m) => !m.host));
+    for (const m of ordered.slice(0, MEMBERS_SHOWN)) {
+      const item = document.createElement('div');
+      item.className = 'member';
+      const who = document.createElement('div');
+      who.className = 'who';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = m.name || '';
+      who.append(name);
+      if (m.host) {
+        const tag = document.createElement('div');
+        tag.className = 'tag';
+        tag.textContent = 'Host';
+        who.append(tag);
+      }
+      item.append(avatarEl(m.name, m.avatar), who);
+      box.append(item);
+    }
+    if (ordered.length > MEMBERS_SHOWN) {
+      const more = document.createElement('div');
+      more.className = 'member more';
+      more.textContent = '+' + (ordered.length - MEMBERS_SHOWN) + ' more';
+      box.append(more);
+    }
+    drawQr();
+    layoutRail();
+  }
+
+  // Which of the rail's parts show, and how many songs fit under the Party.
+  function layoutRail() {
+    const members = party && Array.isArray(party.members) ? party.members.length : 0;
+    const hasQr = !!(party && party.qr && party.qr.size > 0 && parts.qr);
+    const hasMembers = !!(party && members && parts.members);
+    const partyOn = hasQr || hasMembers;
+    reveal($('party'), partyOn);
+    reveal($('join'), hasQr);
+    reveal($('members'), hasMembers);
+    $('party-name').hidden = !(partyOn && party.name);
+    const queueOn = parts.queue && queued.length > 0;
+    reveal($('rail'), partyOn || queueOn);
+    document.body.classList.toggle('railed', partyOn || queueOn);
+    if (hasQr) drawQr();
+    fitQueue(queueOn);
+  }
+
+  function fitQueue(on) {
+    if (on === undefined) on = parts.queue && queued.length > 0;
+    const vh = window.innerHeight / 100;
+    let rows = Math.min(QUEUE_ROWS, queued.length);
+    if (!$('party').hidden) {
+      // The rail's height, less the Party, the gap and the heading.
+      const room = 92 * vh - $('party').offsetHeight - 3.4 * vh - 3.8 * vh;
+      rows = Math.max(0, Math.min(rows, Math.floor(room / (8.6 * vh))));
+    }
+    $('queue-list').childNodes.forEach((row, i) => { row.hidden = i >= rows; });
+    reveal($('queue'), on && rows > 0);
+  }
+  setInterval(() => fitQueue(), 500);
+
+  // The Party's QR code: black on white with a four module quiet border,
+  // one whole number of pixels a module so every edge is crisp.
+  function drawQr() {
+    const qr = party && party.qr;
+    const canvas = $('qr');
+    if (!qr || !(qr.size > 0) || typeof qr.dark !== 'string' || qr.dark.length !== qr.size * qr.size) return;
+    const dpr = window.devicePixelRatio || 1;
+    const modules = qr.size + 8;
+    const scale = Math.max(1, Math.floor(window.innerHeight * 0.27 * dpr / modules));
+    canvas.width = canvas.height = modules * scale;
+    canvas.style.width = canvas.style.height = (modules * scale / dpr) + 'px';
+    const g = canvas.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = '#000';
+    for (let y = 0; y < qr.size; y++) {
+      for (let x = 0; x < qr.size; x++) {
+        if (qr.dark.charCodeAt(y * qr.size + x) === 49) g.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+      }
+    }
+  }
+
+  // A picture that fades in over its held place, which stays as it was.
+  function addPicture(holder, url) {
+    if (!url) return;
+    const img = new Image();
+    img.alt = '';
+    img.onload = () => img.classList.add('loaded');
+    img.onerror = () => img.remove();
+    img.src = url;
+    holder.append(img);
+  }
+
+  // A person: their picture, or while it loads or when there is none,
+  // their first letter on a colour taken from their name.
+  function avatarEl(name, url) {
+    const el = document.createElement('div');
+    el.className = 'avatar';
+    const letter = () => {
+      let h = 0;
+      for (const c of String(name || '')) h = (h * 31 + c.codePointAt(0)) % 360;
+      el.textContent = (String(name || '').trim().charAt(0) || '?').toUpperCase();
+      el.style.background = 'hsl(' + h + ' 42% 38%)';
+    };
+    if (!url) {
+      if (name) letter();
+      return el;
+    }
+    const img = new Image();
+    img.alt = '';
+    img.onload = () => img.classList.add('loaded');
+    img.onerror = () => { img.remove(); if (name) letter(); };
+    img.src = url;
+    el.append(img);
+    return el;
+  }
 
   function clockText(seconds) {
     const s = Math.max(0, Math.floor(seconds));
@@ -626,7 +931,7 @@
     if (lyricsTurning) return;
     const id = song ? song.id : null;
     const lines = id ? lyrics.get(id) : null;
-    const has = !!(lines && lines.length);
+    const has = !!(lines && lines.length) && parts.lyrics;
     const was = document.body.classList.contains('lyrical');
     if (shown.id === id && has === was && (!has || shown.lines === lines)) return;
 
@@ -828,13 +1133,16 @@
         while (lyrics.size > 4) lyrics.delete(lyrics.keys().next().value);
         if (song && song.id === data.id) showLyrics();
       }
+      if (data.type === 'SCREEN') setParts(data.show);
+      if (data.type === 'QUEUE') setQueue(data.songs);
+      if (data.type === 'PARTY') setParty(data.party);
     } catch (e) {
       console.error('tonearm: message', e);
     }
   });
 
   // The column's height changes the middle the lines scroll to.
-  window.addEventListener('resize', () => follow(true));
+  window.addEventListener('resize', () => { follow(true); drawQr(); fitQueue(); });
 
   const options = new cast.framework.CastReceiverOptions();
   options.customNamespaces = { [NAMESPACE]: cast.framework.system.MessageType.JSON };

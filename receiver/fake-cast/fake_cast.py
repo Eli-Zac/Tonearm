@@ -6,7 +6,9 @@ the Cast protocol over TLS on 8009, and shows Tonearm's real receiver page
 (../public/index.html, read fresh on each load) in an Edge window, with
 shim.js standing in for Google's receiver SDK. The window plays the stream.
 Every message Tonearm sends is logged, lyrics with how many lines carry a
-translation.
+translation, and the screen, queue and Party messages with a summary. To
+see the page's scenes without a cast, open http://127.0.0.1:8010/?preview=a
+(to e, see preview.js).
 
     python receiver/fake-cast/fake_cast.py [--name "Laptop TV (test)"] [--no-browser]
 
@@ -122,6 +124,7 @@ class Device:
         self.last_load = None
         self.last_lyrics = {}
         self.last_now = None
+        self.last_screen = {}  # SCREEN, QUEUE and PARTY, by type
 
     def to_pages(self, kind, **data):
         for q in self.pages:
@@ -185,6 +188,26 @@ def summarise_lyrics(p):
     return f"LYRICS id={p.get('id')} lines={len(lines)} translated={len(translated)}{text}"
 
 
+def summarise_screen(p):
+    kind = p.get("type")
+    if kind == "SCREEN":
+        show = p.get("show", {})
+        off = [k for k, v in show.items() if v is False]
+        return "SCREEN hidden=" + (",".join(off) if off else "none")
+    if kind == "QUEUE":
+        songs = p.get("songs", [])
+        titles = ", ".join(f"{s.get('title')!r}" + (f" (by {s['added_by']})" if s.get("added_by") else "") for s in songs[:5])
+        return f"QUEUE songs={len(songs)} {titles}"
+    party = p.get("party")
+    if not party:
+        return "PARTY none"
+    qr = party.get("qr") or {}
+    size = qr.get("size", 0)
+    ok = len(qr.get("dark", "")) == size * size
+    members = ", ".join(m.get("name", "?") + (" (host)" if m.get("host") else "") for m in party.get("members", []))
+    return f"PARTY {party.get('name')!r} code={party.get('code')} qr={size}x{size}{'' if ok else ' BAD LENGTH'} members={members}"
+
+
 async def cast_connection(reader, writer):
     peer = writer.get_extra_info("peername")
     log("cast: connected from", peer)
@@ -225,6 +248,7 @@ async def cast_connection(reader, writer):
                     DEVICE.wanted = "IDLE"
                     DEVICE.last_load = DEVICE.last_now = None
                     DEVICE.last_lyrics = {}
+                    DEVICE.last_screen = {}
                     send(destination, source, RECEIVER, DEVICE.receiver_status(rid))
                 elif kind == "STOP":
                     log("cast: STOP")
@@ -270,6 +294,9 @@ async def cast_connection(reader, writer):
                     DEVICE.last_lyrics[p.get("id")] = p
                     while len(DEVICE.last_lyrics) > 4:
                         DEVICE.last_lyrics.pop(next(iter(DEVICE.last_lyrics)))
+                elif kind in ("SCREEN", "QUEUE", "PARTY"):
+                    log("tonearm:", summarise_screen(p))
+                    DEVICE.last_screen[kind] = p
                 elif kind == "NOW":
                     DEVICE.last_now = p
                 if kind == "NOW" and p.get("id") != DEVICE.__dict__.get("now_id"):
@@ -335,10 +362,12 @@ async def http_connection(reader, writer):
         def respond(status, kind, data):
             writer.write(f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len(data)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + data)
 
-        if method == "GET" and path == "/":
+        if method == "GET" and path.split("?")[0] == "/":
             respond("200 OK", "text/html; charset=utf-8", receiver_html().encode())
         elif method == "GET" and path == "/shim.js":
             respond("200 OK", "text/javascript", (HERE / "shim.js").read_bytes())
+        elif method == "GET" and path == "/preview.js":
+            respond("200 OK", "text/javascript", (HERE / "preview.js").read_bytes())
         elif method == "GET" and path == "/events":
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n")
             q = asyncio.Queue()
@@ -354,6 +383,8 @@ async def http_connection(reader, writer):
                     q.put_nowait({"kind": "custom", "namespace": TONEARM, "data": lyrics})
                 if DEVICE.last_now:
                     q.put_nowait({"kind": "custom", "namespace": TONEARM, "data": DEVICE.last_now})
+                for message in DEVICE.last_screen.values():
+                    q.put_nowait({"kind": "custom", "namespace": TONEARM, "data": message})
                 if DEVICE.wanted == "PAUSED":
                     q.put_nowait({"kind": "pause"})
             try:

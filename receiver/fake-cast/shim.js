@@ -2,6 +2,7 @@
 // Tonearm's receiver page. Messages come from fake_cast.py over
 // server-sent events and go back with fetch.
 (function () {
+  const NAMESPACE = 'urn:x-cast:app.tonearm';
   const post = (path, body) =>
     fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
 
@@ -83,6 +84,15 @@
     addCustomMessageListener(ns, f) { (this.custom[ns] = this.custom[ns] || []).push(f); }
     sendCustomMessage(ns, sender, data) { post('/custom', { namespace: ns, data }); }
     start() {
+      // ?preview=a (to e) shows one of preview.js's scenes with no cast.
+      const scene = new URLSearchParams(location.search).get('preview');
+      if (scene) {
+        const script = document.createElement('script');
+        script.src = 'preview.js';
+        script.onload = () => window.tonearmPreview(scene, (data) => (this.custom[NAMESPACE] || []).forEach((f) => f({ data, senderId: 'preview' })));
+        document.head.append(script);
+        return;
+      }
       const events = new EventSource('/events');
       events.onmessage = (e) => {
         const m = JSON.parse(e.data);

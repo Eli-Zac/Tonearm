@@ -20,7 +20,7 @@ use crate::lyrics::Syllable;
 use serde_json::{json, Value};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Google's Default Media Receiver. It needs no registration.
@@ -177,10 +177,164 @@ fn lyrics_message(id: &str, lines: &[LyricLine]) -> Option<Value> {
     None
 }
 
+/// Which parts of the receiver's screen show. A part left out of the
+/// message shows, so all true is the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenParts {
+    pub lyrics: bool,
+    pub cover: bool,
+    pub titles: bool,
+    pub queue: bool,
+    pub qr: bool,
+    pub members: bool,
+}
+
+impl Default for ScreenParts {
+    fn default() -> Self {
+        ScreenParts {
+            lyrics: true,
+            cover: true,
+            titles: true,
+            queue: true,
+            qr: true,
+            members: true,
+        }
+    }
+}
+
+/// A song waiting in the queue, for the receiver's screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueueSong {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: String,
+    /// The Party member who added it, when one did.
+    pub added_by: Option<String>,
+    pub added_by_avatar: Option<String>,
+}
+
+/// Someone in the Party, for the receiver's screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartyMember {
+    pub name: String,
+    pub avatar: Option<String>,
+    pub host: bool,
+}
+
+/// The Party for the receiver's screen: its name, join code and QR, and who
+/// is in it. The host goes first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartyScreen {
+    pub name: String,
+    pub code: String,
+    pub link: String,
+    pub qr: Option<crate::account::Qr>,
+    pub members: Vec<PartyMember>,
+}
+
+impl PartyScreen {
+    /// A Party by its code: the link and QR are made from it.
+    pub fn new(name: &str, code: &str, members: Vec<PartyMember>) -> PartyScreen {
+        PartyScreen {
+            name: name.to_string(),
+            code: code.trim().to_string(),
+            link: crate::party::link(code),
+            qr: crate::party::qr(code),
+            members,
+        }
+    }
+}
+
+/// The receiver shows this many of the queue's next songs at most, and
+/// this many members.
+const QUEUE_MAX: usize = 10;
+const MEMBERS_MAX: usize = 16;
+
+fn screen_message(parts: &ScreenParts) -> Value {
+    json!({"type": "SCREEN", "show": {
+        "lyrics": parts.lyrics,
+        "cover": parts.cover,
+        "titles": parts.titles,
+        "queue": parts.queue,
+        "qr": parts.qr,
+        "members": parts.members,
+    }})
+}
+
+/// The next songs, as many as the cast message has room for.
+fn queue_message(songs: &[QueueSong]) -> Value {
+    let mut count = songs.len().min(QUEUE_MAX);
+    loop {
+        let list: Vec<Value> = songs[..count]
+            .iter()
+            .map(|s| {
+                let mut song = json!({"id": s.id, "title": s.title, "artist": s.artist, "cover": s.cover});
+                if let Some(name) = s.added_by.as_ref().filter(|n| !n.is_empty()) {
+                    song["added_by"] = json!(name);
+                }
+                if let Some(avatar) = s.added_by_avatar.as_ref().filter(|a| !a.is_empty()) {
+                    song["added_by_avatar"] = json!(avatar);
+                }
+                song
+            })
+            .collect();
+        let message = json!({"type": "QUEUE", "songs": list});
+        if count == 0 || message.to_string().len() <= LYRICS_MAX {
+            return message;
+        }
+        count -= 1;
+    }
+}
+
+/// The Party, or `null` for none. The QR is its size and its modules as
+/// "1" and "0" characters, row by row.
+fn party_message(party: Option<&PartyScreen>) -> Value {
+    let Some(party) = party else {
+        return json!({"type": "PARTY", "party": null});
+    };
+    let members: Vec<Value> = party
+        .members
+        .iter()
+        .take(MEMBERS_MAX)
+        .map(|m| {
+            let mut member = json!({"name": m.name, "host": m.host});
+            if let Some(avatar) = m.avatar.as_ref().filter(|a| !a.is_empty()) {
+                member["avatar"] = json!(avatar);
+            }
+            member
+        })
+        .collect();
+    let mut message = json!({"type": "PARTY", "party": {
+        "name": party.name,
+        "code": party.code,
+        "link": party.link,
+        "members": members,
+    }});
+    if let Some(qr) = party.qr.as_ref() {
+        message["party"]["qr"] = json!({
+            "size": qr.size,
+            "dark": qr.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>(),
+        });
+    }
+    message
+}
+
+/// The latest of each screen message, kept for sending again whenever the
+/// receiver comes up (or comes up again, after a relaunch).
+#[derive(Default)]
+struct Held {
+    screen: Option<Value>,
+    queue: Option<Value>,
+    party: Option<Value>,
+}
+
 enum Command {
     Volume(f32),
     Now(NowPlaying),
     Lyrics(Value),
+    /// A screen, queue or party message, already built.
+    Screen(Value),
     Stop,
 }
 
@@ -192,6 +346,7 @@ pub struct Session {
     pub device: Device,
     /// Set once Tonearm's own receiver is up, which shows the song.
     shows_songs: Arc<AtomicBool>,
+    held: Arc<Mutex<Held>>,
 }
 
 impl Session {
@@ -209,6 +364,8 @@ impl Session {
         let target = device.clone();
         let shows_songs = Arc::new(AtomicBool::new(false));
         let shows = shows_songs.clone();
+        let held = Arc::new(Mutex::new(Held::default()));
+        let held_by_cast = held.clone();
         std::thread::Builder::new()
             .name("cast".into())
             .spawn(move || {
@@ -216,6 +373,7 @@ impl Session {
                 let mut cast = Cast {
                     app: app_for(&target),
                     shows_songs: shows,
+                    held: held_by_cast,
                     device: target,
                     pipe: pipe.clone(),
                     events: Box::new(events),
@@ -231,6 +389,36 @@ impl Session {
             done,
             device,
             shows_songs,
+            held,
+        }
+    }
+
+    /// Which parts of the receiver's screen show. Kept, and sent again when
+    /// the receiver (re)starts, so it can be set before the cast is up.
+    pub fn show(&self, parts: ScreenParts) {
+        let message = screen_message(&parts);
+        self.held.lock().unwrap().screen = Some(message.clone());
+        self.send_screen(message);
+    }
+
+    /// The next songs, for the receiver's queue. Up to ten are sent. An
+    /// empty list hides the queue there.
+    pub fn queue(&self, songs: &[QueueSong]) {
+        let message = queue_message(songs);
+        self.held.lock().unwrap().queue = Some(message.clone());
+        self.send_screen(message);
+    }
+
+    /// The Party the cast is in, or `None` when it is in none.
+    pub fn party(&self, party: Option<&PartyScreen>) {
+        let message = party_message(party);
+        self.held.lock().unwrap().party = Some(message.clone());
+        self.send_screen(message);
+    }
+
+    fn send_screen(&self, message: Value) {
+        if self.shows_songs() {
+            let _ = self.tx.send(Command::Screen(message));
         }
     }
 
@@ -280,6 +468,7 @@ struct Cast {
     /// The receiver app opened on the device.
     app: &'static str,
     shows_songs: Arc<AtomicBool>,
+    held: Arc<Mutex<Held>>,
     device: Device,
     pipe: Arc<Pipe>,
     events: Box<dyn Fn(Event) + Send>,
@@ -399,6 +588,7 @@ impl Cast {
         };
         let load = self.next_request();
         channel.send(&transport, MEDIA, &load_message(load, &session))?;
+        self.send_held(&mut channel, &transport)?;
 
         let mut media: Option<u64> = None;
         let mut playing = false;
@@ -452,7 +642,7 @@ impl Cast {
                     screen.anchor = Some((now.id.clone(), now.position + lead.as_secs_f32(), self.pipe.stream_seconds()));
                     screen.update(now, lead)
                 }
-                Ok(Command::Lyrics(message)) => channel.send(&transport, TONEARM, &message)?,
+                Ok(Command::Lyrics(message)) | Ok(Command::Screen(message)) => channel.send(&transport, TONEARM, &message)?,
                 Err(TryRecvError::Empty) => break,
             }
             }
@@ -554,6 +744,7 @@ impl Cast {
                             channel.send(&transport, CONNECTION, &json!({"type": "CONNECT"}))?;
                             let load = self.next_request();
                             channel.send(&transport, MEDIA, &load_message(load, &session))?;
+                            self.send_held(&mut channel, &transport)?;
                             loaded = Instant::now();
                         }
                         _ => return Err(format!("{name} is playing something else now")),
@@ -649,6 +840,20 @@ impl Cast {
                 _ => {}
             }
         }
+    }
+
+    /// Tells Tonearm's receiver the screen, queue and Party as last set,
+    /// for a receiver that has just come up. The default receiver has no
+    /// use for them.
+    fn send_held(&self, channel: &mut Channel, transport: &str) -> Result<(), String> {
+        if self.app == DEFAULT_APP {
+            return Ok(());
+        }
+        let held = self.held.lock().unwrap();
+        for message in [&held.screen, &held.queue, &held.party].into_iter().flatten() {
+            channel.send(transport, TONEARM, message)?;
+        }
+        Ok(())
     }
 
     /// Answers the device's heartbeat, which it sends every few seconds.
@@ -821,6 +1026,85 @@ mod tests {
         assert!(big.to_string().len() <= LYRICS_MAX);
         assert_eq!(big["lines"][0]["syllables"], json!([]));
         assert_eq!(big["lines"][0]["translation"], "una línea");
+    }
+
+    #[test]
+    fn the_screen_message_has_every_part() {
+        let mut parts = ScreenParts::default();
+        parts.lyrics = false;
+        let message = screen_message(&parts);
+        assert_eq!(message["type"], "SCREEN");
+        assert_eq!(message["show"]["lyrics"], false);
+        for key in ["cover", "titles", "queue", "qr", "members"] {
+            assert_eq!(message["show"][key], true, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_queue_message_has_up_to_ten_songs() {
+        let song = |n: usize| QueueSong {
+            id: format!("id{n}"),
+            title: format!("Song {n}"),
+            artist: "Artist".into(),
+            cover: "https://example.com/c.jpg".into(),
+            added_by: (n == 0).then(|| "Sam".into()),
+            added_by_avatar: None,
+        };
+        let songs: Vec<QueueSong> = (0..14).map(song).collect();
+        let message = queue_message(&songs);
+        assert_eq!(message["type"], "QUEUE");
+        assert_eq!(message["songs"].as_array().unwrap().len(), 10);
+        assert_eq!(message["songs"][0]["added_by"], "Sam");
+        assert!(message["songs"][0].get("added_by_avatar").is_none());
+        assert!(message["songs"][1].get("added_by").is_none());
+        assert_eq!(queue_message(&[])["songs"], json!([]));
+    }
+
+    #[test]
+    fn a_huge_queue_is_trimmed_to_fit() {
+        let song = |n: usize| QueueSong {
+            id: format!("id{n}"),
+            title: "t".repeat(20_000),
+            ..QueueSong::default()
+        };
+        let songs: Vec<QueueSong> = (0..10).map(song).collect();
+        let message = queue_message(&songs);
+        assert!(message.to_string().len() <= LYRICS_MAX);
+        assert_eq!(message["songs"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_party_message_carries_a_qr_as_a_string() {
+        assert_eq!(party_message(None), json!({"type": "PARTY", "party": null}));
+        let party = PartyScreen::new(
+            "Eli's Party",
+            "K7Q-M4P",
+            vec![
+                PartyMember { name: "Eli".into(), avatar: Some("https://example.com/a.png".into()), host: true },
+                PartyMember { name: "Sam".into(), avatar: None, host: false },
+            ],
+        );
+        let message = party_message(Some(&party));
+        let p = &message["party"];
+        assert_eq!(p["link"], "https://tonearm.eli-zac.dev/party/K7Q-M4P");
+        assert_eq!(p["code"], "K7Q-M4P");
+        let size = p["qr"]["size"].as_u64().unwrap() as usize;
+        let dark = p["qr"]["dark"].as_str().unwrap();
+        assert_eq!(dark.len(), size * size);
+        assert!(dark.chars().all(|c| c == '0' || c == '1'));
+        assert!(dark.contains('1') && dark.contains('0'));
+        assert_eq!(p["members"][0]["host"], true);
+        assert_eq!(p["members"][0]["avatar"], "https://example.com/a.png");
+        assert!(p["members"][1].get("avatar").is_none());
+    }
+
+    /// Prints a Party message as sent, for receiver/fake-cast/preview.js:
+    /// `cargo test -p tonearm-core print_a_party_message -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_a_party_message() {
+        let party = PartyScreen::new("Eli's Party", "K7Q-M4P", Vec::new());
+        println!("{}", party_message(Some(&party))["party"]["qr"]);
     }
 
     #[test]

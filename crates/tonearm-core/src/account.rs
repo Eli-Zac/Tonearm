@@ -182,6 +182,7 @@ pub fn pair_claim(code: &str, device: &str) -> Result<Account, String> {
 
 /// A QR code as rows of modules, `size` by `size`, true where dark. The
 /// apps draw it; they add the blank border themselves.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Qr {
     pub size: usize,
     pub dark: Vec<bool>,
