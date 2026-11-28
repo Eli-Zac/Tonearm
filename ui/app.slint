@@ -5387,6 +5387,10 @@ export component AppWindow inherits Window {
     callback panel-changed(int);
     callback lyrics-seek(int);
     callback save-cookie(string);
+    // Opens Google's sign in in a window of its own.
+    callback open-sign-in();
+    // The account page shows the cookie box, the fallback to signing in.
+    in-out property <bool> cookie-paste-open;
     callback sign-out();
 
     // connections
@@ -7182,8 +7186,34 @@ export component AppWindow inherits Window {
                         brand: #ff0000;
                         about: root.signed-in
                             ? "Your library, playlists and recommendations come from this account. The sign in is encrypted with your Windows account and sent only to music.youtube.com."
-                            : "Tonearm has no web view, so it cannot show the Google sign in page. Sign in to music.youtube.com in your browser, open the developer tools, pick any request to music.youtube.com on the Network tab, and copy the value of its Cookie request header. Paste it below. Tonearm encrypts it with your Windows account and sends it only to music.youtube.com.";
+                            : "Sign in with your Google account in a Tonearm window. Tonearm keeps the sign in encrypted with your Windows account and sends it only to YouTube Music.";
                         if !root.signed-in: HorizontalLayout {
+                            alignment: start;
+                            PillButton {
+                                text: "Sign in";
+                                primary: true;
+                                clicked => { root.open-sign-in(); }
+                            }
+                        }
+                        if !root.signed-in && !root.cookie-paste-open: HorizontalLayout {
+                            alignment: start;
+                            Text {
+                                text: "Advanced: paste a cookie instead";
+                                color: paste-touch.has-hover ? Theme.text : Theme.dim;
+                                font-size: 13px;
+                                paste-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.cookie-paste-open = true; }
+                                }
+                            }
+                        }
+                        if !root.signed-in && root.cookie-paste-open: Text {
+                            text: "Sign in to music.youtube.com in your browser, open the developer tools, pick any request to music.youtube.com on the Network tab, and copy the value of its Cookie request header. Your browser keeps using that sign in, so it can stop working here when the browser changes it.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        if !root.signed-in && root.cookie-paste-open: HorizontalLayout {
                             spacing: 8px;
                             cookie := Field {
                                 placeholder: "Paste the Cookie header here";
@@ -7196,8 +7226,7 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 PillButton {
-                                    text: "Sign in";
-                                    primary: true;
+                                    text: "Use cookie";
                                     clicked => {
                                         root.save-cookie(cookie.text);
                                         cookie.text = "";
@@ -10243,5 +10272,25 @@ export component AppWindow inherits Window {
                 root.drop-row();
             }
         }
+    }
+}
+
+// Google's sign in for YouTube Music, in a window of its own. The app puts
+// a WebView2 over the whole window; the text shows until the page draws.
+export component SignInWindow inherits Window {
+    title: "Sign in to YouTube Music";
+    icon: @image-url("logo.svg");
+    preferred-width: 520px;
+    preferred-height: 740px;
+    min-width: 360px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-family: "Figtree";
+    Text {
+        text: "Opening Google's sign in";
+        color: Theme.dim;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 }

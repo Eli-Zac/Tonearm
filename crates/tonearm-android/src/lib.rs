@@ -239,6 +239,9 @@ pub(crate) struct PreviewMix {
     pub right: f64,
 }
 
+/// Saved beside `session` when the phone's own web view made it.
+const OWN_SESSION: &str = "session-own";
+
 #[uniffi::export]
 impl Tonearm {
     /// Starts the core, keeping its settings and data under `home`: the
@@ -293,9 +296,22 @@ impl Tonearm {
             sleep_stops: AtomicU64::new(0),
             suggested: Mutex::new(std::collections::HashSet::new()),
         });
-        // Signed in as last time, as the desktop app starts.
+        // The session's cookies change as it is used and rotated: keep the
+        // newest, here and for the resolver, or the saved one falls behind
+        // and is signed out.
+        {
+            let resolver = tonearm.resolver.clone();
+            tonearm.client.on_cookie_change(move |cookie| {
+                if let Err(e) = store::save("session", cookie) {
+                    eprintln!("saving the refreshed sign in: {e}");
+                }
+                resolver.set_cookie(Some(cookie.to_string()));
+            });
+        }
+        // Signed in as last time, as the desktop app starts. Marked as made
+        // in the phone's own web view (see `apply`).
         if let Some(cookie) = store::load("session") {
-            tonearm.apply(&cookie);
+            tonearm.apply(&cookie, store::load(OWN_SESSION).is_some());
         }
         // What played last, back in the player, paused.
         tonearm.restore();
@@ -311,7 +327,11 @@ impl Tonearm {
         let Some(cookie) = innertube::normalize_cookie(&cookie) else {
             return Ok(false);
         };
-        if !self.apply(&cookie) {
+        // Checking the account may already save refreshed cookies of the
+        // new sign in. Put the old one back if it fails.
+        let old = store::load("session");
+        let old_own = store::load(OWN_SESSION).is_some();
+        if !self.apply(&cookie, true) {
             return Ok(false);
         }
         // YouTube Music has to know the account, else the cookie is no good.
@@ -319,12 +339,21 @@ impl Tonearm {
         if self.account().is_none() {
             self.client.set_cookie(None);
             self.resolver.set_cookie(None);
-            if let Some(old) = store::load("session") {
-                self.apply(&old);
+            match old {
+                Some(old) => {
+                    let _ = store::save("session", &old);
+                    self.apply(&old, old_own);
+                }
+                None => store::clear("session"),
             }
             return Ok(false);
         }
+        // The newest cookie, which checking the account may have refreshed.
+        let cookie = self.client.cookie().unwrap_or(cookie);
         store::save("session", &cookie)?;
+        // Made in the phone's own web view, whose copy is cleared after, so
+        // the session is Tonearm's alone and may be rotated.
+        let _ = store::save(OWN_SESSION, "1");
         self.liked.lock().unwrap().clear();
         Ok(true)
     }
@@ -332,8 +361,10 @@ impl Tonearm {
     pub fn sign_out(&self) {
         *self.account.lock().unwrap() = None;
         self.liked.lock().unwrap().clear();
-        store::clear("session");
+        // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
+        store::clear("session");
+        store::clear(OWN_SESSION);
         self.resolver.set_cookie(None);
     }
 
@@ -969,9 +1000,12 @@ impl Tonearm {
     }
 
     /// Searches and finds links as the cookie's owner. False when it isn't
-    /// a signed-in cookie.
-    fn apply(&self, cookie: &str) -> bool {
-        let ok = self.client.set_cookie(Some(cookie));
+    /// a signed-in cookie. `own` is a session made in the phone's web view,
+    /// which the core rotates as a browser would. A session copied in from
+    /// elsewhere (a desktop's pasted cookie) is never rotated, or the copies
+    /// would sign each other out.
+    fn apply(&self, cookie: &str, own: bool) -> bool {
+        let ok = self.client.set_session(Some(cookie), own);
         if ok {
             self.resolver.set_cookie(Some(cookie.to_string()));
         }

@@ -51,13 +51,22 @@ pub fn save(name: &str, value: &str) -> Result<(), String> {
     let folder = path.parent().ok_or("No config folder")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let bytes = protect(value.as_bytes()).ok_or("Could not encrypt the data")?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    // Written beside it and moved over it, so a save cut short or a second
+    // save at the same time never leaves half a file. The sign in cookie
+    // is saved from worker threads as it is refreshed.
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = path.with_extension(format!("{}-{n}.part", std::process::id()));
+    std::fs::write(&partial, bytes).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600));
     }
-    Ok(())
+    std::fs::rename(&partial, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&partial);
+        e.to_string()
+    })
 }
 
 pub fn clear(name: &str) {

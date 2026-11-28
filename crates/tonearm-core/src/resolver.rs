@@ -215,10 +215,12 @@ impl Cached {
     }
 }
 
+/// Who a cookie signs in as. Its SAPISID stays the same while the session's
+/// other cookies are refreshed, so a refresh keeps the resolved links.
 fn fingerprint(cookie: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    cookie.hash(&mut hasher);
+    crate::innertube::sapisid(cookie).unwrap_or(cookie).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -309,6 +311,10 @@ mod tests {
         cache.resolve("a").unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         cache.set_cookie(Some("SAPISID=x".into()));
+        cache.resolve("a").unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // Refreshed cookies of the same sign in keep the links.
+        cache.set_cookie(Some("SAPISID=x; SIDCC=2".into()));
         cache.resolve("a").unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }

@@ -4,6 +4,7 @@
 //! binary and the idle memory small.
 
 pub mod challenge;
+pub mod cookies;
 pub mod model;
 pub mod parse;
 pub mod player;
@@ -11,8 +12,8 @@ pub mod player;
 use model::*;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "https://music.youtube.com";
 const BASE: &str = "https://music.youtube.com/youtubei/v1/";
@@ -32,16 +33,235 @@ pub fn sized(url: &str, px: u32) -> String {
     }
 }
 
+#[derive(Clone)]
 struct Auth {
     cookie: String,
     sapisid: String,
+    /// Tonearm signed in itself, so this copy is the session's only one
+    /// and may be rotated. A cookie pasted from a browser is not.
+    own: bool,
+}
+
+/// Told the cookie header whenever the session's cookies change, to save
+/// it and hand it to whatever else signs requests with it.
+type Listener = Box<dyn Fn(&str) + Send + Sync>;
+
+/// When the session is next rotated, and how the last rotations went.
+#[derive(Default)]
+struct Rotation {
+    /// When the next rotation is due. None while signed out.
+    next: Option<Instant>,
+    /// When a rotation last started, whatever came of it.
+    attempted: Option<Instant>,
+    /// How long the last answer asked to wait.
+    asked: Option<Duration>,
+    failures: u32,
+    /// A rotation is under way.
+    running: bool,
+    /// Rotations done in this run, so a request that failed can tell
+    /// whether the session changed since it started.
+    done: u64,
+}
+
+/// Why a rotation is wanted.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    /// The clock says it is time.
+    Due,
+    /// A request was refused as signed out. Allowed when no rotation was
+    /// tried in the last ten minutes.
+    Recover,
+    /// Asked for by hand.
+    Now,
+}
+
+impl Rotation {
+    /// A fresh session's clock: the first rotation ten minutes on. Not at
+    /// once: right after a sign in the sign in page may still rotate the
+    /// same session itself, and a restart soon after the last rotation
+    /// would only be answered with HTTP 429.
+    fn starting() -> Self {
+        Rotation {
+            next: Some(Instant::now() + cookies::ROTATE_EVERY),
+            ..Rotation::default()
+        }
+    }
+
+    fn allows(&self, want: Want) -> bool {
+        match want {
+            Want::Due => self.next.is_some_and(|at| Instant::now() >= at),
+            Want::Recover => self.attempted.is_none_or(|at| at.elapsed() >= cookies::ROTATE_EVERY),
+            Want::Now => true,
+        }
+    }
+}
+
+/// The signed-in session, shared with the rotation thread.
+#[derive(Default)]
+struct Session {
+    auth: RwLock<Option<Auth>>,
+    listener: RwLock<Option<Listener>>,
+    rotation: Mutex<Rotation>,
+    /// Held while the listener saves, so saves never overlap and the last
+    /// one saved is the newest cookie.
+    saving: Mutex<()>,
+}
+
+impl Session {
+    fn auth(&self) -> Option<Auth> {
+        self.auth.read().unwrap().clone()
+    }
+
+    /// Takes in an answer's `Set-Cookie` headers. Changes nothing when the
+    /// answer set none, or when the account signed out or changed while
+    /// it was on its way.
+    fn take_cookies(&self, sent_as: &str, set_cookies: &[&str]) -> bool {
+        if set_cookies.is_empty() {
+            return false;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        {
+            let mut auth = self.auth.write().unwrap();
+            let Some(current) = auth.as_mut().filter(|a| a.sapisid == sent_as) else {
+                return false;
+            };
+            let merged = cookies::merge(&current.cookie, set_cookies, now);
+            if merged == current.cookie {
+                return false;
+            }
+            // An answer that takes the sign in away, or swaps the key it
+            // is signed with, leaves the old cookie be: it fails as it
+            // would have, and says so.
+            if sapisid(&merged) != Some(current.sapisid.as_str()) {
+                eprintln!("innertube: an answer changed or took away SAPISID; keeping the old cookies");
+                return false;
+            }
+            current.cookie = merged;
+        }
+        self.tell();
+        true
+    }
+
+    /// Hands the newest cookie to the listener.
+    fn tell(&self) {
+        let _saving = self.saving.lock().unwrap();
+        let Some(cookie) = self.auth().map(|a| a.cookie) else {
+            return;
+        };
+        if let Some(listener) = self.listener.read().unwrap().as_ref() {
+            listener(&cookie);
+        }
+    }
+
+    /// Rotates the session's cookies once, as music.youtube.com does in its
+    /// hidden frame. Blocks for two requests. True when cookies changed.
+    fn rotate(&self, http: &ureq::Agent) -> Result<bool, String> {
+        let auth = self.auth().ok_or("Not signed in")?;
+        let cookie = auth.cookie.clone();
+        let page = http
+            .get(cookies::ROTATE_PAGE)
+            .set("User-Agent", USER_AGENT)
+            .set("Referer", "https://music.youtube.com/")
+            .set("Cookie", &cookie)
+            .call();
+        // Without the page, the fixed body still rotates.
+        let mut set: Vec<String> = Vec::new();
+        let id = match page {
+            Ok(page) => {
+                set.extend(page.all("set-cookie").into_iter().map(str::to_string));
+                page.into_string().ok().and_then(|text| cookies::rotation_id(&text).map(str::to_string))
+            }
+            Err(e) => {
+                eprintln!("innertube: the rotation page failed: {e}");
+                None
+            }
+        };
+        let answer = http
+            .post(cookies::ROTATE_URL)
+            .set("User-Agent", USER_AGENT)
+            .set("Content-Type", "application/json")
+            .set("Origin", cookies::ROTATE_ORIGIN)
+            .set("Referer", cookies::ROTATE_PAGE)
+            .set("Cookie", &cookie)
+            .send_string(&cookies::rotation_body(id.as_deref()));
+        let (asked, set) = match answer {
+            Ok(answer) => {
+                set.extend(answer.all("set-cookie").into_iter().map(str::to_string));
+                let text = answer.into_string().unwrap_or_default();
+                (cookies::next_interval(&text), set)
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(format!("Rotating the sign in: HTTP {code}"));
+            }
+            Err(e) => return Err(format!("Rotating the sign in: {e}")),
+        };
+        let lines: Vec<&str> = set.iter().map(String::as_str).collect();
+        let before = cookie;
+        let changed = self.take_cookies(&auth.sapisid, &lines);
+        if changed {
+            let after = self.auth().map(|a| a.cookie).unwrap_or_default();
+            eprintln!("innertube: rotated the sign in: {:?}", cookies::changed_names(&before, &after));
+        }
+        self.rotation.lock().unwrap().asked = asked;
+        Ok(changed)
+    }
+
+    /// Notes a rotation's outcome, and when the next one is due.
+    fn rotated(&self, result: &Result<bool, String>) {
+        let mut rotation = self.rotation.lock().unwrap();
+        rotation.running = false;
+        match result {
+            Ok(_) => {
+                rotation.failures = 0;
+                rotation.done += 1;
+            }
+            Err(message) => {
+                eprintln!("innertube: {message}");
+                rotation.failures += 1;
+            }
+        }
+        let wait = cookies::rotation_wait(rotation.asked.take(), rotation.failures);
+        // Signed out meanwhile: nothing more to rotate.
+        if rotation.next.is_some() {
+            rotation.next = Some(Instant::now() + wait);
+        }
+    }
+
+    /// Claims a rotation of a session of our own, when `want` allows one
+    /// and none is under way.
+    fn claim_rotation(&self, want: Want) -> bool {
+        if !self.auth().is_some_and(|a| a.own) {
+            return false;
+        }
+        let mut rotation = self.rotation.lock().unwrap();
+        if rotation.running || !rotation.allows(want) {
+            return false;
+        }
+        rotation.running = true;
+        rotation.attempted = Some(Instant::now());
+        true
+    }
+}
+
+/// Why a request failed, so a refused sign in can be told apart.
+enum Refused {
+    SignIn(String),
+    Other(String),
+}
+
+impl Refused {
+    fn into_message(self) -> String {
+        match self {
+            Refused::SignIn(message) | Refused::Other(message) => message,
+        }
+    }
 }
 
 pub struct Client {
     /// Replaced when a request fails to connect: after a change of network
     /// its pooled connections are dead, and the first page would fail on them.
     agent: RwLock<ureq::Agent>,
-    auth: RwLock<Option<Auth>>,
+    session: Arc<Session>,
 }
 
 pub fn agent(read_timeout: Duration) -> ureq::Agent {
@@ -149,27 +369,105 @@ impl Client {
     pub fn new() -> Self {
         Client {
             agent: RwLock::new(agent(Duration::from_secs(20))),
-            auth: RwLock::new(None),
+            session: Arc::default(),
         }
     }
 
-    /// Returns false when the cookie has no SAPISID in it.
+    /// Signs in with a cookie pasted from a browser, or signs out with
+    /// `None`. Returns false when the cookie has no SAPISID in it. The
+    /// browser keeps using the same session, so it is never rotated.
     pub fn set_cookie(&self, cookie: Option<&str>) -> bool {
+        self.set_session(cookie, false)
+    }
+
+    /// As `set_cookie`. `own` says Tonearm signed in itself and holds the
+    /// session's only copy, as after its own sign in window: then its
+    /// cookies are rotated every ten minutes or so while in use, as a
+    /// browser does, and saved through `on_cookie_change`.
+    pub fn set_session(&self, cookie: Option<&str>, own: bool) -> bool {
         let auth = cookie.and_then(|c| {
-            let sapisid =
-                cookie_value(c, "__Secure-3PAPISID").or_else(|| cookie_value(c, "SAPISID"))?;
+            let sapisid = sapisid(c)?;
             Some(Auth {
                 cookie: c.to_string(),
                 sapisid: sapisid.to_string(),
+                own,
             })
         });
         let ok = auth.is_some();
-        *self.auth.write().unwrap() = auth;
+        // After any save of the old session under way, so signing out and
+        // then clearing the saved cookie cannot be undone by a late save.
+        let _saving = self.session.saving.lock().unwrap();
+        *self.session.auth.write().unwrap() = auth;
+        // A new session starts its own rotation clock.
+        *self.session.rotation.lock().unwrap() =
+            if ok { Rotation::starting() } else { Rotation::default() };
         ok
     }
 
     pub fn signed_in(&self) -> bool {
-        self.auth.read().unwrap().is_some()
+        self.session.auth.read().unwrap().is_some()
+    }
+
+    /// The cookie header requests are signed with now. It changes as the
+    /// session's cookies are refreshed.
+    pub fn cookie(&self) -> Option<String> {
+        self.session.auth().map(|a| a.cookie)
+    }
+
+    /// Calls `listener` with the whole cookie header whenever the session's
+    /// cookies change: from an answer's `Set-Cookie`, or from a rotation.
+    /// The app saves it there, and gives it to the resolver. Called on the
+    /// thread that made the request, one call at a time. Set once. It must
+    /// not call back into this client's sign in.
+    pub fn on_cookie_change(&self, listener: impl Fn(&str) + Send + Sync + 'static) {
+        *self.session.listener.write().unwrap() = Some(Box::new(listener));
+    }
+
+    /// Rotates the session's cookies now, whatever the clock says, when it
+    /// is a session of our own. For trying the rotation by hand; it still
+    /// never runs two at once. Blocks.
+    pub fn rotate_now(&self) -> Result<bool, String> {
+        if !self.session.claim_rotation(Want::Now) {
+            return Err("Not rotated: a pasted cookie is never rotated, and only one rotation runs at a time".into());
+        }
+        let result = self.session.rotate(&self.http());
+        self.session.rotated(&result);
+        result
+    }
+
+    /// Starts a rotation on a thread of its own when one is due.
+    fn rotate_if_due(&self) {
+        if !self.session.claim_rotation(Want::Due) {
+            return;
+        }
+        let session = self.session.clone();
+        let http = self.http();
+        let started = std::thread::Builder::new()
+            .name("rotate-cookies".into())
+            .spawn(move || {
+                let result = session.rotate(&http);
+                session.rotated(&result);
+            });
+        if started.is_err() {
+            self.session.rotation.lock().unwrap().running = false;
+        }
+    }
+
+    /// After a request was refused as signed out: rotates once, if the
+    /// session is our own and has not been rotated lately, and says whether
+    /// the request is worth one more try. `done_before` is the rotation
+    /// count when the request was sent.
+    fn recover(&self, done_before: u64) -> bool {
+        if self.session.rotation.lock().unwrap().done != done_before {
+            // Rotated since the request went out: try the new cookies.
+            return true;
+        }
+        if !self.session.claim_rotation(Want::Recover) {
+            return false;
+        }
+        let result = self.session.rotate(&self.http());
+        self.session.rotated(&result);
+        result.is_ok()
     }
 
     fn http(&self) -> ureq::Agent {
@@ -182,18 +480,28 @@ impl Client {
     }
 
     pub fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
-        match self.post_once(endpoint, body.clone()) {
+        let done_before = self.session.rotation.lock().unwrap().done;
+        let result = match self.post_once(endpoint, body.clone()) {
             // The network may have changed under a kept connection: once more
             // on a fresh one before giving up.
-            Err(e) if e.starts_with("Network error") => {
+            Err(Refused::Other(e)) if e.starts_with("Network error") => {
                 self.reset_http();
                 self.post_once(endpoint, body)
             }
+            // Signed out: a session of our own may only need rotating.
+            // Once, and only when it was not rotated lately.
+            Err(Refused::SignIn(e)) if self.recover(done_before) => {
+                self.post_once(endpoint, body).map_err(|_| Refused::SignIn(e))
+            }
             result => result,
+        };
+        if result.is_ok() {
+            self.rotate_if_due();
         }
+        result.map_err(Refused::into_message)
     }
 
-    fn post_once(&self, endpoint: &str, mut body: Value) -> Result<Value, String> {
+    fn post_once(&self, endpoint: &str, mut body: Value) -> Result<Value, Refused> {
         body["context"] = json!({"client": {
             "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "hl": "en"
         }});
@@ -205,23 +513,28 @@ impl Client {
             .set("Origin", ORIGIN)
             .set("X-Origin", ORIGIN)
             .set("Accept-Language", "en");
-        if let Some(auth) = self.auth.read().unwrap().as_ref() {
+        let auth = self.session.auth();
+        if let Some(auth) = &auth {
             request = request
                 .set("Cookie", &auth.cookie)
                 .set("Authorization", &sapisid_hash(&auth.sapisid))
                 .set("X-Goog-AuthUser", "0");
         }
-        match request.send_json(body) {
+        let result = request.send_json(body);
+        if let (Some(auth), Ok(response) | Err(ureq::Error::Status(_, response))) = (&auth, &result) {
+            self.session.take_cookies(&auth.sapisid, &response.all("set-cookie"));
+        }
+        match result {
             Ok(response) => response
                 .into_json()
-                .map_err(|e| format!("Bad response: {e}")),
-            Err(ureq::Error::Status(401 | 403, _)) if self.signed_in() => {
-                Err("YouTube Music rejected the sign in. Paste a fresh cookie in Settings.".into())
-            }
+                .map_err(|e| Refused::Other(format!("Bad response: {e}"))),
+            Err(ureq::Error::Status(401 | 403, _)) if auth.is_some() => Err(Refused::SignIn(
+                "YouTube Music rejected the sign in. Sign in again in Settings.".into(),
+            )),
             Err(ureq::Error::Status(code, _)) => {
-                Err(format!("YouTube Music answered with HTTP {code}"))
+                Err(Refused::Other(format!("YouTube Music answered with HTTP {code}")))
             }
-            Err(e) => Err(format!("Network error: {e}")),
+            Err(e) => Err(Refused::Other(format!("Network error: {e}"))),
         }
     }
 
@@ -230,32 +543,32 @@ impl Client {
     /// playback stats address, and a ping to it records the play. Does
     /// nothing when signed out. Blocks, so call it from a worker.
     pub fn add_to_history(&self, video_id: &str) -> Result<(), String> {
-        let Some((cookie, sapisid)) = self
-            .auth
-            .read()
-            .unwrap()
-            .as_ref()
-            .map(|a| (a.cookie.clone(), a.sapisid.clone()))
-        else {
+        if !self.signed_in() {
             return Ok(());
-        };
+        }
         let response = self.post("player", json!({"videoId": video_id}))?;
         let url = response
             .pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl")
             .and_then(Value::as_str)
             .ok_or("YouTube Music gave no address to record the play at")?;
-        self.http()
+        // The cookies as they are after the player's answer.
+        let Some(auth) = self.session.auth() else {
+            return Ok(());
+        };
+        let response = self
+            .http()
             .get(url)
             .query("ver", "2")
             .query("c", "WEB_REMIX")
             .query("cpn", &playback_nonce(video_id))
             .set("User-Agent", USER_AGENT)
             .set("Origin", ORIGIN)
-            .set("Cookie", &cookie)
-            .set("Authorization", &sapisid_hash(&sapisid))
+            .set("Cookie", &auth.cookie)
+            .set("Authorization", &sapisid_hash(&auth.sapisid))
             .set("X-Goog-AuthUser", "0")
             .call()
             .map_err(|e| format!("Recording the play: {e}"))?;
+        self.session.take_cookies(&auth.sapisid, &response.all("set-cookie"));
         Ok(())
     }
 
@@ -663,6 +976,60 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_refresh_the_cookie_and_tell_the_app() {
+        let client = Client::new();
+        assert!(client.set_session(Some("SID=a; SAPISID=s; SIDCC=1"), true));
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = told.clone();
+        client.on_cookie_change(move |c| sink.lock().unwrap().push(c.to_string()));
+        let set = ["SIDCC=2; Domain=.youtube.com; Path=/"];
+        assert!(client.session.take_cookies("s", &set));
+        assert_eq!(client.cookie().as_deref(), Some("SID=a; SAPISID=s; SIDCC=2"));
+        // The same again changes nothing and tells no one.
+        assert!(!client.session.take_cookies("s", &set));
+        // An answer for an account no longer signed in is left out.
+        assert!(!client.session.take_cookies("other", &["SIDCC=3"]));
+        // So is one that would take the sign in away.
+        assert!(!client.session.take_cookies("s", &["SAPISID=; Max-Age=0"]));
+        assert_eq!(client.cookie().as_deref(), Some("SID=a; SAPISID=s; SIDCC=2"));
+        assert_eq!(*told.lock().unwrap(), vec!["SID=a; SAPISID=s; SIDCC=2".to_string()]);
+        client.set_cookie(None);
+        assert!(!client.session.take_cookies("s", &["SIDCC=4"]));
+    }
+
+    #[test]
+    fn only_our_own_sessions_rotate() {
+        let client = Client::new();
+        assert!(!client.session.claim_rotation(Want::Now));
+        client.set_cookie(Some("SAPISID=s"));
+        assert!(!client.session.claim_rotation(Want::Now));
+        assert!(!client.session.claim_rotation(Want::Recover));
+        assert!(client.rotate_now().is_err());
+        client.set_session(Some("SAPISID=s"), true);
+        // Not due for ten minutes after signing in, but a refused request
+        // may rotate once.
+        assert!(!client.session.claim_rotation(Want::Due));
+        assert!(client.session.claim_rotation(Want::Recover));
+        // Never two at once.
+        assert!(!client.session.claim_rotation(Want::Now));
+        client.session.rotated(&Ok(true));
+        assert!(!client.session.claim_rotation(Want::Due));
+        assert!(!client.session.claim_rotation(Want::Recover));
+        // Due once the clock says so.
+        client.session.rotation.lock().unwrap().next = Some(Instant::now());
+        assert!(client.session.claim_rotation(Want::Due));
+        // After a failure the wait doubles.
+        let before = Instant::now();
+        client.session.rotated(&Err("HTTP 429".into()));
+        let next = client.session.rotation.lock().unwrap().next.unwrap();
+        assert!(next >= before + Duration::from_secs(20 * 60));
+        assert!(next < before + Duration::from_secs(21 * 60));
+        // Signing out stops it.
+        client.set_cookie(None);
+        assert!(!client.session.claim_rotation(Want::Now));
+    }
 
     #[test]
     fn bare_titles_drop_video_marks() {

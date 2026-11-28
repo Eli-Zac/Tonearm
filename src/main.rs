@@ -15,6 +15,8 @@ mod recommend;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
+mod sign_in;
+#[cfg(windows)]
 mod single;
 #[cfg(windows)]
 mod taskbar;
@@ -5287,6 +5289,7 @@ impl App {
         });
     }
 
+    /// Signs in with a cookie pasted from a browser.
     fn save_cookie(self: &Rc<Self>, raw: &str) {
         let Some(cookie) = innertube::normalize_cookie(raw) else {
             self.ui.set_settings_note(
@@ -5294,16 +5297,40 @@ impl App {
             );
             return;
         };
-        self.client.set_cookie(Some(&cookie));
+        self.sign_in_with(&cookie, false);
+    }
+
+    /// Signs in with a cookie header. `own` says it came from Tonearm's own
+    /// sign in window, so Tonearm holds the session's only copy and the
+    /// core may rotate it. A pasted cookie is shared with the browser.
+    fn sign_in_with(self: &Rc<Self>, cookie: &str, own: bool) {
+        self.client.set_session(Some(cookie), own);
         // Signed in, the lookup can also ask as YouTube Music's web client.
         if let Some(resolver) = &self.resolver {
-            resolver.set_cookie(Some(cookie.clone()));
+            resolver.set_cookie(Some(cookie.to_string()));
         }
-        if let Err(message) = store::save("session", &cookie) {
+        if let Err(message) = store::save("session", cookie) {
             self.toast(format!("Could not save the sign in: {message}"));
         }
+        if own {
+            let _ = store::save(OWN_SESSION, "1");
+        } else {
+            store::clear(OWN_SESSION);
+        }
+        self.ui.set_cookie_paste_open(false);
         self.ui.set_settings_note("Checking".into());
         self.check_account();
+    }
+
+    #[cfg(windows)]
+    fn open_sign_in(self: &Rc<Self>) {
+        self.ui.set_settings_note("".into());
+        sign_in::open(self);
+    }
+
+    #[cfg(not(windows))]
+    fn open_sign_in(self: &Rc<Self>) {
+        self.ui.set_cookie_paste_open(true);
     }
 
     /// Asks GitHub for a newer release. A quiet check only speaks up when
@@ -5379,8 +5406,10 @@ impl App {
     }
 
     fn sign_out(self: &Rc<Self>) {
-        store::clear("session");
+        // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
+        store::clear("session");
+        store::clear(OWN_SESSION);
         if let Some(resolver) = &self.resolver {
             resolver.set_cookie(None);
         }
@@ -5588,15 +5617,51 @@ fn wrap(line: &lyrics::Line, columns: usize) -> Vec<(String, Vec<lyrics::Syllabl
 /// The Downloads page's key, for its mix mode and play button.
 const DOWNLOADS_KEY: &str = "tonearm:downloads";
 
+/// Saved beside "session" when the sign in came from Tonearm's own window,
+/// so the core may rotate it. Left out for a pasted cookie.
+const OWN_SESSION: &str = "session-own";
+
+/// Signs the client in with the saved session, as it was signed in.
+fn load_session(client: &Client) -> Option<String> {
+    let cookie = store::load("session")?;
+    let own = store::load(OWN_SESSION).is_some();
+    client.set_session(Some(&cookie), own).then_some(cookie)
+}
+
 /// `tonearm --probe search <query>` and friends print parsed results, so we
 /// can check the parsers against the live service without the UI.
 fn probe(args: &[String]) {
     let client = Client::new();
-    if let Some(cookie) = store::load("session") {
-        client.set_cookie(Some(&cookie));
-    }
+    load_session(&client);
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
     let page = match arg(0) {
+        // `--probe rotate` rotates the saved sign in once, as the app does
+        // every ten minutes, and saves the result. Only a sign in made in
+        // Tonearm's own window is rotated; a pasted one is left alone.
+        // Prints the names of the cookies that changed, never values.
+        "rotate" => {
+            if !client.signed_in() {
+                return println!("error: not signed in");
+            }
+            client.on_cookie_change(|cookie| match store::save("session", cookie) {
+                Ok(()) => println!("saved the new cookies"),
+                Err(e) => println!("error: saving: {e}"),
+            });
+            let before = client.cookie().unwrap_or_default();
+            match client.rotate_now() {
+                Ok(changed) => {
+                    let after = client.cookie().unwrap_or_default();
+                    println!("rotated, changed {changed}: {:?}", innertube::cookies::changed_names(&before, &after));
+                }
+                Err(e) => return println!("error: {e}"),
+            }
+            match client.account() {
+                Ok(Some(account)) => println!("still signed in as {}", account.name),
+                Ok(None) => println!("error: YouTube Music no longer knows the account"),
+                Err(e) => println!("error: {e}"),
+            }
+            return;
+        }
         "search" => client.search(arg(1)),
         "suggest" => client.suggest(arg(1)).map(|(queries, items)| {
             for query in &queries {
@@ -5942,7 +6007,7 @@ fn probe(args: &[String]) {
                 return println!("error: no resolver");
             };
             // As the app would: signed in when there is a session.
-            resolver.set_cookie(store::load("session"));
+            resolver.set_cookie(client.cookie());
             let started = Instant::now();
             match resolver.resolve(arg(1)) {
                 Ok(stream) => {
@@ -6205,11 +6270,25 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     ui.set_app_version(update::VERSION.trim_start_matches('v').into());
     let client = Arc::new(Client::new());
-    let session = store::load("session");
-    let signed_in = session.as_deref().is_some_and(|cookie| client.set_cookie(Some(cookie)));
+    let session = load_session(&client);
+    let signed_in = session.is_some();
     let resolver: Option<Arc<dyn resolver::Resolver>> = resolver::default().map(Arc::from);
-    if let (Some(resolver), Some(cookie)) = (&resolver, session.filter(|_| signed_in)) {
+    if let (Some(resolver), Some(cookie)) = (&resolver, session) {
         resolver.set_cookie(Some(cookie));
+    }
+    // The session's cookies change as it is used and rotated: keep the
+    // newest, on disk and in the resolver, or the saved one falls behind
+    // and is signed out.
+    {
+        let resolver = resolver.clone();
+        client.on_cookie_change(move |cookie| {
+            if let Err(e) = store::save("session", cookie) {
+                eprintln!("saving the refreshed sign in: {e}");
+            }
+            if let Some(resolver) = &resolver {
+                resolver.set_cookie(Some(cookie.to_string()));
+            }
+        });
     }
 
     let settings = services::Settings::load();
@@ -6424,6 +6503,7 @@ translate: Cell::new(load_translate()),
     });
     on!(on_lyrics_seek, |app, ms| app.seek_to(ms as f32 / 1000.0));
     on!(on_save_cookie, |app, text| app.save_cookie(&text));
+    on!(on_open_sign_in, |app| app.open_sign_in());
     on!(on_sign_out, |app| app.sign_out());
     on!(on_save_services, |app| app.save_services());
     on!(on_spotify_unlink, |app| app.spotify_unlink());
