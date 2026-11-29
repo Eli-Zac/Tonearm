@@ -825,7 +825,9 @@ impl Client {
             return Ok(None);
         }
         let response = self.post("next", json!({"videoId": video_id, "isAudioOnly": true}))?;
-        Ok(parse::like_status(&response))
+        // Signed in, the heart is always offered: a response in a shape
+        // not read yet shows it empty rather than not at all.
+        Ok(Some(parse::like_status(&response, video_id).unwrap_or(false)))
     }
 
     pub fn rate(&self, video_id: &str, like: bool) -> Result<(), String> {

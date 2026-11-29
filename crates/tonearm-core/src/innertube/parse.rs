@@ -718,10 +718,40 @@ fn song_of_wrapper(wrapper: &Value) -> Option<&Value> {
 /// Whether the song of a `next` response is liked, from the player's like
 /// button: "LIKE" is liked, "INDIFFERENT" or "DISLIKE" is not. Only the
 /// player's own button counts, not those in the queue's rows.
-pub fn like_status(v: &Value) -> Option<bool> {
-    let overlay = find(v, "playerOverlays")?;
-    let status = find(overlay, "likeButtonRenderer")?.get("likeStatus")?.as_str()?;
+/// Whether a `next` response's song is liked. The player's own button first,
+/// in either of the shapes YouTube sends (accounts in its newer layout get a
+/// view model with a `likeStatusEntity`); failing that, the button on the
+/// song's own queue row, matched by its video id, since another row's is
+/// about another song.
+pub fn like_status(v: &Value, video_id: &str) -> Option<bool> {
+    let from_overlay = find(v, "playerOverlays").and_then(|overlay| {
+        find(overlay, "likeButtonRenderer")
+            .and_then(|b| b.get("likeStatus"))
+            .or_else(|| find(overlay, "likeStatusEntity").and_then(|e| e.get("likeStatus")))
+            .and_then(Value::as_str)
+    });
+    let status = from_overlay.or_else(|| row_like_status(v, video_id))?;
     Some(status == "LIKE")
+}
+
+/// The like status of the button whose target is `video_id`, anywhere in
+/// `v`, menus included.
+fn row_like_status<'a>(v: &'a Value, video_id: &str) -> Option<&'a str> {
+    match v {
+        Value::Object(map) => {
+            if let Some(button) = map.get("likeButtonRenderer") {
+                let target = button.pointer("/target/videoId").and_then(Value::as_str);
+                if target == Some(video_id) {
+                    if let Some(status) = button.get("likeStatus").and_then(Value::as_str) {
+                        return Some(status);
+                    }
+                }
+            }
+            map.values().find_map(|c| row_like_status(c, video_id))
+        }
+        Value::Array(list) => list.iter().find_map(|c| row_like_status(c, video_id)),
+        _ => None,
+    }
 }
 
 /// Browse id of the lyrics tab inside a `next` response.
@@ -898,10 +928,23 @@ mod tests {
                     {"likeButtonRenderer": {"likeStatus": status}}]}}
             })
         };
-        assert_eq!(like_status(&next("LIKE")), Some(true));
-        assert_eq!(like_status(&next("INDIFFERENT")), Some(false));
+        assert_eq!(like_status(&next("LIKE"), "song"), Some(true));
+        assert_eq!(like_status(&next("INDIFFERENT"), "song"), Some(false));
         // A queue row's button is not the player's.
-        assert_eq!(like_status(&json!({"contents": {"likeButtonRenderer": {"likeStatus": "LIKE"}}})), None);
+        assert_eq!(like_status(&json!({"contents": {"likeButtonRenderer": {"likeStatus": "LIKE"}}}), "song"), None);
+        // The newer view model in the overlay.
+        let model = json!({"playerOverlays": {"playerOverlayRenderer": {"actions": [
+            {"segmentedLikeDislikeButtonViewModel": {"likeButtonViewModel": {"likeButtonViewModel": {
+                "likeStatusEntity": {"key": "k", "likeStatus": "LIKE"}}}}}]}}});
+        assert_eq!(like_status(&model, "song"), Some(true));
+        // No overlay: the song's own row, inside its menu; another row's is not used.
+        let rows = json!({"contents": {"queue": [
+            {"playlistPanelVideoRenderer": {"videoId": "other", "menu": {"menuRenderer": {"topLevelButtons": [
+                {"likeButtonRenderer": {"target": {"videoId": "other"}, "likeStatus": "INDIFFERENT"}}]}}}},
+            {"playlistPanelVideoRenderer": {"videoId": "song", "menu": {"menuRenderer": {"topLevelButtons": [
+                {"likeButtonRenderer": {"target": {"videoId": "song"}, "likeStatus": "LIKE"}}]}}}}]}});
+        assert_eq!(like_status(&rows, "song"), Some(true));
+        assert_eq!(like_status(&rows, "missing"), None);
     }
 
     #[test]
