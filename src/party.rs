@@ -843,6 +843,13 @@ impl App {
                             // Playing again after a pause: the first readings are not trusted.
                             l.governor.reset(now);
                             play = true;
+                            // Paused here a while (by this computer's own
+                            // guest) while the host played on: to the host's
+                            // place first, not the old one.
+                            let ours = status.position_ms.load(Ordering::SeqCst);
+                            if (ours as i64 - host as i64).abs() >= Governor::SEEK_MS {
+                                seek = Some(host + SEEK_LEAD_MS);
+                            }
                         }
                         audio::PLAYING if !near_end => {
                             // How far this computer is from the host, judged
@@ -872,11 +879,12 @@ impl App {
                 if pause {
                     self.audio.pause();
                 }
-                if play {
-                    self.audio.play();
-                }
+                // Commands run in order: the jump lands before the music starts.
                 if let Some(ms) = seek {
                     self.audio.seek(ms as f32 / 1000.0);
+                }
+                if play {
+                    self.audio.play();
                 }
                 if let Some(speed) = speed {
                     self.audio.speed(speed);

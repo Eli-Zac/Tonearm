@@ -484,6 +484,12 @@ impl Tonearm {
             audio::PAUSED if want => {
                 // Playing again after a pause: the first readings are not trusted.
                 l.governor.reset(now);
+                // Silenced here a while (a call, another app) while the host
+                // played on: to the host's place first, not the old one.
+                let ours = status.position_ms.load(Ordering::SeqCst);
+                if (ours as i64 - host as i64).abs() >= Governor::SEEK_MS {
+                    self.audio.seek((host + SEEK_LEAD_MS) as f32 / 1000.0);
+                }
                 self.audio.play();
             }
             // Playing along: how far this phone is from the host, judged over
