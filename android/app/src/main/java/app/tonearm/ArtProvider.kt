@@ -27,15 +27,7 @@ class ArtProvider : ContentProvider() {
             return ParcelFileDescriptor.open(PartyArt.file(context, uri), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val source = uri.getQueryParameter("u") ?: throw FileNotFoundException("no cover")
-        val file = if (source.startsWith("/")) {
-            // A download's cover: only from the app's own downloads folder.
-            File(source).canonicalFile.takeIf {
-                it.path.startsWith(File(context.filesDir, "").canonicalPath) && it.extension == "jpg" && it.isFile
-            } ?: throw FileNotFoundException("not a cover")
-        } else {
-            fetch(source, File(context.cacheDir, "art"))
-        }
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        return ParcelFileDescriptor.open(file(context, source), ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     /** The cover's file, fetched the first time it is asked for. */
@@ -109,6 +101,18 @@ class ArtProvider : ContentProvider() {
         private fun party(path: String, key: String, value: String): Uri =
             Uri.Builder().scheme("content").authority(AUTHORITY).path(path)
                 .appendQueryParameter("v", VERSION).appendQueryParameter(key, value).build()
+
+        /** A cover's file on disk: a download's own file, or a link fetched
+         *  once and kept. Blocks on the network, so not for the main thread. */
+        fun file(context: android.content.Context, source: String): File =
+            if (source.startsWith("/")) {
+                // A download's cover: only from the app's own downloads folder.
+                File(source).canonicalFile.takeIf {
+                    it.path.startsWith(File(context.filesDir, "").canonicalPath) && it.extension == "jpg" && it.isFile
+                } ?: throw FileNotFoundException("not a cover")
+            } else {
+                ArtProvider().fetch(source, File(context.cacheDir, "art"))
+            }
 
         /** The link or file path inside one of this provider's cover addresses;
          *  anything else comes back as it is. The reverse of [uri]. */

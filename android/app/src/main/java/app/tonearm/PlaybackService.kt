@@ -57,6 +57,7 @@ class PlaybackService : MediaLibraryService() {
         controls = car
         session = MediaLibrarySession.Builder(this, player, Callback(core, player, AutoLibrary(core), car, work))
             .setSessionActivity(open)
+            .setBitmapLoader(ArtBitmapLoader(this))
             .setMediaButtonPreferences(car.buttons(full = false))
             // Skip keeps its place on every controller: a Galaxy Watch
             // otherwise puts the like and shuffle buttons where skip goes.
