@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
@@ -395,7 +394,9 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                     .setTitle(song.title)
                     .setArtist(song.artist)
                     .setAlbumTitle(song.album.ifEmpty { null })
-                    .setArtworkUri(song.cover.ifEmpty { null }?.let(Uri::parse))
+                    // Through the cover provider: Android Auto and a Galaxy
+                    // Watch can't fetch a web link, so they showed no cover.
+                    .setArtworkUri(ArtProvider.uri(song.cover))
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .build(),
@@ -409,7 +410,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                 title = meta.title?.toString() ?: "",
                 artist = meta.artist?.toString() ?: "",
                 album = meta.albumTitle?.toString() ?: "",
-                cover = meta.artworkUri?.toString() ?: "",
+                cover = ArtProvider.source(meta.artworkUri) ?: "",
                 duration = "",
                 artists = emptyList(),
                 albumId = null,

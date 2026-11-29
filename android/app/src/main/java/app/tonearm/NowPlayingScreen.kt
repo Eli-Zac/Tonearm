@@ -95,7 +95,7 @@ fun NowPlayingScreen(
     // on a skip the session moves before the core does: looked up again as
     // the core's queue moves on, so the song is found once it has.
     val playing = remember(now.id, now.queueVersion) { core.nowPlaying()?.takeIf { it.videoId == now.id } }
-    val cover = playing?.cover?.ifEmpty { null } ?: now.meta?.artworkUri?.toString()
+    val cover = playing?.cover?.ifEmpty { null } ?: ArtProvider.source(now.meta?.artworkUri)
     // Each song's lyrics are looked for as it comes on, so they are ready
     // when the button is pressed. The core keeps those found.
     val title = now.meta?.title?.toString() ?: ""

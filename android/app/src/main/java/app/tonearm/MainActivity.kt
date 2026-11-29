@@ -225,7 +225,7 @@ fun MiniPlayer(now: NowPlaying, controller: MediaController, onOpen: () -> Unit)
             .clickable(onClick = onOpen),
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Art(now.meta?.artworkUri?.toString(), 44.dp)
+            Art(ArtProvider.source(now.meta?.artworkUri), 44.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Title(now.meta?.title?.toString() ?: "", size = 15.sp)
                 PlayerLine(now)
