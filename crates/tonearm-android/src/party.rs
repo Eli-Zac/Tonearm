@@ -134,14 +134,21 @@ pub(crate) fn tv_toggles() -> Option<tonearm_core::cast::TvToggles> {
     Some(*TV.lock().unwrap())
 }
 
-/// What a guest shows in place of its own player.
+/// What a Party guest, or a Tonearm Connect remote, shows in place of its
+/// own player.
 pub(crate) struct Remote {
     pub songs: Vec<Song>,
     pub clock: Clock,
-    /// "In Eli's Party".
+    /// "In Eli's Party", "Playing on Eli's laptop".
     pub line: String,
     /// Listening on this phone, which something has silenced.
     pub muted: bool,
+    /// The other device's shuffle and repeat. A Party's are its host's
+    /// alone: off here.
+    pub shuffle: bool,
+    pub repeat: tonearm_core::session::Repeat,
+    /// A Tonearm Connect remote, whose buttons all reach the active device.
+    pub connect: bool,
 }
 
 static PARTY: Mutex<Option<Here>> = Mutex::new(None);
@@ -169,7 +176,7 @@ static TV: Mutex<tonearm_core::cast::TvToggles> =
 /// The Party thread for the current Party should stop.
 static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
-fn note(text: impl Into<String>) {
+pub(crate) fn note(text: impl Into<String>) {
     NOTES.lock().unwrap().push(text.into());
 }
 
@@ -843,7 +850,6 @@ impl Tonearm {
 
     /// Carries out a guest's request, as host.
     fn party_command(&self, live: &Live, from: &str, from_name: &str, command: &str, args: &Value) {
-        let playing = matches!(self.playback().state, crate::PlayState::Playing);
         match command {
             "add" => {
                 let Some(item) = party::song_from(&args["item"]) else { return };
@@ -855,56 +861,6 @@ impl Tonearm {
                 if result.is_ok() {
                     live.send(json!({ "type": "added", "member": from }));
                     note(format!("{from_name} added {title}"));
-                }
-            }
-            "play" if !playing => {
-                self.play_hold.set(true);
-                self.audio.play();
-            }
-            "pause" if playing => self.pause(),
-            "next" => {
-                let _ = self.next();
-            }
-            "previous" => {
-                let _ = self.previous();
-            }
-            "seek" => {
-                if let Some(ms) = args["ms"].as_f64() {
-                    self.seek((ms / 1000.0) as f32);
-                }
-            }
-            // A song tapped in a guest's queue: `index` is its place among
-            // the next songs, when it came from there. From anywhere else
-            // (or when the queue moved meanwhile) it plays next, then now.
-            "play_item" => {
-                let Some(item) = party::song_from(&args["item"]) else { return };
-                let Some(song) = song(&item) else { return };
-                let at = {
-                    let queue = self.queue.lock().unwrap();
-                    args["index"]
-                        .as_u64()
-                        .map(|i| queue.index() + 1 + i as usize)
-                        .filter(|&at| queue.items().get(at).is_some_and(|s| s.video_id == song.video_id))
-                };
-                match at {
-                    Some(at) => {
-                        let _ = self.skip_to(at as u32);
-                    }
-                    None => {
-                        let id = song.video_id.clone();
-                        match self.queue.lock().unwrap().play_next(song, |s| s.video_id == id) {
-                            // It is playing already.
-                            tonearm_core::queue::Added::Playing => return,
-                            // The queue was empty: it starts by being added.
-                            added @ tonearm_core::queue::Added::Started => {
-                                let _ = self.after_adding(added, String::new(), String::new());
-                                return;
-                            }
-                            _ => {}
-                        }
-                        self.changed();
-                        let _ = self.next();
-                    }
                 }
             }
             // A guest's drag: places among the next songs, checked against
@@ -925,7 +881,11 @@ impl Tonearm {
                     self.move_in_queue(from as u32, to as u32);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(command) = tonearm_core::connect_link::Command::parse(command, args) {
+                    self.carry_out_command(command);
+                }
+            }
         }
     }
 
@@ -981,6 +941,9 @@ impl Tonearm {
             clock,
             line: format!("In {}", here.ticket.name),
             muted: here.local && here.muted,
+            shuffle: false,
+            repeat: tonearm_core::session::Repeat::Off,
+            connect: false,
         })
     }
 

@@ -131,6 +131,9 @@ class NowPlaying(
     /** "In Eli's Party" while a guest in a Party: the player is a remote
      *  for the host. Empty otherwise. */
     val party: String = "",
+    /** A Tonearm Connect remote: `party` says "Playing on <device>", and
+     *  shuffle and repeat reach that device too. */
+    val connect: Boolean = false,
 )
 
 @Composable
@@ -156,6 +159,7 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
                 index = c.currentMediaItemIndex,
                 queueVersion = playback.version,
                 party = playback.party,
+                connect = playback.connect,
             )
         }
         val listener = object : Player.Listener {

@@ -533,8 +533,9 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
             }
         }
         // A Party guest's queue is the host's: shuffle and repeat are out
-        // of reach, shown faint.
-        val guest = now.party.isNotEmpty()
+        // of reach, shown faint. A Tonearm Connect remote's reach the
+        // device playing.
+        val guest = now.party.isNotEmpty() && !now.connect
         ModeButton(if (smart) Icons.sparkle else Icons.shuffle, shuffle && !guest, faint = guest) {
             if (shuffle && !smart) {
                 smart = true

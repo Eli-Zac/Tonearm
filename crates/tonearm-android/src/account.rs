@@ -66,12 +66,16 @@ impl Tonearm {
 
     /// Signs in with the emailed code.
     pub fn account_sign_in(&self, email: String, code: String) -> Result<TonearmAccount, TonearmError> {
-        Ok(of(account::sign_in(&email, &code, "")?))
+        let signed_in = of(account::sign_in(&email, &code, "")?);
+        crate::connect::begin();
+        Ok(signed_in)
     }
 
     /// Signs in with a pairing code another device made.
     pub fn account_pair_claim(&self, code: String) -> Result<TonearmAccount, TonearmError> {
-        Ok(of(account::pair_claim(&code, "")?))
+        let signed_in = of(account::pair_claim(&code, "")?);
+        crate::connect::begin();
+        Ok(signed_in)
     }
 
     /// Makes a pairing code for another device to join this account with.
@@ -148,6 +152,7 @@ impl Tonearm {
 
     /// Signs this phone out of the Tonearm account.
     pub fn account_sign_out(&self) {
+        crate::connect::end();
         account::sign_out();
     }
 }

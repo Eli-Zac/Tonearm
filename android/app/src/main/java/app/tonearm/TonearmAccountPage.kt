@@ -229,6 +229,21 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Title("Tonearm Connect", size = 16.sp)
+            Dim(
+                "Shows what your other devices play, controls them from here and moves playback between them, as one player. Turn it off to use this phone on its own.",
+                14.sp, lines = 5,
+            )
+            var on by remember { mutableStateOf(core.connectView().on) }
+            ChoiceDropdown("On this phone", listOf("On", "Off"), if (on) 0 else 1) { picked ->
+                on = picked == 0
+                scope.launch { withContext(Dispatchers.IO) { core.setConnectOn(picked == 0) } }
+            }
+        }
+    }
+
+    Card {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Title("Pair a device", size = 16.sp)
             val p = pairing
             if (p == null) {

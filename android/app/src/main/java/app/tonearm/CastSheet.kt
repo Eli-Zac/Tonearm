@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.tonearm_android.CastKind
 import uniffi.tonearm_android.CastState
+import uniffi.tonearm_android.ConnectView
 
 // The desktop's cast icons (`CastIcon` and `CastLine` in ui/app.slint), in a
 // 24 unit box. The icon font has none of them.
@@ -42,6 +43,9 @@ private const val TV =
     "M 4 4 L 20 4 A 2 2 0 0 1 22 6 L 22 15 A 2 2 0 0 1 20 17 L 4 17 A 2 2 0 0 1 2 15 L 2 6 A 2 2 0 0 1 4 4 Z M 8 21 L 16 21 M 12 17 L 12 21"
 private const val GROUP =
     "M 4 4 L 9 4 A 1.5 1.5 0 0 1 10.5 5.5 L 10.5 18.5 A 1.5 1.5 0 0 1 9 20 L 4 20 A 1.5 1.5 0 0 1 2.5 18.5 L 2.5 5.5 A 1.5 1.5 0 0 1 4 4 Z M 15 4 L 20 4 A 1.5 1.5 0 0 1 21.5 5.5 L 21.5 18.5 A 1.5 1.5 0 0 1 20 20 L 15 20 A 1.5 1.5 0 0 1 13.5 18.5 L 13.5 5.5 A 1.5 1.5 0 0 1 15 4 Z M 4.5 14 A 2 2 0 1 0 8.5 14 A 2 2 0 1 0 4.5 14 M 15.5 14 A 2 2 0 1 0 19.5 14 A 2 2 0 1 0 15.5 14"
+// A computer on the account, for Tonearm Connect.
+private const val LAPTOP =
+    "M 5 5 L 19 5 A 1 1 0 0 1 20 6 L 20 16 L 4 16 L 4 6 A 1 1 0 0 1 5 5 Z M 2 19 L 22 19"
 // This phone, drawn like the others.
 private const val PHONE =
     "M 9 3 L 15 3 A 2 2 0 0 1 17 5 L 17 19 A 2 2 0 0 1 15 21 L 9 21 A 2 2 0 0 1 7 19 L 7 5 A 2 2 0 0 1 9 3 Z M 10.5 18 L 13.5 18"
@@ -55,16 +59,18 @@ fun CastMark(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** What a device is drawn as; null is this phone. */
+/** What a device is drawn as; null is a phone. `computer` draws a laptop
+ *  instead, for one of the account's computers. */
 @Composable
-private fun DeviceMark(kind: CastKind?, color: Color) {
-    val path = remember(kind) {
+private fun DeviceMark(kind: CastKind?, color: Color, computer: Boolean = false) {
+    val path = remember(kind, computer) {
         PathParser().parsePathString(
-            when (kind) {
-                CastKind.SPEAKER -> SPEAKER
-                CastKind.SCREEN -> TV
-                CastKind.GROUP -> GROUP
-                null -> PHONE
+            when {
+                computer -> LAPTOP
+                kind == CastKind.SPEAKER -> SPEAKER
+                kind == CastKind.SCREEN -> TV
+                kind == CastKind.GROUP -> GROUP
+                else -> PHONE
             },
         ).toPath()
     }
@@ -90,8 +96,11 @@ fun phoneName(context: Context): String {
 @Composable
 fun CastSheet(
     cast: CastState?,
+    connect: ConnectView?,
     onPick: (Int) -> Unit,
     onVolume: (Float) -> Unit,
+    onConnectPick: (Int) -> Unit,
+    onConnectOn: () -> Unit,
 ) {
     val devices = cast?.devices.orEmpty()
     val active = cast?.active ?: -1
@@ -111,7 +120,11 @@ fun CastSheet(
         Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
             Title("Devices", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
             Label("Playing on")
-            if (casting) {
+            val remote = connect?.remote.orEmpty()
+            if (remote.isNotEmpty()) {
+                // Another of the account's devices plays; this phone is its remote.
+                CastLine(remote, "Tonearm Connect", null, true, computer = connect?.remoteKind == "computer") {}
+            } else if (casting) {
                 CastLine(
                     devices[active].name,
                     if (cast?.connecting == true) "Connecting…" else "Casting from this phone",
@@ -121,7 +134,33 @@ fun CastSheet(
             } else {
                 CastLine("This phone", Build.MODEL, null, true) {}
             }
-            Label("Other devices", top = 14.dp)
+            // Tonearm Connect: the account's other devices online. Picking
+            // one moves playback there.
+            Label("Tonearm Connect", top = 14.dp)
+            val lines = connect?.devices.orEmpty()
+            lines.forEachIndexed { i, line ->
+                CastLine(
+                    if (line.here) "This phone" else line.name,
+                    line.line, null, false, computer = line.kind == "computer",
+                ) { onConnectPick(i) }
+            }
+            if (lines.isEmpty()) {
+                Dim(
+                    when {
+                        connect?.signedIn != true ->
+                            "Sign in to a Tonearm account in Settings to see what your other devices play, control them and move playback between them."
+                        connect?.on != true -> "Tonearm Connect is off on this phone. It plays on its own."
+                        connect?.live != true -> "Connecting…"
+                        else -> "Your other devices show up here while Tonearm is open on them."
+                    },
+                    14.sp, lines = 4,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                if (connect?.signedIn == true && connect?.on != true) {
+                    Box(Modifier.padding(horizontal = 20.dp)) { PillButton("Turn on") { onConnectOn() } }
+                }
+            }
+            Label("Cast", top = 14.dp)
             val others = devices.indices.filter { it != active }
             if (!casting && others.isEmpty()) {
                 Dim(
@@ -154,7 +193,14 @@ private fun Label(text: String, top: androidx.compose.ui.unit.Dp = 0.dp) {
 /** A device, or this phone: its mark, name and what it is, with a dot
  *  while it is the one playing. */
 @Composable
-private fun CastLine(title: String, subtitle: String, kind: CastKind?, active: Boolean, onClick: () -> Unit) {
+private fun CastLine(
+    title: String,
+    subtitle: String,
+    kind: CastKind?,
+    active: Boolean,
+    computer: Boolean = false,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -165,7 +211,7 @@ private fun CastLine(title: String, subtitle: String, kind: CastKind?, active: B
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DeviceMark(kind, if (active) Tonearm.accent else Tonearm.dim)
+        DeviceMark(kind, if (active) Tonearm.accent else Tonearm.dim, computer)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(
                 title, size = 14.sp,

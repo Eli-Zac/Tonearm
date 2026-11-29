@@ -20,6 +20,7 @@ use tonearm_core::{audio, history, innertube, listen, offline, resolver, service
 mod account;
 mod auto;
 mod cast;
+mod connect;
 mod downloads;
 mod lyrics;
 mod mix;
@@ -100,10 +101,14 @@ pub struct Playback {
     pub shuffle: bool,
     /// Smart shuffle: shuffle that also mixes in suggested songs.
     pub smart: bool,
-    /// "In Eli's Party" while this phone is a guest in a Party: the song,
-    /// queue and place are the host's, and the buttons go to the host.
-    /// Empty otherwise.
+    /// "In Eli's Party" while this phone is a guest in a Party, "Playing on
+    /// Eli's laptop" while it is a Tonearm Connect remote: the song, queue
+    /// and place are the other device's, and the buttons go to it. Empty
+    /// otherwise.
     pub party: String,
+    /// A Tonearm Connect remote: shuffle and repeat reach the active device
+    /// too (a Party guest's are out of reach).
+    pub connect: bool,
 }
 
 /// In Kotlin, a `TonearmException` whose message says what went wrong.
@@ -316,6 +321,9 @@ impl Tonearm {
         // What played last, back in the player, paused.
         tonearm.restore();
         resume::check_elsewhere(Arc::downgrade(&tonearm));
+        // Tonearm Connect, when signed in to a Tonearm account.
+        connect::remember(Arc::downgrade(&tonearm));
+        connect::begin();
         watch(Arc::downgrade(&tonearm));
         downloads::listen();
         Ok(tonearm)
@@ -516,7 +524,7 @@ impl Tonearm {
         let id = first.video_id.clone();
         self.set_queue(vec![first], 0)?;
         // A guest's song went to the Party; its radio is the host's to find.
-        if self.party_remote_view().is_some() {
+        if self.remote_view().is_some() {
             return Ok(());
         }
         // The radio comes after the song has started.
@@ -577,7 +585,7 @@ impl Tonearm {
         // A guest's pick plays in the Party, or joins its queue when the
         // host only lets others add songs. Their own queue stays as it is.
         if let Some(song) = songs.get(index as usize) {
-            if self.party_guest_play(song) {
+            if self.party_guest_play(song) || self.connect_play(song) {
                 return Ok(());
             }
         }
@@ -598,14 +606,14 @@ impl Tonearm {
 
     /// Plays the song at `index` in the queue.
     pub fn skip_to(&self, index: u32) -> Result<(), TonearmError> {
-        if self.party_remote_skip(index as usize) {
+        if self.party_remote_skip(index as usize) || self.connect_remote_skip(index as usize) {
             return Ok(());
         }
         self.step(Step::Play(index as usize))
     }
 
     pub fn next(&self) -> Result<(), TonearmError> {
-        if self.party_remote("next", serde_json::json!({})) {
+        if self.remote("next", serde_json::json!({})) {
             return Ok(());
         }
         let step = self.queue.lock().unwrap().next();
@@ -613,7 +621,7 @@ impl Tonearm {
     }
 
     pub fn previous(&self) -> Result<(), TonearmError> {
-        if self.party_remote("previous", serde_json::json!({})) {
+        if self.remote("previous", serde_json::json!({})) {
             return Ok(());
         }
         let position = match self.waiting() {
@@ -627,7 +635,7 @@ impl Tonearm {
     /// Moves the song at `from` in the queue to `to`, as a row dragged in
     /// the queue view. The song playing carries on.
     pub fn move_in_queue(&self, from: u32, to: u32) {
-        if self.party_remote_move(from as usize, to as usize) {
+        if self.party_remote_move(from as usize, to as usize) || self.connect_remote_view().is_some() {
             return;
         }
         self.queue.lock().unwrap().move_item(from as usize, to as usize);
@@ -641,7 +649,7 @@ impl Tonearm {
     pub fn play_next(&self, item: Item) -> Result<String, TonearmError> {
         let song = song(&pages::core_item(&item)).ok_or_else(|| "Nothing to play".to_string())?;
         // A guest in a Party adds to the Party instead.
-        if let Some(told) = self.party_guest_add(&song, true) {
+        if let Some(told) = self.party_guest_add(&song, true).or_else(|| self.connect_add(&song, true)) {
             return Ok(told);
         }
         let (id, title) = (song.video_id.clone(), song.title.clone());
@@ -653,7 +661,7 @@ impl Tonearm {
     /// Add to queue: at the end, unless it is queued already.
     pub fn add_to_queue(&self, item: Item) -> Result<String, TonearmError> {
         let song = song(&pages::core_item(&item)).ok_or_else(|| "Nothing to add".to_string())?;
-        if let Some(told) = self.party_guest_add(&song, false) {
+        if let Some(told) = self.party_guest_add(&song, false).or_else(|| self.connect_add(&song, false)) {
             return Ok(told);
         }
         let (id, title) = (song.video_id.clone(), song.title.clone());
@@ -776,7 +784,7 @@ impl Tonearm {
     /// The queue, or for a guest the Party's: the host's song, then what
     /// plays next there.
     pub fn queue(&self) -> Vec<Song> {
-        if let Some(remote) = self.party_remote_view() {
+        if let Some(remote) = self.remote_view() {
             return remote.songs;
         }
         self.queue.lock().unwrap().items().to_vec()
@@ -784,7 +792,7 @@ impl Tonearm {
 
     /// The song playing, or the one the queue is on. A guest's is the host's.
     pub fn now_playing(&self) -> Option<Song> {
-        if let Some(remote) = self.party_remote_view() {
+        if let Some(remote) = self.remote_view() {
             return remote.songs.into_iter().next();
         }
         self.current_song()
@@ -793,7 +801,7 @@ impl Tonearm {
     /// Shuffle on mixes the songs after the one playing; off puts the
     /// queue back in its order.
     pub fn set_shuffle(&self, on: bool) {
-        if self.party_remote_view().is_some() {
+        if self.connect_remote_shuffle(on) || self.remote_view().is_some() {
             return;
         }
         if !on {
@@ -804,20 +812,21 @@ impl Tonearm {
     }
 
     pub fn set_repeat(&self, mode: RepeatMode) {
-        if self.party_remote_view().is_some() {
-            return;
-        }
-        self.queue.lock().unwrap().repeat = match mode {
+        let repeat = match mode {
             RepeatMode::Off => Repeat::Off,
             RepeatMode::All => Repeat::All,
             RepeatMode::One => Repeat::One,
         };
+        if self.connect_remote_repeat(repeat) || self.remote_view().is_some() {
+            return;
+        }
+        self.queue.lock().unwrap().repeat = repeat;
         self.changed();
     }
 
     /// Pauses, or for a guest asks the host to.
     pub fn pause(&self) {
-        if self.party_remote("pause", serde_json::json!({})) {
+        if self.remote("pause", serde_json::json!({})) {
             return;
         }
         self.pause_here();
@@ -830,7 +839,7 @@ impl Tonearm {
     }
 
     pub fn resume(self: Arc<Self>) {
-        if self.party_remote("play", serde_json::json!({})) {
+        if self.remote("play", serde_json::json!({})) {
             return;
         }
         // The engine holds the host's song, which the host isn't playing: not for this phone to start.
@@ -846,7 +855,7 @@ impl Tonearm {
     }
 
     pub fn seek(&self, seconds: f32) {
-        if self.party_remote("seek", serde_json::json!({ "ms": (seconds.max(0.0) * 1000.0) as u64 })) {
+        if self.remote("seek", serde_json::json!({ "ms": (seconds.max(0.0) * 1000.0) as u64 })) {
             return;
         }
         // A song put back and not opened yet moves its starting place.
@@ -880,7 +889,7 @@ impl Tonearm {
     /// Where playback stands. A guest's is the host's song, as the host
     /// last told it and run on since.
     pub fn playback(&self) -> Playback {
-        if let Some(remote) = self.party_remote_view() {
+        if let Some(remote) = self.remote_view() {
             return Playback {
                 state: if remote.clock.playing && !remote.muted { PlayState::Playing } else { PlayState::Paused },
                 position_ms: remote.clock.position_ms(),
@@ -888,10 +897,11 @@ impl Tonearm {
                 error: String::new(),
                 index: 0,
                 version: self.version.load(Ordering::SeqCst),
-                repeat: RepeatMode::Off,
-                shuffle: false,
+                repeat: repeat_mode(remote.repeat),
+                shuffle: remote.shuffle,
                 smart: false,
                 party: remote.line,
+                connect: remote.connect,
             };
         }
         let status = &self.audio.status;
@@ -908,6 +918,7 @@ impl Tonearm {
                 shuffle: queue.shuffle(),
                 smart: queue.smart(),
                 party: String::new(),
+            connect: false,
             };
         }
         let note = self.note.lock().unwrap().clone();
@@ -950,6 +961,7 @@ impl Tonearm {
             shuffle: queue.shuffle(),
             smart: queue.smart(),
             party: String::new(),
+            connect: false,
         }
     }
 }
@@ -1016,7 +1028,20 @@ impl Tonearm {
         ok
     }
 
-    fn changed(&self) {
+    /// What a Party guest or a Tonearm Connect remote shows in place of
+    /// this phone's own player. None while it shows its own.
+    pub(crate) fn remote_view(&self) -> Option<party::Remote> {
+        self.party_remote_view().or_else(|| self.connect_remote_view())
+    }
+
+    /// As a Party guest or a Tonearm Connect remote, sends `command` to the
+    /// other device instead of doing it here. False when this phone plays
+    /// its own.
+    pub(crate) fn remote(&self, command: &str, args: serde_json::Value) -> bool {
+        self.party_remote(command, args.clone()) || self.connect_remote(command, args)
+    }
+
+    pub(crate) fn changed(&self) {
         self.version.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -1280,8 +1305,9 @@ impl Tonearm {
     /// The shuffle button, as the desktop's: off, then shuffle, then smart
     /// shuffle, which mixes in songs like the queue, then off again.
     pub fn cycle_shuffle(self: Arc<Self>) {
-        // A guest's shuffle would only stir their own queue, out of sight.
-        if self.party_remote_view().is_some() {
+        // A Tonearm Connect remote's goes to the active device. A guest's
+        // shuffle would only stir their own queue, out of sight.
+        if self.connect_remote_cycle_shuffle() || self.remote_view().is_some() {
             return;
         }
         let (shuffle, smart) = {

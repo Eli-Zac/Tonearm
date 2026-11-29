@@ -95,6 +95,8 @@ fun App(core: Core, controller: MediaController?) {
     // it leaves (a device that stopped playing).
     var castOpen by remember { mutableStateOf(false) }
     var cast by remember { mutableStateOf<CastState?>(null) }
+    // Tonearm Connect, for the Devices sheet.
+    var connect by remember { mutableStateOf<uniffi.tonearm_android.ConnectView?>(null) }
     // The sleep timer's sheet, from Now Playing's moon, and the timer as
     // the core has it: read every second with the cast, saying once when
     // it has stopped the music.
@@ -114,6 +116,7 @@ fun App(core: Core, controller: MediaController?) {
         while (true) {
             withContext(Dispatchers.IO) {
                 runCatching { core.castState() }.getOrNull()?.let { cast = it }
+                runCatching { core.connectView() }.getOrNull()?.let { connect = it }
                 runCatching { core.takeCastNote() }.getOrNull()?.let { toast = it }
                 // "Sam added Guide Light", "The host ended the Party".
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
@@ -511,6 +514,21 @@ fun App(core: Core, controller: MediaController?) {
             DragToClose({ castOpen = false }) {
                 CastSheet(
                     cast,
+                    connect,
+                    onConnectPick = { index ->
+                        scope.launch {
+                            val told = withContext(Dispatchers.IO) { runCatching { core.connectPick(index.toUInt()) }.getOrNull() }
+                            if (!told.isNullOrEmpty()) toast = told
+                        }
+                    },
+                    onConnectOn = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                core.setConnectOn(true)
+                                runCatching { core.connectView() }.getOrNull()?.let { connect = it }
+                            }
+                        }
+                    },
                     onPick = { index ->
                         val phone = phoneName(context)
                         scope.launch {

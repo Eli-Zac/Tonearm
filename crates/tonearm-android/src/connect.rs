@@ -1,0 +1,391 @@
+//! Tonearm Connect on the phone (docs/tonearm-connect.md). Who is active,
+//! remote mode's bookkeeping, the Devices lines, moves and commands are the
+//! core's `connect_link::Link`, shared with the desktop; this is the
+//! phone's side: its player, and what the Devices sheet and Settings read.
+//!
+//! As a remote, the phone's own queue waits, paused, and `queue`,
+//! `now_playing` and `playback` give the active device's (see `remote_view`
+//! in lib.rs), as for a Party guest; the buttons go to the active device.
+//! The link runs on its own thread while signed in and on.
+
+use crate::party::{note, Remote};
+use crate::{resume, song, PlayState, Song, Tonearm};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+use tonearm_core::connect::HandOff;
+use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
+use tonearm_core::queue::Added;
+use tonearm_core::{account, settings};
+
+/// One of the account's other devices in the Devices sheet, or this phone
+/// ("Move playback here") while another device plays.
+#[derive(uniffi::Record, Clone)]
+pub struct ConnectLine {
+    pub name: String,
+    /// What it plays.
+    pub line: String,
+    /// "phone", "tablet" or "computer"; empty for this phone.
+    pub kind: String,
+    pub here: bool,
+}
+
+/// Tonearm Connect as the Devices sheet and Settings show it.
+#[derive(uniffi::Record, Clone)]
+pub struct ConnectView {
+    /// The switch in Settings.
+    pub on: bool,
+    pub signed_in: bool,
+    /// Connected to the account's other devices now.
+    pub live: bool,
+    /// The device playing, while this phone is its remote; empty otherwise.
+    pub remote: String,
+    pub remote_kind: String,
+    pub devices: Vec<ConnectLine>,
+}
+
+static LINK: Mutex<Option<Link>> = Mutex::new(None);
+/// The link's thread should stop.
+static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// The Devices lines as last shown, and a count bumped when they change.
+static ROWS: Mutex<Vec<Row>> = Mutex::new(Vec::new());
+static VERSION: AtomicU64 = AtomicU64::new(0);
+/// The core, for starting the link from where only `&self` is at hand.
+static ME: OnceLock<Weak<Tonearm>> = OnceLock::new();
+
+fn bump() {
+    VERSION.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Keeps the core for `begin`. Called once it is made.
+pub(crate) fn remember(me: Weak<Tonearm>) {
+    let _ = ME.set(me);
+}
+
+/// Connects when signed in to a Tonearm account and Tonearm Connect is on.
+pub(crate) fn begin() {
+    if LINK.lock().unwrap().is_some() || !settings::connect_on() || account::current().is_none() {
+        return;
+    }
+    let Some(link) = Link::start(env!("CARGO_PKG_VERSION")) else { return };
+    *LINK.lock().unwrap() = Some(link);
+    let stop = Arc::new(AtomicBool::new(false));
+    *STOP.lock().unwrap() = Some(stop.clone());
+    let me = ME.get().cloned().unwrap_or_default();
+    std::thread::Builder::new()
+        .name("connect-phone".into())
+        .spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(250));
+                let Some(tonearm) = me.upgrade() else { return };
+                tonearm.connect_beat();
+            }
+        })
+        .ok();
+    bump();
+}
+
+/// Disconnects, on signing out or turning it off. A remote's own queue is
+/// back in the player, paused.
+pub(crate) fn end() {
+    if let Some(stop) = STOP.lock().unwrap().take() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    let was_remote = LINK.lock().unwrap().take().is_some_and(|l| l.remote().is_some());
+    ROWS.lock().unwrap().clear();
+    if was_remote {
+        if let Some(tonearm) = ME.get().and_then(Weak::upgrade) {
+            tonearm.changed();
+        }
+    }
+    bump();
+}
+
+#[uniffi::export]
+impl Tonearm {
+    /// Tonearm Connect for the Devices sheet and Settings.
+    pub fn connect_view(&self) -> ConnectView {
+        let link = LINK.lock().unwrap();
+        let remote = link.as_ref().and_then(|l| l.remote());
+        ConnectView {
+            on: settings::connect_on(),
+            signed_in: account::current().is_some(),
+            live: link.as_ref().is_some_and(Link::is_live),
+            remote: remote.map(|r| r.name.clone()).unwrap_or_default(),
+            remote_kind: remote.map(|r| r.kind.clone()).unwrap_or_default(),
+            devices: ROWS
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|row| ConnectLine {
+                    name: row.name.clone(),
+                    line: row.line.clone(),
+                    kind: row.kind.clone(),
+                    here: row.id.is_none(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Bumped whenever `connect_view` would say something new.
+    pub fn connect_version(&self) -> u64 {
+        VERSION.load(Ordering::SeqCst)
+    }
+
+    /// Moves playback to the device at `index` in `connect_view().devices`.
+    /// What to tell the user.
+    pub fn connect_pick(&self, index: u32) -> String {
+        let Some(row) = ROWS.lock().unwrap().get(index as usize).cloned() else { return String::new() };
+        LINK.lock().unwrap().as_ref().map(|l| l.move_to(&row)).unwrap_or_default()
+    }
+
+    /// The switch in Settings: off, this phone plays on its own.
+    pub fn set_connect_on(&self, on: bool) {
+        settings::set_connect_on(on);
+        if on {
+            begin();
+        } else {
+            end();
+        }
+    }
+}
+
+impl Tonearm {
+    /// What this phone plays, for the other devices, and whether it plays.
+    fn connect_state(&self) -> (Value, bool) {
+        let playback = self.playback();
+        let playing = matches!(playback.state, PlayState::Playing);
+        let (items, shuffle, repeat) = {
+            let queue = self.queue.lock().unwrap();
+            let items: Vec<_> = queue.items().iter().skip(queue.index()).take(31).map(resume::to_saved).collect();
+            (items, queue.shuffle(), queue.repeat)
+        };
+        let position = playback.position_ms + if playing { self.audio.status.position_age_ms() } else { 0 };
+        let next = items.get(1..).unwrap_or_default();
+        let state =
+            connect_link::state(items.first(), next, playing, position, playback.duration_ms, 1.0, shuffle, repeat);
+        (state, playing)
+    }
+
+    /// One beat of the link's thread: what came from the hub, then who is active.
+    fn connect_beat(self: &Arc<Self>) {
+        let todo = match LINK.lock().unwrap().as_mut() {
+            Some(link) => link.events(),
+            None => return,
+        };
+        for todo in todo {
+            self.connect_todo(todo);
+        }
+        // Read before taking the link: as a remote, `playback` asks it.
+        let (mine, playing) = self.connect_state();
+        let free = self.party().is_none();
+        let (role, rows) = {
+            let mut link = LINK.lock().unwrap();
+            let Some(link) = link.as_mut() else { return };
+            (link.step(mine, playing, free), link.rows())
+        };
+        match role {
+            Role::Own | Role::Remote { changed: false } => {}
+            // Another device started later: this phone stops and is its remote.
+            Role::BecameRemote => {
+                self.pause_here();
+                self.changed();
+                bump();
+            }
+            Role::Remote { changed: true } | Role::LeftRemote => {
+                self.changed();
+                bump();
+            }
+        }
+        let mut shown = ROWS.lock().unwrap();
+        if *shown != rows {
+            *shown = rows;
+            bump();
+        }
+    }
+
+    fn connect_todo(self: &Arc<Self>, todo: Todo) {
+        match todo {
+            Todo::Command(command) => self.carry_out_command(command),
+            Todo::GiveUp { to_name } => {
+                let state = self.audio.status.state.load(Ordering::SeqCst);
+                let playing = matches!(self.playback().state, PlayState::Playing);
+                let session = self.session_now(state).unwrap_or_default();
+                self.pause_here();
+                if let Some(link) = LINK.lock().unwrap().as_mut() {
+                    link.give_up(&session, playing, (session.position * 1000.0) as u64);
+                }
+                if !to_name.is_empty() {
+                    note(format!("Moving to {to_name}…"));
+                }
+            }
+            Todo::TakeOver(hand) => self.connect_take_over(hand),
+            Todo::TakeOverCancelled => note("The move to this phone was called off"),
+            Todo::Released => self.pause_here(),
+            Todo::CarryOn { play } => {
+                if play {
+                    self.clone().resume();
+                }
+                note("The move fell through, so it plays on here");
+            }
+            Todo::Refused(message) => note(message),
+            Todo::SignedOut => end(),
+        }
+    }
+
+    /// A move to this phone: the queue and the place handed over, played
+    /// here if it played there.
+    fn connect_take_over(self: &Arc<Self>, hand: HandOff) {
+        let server_now = LINK.lock().unwrap().as_ref().map(Link::server_now);
+        let start_ms = hand.start_ms(server_now);
+        self.audio.stop();
+        let mut session = hand.session;
+        session.position = start_ms as f32 / 1000.0;
+        self.apply_session(session);
+        if let Some(link) = LINK.lock().unwrap().as_mut() {
+            link.took_over(hand.playing);
+        }
+        self.changed();
+        bump();
+        if hand.playing {
+            self.play_waiting();
+        }
+        if !hand.from_name.is_empty() {
+            note(format!("Moved here from {}", hand.from_name));
+        }
+    }
+
+    /// A command from another device (or a Party guest), carried out with
+    /// the functions this phone's own buttons call.
+    pub(crate) fn carry_out_command(&self, command: Command) {
+        let playing = matches!(self.playback().state, PlayState::Playing);
+        match command {
+            Command::Play if !playing => {
+                if let Some(me) = ME.get().and_then(Weak::upgrade) {
+                    me.resume();
+                }
+            }
+            Command::Pause if playing => self.pause_here(),
+            Command::Play | Command::Pause => {}
+            Command::Next => {
+                let _ = self.next();
+            }
+            Command::Previous => {
+                let _ = self.previous();
+            }
+            Command::Seek(ms) => self.seek(ms as f32 / 1000.0),
+            // The phone keeps its own media volume.
+            Command::Volume(_) => {}
+            Command::Shuffle(on) => self.set_shuffle(on),
+            Command::Repeat(mode) => {
+                self.queue.lock().unwrap().repeat = mode;
+                self.changed();
+            }
+            Command::Add { item, next } => {
+                let Some(song) = song(&item) else { return };
+                let id = song.video_id.clone();
+                let added = {
+                    let mut queue = self.queue.lock().unwrap();
+                    if next {
+                        queue.play_next(song, |s| s.video_id == id)
+                    } else {
+                        queue.add(song, |s| s.video_id == id)
+                    }
+                };
+                let _ = self.after_adding(added, String::new(), String::new());
+            }
+            // A song picked on another device: `index` is its place among
+            // the next songs, when it came from there. From anywhere else
+            // (or when the queue moved meanwhile) it plays next, then now.
+            Command::PlayItem { item, index } => {
+                let Some(song) = song(&item) else { return };
+                let at = {
+                    let queue = self.queue.lock().unwrap();
+                    index
+                        .map(|i| queue.index() + 1 + i)
+                        .filter(|&at| queue.items().get(at).is_some_and(|s| s.video_id == song.video_id))
+                };
+                match at {
+                    Some(at) => {
+                        let _ = self.skip_to(at as u32);
+                    }
+                    None => {
+                        let id = song.video_id.clone();
+                        match self.queue.lock().unwrap().play_next(song, |s| s.video_id == id) {
+                            // It is playing already.
+                            Added::Playing => return,
+                            // The queue was empty: it starts by being added.
+                            added @ Added::Started => {
+                                let _ = self.after_adding(added, String::new(), String::new());
+                                return;
+                            }
+                            _ => {}
+                        }
+                        self.changed();
+                        let _ = self.next();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The active device's song, place and queue, while this phone is its remote.
+    pub(crate) fn connect_remote_view(&self) -> Option<Remote> {
+        let link = LINK.lock().unwrap();
+        let remote = link.as_ref()?.remote()?;
+        Some(Remote {
+            songs: remote.songs.iter().filter_map(song).collect(),
+            clock: remote.clock.clone()?,
+            line: remote.line(),
+            muted: false,
+            shuffle: remote.shuffle(),
+            repeat: remote.repeat(),
+            connect: true,
+        })
+    }
+
+    /// Runs `f` on the link while a remote; false otherwise, for the phone
+    /// to do it itself.
+    fn with_remote(&self, f: impl FnOnce(&mut Link) -> bool) -> bool {
+        let mut link = LINK.lock().unwrap();
+        let Some(link) = link.as_mut().filter(|l| l.remote().is_some()) else { return false };
+        f(link)
+    }
+
+    /// While a remote, sends `command` to the active device instead.
+    pub(crate) fn connect_remote(&self, command: &str, args: Value) -> bool {
+        self.with_remote(|link| link.remote_command(command, args))
+    }
+
+    pub(crate) fn connect_remote_shuffle(&self, on: bool) -> bool {
+        self.connect_remote("shuffle", json!({ "on": on }))
+    }
+
+    pub(crate) fn connect_remote_repeat(&self, mode: tonearm_core::session::Repeat) -> bool {
+        self.connect_remote("repeat", json!({ "mode": mode.number() }))
+    }
+
+    /// The shuffle button while a remote: the active device's turned over.
+    pub(crate) fn connect_remote_cycle_shuffle(&self) -> bool {
+        self.with_remote(Link::remote_shuffle)
+    }
+
+    /// A song tapped in the queue while a remote, by its place (0 is the one playing).
+    pub(crate) fn connect_remote_skip(&self, index: usize) -> bool {
+        let item = LINK.lock().unwrap().as_ref().and_then(|l| l.remote()?.songs.get(index).cloned());
+        self.with_remote(|link| item.as_ref().is_none_or(|item| link.remote_play(item, Some(index))))
+    }
+
+    /// A song picked to play anywhere in the app while a remote.
+    pub(crate) fn connect_play(&self, song: &Song) -> bool {
+        let item = resume::to_saved(song);
+        self.with_remote(|link| link.remote_play(&item, None))
+    }
+
+    /// Play next or Add to queue while a remote: what to tell the user.
+    pub(crate) fn connect_add(&self, song: &Song, next: bool) -> Option<String> {
+        let item = resume::to_saved(song);
+        LINK.lock().unwrap().as_mut()?.remote_add(&item, next)
+    }
+}

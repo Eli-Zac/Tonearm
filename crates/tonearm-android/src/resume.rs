@@ -50,6 +50,12 @@ impl Tonearm {
     /// Puts back the queue saved last time, paused at its place.
     pub(crate) fn restore(&self) {
         let Some(saved) = Session::load() else { return };
+        self.apply_session(saved);
+    }
+
+    /// Puts a session in the queue, paused at its place, in place of what
+    /// was there: the one saved, or one moved here from another device.
+    pub(crate) fn apply_session(&self, saved: Session) {
         let start = saved.queue.iter().take(saved.index).filter(|i| i.video_id.is_some()).count();
         let songs: Vec<Song> = saved.queue.iter().filter_map(from_saved).collect();
         let Some(current) = songs.get(start).cloned() else { return };
@@ -91,6 +97,14 @@ impl Tonearm {
                 at: Instant::now(),
             };
         }
+        if let Some(session) = self.session_now(state) {
+            Session::save(session.serialize());
+        }
+    }
+
+    /// The queue, the song and the place in it now, as saved or handed to
+    /// another device. `state` is the engine's. None with nothing queued.
+    pub(crate) fn session_now(&self, state: u32) -> Option<Session> {
         let position_ms = match self.waiting() {
             Some((_, ms)) => ms,
             None if !self.loading.load(Ordering::SeqCst)
@@ -108,10 +122,10 @@ impl Tonearm {
             .then(|| status.duration_ms.load(Ordering::SeqCst) / 1000)
             .filter(|s| *s > 0)
             .map(|s| format!("{}:{:02}", s / 60, s % 60));
-        let text = {
+        {
             let queue = self.queue.lock().unwrap();
             if queue.items().is_empty() {
-                return;
+                return None;
             }
             let mut items: Vec<Item> = queue.items().iter().map(to_saved).collect();
             if let (Some(length), Some(current)) = (measured, items.get_mut(queue.index())) {
@@ -119,17 +133,15 @@ impl Tonearm {
                     current.duration = length;
                 }
             }
-            Session {
+            Some(Session {
                 queue: items,
                 index: queue.index(),
                 position: position_ms as f32 / 1000.0,
                 volume: 1.0,
                 shuffle: queue.shuffle(),
                 repeat: queue.repeat,
-            }
-            .serialize()
-        };
-        Session::save(text);
+            })
+        }
     }
 
     /// Plays the restored song from where it was left, off the caller's
@@ -242,7 +254,7 @@ pub(crate) fn check_elsewhere(tonearm: Weak<Tonearm>) {
 
 /// A queued song as the session keeps it. The album's name is kept even
 /// without its page.
-fn to_saved(song: &Song) -> Item {
+pub(crate) fn to_saved(song: &Song) -> Item {
     Item {
         kind: Kind::Song,
         title: song.title.clone(),
