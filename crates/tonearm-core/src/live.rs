@@ -59,15 +59,29 @@ pub struct Socket {
     out: Sender<Value>,
     incoming: Mutex<Receiver<Incoming>>,
     stop: Arc<AtomicBool>,
-    clock: Arc<Mutex<ClockSync>>,
+    clock: Arc<Timing>,
 }
+
+/// The shared clock, and how keenly it is kept.
+#[derive(Default)]
+struct Timing {
+    sync: Mutex<ClockSync>,
+    /// Nothing that needs the server's clock to the moment is going on:
+    /// time requests slow to one every few minutes. Each one wakes the
+    /// server's room, and they are most of a quiet connection's messages.
+    idle: AtomicBool,
+}
+
+/// How often the clock is checked once known: while it matters, and while not.
+const TIME_EVERY: Duration = Duration::from_secs(15);
+const TIME_EVERY_IDLE: Duration = Duration::from_secs(300);
 
 impl Socket {
     pub fn open(options: Options) -> Socket {
         let (out, outgoing) = mpsc::channel();
         let (sender, incoming) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let clock = Arc::new(Mutex::new(ClockSync::default()));
+        let clock = Arc::new(Timing::default());
         let (quit, measured) = (stop.clone(), clock.clone());
         thread::Builder::new()
             .name(options.name.into())
@@ -76,11 +90,18 @@ impl Socket {
         Socket { out, incoming: Mutex::new(incoming), stop, clock }
     }
 
+    /// Whether anything needs the server's clock kept closely now (a song
+    /// playing here or on a device shown here). A Party always does; a
+    /// Tonearm Connect hub only while something plays.
+    pub fn set_clock_needed(&self, needed: bool) {
+        self.clock.idle.store(!needed, Ordering::Relaxed);
+    }
+
     /// The server's time now in milliseconds, as best this device knows it.
     /// None until the server has answered a time request (and for good with
     /// a server that doesn't know them).
     pub fn server_now(&self) -> Option<u64> {
-        self.clock.lock().ok()?.server_now()
+        self.clock.sync.lock().ok()?.server_now()
     }
 
     /// Sends one message. While reconnecting it is dropped, unless its type
@@ -196,7 +217,7 @@ struct Kept {
     timing: bool,
 }
 
-fn run(options: Options, outgoing: Receiver<Value>, incoming: Sender<Incoming>, stop: Arc<AtomicBool>, clock: Arc<Mutex<ClockSync>>) {
+fn run(options: Options, outgoing: Receiver<Value>, incoming: Sender<Incoming>, stop: Arc<AtomicBool>, clock: Arc<Timing>) {
     let mut wait = Duration::from_secs(1);
     let mut kept = Kept { resend: Vec::new(), timing: true };
     let mut first = true;
@@ -229,7 +250,7 @@ fn connection(
     incoming: &Sender<Incoming>,
     stop: &AtomicBool,
     kept: &mut Kept,
-    clock: &Mutex<ClockSync>,
+    clock: &Timing,
 ) -> Stop {
     let server = account::server();
     let (tls, rest) = match server.split_once("://") {
@@ -343,8 +364,12 @@ fn connection(
             }
         }
         if kept.timing {
-            let have = clock.lock().map(|c| c.samples()).unwrap_or(0);
-            let every = if have < 6 { Duration::from_millis(800) } else { Duration::from_secs(15) };
+            let have = clock.sync.lock().map(|c| c.samples()).unwrap_or(0);
+            let every = match (have < 6, clock.idle.load(Ordering::Relaxed)) {
+                (true, _) => Duration::from_millis(800),
+                (false, false) => TIME_EVERY,
+                (false, true) => TIME_EVERY_IDLE,
+            };
             if timed.is_none_or(|at| at.elapsed() >= every) {
                 timed = Some(Instant::now());
                 asked += 1;
@@ -365,7 +390,7 @@ fn connection(
                 let Ok(v) = serde_json::from_str::<Value>(raw.as_str()) else { continue };
                 if v["type"] == "time" {
                     if let (Some(sent), Some(server)) = (v["t0"].as_u64(), v["now"].as_u64()) {
-                        if let Ok(mut c) = clock.lock() {
+                        if let Ok(mut c) = clock.sync.lock() {
                             c.add(sent, received, server);
                         }
                     }

@@ -101,9 +101,11 @@ impl App {
             playing,
             position,
             (player.duration * 1000.0) as u64,
-            self.local_volume(),
+            Some(self.local_volume()),
             player.shuffle,
             player.repeat,
+            // This computer's own lyrics run on the engine's place too.
+            0,
         );
         (state, playing)
     }
@@ -279,6 +281,8 @@ impl App {
         if let Some(volume) = remote.volume() {
             ui.set_volume(volume);
         }
+        // A phone's volume is set on the phone, as on Spotify: greyed out here.
+        ui.set_connect_volume(remote.volume().is_some());
         ui.set_connect_remote(remote.name.clone().into());
         ui.set_connect_remote_kind(kind_of(&remote.kind));
         ui.set_connect_line(remote.line().into());
@@ -310,6 +314,7 @@ impl App {
         let ui = &self.ui;
         ui.set_connect_remote("".into());
         ui.set_connect_line("".into());
+        ui.set_connect_volume(true);
         ui.set_volume(volume);
         self.party_own_back(own);
         let player = self.player.borrow();
@@ -328,6 +333,7 @@ impl App {
         let volume = own.as_ref().map_or_else(|| self.local_volume(), |(_, v)| *v);
         self.ui.set_connect_remote("".into());
         self.ui.set_connect_line("".into());
+        self.ui.set_connect_volume(true);
         if own.is_none() {
             self.play_hold.set(false);
             self.audio.stop();
@@ -367,9 +373,15 @@ impl App {
 
     /// The player bar from the active device's clock, each tick, while a
     /// remote. The time into the song in milliseconds, for the lyrics.
+    /// The lyrics keep to what is heard there, past its output's delay.
     pub(crate) fn connect_tick_clock(&self) -> Option<u64> {
-        let clock = self.connect.borrow().as_ref()?.link.remote()?.clock.clone()?;
-        Some(self.run_remote_clock(&clock, clock.playing))
+        let (clock, heard) = {
+            let connect = self.connect.borrow();
+            let remote = connect.as_ref()?.link.remote()?;
+            (remote.clock.clone()?, remote.heard_ms()?)
+        };
+        let shown = self.run_remote_clock(&clock, clock.playing);
+        Some(heard.min(shown))
     }
 
     /// Runs `f` on the link while a remote; false otherwise, for the app to
@@ -383,7 +395,7 @@ impl App {
     /// While a remote, sends `command` to the active device instead of
     /// doing it here (`volume` moves the slider at once).
     pub(crate) fn connect_remote(&self, command: &str, args: Value) -> bool {
-        if command == "volume" && self.connect_showing() {
+        if command == "volume" && self.connect_showing() && self.ui.get_connect_volume() {
             if let Some(level) = args["level"].as_f64() {
                 self.ui.set_volume(level as f32);
             }

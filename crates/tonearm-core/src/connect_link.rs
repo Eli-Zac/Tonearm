@@ -83,7 +83,11 @@ impl Command {
 
 /// What a device plays, as it tells the others: the song, playing or not,
 /// the place, the next songs (up to 30), volume, shuffle and repeat. Null
-/// with nothing in the queue. `since` is added by [`Link::step`].
+/// with nothing in the queue. `since` is added by [`Link::step`]. `volume`
+/// is None for a device whose volume can't be set from elsewhere (a phone):
+/// its remotes then grey their volume out. `heard_ms` is how long after
+/// `position_ms` the sound is heard (a phone's speaker or Bluetooth), so a
+/// remote's lyrics keep to what is heard, not to the engine.
 #[allow(clippy::too_many_arguments)]
 pub fn state(
     song: Option<&Item>,
@@ -91,9 +95,10 @@ pub fn state(
     playing: bool,
     position_ms: u64,
     duration_ms: u64,
-    volume: f32,
+    volume: Option<f32>,
     shuffle: bool,
     repeat: Repeat,
+    heard_ms: u64,
 ) -> Value {
     let Some(song) = song else { return Value::Null };
     json!({
@@ -105,8 +110,12 @@ pub fn state(
         "volume": volume,
         "shuffle": shuffle,
         "repeat": repeat.number(),
+        "heard_ms": heard_ms.min(MAX_HEARD_MS),
     })
 }
+
+/// The most of a device's `heard_ms` that is believed.
+const MAX_HEARD_MS: u64 = 800;
 
 /// The active device, while this one is its remote: what the player shows.
 #[derive(Clone, Debug)]
@@ -131,6 +140,14 @@ impl Remote {
         Repeat::from_number(self.state["repeat"].as_i64().unwrap_or(0))
     }
 
+    /// Where in its song the active device is heard, in milliseconds: its
+    /// engine's place less its output's delay. For the lyrics.
+    pub fn heard_ms(&self) -> Option<u64> {
+        let delay = self.state["heard_ms"].as_u64().unwrap_or(0).min(MAX_HEARD_MS);
+        self.clock.as_ref().map(|c| c.position_ms().saturating_sub(delay))
+    }
+
+    /// None while the active device's volume can't be set from here.
     pub fn volume(&self) -> Option<f32> {
         self.state["volume"].as_f64().map(|v| v as f32)
     }
@@ -322,6 +339,10 @@ impl Link {
             }
         }
         self.idle = mine.is_null();
+        // The shared clock matters only while a song plays somewhere: here
+        // (its `since` and its place's stamp) or on a device shown here.
+        let played_elsewhere = self.states.values().any(|s| s["playing"].as_bool() == Some(true));
+        self.live.clock_needed(playing || played_elsewhere);
         let active = {
             let all = self.states.iter().map(|(id, s)| (id.as_str(), s)).chain([(self.you.as_str(), &mine)]);
             connect::active(all).filter(|id| *id != self.you && may_be_remote).map(str::to_string)
@@ -384,6 +405,8 @@ impl Link {
             }
             "shuffle" => remote.state["shuffle"] = args["on"].clone(),
             "repeat" => remote.state["repeat"] = args["mode"].clone(),
+            // A device that keeps its volume to itself gets none sent.
+            "volume" if remote.volume().is_none() => return true,
             "volume" => remote.state["volume"] = args["level"].clone(),
             _ => {}
         }
@@ -497,10 +520,15 @@ mod tests {
 
     #[test]
     fn a_state_is_null_with_nothing_queued() {
-        assert!(state(None, &[], false, 0, 0, 1.0, false, Repeat::Off).is_null());
+        assert!(state(None, &[], false, 0, 0, Some(1.0), false, Repeat::Off, 0).is_null());
         let song = Item { title: "A".into(), video_id: Some("a".into()), ..Default::default() };
-        let s = state(Some(&song), &[song.clone()], true, 1000, 200_000, 0.5, true, Repeat::All);
+        let s = state(Some(&song), &[song.clone()], true, 1000, 200_000, Some(0.5), true, Repeat::All, 0);
         assert_eq!((s["playing"].as_bool(), s["repeat"].as_i64(), s["next"].as_array().map(Vec::len)), (Some(true), Some(1), Some(1)));
+        // A phone keeps its volume to itself: remotes grey theirs out.
+        let s = state(Some(&song), &[], true, 0, 200_000, None, false, Repeat::Off, 5000);
+        assert!(s["volume"].is_null());
+        // A wild delay is not believed.
+        assert_eq!(s["heard_ms"].as_u64(), Some(MAX_HEARD_MS));
     }
 
     #[test]

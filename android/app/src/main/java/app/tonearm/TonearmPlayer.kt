@@ -95,10 +95,18 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
             invalidateState()
         }
         noisy(!remote && now.state == PlayState.PLAYING)
-        // The phone's volume keys move the device's volume while casting.
-        val on = core.casting()
-        CarLag.casting = on
-        val level = if (on) core.castState().volume else castLevel
+        // The phone's volume keys move the device's volume while casting,
+        // and the active device's while a Tonearm Connect remote for a
+        // computer (a phone keeps its volume to itself). A watch's volume
+        // controls go through the same media session.
+        val casting = core.casting()
+        CarLag.elsewhere = casting || remote
+        // For a Tonearm Connect remote's lyrics: when this phone's sound is heard.
+        core.connectHeardLatency(CarLag.ms().toUInt())
+        val connectLevel = if (casting) null else core.connectRemoteVolume()
+        connectVolume = connectLevel != null
+        val on = casting || connectVolume
+        val level = if (casting) core.castState().volume else connectLevel ?: castLevel
         if (on != castOn || (on && volumeStep(level) != volumeStep(castLevel))) {
             castOn = on
             castLevel = level
@@ -120,9 +128,13 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         if (core.partyListeningHere()) core.partyMute(false) else core.resume()
     }
 
-    /** Whether the music plays on a Cast device, and its volume, 0 to 1. */
+    /** Whether the music plays on another device (a Cast device, or the
+     *  computer this phone is a Tonearm Connect remote for), and its
+     *  volume, 0 to 1. */
     private var castOn = false
     private var castLevel = 0f
+    /** The other device is the Tonearm Connect one, not a Cast device. */
+    private var connectVolume = false
 
     private fun volumeStep(level: Float) = Math.round(level * VOLUME_STEPS)
 
@@ -130,7 +142,8 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     private fun setCastVolume(level: Float): ListenableFuture<*> {
         val clamped = level.coerceIn(0f, 1f)
         castLevel = clamped
-        return work { core.castVolume(clamped) }
+        val connect = connectVolume
+        return work { if (connect) core.connectVolume(clamped) else core.castVolume(clamped) }
     }
 
     override fun getState(): State {

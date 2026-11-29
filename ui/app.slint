@@ -979,11 +979,15 @@ component IconButton inherits Rectangle {
     in property <bool> filled;
     // Says what the button does, when the mouse rests on it.
     in property <string> tip;
+    // Off: greyed out, and takes no clicks.
+    in property <bool> enabled: true;
     out property <bool> hovered: (touch.has-hover && !Scroll.active);
     callback clicked;
     width: 36px;
     height: 36px;
     border-radius: self.height / 2;
+    opacity: enabled ? 1 : 0.35;
+    animate opacity { duration: 120ms; }
     background: filled ? (touch.pressed ? #d0d0d6 : (touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3) : (touch.pressed ? #ffffff24 : (touch.has-hover && !Scroll.active) ? Theme.hover : transparent);
     animate background { duration: 120ms; }
     if shape == "": Icon {
@@ -1016,7 +1020,8 @@ component IconButton inherits Rectangle {
         pressed: touch.pressed;
     }
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -4352,9 +4357,13 @@ component Bar inherits Rectangle {
     in property <bool> live;
     // From here to the end is marked, as where the next song fades in.
     in property <float> zone-from: 1;
+    // Off: greyed out, and takes no clicks.
+    in property <bool> enabled: true;
     callback picked(float);
     property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1) : value;
     height: 16px;
+    opacity: enabled ? 1 : 0.35;
+    animate opacity { duration: 120ms; }
     track := Rectangle {
         y: (parent.height - self.height) / 2;
         height: 4px;
@@ -4385,7 +4394,8 @@ component Bar inherits Rectangle {
         animate opacity { duration: 120ms; }
     }
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         moved => {
             if (root.live && self.pressed) {
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
@@ -5645,6 +5655,9 @@ export component AppWindow inherits Window {
     // this computer's own playback shows.
     in property <string> connect-remote;
     in property <int> connect-remote-kind: 3;
+    // False while the active device's volume can't be set from here (a
+    // phone): the volume bar and mute button are greyed out, as on Spotify.
+    in property <bool> connect-volume: true;
     // The other devices to move playback to, for the Devices panel, this
     // computer among them while another plays.
     in property <[ConnectDevice]> connect-devices;
@@ -9824,6 +9837,7 @@ export component AppWindow inherits Window {
             width: 96px;
             value: root.volume;
             live: true;
+            enabled: root.connect-volume;
             picked(v) => { root.set-volume(v); }
         }
         // The speaker shows the level. A click mutes, and another puts the
@@ -9837,6 +9851,7 @@ export component AppWindow inherits Window {
             icon: root.volume <= 0 ? Icons.muted : root.volume < 0.5 ? Icons.speaker-low : Icons.speaker-high;
             size: 20px;
             tint: Theme.dim;
+            enabled: root.connect-volume;
             tip: root.volume <= 0 ? "Unmute" : "Mute";
             clicked => {
                 if root.volume > 0 {

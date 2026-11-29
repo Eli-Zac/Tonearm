@@ -3395,6 +3395,11 @@ impl App {
 
     fn set_volume(&self, volume: f32) {
         let volume = volume.clamp(0.0, 1.0);
+        // The phone this computer controls keeps its volume to itself: the
+        // keys leave the greyed-out bar alone.
+        if !self.ui.get_connect_volume() {
+            return;
+        }
         self.ui.set_volume(volume);
         // A Cast device has its own volume, on its own scale, as has the
         // device Tonearm Connect controls.
@@ -4716,6 +4721,9 @@ impl App {
         };
         let ui = &self.ui;
         let mut time = 0u64;
+        // A Party host's or the active device's song plays elsewhere, and
+        // its lyrics move here as smoothly as one playing on this computer.
+        let mut remote_playing = false;
         if status.generation.load(Ordering::SeqCst) == generation {
             // A saved file states its own length, which beats the guess
             // from the subtitle when the lookup gave no length.
@@ -4811,6 +4819,7 @@ impl App {
             // A Party guest's player runs on the host's clock, a Tonearm
             // Connect remote's on the device it controls.
             time = at;
+            remote_playing = self.ui.get_playing();
         }
 
         let lyrics_live = seen && matches!(ui.get_panel(), 2 | 3) && self.lyrics.borrow().synced;
@@ -4902,7 +4911,7 @@ impl App {
         // A preview's playhead moves smoothly only on the quick tick.
         let fast = animating
             || fading
-            || (lyrics_live && state == audio::PLAYING)
+            || (lyrics_live && (state == audio::PLAYING || remote_playing))
             || self.ui.get_mix_previewing()
             || self.ui.get_mix_loading();
         if fast != self.fast.replace(fast) {

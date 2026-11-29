@@ -210,6 +210,12 @@ impl Connect {
         self.socket.server_now()
     }
 
+    /// Whether a song plays here or on another device: only then is the
+    /// server's clock checked often (see `live::Socket::set_clock_needed`).
+    pub fn clock_needed(&self, needed: bool) {
+        self.socket.set_clock_needed(needed);
+    }
+
     /// What this device plays now (null: nothing), for the others. Stamped with the server's time (`at_srv`) when known, so
     /// remotes can tell how old the place in it is. The state is the same
     /// shape as a Party host's (`song`, `playing`, `position_ms`,

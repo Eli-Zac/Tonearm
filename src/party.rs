@@ -1023,7 +1023,14 @@ impl App {
             ui.set_playing(playing);
             ui.global::<crate::Now>().set_playing(playing);
             #[cfg(windows)]
-            crate::taskbar::set_playing(playing);
+            {
+                crate::taskbar::set_playing(playing);
+                // Windows' media controls (the volume flyout, the lock
+                // screen, a headset's buttons) follow the other device too.
+                if let Some(keys) = self.keys.borrow_mut().as_mut() {
+                    keys.playing(playing);
+                }
+            }
         }
         ui.set_buffering(false);
         // The host's length beats the guess from the song's details, which

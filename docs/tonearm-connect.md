@@ -109,7 +109,10 @@ move took (`connect::HandOff::start_ms`).
 
 The state is the shape a Party host sends (`song`, `playing`,
 `position_ms`, `duration_ms`, `next`), plus `volume`, `shuffle` and
-`repeat`.
+`repeat`. A phone sends `volume: null`: its volume is set on the phone, so
+a computer that is its remote greys its volume bar out, as Spotify does. A
+computer's volume can be set from a phone, whose media session then hands
+its volume keys, its volume slider and a watch's to the computer.
 
 A device that plays sends `state` when something changes (song, play or
 pause, a seek, volume, shuffle, repeat, the queue), and every 15 seconds

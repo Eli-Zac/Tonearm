@@ -983,18 +983,28 @@ impl Tonearm {
         // The queue's own name for the song wins: the app's can still be
         // the last song's for a moment as the next one comes on, which
         // would find the wrong song's lyrics.
+        // A Party guest's or a Tonearm Connect remote's song is in the other
+        // device's queue, not this phone's. Without its length the services
+        // that time each syllable can't tell recordings apart.
+        let remote = self.remote_view();
         let queued = {
             let queue = self.queue.lock().unwrap();
             queue.items().iter().find(|s| s.video_id == video_id).cloned()
-        };
+        }
+        .or_else(|| remote.as_ref()?.songs.iter().find(|s| s.video_id == video_id).cloned());
         let (title, artist) = match &queued {
             Some(song) => (song.title.clone(), song.artist.clone()),
             None => (title, artist),
         };
+        let playing_there = remote.as_ref().filter(|r| r.songs.first().is_some_and(|s| s.video_id == video_id));
         let seconds = if seconds > 0.0 {
             seconds
         } else {
-            queued.map(|s| lyrics::seconds_of(&s.duration)).unwrap_or(0.0)
+            queued
+                .map(|s| lyrics::seconds_of(&s.duration))
+                .filter(|s| *s > 0.0)
+                .or_else(|| playing_there.map(|r| r.clock.duration_ms() as f32 / 1000.0))
+                .unwrap_or(0.0)
         };
         let query = tonearm_core::lyrics::Query {
             video_id: &video_id,

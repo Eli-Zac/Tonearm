@@ -51,6 +51,9 @@ static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 /// The Devices lines as last shown, and a count bumped when they change.
 static ROWS: Mutex<Vec<Row>> = Mutex::new(Vec::new());
 static VERSION: AtomicU64 = AtomicU64::new(0);
+/// How long after the engine's place this phone's sound is heard, as the
+/// app measured it (`connect_heard_latency`), for the remotes' lyrics.
+static HEARD_MS: AtomicU64 = AtomicU64::new(0);
 /// The core, for starting the link from where only `&self` is at hand.
 static ME: OnceLock<Weak<Tonearm>> = OnceLock::new();
 
@@ -128,6 +131,27 @@ impl Tonearm {
         }
     }
 
+    /// The active device's volume, 0 to 1, while this phone is its remote
+    /// and it lets others set it (a computer does, a phone doesn't). The
+    /// media session then hands the volume keys, the volume slider and a
+    /// watch's controls to it, as while casting.
+    pub fn connect_remote_volume(&self) -> Option<f32> {
+        LINK.lock().unwrap().as_ref().and_then(|l| l.remote()).and_then(|r| r.volume())
+    }
+
+    /// Sets the active device's volume, while its remote.
+    pub fn connect_volume(&self, level: f32) {
+        self.connect_remote("volume", json!({ "level": level.clamp(0.0, 1.0) }));
+    }
+
+    /// How long after the engine's place this phone's sound is heard (its
+    /// speaker's or Bluetooth's delay, or a car's), the same delay its own
+    /// lyrics take off. Sent with its state, so a computer that is its
+    /// remote shows the lyrics in step with what is heard.
+    pub fn connect_heard_latency(&self, ms: u32) {
+        HEARD_MS.store(ms as u64, Ordering::Relaxed);
+    }
+
     /// Bumped whenever `connect_view` would say something new.
     pub fn connect_version(&self) -> u64 {
         VERSION.load(Ordering::SeqCst)
@@ -163,8 +187,18 @@ impl Tonearm {
         };
         let position = playback.position_ms + if playing { self.audio.status.position_age_ms() } else { 0 };
         let next = items.get(1..).unwrap_or_default();
-        let state =
-            connect_link::state(items.first(), next, playing, position, playback.duration_ms, 1.0, shuffle, repeat);
+        let heard = HEARD_MS.load(Ordering::Relaxed);
+        let state = connect_link::state(
+            items.first(),
+            next,
+            playing,
+            position,
+            playback.duration_ms,
+            None,
+            shuffle,
+            repeat,
+            heard,
+        );
         (state, playing)
     }
 

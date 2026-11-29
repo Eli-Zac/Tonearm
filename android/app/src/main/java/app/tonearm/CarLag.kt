@@ -27,15 +27,18 @@ object CarLag {
         connected.remove(uid)
     }
 
-    /** Whether the music plays on a Cast device. The car then plays none of
-     *  it, and the core already takes the device's own delay off the time. */
+    /** Whether the music plays on another device: a Cast device, the
+     *  computer this phone is a Tonearm Connect remote for, or a Party's
+     *  host heard on the host's phone alone. The car and the phone then play
+     *  none of it, so their delays don't apply (the core already takes a
+     *  Cast device's own off the time). */
     @Volatile
-    var casting = false
+    var elsewhere = false
 
     /** The delay to take off the song's time for the lyrics: the car's, else
-     *  the phone's own output's, 0 while casting. */
+     *  the phone's own output's, 0 while the music plays elsewhere. */
     fun ms(): Long = when {
-        casting -> 0
+        elsewhere -> 0
         connected.isNotEmpty() -> LAG_MS
         // The phone's own output: its buffers, and Bluetooth's delay.
         else -> OutputLatency.heardMs
