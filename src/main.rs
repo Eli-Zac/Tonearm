@@ -6520,6 +6520,7 @@ translate: Cell::new(load_translate()),
     on!(on_party_copy_link, |app| app.party_copy_link());
     on!(on_party_end, |app| app.party_end());
     on!(on_party_listen, |app, here| app.party_listen(here));
+    on!(on_party_ask_join, |app, here| app.party_ask_join(here));
     on!(on_party_set_others, |app, on| app.party_set_others(on));
     on!(on_party_tv_toggled, |app, part| app.party_set_tv(part));
     on!(on_party_remove, |app, id| app.party_remove(id.to_string()));

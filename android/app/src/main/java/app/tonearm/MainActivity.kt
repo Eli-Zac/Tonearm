@@ -68,18 +68,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A Party link opened the app (a phone camera's scan, or a link in a
-     *  message): join it. The queue shows the Party; a note says it worked. */
+     *  message): the join sheet asks where to listen, and joins on Join. */
     private fun joinParty(intent: android.content.Intent?) {
         val link = intent?.data?.toString() ?: return
         val core = (application as TonearmApp).core
         val code = core.partyCodeFrom(link) ?: return
         // Once: the same intent comes back when the screen is rebuilt.
         intent.data = null
-        Thread {
-            val name = runCatching { core.account()?.name }.getOrNull()?.trim()?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
-                ?: Build.MODEL
-            runCatching { core.partyJoin(code, name) }
-        }.start()
+        PartyLinks.pending = code
     }
 
     /** Looks for Cast devices while the app is on screen. */

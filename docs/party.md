@@ -172,9 +172,15 @@ has come:
   headphones, which would pause the whole Party. On the desktop the host's
   songs stand in for the queue while the guest's own is put aside, and
   nothing of the Party is saved as the session.
-- **Where a guest listens** (phone). Joining asks "Where do you want to
-  listen?": the host's speaker alone, or this phone as well. Backing out is
-  the host's speaker. It can change any time from the Party's ⋯ menu ("Play
+- **Where a guest listens** (phone). Joining is asked first, as Spotify asks
+  before a Jam, however the code came (the Join box, a QR scan or a link):
+  the app looks the Party up (`party_look`, the core's `party::summary`),
+  then a sheet shows the host's avatar (the others as plain circles, since
+  their names aren't known before joining) and "Join Eli's Party?", with
+  two choices: "Play from Eli's speaker" (the default) or "Play on this
+  phone". Join joins and applies the choice; Not now, Back or a tap outside
+  joins nothing. A bad code or an ended Party gives the error joining would
+  have, and no sheet. It can change any time from the Party's ⋯ menu ("Play
   on this phone"). Listening here, the core's `party_follow` (on the Party's
   thread) opens the host's song in the guest's own engine, past the queue,
   at the host's place, and keeps it playing or paused as the host is,
@@ -185,8 +191,10 @@ has come:
   host. Leaving puts the guest's own song back, paused at the place it was
   left. When the host doesn't let others change what's playing, a guest's
   play and pause on this phone are this phone's own.
-- **Desktop** does the same. Joining opens a dialog (ui/app.slint,
-  `party-listen-open`), and the Party's ⋯ menu has "Play on this computer".
+- **Desktop** does the same. Joining, from the Join box or a link, first
+  opens the same card (ui/app.slint, `party-ask-open`; `party_join` looks the
+  Party up, `party_ask_join` joins), and the Party's ⋯ menu has "Play on this
+  computer".
   `party_follow` in src/party.rs runs on the Party's 250 ms timer and opens
   the host's song in the engine under a generation far above the player's
   (`LOCAL_GENERATION`), so `tick`'s song-end, crossfade, history and cast

@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +40,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.PartyLook
 import uniffi.tonearm_android.PartyTv
 import uniffi.tonearm_android.PartyView
 import uniffi.tonearm_android.QrMatrix
@@ -85,6 +88,11 @@ private suspend fun myName(core: Core, context: android.content.Context): String
     return device?.trim()?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
 }
 
+/** A Party's code from a link that opened the app, until the screen has asked about it. */
+object PartyLinks {
+    var pending by mutableStateOf<String?>(null)
+}
+
 /**
  * What the Party header shows, kept above the queue sheet: the header is an
  * item in the queue's list, which drops it when it scrolls away, and the
@@ -105,6 +113,8 @@ class PartyUi {
     var members by mutableStateOf(false)
     var menu by mutableStateOf(false)
     var code by mutableStateOf("")
+    /** A Party looked at and not yet joined: the join sheet shows for it. */
+    var asking by mutableStateOf<PartyLook?>(null)
     private var seen: ULong? = null
     /** The Party whose invite card has shown by itself already. */
     private var invited: String? = null
@@ -116,6 +126,47 @@ class PartyUi {
         if (now == null) { invite = false; members = false; menu = false }
         party = now
         seen = version
+    }
+
+    /** Looks at the Party in `text` (a code or a link) without joining it,
+     *  and shows the join sheet. A bad code or an ended Party says what
+     *  joining it would have said, to `onError`, and shows no sheet. */
+    fun ask(core: Core, text: String, onError: (String) -> Unit = { error = it }) {
+        if (busy) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { runCatching { core.partyLook(text) } }
+                result.getOrNull()?.let { asking = it }
+                    ?: onError(result.exceptionOrNull()?.message ?: "Couldn't join that Party")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Joins the Party the sheet showed, then applies where to listen. A
+     *  failure goes to `onError` and leaves the sheet up. */
+    fun join(core: Core, context: android.content.Context, look: PartyLook, here: Boolean, onError: (String) -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val name = myName(core, context)
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        core.partyJoin(look.code, name)
+                        core.partyListenHere(here)
+                    }
+                }
+                val failure = result.exceptionOrNull()
+                if (failure != null) onError(failure.message ?: "Couldn't join that Party")
+                else { asking = null; joining = false; code = "" }
+            } finally {
+                busy = false
+            }
+        }
     }
 
     /** Reads the Party at once. Only a lock in the core, so fine on the
@@ -152,20 +203,8 @@ fun PartyHeader(core: Core, ui: PartyUi, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
     val scope = ui.scope
 
-    fun join(text: String) {
-        if (ui.busy) return
-        ui.busy = true
-        ui.error = ""
-        scope.launch {
-            try {
-                val name = myName(core, context)
-                val result = withContext(Dispatchers.IO) { runCatching { core.partyJoin(text, name) } }
-                result.exceptionOrNull()?.let { ui.error = it.message ?: "Couldn't join that Party" } ?: run { ui.joining = false; ui.code = "" }
-            } finally {
-                ui.busy = false
-            }
-        }
-    }
+    // Joining asks where to listen first, in the join sheet (PartyJoinSheet).
+    fun join(text: String) = ui.ask(core, text)
 
     Column(modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val p = ui.party
@@ -446,5 +485,104 @@ private fun CodeBox(value: String, onChange: (String) -> Unit, modifier: Modifie
             keyboardActions = KeyboardActions(onGo = { onDone() }),
             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
         )
+    }
+}
+
+/**
+ * Asked before joining a Party, as Spotify asks before joining a Jam: the
+ * members' avatars, "Join Eli's Party?", and where to listen (the host's
+ * speaker, or this phone), then Join and Not now. Nothing is joined until
+ * Join. Backing out or tapping outside is Not now. Keep it like the
+ * desktop's `party-ask` card in ui/app.slint.
+ */
+@Composable
+fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onError: (String) -> Unit) -> Unit, onCancel: () -> Unit) {
+    // The host's speaker is the way it was before there was a choice.
+    var here by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val host = look.host.ifBlank { "the host" }
+    androidx.compose.ui.window.Dialog(onDismissRequest = { if (!busy) onCancel() }) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // The host first. The others' names aren't known before joining,
+            // so they show as plain circles.
+            val faces = look.members.toInt().coerceIn(1, 4)
+            Box(Modifier.width((faces * 28 + 16).dp).height(44.dp)) {
+                for (i in 0 until faces) {
+                    Box(Modifier.offset(x = (i * 28).dp)) {
+                        if (i == 0 && look.host.isNotBlank()) PartyAvatar(look.host, 44.dp, ring = Tonearm.raised)
+                        else Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF3A3A42)).border(2.dp, Tonearm.raised, CircleShape))
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                if (look.host.isBlank()) "Join this Party?" else "Join ${host}'s Party?",
+                color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            PartyListenRow(R.drawable.ic_party_headphones, "Play on this phone", "Choose if you're listening on your own", here) { here = true }
+            Spacer(Modifier.height(8.dp))
+            PartyListenRow(R.drawable.ic_party_speaker, "Play from ${host}'s speaker", "Choose if you're with $host", !here) { here = false }
+            if (error.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(18.dp))
+            val press = remember { MutableInteractionSource() }
+            val pressed by press.collectIsPressedAsState()
+            Box(
+                Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp))
+                    .background(if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent)
+                    .clickable(interactionSource = press, indication = null) {
+                        if (!busy) { error = ""; onJoin(here) { error = it } }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+            Box(
+                Modifier.padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(22.dp))
+                    .clickable { if (!busy) onCancel() }.padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+/** One of the join sheet's two choices: an icon, a title and a line under
+ *  it, and a radio circle. The one picked is in the accent colour. */
+@Composable
+private fun PartyListenRow(icon: Int, title: String, subtitle: String, selected: Boolean, onPick: () -> Unit) {
+    val tint = if (selected) Tonearm.accent else Tonearm.text
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(Tonearm.hover)
+            .border(1.dp, if (selected) Tonearm.accent else Tonearm.line, RoundedCornerShape(12.dp))
+            .clickable(onClick = onPick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Image(
+            androidx.compose.ui.res.painterResource(icon), null,
+            Modifier.size(24.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint),
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(title, color = tint, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(subtitle, color = if (selected) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
+        }
+        Box(
+            Modifier.size(22.dp).border(2.dp, if (selected) Tonearm.accent else Tonearm.faint, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(Tonearm.accent))
+        }
     }
 }

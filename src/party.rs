@@ -183,16 +183,69 @@ impl App {
             self.ui.set_party_note("That isn't a Party code or link".into());
             return;
         };
+        // Looked at first, not joined: the card asks where to listen.
         self.ui.set_party_busy(true);
         self.ui.set_party_note("".into());
+        std::thread::spawn(move || {
+            let result = party::summary(&code);
+            on_ui(move |app| {
+                app.ui.set_party_busy(false);
+                match result {
+                    Ok(summary) => app.party_ask(summary),
+                    Err(e) => app.ui.set_party_note(e.into()),
+                }
+            });
+        });
+    }
+
+    /// Shows the join card for a Party: the host first among the avatars,
+    /// then plain circles, as the others' names aren't known before joining.
+    fn party_ask(self: &Rc<Self>, summary: party::Summary) {
+        let faces: Vec<crate::PartyMember> = (0..summary.members.clamp(1, 4) as usize)
+            .map(|i| {
+                let host = i == 0 && !summary.host.is_empty();
+                crate::PartyMember {
+                    letter: if host {
+                        summary.host.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into()
+                    } else {
+                        "".into()
+                    },
+                    color: if host { colour(&summary.host) } else { slint::Color::from_rgb_u8(0x3A, 0x3A, 0x42) },
+                    ..Default::default()
+                }
+            })
+            .collect();
+        self.ui.set_party_ask_faces(ModelRc::new(VecModel::from(faces)));
+        self.ui.set_party_ask_host(summary.host.into());
+        self.ui.set_party_ask_code(summary.code.into());
+        self.ui.set_party_ask_error("".into());
+        // The host's speaker is the default.
+        self.ui.set_party_ask_here(false);
+        self.ui.set_party_ask_open(true);
+    }
+
+    /// The card's Join: joins the Party it showed, then applies where to
+    /// listen. A failure is said on the card, which stays up.
+    pub(crate) fn party_ask_join(self: &Rc<Self>, here: bool) {
+        if self.party.borrow().is_some() {
+            self.ui.set_party_ask_open(false);
+            return;
+        }
+        let code = self.ui.get_party_ask_code().to_string();
+        self.ui.set_party_busy(true);
+        self.ui.set_party_ask_error("".into());
         let name = self.party_display_name();
         std::thread::spawn(move || {
             let result = party::join(&code, &name);
             on_ui(move |app| {
                 app.ui.set_party_busy(false);
                 match result {
-                    Ok(ticket) => app.party_enter(ticket),
-                    Err(e) => app.ui.set_party_note(e.into()),
+                    Ok(ticket) => {
+                        app.ui.set_party_ask_open(false);
+                        app.party_enter(ticket);
+                        app.party_listen(here);
+                    }
+                    Err(e) => app.ui.set_party_ask_error(e.into()),
                 }
             });
         });
@@ -230,9 +283,7 @@ impl App {
             opening: None,
             generation: LOCAL_GENERATION,
         });
-        // A guest is asked where to listen.
         self.ui.set_party_listening(false);
-        self.ui.set_party_listen_open(!self.party.borrow().as_ref().is_some_and(|h| h.ticket.host));
         self.show_party_tv();
         self.cast_parts_changed();
         let weak = Rc::downgrade(self);
@@ -251,7 +302,6 @@ impl App {
             self.party_silence();
         }
         let own = here.and_then(|h| h.own);
-        self.ui.set_party_listen_open(false);
         self.ui.set_party_listening(false);
         self.ui.set_party_line("".into());
         self.ui.set_party_locked(false);
@@ -667,11 +717,10 @@ impl App {
         self.save_session();
     }
 
-    /// A guest's answer to "where do you want to listen": this computer as
-    /// well as the host's speaker, or the host's speaker alone. Can change
+    /// Where a guest listens: this computer as well as the host's speaker,
+    /// or the host's speaker alone. Chosen on the join card, and can change
     /// any time while in the Party.
     pub(crate) fn party_listen(self: &Rc<Self>, on: bool) {
-        self.ui.set_party_listen_open(false);
         let was = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut().filter(|h| !h.ticket.host) else { return };

@@ -35,6 +35,16 @@ pub struct PartyPerson {
     pub host: bool,
 }
 
+/// A Party seen from outside, before joining it: what the join sheet shows.
+#[derive(uniffi::Record, Clone)]
+pub struct PartyLook {
+    pub code: String,
+    /// The host's name.
+    pub host: String,
+    /// How many are in it, the host included.
+    pub members: u32,
+}
+
 /// The Party this phone is in, as the queue shows it.
 #[derive(uniffi::Record, Clone)]
 pub struct PartyView {
@@ -66,8 +76,6 @@ struct Here {
     state: Value,
     clock: Option<Clock>,
     songs: Vec<(Song, Option<String>)>,
-    /// A guest has been asked where to listen, and answered.
-    chosen: bool,
     /// A guest listens on this phone, not only on the host's.
     local: bool,
     /// A call or another app stopped this phone's sound. The Party goes on.
@@ -230,6 +238,14 @@ impl Tonearm {
         Ok(())
     }
 
+    /// Who is hosting a Party and how many are in it, without joining. Blocks
+    /// on the network. The error is what joining it would have said.
+    pub fn party_look(&self, code: String) -> Result<PartyLook, TonearmError> {
+        let code = party::code_from(&code).ok_or_else(|| "That isn't a Party code or link".to_string())?;
+        let s = party::summary(&code)?;
+        Ok(PartyLook { code: s.code, host: s.host, members: s.members })
+    }
+
     /// The Party code in a scan or a pasted link, or None if it isn't one.
     pub fn party_code_from(&self, text: String) -> Option<String> {
         party::code_from(&text)
@@ -336,7 +352,6 @@ impl Tonearm {
             let mut party = PARTY.lock().unwrap();
             let Some(here) = party.as_mut().filter(|h| !h.ticket.host) else { return };
             let was = here.local;
-            here.chosen = true;
             here.local = on;
             here.muted = false;
             was
@@ -351,11 +366,6 @@ impl Tonearm {
     /// Whether this phone plays the Party's music itself (a guest who chose to).
     pub fn party_listening_here(&self) -> bool {
         PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && h.local)
-    }
-
-    /// A guest who has yet to say where to listen: the app asks.
-    pub fn party_needs_choice(&self) -> bool {
-        PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && !h.chosen)
     }
 
     /// Silences or brings back the sound on this phone alone (a call, another
@@ -611,7 +621,6 @@ impl Tonearm {
             state: Value::Null,
             clock: None,
             songs: Vec::new(),
-            chosen: ticket.host,
             local: false,
             muted: false,
         });
