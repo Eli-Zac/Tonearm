@@ -91,7 +91,12 @@ struct Loaded {
     governor: Governor,
     /// The song wouldn't open; it is tried again after a pause.
     failed: bool,
+    /// When the gap to the host was last written to the log.
+    logged: Instant,
 }
+
+/// How often the gap to the host is written to the log while playing along.
+const GAP_LOG_EVERY: Duration = Duration::from_secs(3);
 
 /// How long a song that wouldn't open waits before the next try.
 const RETRY: Duration = Duration::from_secs(5);
@@ -514,8 +519,9 @@ impl Tonearm {
                 // Silenced here a while (a call, another app) while the host
                 // played on: to the host's place first, not the old one.
                 let ours = status.position_ms.load(Ordering::SeqCst);
-                if (ours as i64 - (host + output_latency()) as i64).abs() >= Governor::SEEK_MS {
-                    self.audio.seek((host + output_latency() + SEEK_LEAD_MS) as f32 / 1000.0);
+                let aim = party::listen_aim(host, clock.out_ms(), output_latency());
+                if (ours as i64 - aim as i64).abs() >= Governor::SEEK_MS {
+                    self.audio.seek((aim + SEEK_LEAD_MS) as f32 / 1000.0);
                 }
                 self.audio.play();
             }
@@ -523,12 +529,23 @@ impl Tonearm {
             // a few readings, closed by a hair of speed or, if big, a jump.
             audio::PLAYING => {
                 let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
-                // Where the engine should be: the host's place, plus how long
-                // this phone's sound takes to reach the ear.
-                let aim = host + output_latency();
-                let ours = status.position_ms.load(Ordering::SeqCst);
+                // Where the engine should be: the host's place, less how
+                // late the host's own sound is, plus how late this phone's is.
+                let aim = party::listen_aim(host, clock.out_ms(), output_latency());
+                let ours = status.position_now_ms();
                 if !near_end {
-                    let fix = l.governor.step(ours as i64 - aim as i64, now);
+                    let gap = ours as i64 - aim as i64;
+                    let fix = l.governor.step(gap, now);
+                    if l.logged.elapsed() >= GAP_LOG_EVERY || fix.seek {
+                        l.logged = now;
+                        crate::playing::log(&format!(
+                            "party: gap {gap} ms (host out {} ms, ours {} ms), speed {:.3}{}",
+                            clock.out_ms(),
+                            output_latency(),
+                            fix.speed.unwrap_or(l.governor.speed()),
+                            if fix.seek { ", seek" } else { "" }
+                        ));
+                    }
                     if fix.seek {
                         self.audio.seek((aim + SEEK_LEAD_MS) as f32 / 1000.0);
                     }
@@ -580,7 +597,8 @@ impl Tonearm {
     /// is. Blocks while the stream is found.
     fn party_load(&self, song: &Song, retry: bool) {
         let now = Instant::now();
-        let mut mark = Loaded { video_id: song.video_id.clone(), generation: 0, tried: now, governor: Governor::new(), failed: false };
+        let mut mark =
+            Loaded { video_id: song.video_id.clone(), generation: 0, tried: now, governor: Governor::new(), failed: false, logged: now };
         // A link that failed once is not asked for again as it was.
         if retry {
             self.resolver.forget(&song.video_id);
@@ -604,12 +622,12 @@ impl Tonearm {
         let mut loaded = LOADED.lock().unwrap();
         // The host's place now, which moved on while the stream was found.
         // The guest may have left, or turned this off, or the host changed song.
-        let (at_ms, play) = {
+        let (at_ms, host_out, play) = {
             let party = PARTY.lock().unwrap();
             let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
             let current = here.songs.first().map(|(s, _)| s.video_id.as_str());
             match here.clock.as_ref().filter(|_| current == Some(song.video_id.as_str())) {
-                Some(clock) => (clock.position_ms(), clock.playing && !here.muted),
+                Some(clock) => (clock.position_ms(), clock.out_ms(), clock.playing && !here.muted),
                 None => return,
             }
         };
@@ -618,8 +636,9 @@ impl Tonearm {
         let generation = LOCAL_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         self.audio.load(input, generation);
         // Commands run in order, so these land once the song is open.
-        if at_ms > 0 || output_latency() > 0 {
-            self.audio.seek((at_ms + output_latency() + SEEK_LEAD_MS) as f32 / 1000.0);
+        let aim = party::listen_aim(at_ms, host_out, output_latency());
+        if aim > 0 {
+            self.audio.seek((aim + SEEK_LEAD_MS) as f32 / 1000.0);
         }
         if !play {
             self.audio.pause();
@@ -811,9 +830,13 @@ impl Tonearm {
         json!({
             "song": song,
             "playing": matches!(playback.state, crate::PlayState::Playing),
-            "position_ms": playback.position_ms,
+            // To the millisecond: the copy the player reads can be 50 ms old.
+            "position_ms": playback.position_ms + self.audio.status.position_age_ms(),
             "duration_ms": playback.duration_ms,
             "at": party::now_ms(),
+            // How late this phone's own sound is (Bluetooth), so a guest
+            // listening along can be as late.
+            "out_ms": output_latency(),
             "next": next,
         })
     }

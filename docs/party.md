@@ -228,10 +228,14 @@ is done the way multiroom players such as Snapcast do it, in
   (capped at 30 s). Without both clocks (an older server, or no answer yet)
   it falls back to the old way: a fresh state as it comes, a kept one aged
   by the wall clocks.
-- **A steady hand on the engine** (`Governor`). The engine reports its place
-  ten times a second, so one reading is noise. The guest takes the median
-  of the last 5 gaps and acts on it: under 80 ms it leaves things alone (a
-  nudge once started runs on until the gap is under 30 ms); up to 500 ms it
+- **The engine's place to the millisecond.** The mixer stamps its place
+  with the time each time it is pulled (`Status::position_at_ms`), and the
+  host's state and the guest's readings both use `position_now_ms`, which
+  adds the time since. Without it, the copy the apps read was up to 50 ms
+  old on both sides, so two identical phones never quite met.
+- **A steady hand on the engine** (`Governor`). The guest takes the median
+  of the last 5 gaps and acts on it: under 35 ms it leaves things alone (a
+  nudge once started runs on until the gap is under 10 ms); up to 500 ms it
   plays a hair faster or slower, at most 1%, aiming to close the gap in
   about 4 seconds, which is not audible; from 500 ms it seeks, at most once
   in 2 seconds, and for 1.2 seconds afterwards trusts no reading. Just
@@ -266,9 +270,19 @@ is done the way multiroom players such as Snapcast do it, in
   goes. On the built-in speaker the result is kept as the baseline; on any
   other output the guest aims that much more (capped at 600 ms) ahead of
   the host, and the `Governor` starts over when the figure changes. Galaxy
-  Buds measured 240 ms over the speaker and sounded in step by ear.
+  Buds measured 240 ms over the speaker, but against the 30 ms the speaker
+  was assumed to take before it was first measured; the S22 Ultra's speaker
+  measures 68 ms, so the Buds are nearer 200 ms over it.
+- **A host on Bluetooth.** The host sends its own figure as `out_ms` in its
+  state, and a guest aims that much behind the host's place
+  (`party::listen_aim`: host place + own figure − host's figure). Before
+  this, a phone hosting on Buds was heard ~250 ms after a guest following
+  its engine.
+- Each guest writes the gap it sees to the log every 3 seconds (`party:
+  gap … ms`), for checking over adb.
 - **Not done:** the same on the desktop, where rodio can't tell the
-  output's delay. A guest on Bluetooth there still hears the song late.
+  output's delay (`OUT_MS` is 0 there). A guest on Bluetooth there still
+  hears the song late, and a desktop host on Bluetooth is heard late too.
 - **Server:** `server/src/party.ts` answers `time` before anything else.
   It must be deployed (`wrangler deploy` in `server/`) for guests to get
   the shared clock. Until then the apps work as before: an older server

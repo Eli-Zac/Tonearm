@@ -32,6 +32,12 @@ object CarLag {
     @Volatile
     var casting = false
 
-    /** The delay to take off the song's time shown on the phone, 0 outside the car. */
-    fun ms(): Long = if (connected.isEmpty() || casting) 0 else LAG_MS
+    /** The delay to take off the song's time for the lyrics: the car's, else
+     *  the phone's own output's, 0 while casting. */
+    fun ms(): Long = when {
+        casting -> 0
+        connected.isNotEmpty() -> LAG_MS
+        // The phone's own output: its buffers, and Bluetooth's delay.
+        else -> OutputLatency.heardMs
+    }
 }

@@ -34,6 +34,29 @@ object OutputLatency {
     private const val SPEAKER_KEY = "speaker-ms"
     private const val SPEAKER_DEFAULT = 30
 
+    /**
+     * How long after the engine's place its sound is heard, in ms: the delay
+     * past the mixer plus the engine's own buffer. What the lyrics take off
+     * the time so the line lights as it is sung. Before the first
+     * measurement, the speaker's (an S22 Ultra's engine track showed 189 ms
+     * in `dumpsys media.audio_flinger`).
+     */
+    @Volatile
+    var heardMs: Long = 190
+        private set
+
+    /**
+     * The engine's own buffer, in ms. cpal's Oboe stream leaves the size to
+     * Android, which gives a media track its smallest buffer: on the S22
+     * Ultra 4430 frames at 44.1 kHz in float, 100 ms.
+     */
+    private fun engineBufferMs(): Int {
+        val rate = 44100
+        val bytes = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT)
+        if (bytes <= 0) return 100
+        return (bytes / 8 * 1000 / rate).coerceIn(10, 300)
+    }
+
     /** Measures on a thread of its own and tells the core. Once at a time. */
     fun measure(context: Context, core: Tonearm) {
         if (!running.compareAndSet(false, true)) return
@@ -45,7 +68,13 @@ object OutputLatency {
                     device == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                 if (builtIn) prefs.edit().putInt(SPEAKER_KEY, ms).apply()
                 val extra = if (builtIn) 0 else (ms - prefs.getInt(SPEAKER_KEY, SPEAKER_DEFAULT)).coerceAtLeast(0)
-                Log.i(TAG, "output latency: device type $device, $ms ms past the mixer, $extra ms more than the speaker")
+                val engine = engineBufferMs()
+                heardMs = (ms + engine).toLong()
+                Log.i(
+                    TAG,
+                    "output latency: device type $device, $ms ms past the mixer, $extra ms more than the speaker, " +
+                        "engine buffer $engine ms, heard $heardMs ms after the engine's place",
+                )
                 core.partyOutputLatency(extra.toUInt())
             } catch (e: Throwable) {
                 Log.w(TAG, "output latency: ${e.message}")

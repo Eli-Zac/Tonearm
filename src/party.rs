@@ -79,7 +79,16 @@ struct Loaded {
     governor: Governor,
     /// The song wouldn't open; it is tried again after a pause.
     failed: bool,
+    /// When the gap to the host was last written to the log.
+    logged: Instant,
 }
+
+/// How often the gap to the host is written to the log while playing along.
+const GAP_LOG_EVERY: Duration = Duration::from_secs(3);
+
+/// How much later this computer's sound is heard than its own speakers'
+/// would be. rodio can't tell an output's delay, so this is the speakers'.
+const OUT_MS: u64 = 0;
 
 /// Engine generations for the host's songs start here, far from the
 /// player's own count, so the two are never taken for each other.
@@ -496,13 +505,17 @@ impl App {
         // The engine's place belongs to the song shown only once it has
         // opened it; until then it is the top.
         let ours = status.generation.load(Ordering::SeqCst) == player.generation;
-        let position = if ours { status.position_ms.load(Ordering::SeqCst) } else { 0 };
+        // To the millisecond: the copy read here can be 50 ms old.
+        let position = if ours { status.position_now_ms() } else { 0 };
         json!({
             "song": song,
             "playing": playing && ours,
             "position_ms": position,
             "duration_ms": (player.duration * 1000.0) as u64,
             "at": party::now_ms(),
+            // How late this computer's sound is past its own speakers. Not
+            // known on the desktop (rodio can't tell a Bluetooth output's delay).
+            "out_ms": OUT_MS,
             "next": next,
         })
     }
@@ -801,6 +814,9 @@ impl App {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
             let host = clock.position_ms();
+            // Where the engine should be: the host's place, less how late
+            // the host's own sound is (a phone host on Bluetooth).
+            let aim = party::listen_aim(host, clock.out_ms(), OUT_MS);
             match here.loaded.as_mut() {
                 None => Act::Open { retry: false },
                 Some(l) if l.video_id != id => {
@@ -847,18 +863,28 @@ impl App {
                             // guest) while the host played on: to the host's
                             // place first, not the old one.
                             let ours = status.position_ms.load(Ordering::SeqCst);
-                            if (ours as i64 - host as i64).abs() >= Governor::SEEK_MS {
-                                seek = Some(host + SEEK_LEAD_MS);
+                            if (ours as i64 - aim as i64).abs() >= Governor::SEEK_MS {
+                                seek = Some(aim + SEEK_LEAD_MS);
                             }
                         }
                         audio::PLAYING if !near_end => {
                             // How far this computer is from the host, judged
                             // over a few readings, closed by a hair of speed
                             // or, if big, a jump.
-                            let ours = status.position_ms.load(Ordering::SeqCst);
-                            let fix = l.governor.step(ours as i64 - host as i64, now);
+                            let ours = status.position_now_ms();
+                            let gap = ours as i64 - aim as i64;
+                            let fix = l.governor.step(gap, now);
                             if fix.seek {
-                                seek = Some(host + SEEK_LEAD_MS);
+                                seek = Some(aim + SEEK_LEAD_MS);
+                            }
+                            if l.logged.elapsed() >= GAP_LOG_EVERY || fix.seek {
+                                l.logged = now;
+                                eprintln!(
+                                    "party: gap {gap} ms (host out {} ms), speed {:.3}{}",
+                                    clock.out_ms(),
+                                    fix.speed.unwrap_or(l.governor.speed()),
+                                    if fix.seek { ", seek" } else { "" }
+                                );
                             }
                             speed = fix.speed;
                         }
@@ -942,12 +968,13 @@ impl App {
         let current = self.player.borrow().queue.first().and_then(|i| i.video_id.clone());
         let Some(clock) = here.clock.clone().filter(|_| here.local && current.as_deref() == Some(id)) else { return };
         let now = Instant::now();
-        let mut loaded = Loaded { video_id: id.to_string(), generation, tried: now, governor: Governor::new(), failed: false };
+        let mut loaded =
+            Loaded { video_id: id.to_string(), generation, tried: now, governor: Governor::new(), failed: false, logged: now };
         match input {
             Ok(input) => {
                 self.audio.load(input, generation);
                 // Commands run in order, so these land once the song is open.
-                let at = clock.position_ms();
+                let at = party::listen_aim(clock.position_ms(), clock.out_ms(), OUT_MS);
                 if at > 0 {
                     self.audio.seek((at + SEEK_LEAD_MS) as f32 / 1000.0);
                 }

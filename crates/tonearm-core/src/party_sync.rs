@@ -119,11 +119,12 @@ impl Governor {
     pub const MAX_NUDGE: f32 = 0.01;
     /// A gap this big is jumped, not nudged: at 1% it would take too long.
     pub const SEEK_MS: i64 = 500;
-    /// A gap this big starts a nudge. The engine's place is only known to
-    /// about a tenth of a second, so smaller gaps are not real.
-    pub const START_MS: i64 = 80;
+    /// A gap this big starts a nudge. Two copies of a song 35 ms apart
+    /// start to sound like a slap echo; the engine's place, read with
+    /// `Status::position_now_ms`, is good to a few milliseconds.
+    pub const START_MS: i64 = 35;
     /// A nudge in progress ends once the gap is this small.
-    pub const STOP_MS: i64 = 30;
+    pub const STOP_MS: i64 = 10;
     /// A nudge aims to close the gap in this long.
     const HORIZON_MS: f32 = 4000.0;
     /// How many errors the median is taken over.
@@ -293,7 +294,7 @@ mod tests {
     fn in_step_changes_nothing() {
         let mut governor = Governor::new();
         assert!(quiet(&feed(&mut governor, 20, 8)));
-        assert!(quiet(&feed(&mut governor, -60, 8)));
+        assert!(quiet(&feed(&mut governor, -30, 8)));
     }
 
     #[test]

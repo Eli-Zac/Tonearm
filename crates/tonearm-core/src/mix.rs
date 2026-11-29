@@ -897,6 +897,8 @@ impl Command {
 pub struct Monitor {
     /// Where the newest song is, in milliseconds of it.
     pub position_ms: AtomicU64,
+    /// When the mixer was there (`audio::clock_ms`).
+    pub position_at_ms: AtomicU64,
     /// The token of a song that just started through `Follow`.
     pub followed: AtomicU64,
 }
@@ -1045,6 +1047,7 @@ impl Mix {
             self.take_commands();
             if let Some(deck) = self.newest() {
                 let ms = (deck.position * 1000.0) as u64;
+                self.monitor.position_at_ms.store(crate::audio::clock_ms(), Ordering::Relaxed);
                 self.monitor.position_ms.store(ms, Ordering::Relaxed);
             }
         }

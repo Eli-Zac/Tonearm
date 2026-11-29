@@ -82,6 +82,9 @@ enum Command {
 pub struct Status {
     pub state: AtomicU32,
     pub position_ms: AtomicU64,
+    /// When the mixer was at `position_ms`, in `clock_ms`. The place is
+    /// copied here every 50 ms or so, so on its own it can be that old.
+    pub position_at_ms: AtomicU64,
     /// Length of the loaded track as the file states it. Zero when unknown.
     pub duration_ms: AtomicU64,
     /// Which `load` call the state belongs to.
@@ -97,6 +100,31 @@ pub struct Status {
     /// are timed by. Only what is shown takes this off.
     pub lag_ms: AtomicU64,
     pub error: Mutex<String>,
+}
+
+impl Status {
+    /// The most `position_age_ms` adds. The mixer is pulled every few tens
+    /// of milliseconds while it plays, so anything older is a stall (a
+    /// stream buffering), when the place isn't moving on.
+    const MOST_AGE_MS: u64 = 150;
+
+    /// How far the song has played on since `position_ms` was measured,
+    /// while it plays. Added to `position_ms`, the place is known to a few
+    /// milliseconds instead of to the 50 ms or so between copies, which is
+    /// what a Party needs to keep two devices together.
+    pub fn position_age_ms(&self) -> u64 {
+        if self.state.load(Ordering::SeqCst) != PLAYING {
+            return 0;
+        }
+        clock_ms()
+            .saturating_sub(self.position_at_ms.load(Ordering::SeqCst))
+            .min(Self::MOST_AGE_MS)
+    }
+
+    /// `position_ms` with `position_age_ms` added.
+    pub fn position_now_ms(&self) -> u64 {
+        self.position_ms.load(Ordering::SeqCst) + self.position_age_ms()
+    }
 }
 
 /// Where a seek sent the song, for what is shown. The engine reports the
@@ -414,8 +442,9 @@ struct Mixer {
     pulling: AtomicBool,
 }
 
-/// Milliseconds since the engine first asked, for `Mixer::pulled_ms`.
-fn clock_ms() -> u64 {
+/// Milliseconds since the engine first asked, for `Mixer::pulled_ms` and
+/// the time stamp on the engine's place.
+pub(crate) fn clock_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
@@ -821,6 +850,9 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 .store(length.map_or(0, |l| l.as_millis() as u64), Ordering::SeqCst);
             status.followed.store(followed, Ordering::SeqCst);
         }
+        status
+            .position_at_ms
+            .store(p.monitor.position_at_ms.load(Ordering::Relaxed), Ordering::SeqCst);
         status
             .position_ms
             .store(p.monitor.position_ms.load(Ordering::Relaxed), Ordering::SeqCst);

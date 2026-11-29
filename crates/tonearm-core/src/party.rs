@@ -187,6 +187,17 @@ pub struct Clock {
     duration_ms: u64,
     pub playing: bool,
     at: Instant,
+    out_ms: u64,
+}
+
+/// The most of a host's `out_ms` that is believed.
+const MAX_OUT_MS: u64 = 600;
+
+/// Where a guest's engine should be for its sound to be heard with the
+/// host's: the host's place, less how late the host's own output is, plus
+/// how late this device's is (both past a built-in speaker).
+pub fn listen_aim(host_ms: u64, host_out_ms: u64, own_out_ms: u64) -> u64 {
+    (host_ms + own_out_ms).saturating_sub(host_out_ms)
 }
 
 impl Clock {
@@ -215,7 +226,21 @@ impl Clock {
             _ if stored && playing && stamped > 0 => position_ms += now_ms().saturating_sub(stamped).min(cap),
             _ => {}
         }
-        Clock { position_ms, duration_ms: state["duration_ms"].as_u64().unwrap_or(0), playing, at: Instant::now() }
+        Clock {
+            position_ms,
+            duration_ms: state["duration_ms"].as_u64().unwrap_or(0),
+            playing,
+            at: Instant::now(),
+            out_ms: state["out_ms"].as_u64().unwrap_or(0).min(MAX_OUT_MS),
+        }
+    }
+
+    /// How much later the host's own sound is heard than its engine's place
+    /// says, past what its built-in speaker takes (`out_ms` in its state):
+    /// Bluetooth headphones on the host. A guest listening along aims this
+    /// much behind the host's place.
+    pub fn out_ms(&self) -> u64 {
+        self.out_ms
     }
 
     /// Where the song is now, in milliseconds.
@@ -765,6 +790,16 @@ mod tests {
 
     #[test]
     fn a_guest_reads_the_hosts_stamp_against_the_shared_server_clock() {
+        // A host on Bluetooth is heard 250 ms after its place: a guest on
+        // speakers aims that much behind, a guest on the same buds level.
+        let on_buds = json!({"playing": true, "position_ms": 10_000, "out_ms": 250});
+        let clock = Clock::of(&on_buds, false);
+        assert_eq!(clock.out_ms(), 250);
+        assert_eq!(listen_aim(10_000, clock.out_ms(), 0), 9_750);
+        assert_eq!(listen_aim(10_000, clock.out_ms(), 250), 10_000);
+        assert_eq!(listen_aim(100, 250, 0), 0);
+        assert_eq!(Clock::of(&json!({"out_ms": 5000}), false).out_ms(), MAX_OUT_MS);
+
         let state = json!({"playing": true, "position_ms": 1000, "duration_ms": 300_000, "at": 1, "at_srv": 50_000});
         // A live state that took 400 ms to arrive: the stamp says so.
         assert_eq!(Clock::of_at(&state, false, Some(50_400)).position_ms(), 1400);
