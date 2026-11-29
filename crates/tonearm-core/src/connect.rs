@@ -1,0 +1,316 @@
+//! Tonearm Connect: the devices signed in to one Tonearm account see what
+//! each other plays, control it, and move playback between them. The plan is
+//! `docs/tonearm-connect.md`; the server's side is `server/src/connect.ts`.
+//!
+//! Each signed-in device keeps a live connection ([`Connect`]) to its
+//! account's hub on the server. Each device plays on its own, several at
+//! once if wanted; the hub passes each one's state to the others, and
+//! commands to the device they are for. Only a move stops a device.
+
+use crate::account;
+use crate::live::{Incoming, Options, Socket};
+use crate::session::Session;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+/// One of the account's devices that is online now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    /// The account server's id for it.
+    pub id: String,
+    pub name: String,
+    /// "phone", "tablet" or "computer".
+    pub kind: String,
+    pub model: String,
+    /// The app's version.
+    pub version: String,
+    /// False for a device that is only ever a remote.
+    pub can_play: bool,
+}
+
+/// Playback handed over in a move: the queue, the song and the place.
+#[derive(Debug)]
+pub struct HandOff {
+    /// The device it came from.
+    pub from: String,
+    pub from_name: String,
+    pub session: Session,
+    pub playing: bool,
+    /// Where the song was when it was handed over.
+    pub position_ms: u64,
+    /// When that was, by the server's clock, if the old device knew it.
+    pub at_srv: Option<u64>,
+}
+
+impl HandOff {
+    /// Where to start: the place handed over, plus the time the move took
+    /// while it played (capped at 30 s, for a clock that is off).
+    pub fn start_ms(&self, server_now: Option<u64>) -> u64 {
+        match (self.playing, self.at_srv, server_now) {
+            (true, Some(at), Some(now)) => self.position_ms + now.saturating_sub(at).min(30_000),
+            _ => self.position_ms,
+        }
+    }
+}
+
+/// Something that happened, from the hub.
+#[derive(Debug)]
+pub enum Event {
+    /// Connected (again): this device's id, who is online, and what each
+    /// device that reported one plays (device id, state).
+    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)> },
+    /// Who is online changed.
+    Devices(Vec<Device>),
+    /// What a device (`from`) plays now. `state` is null once it plays
+    /// nothing, or went offline.
+    State { from: String, state: Value },
+    /// For this device to carry out, as its own buttons would: "play",
+    /// "pause", "next", "previous", "seek" (`ms`), "volume" (`level`, 0 to
+    /// 1), "shuffle" (`on`), "repeat" (`mode`), "play_item" (`item`) or
+    /// "add" (`item`, `next`).
+    Command { from: String, from_name: String, command: String, args: Value },
+    /// Playback is moving to another device: pause, and answer with
+    /// [`Connect::hand_off`].
+    GiveUp { to: String, to_name: String },
+    /// Play this: a move to this device.
+    TakeOver(HandOff),
+    /// A move to this device was called off before it started playing.
+    TakeOverCancelled,
+    /// Another device plays now: stop, and be a remote for it.
+    Released { to: String },
+    /// A move away from this device fell through: carry on as before.
+    CarryOn,
+    /// The hub refused something this device sent.
+    Refused(String),
+    /// The connection dropped; it is being made again.
+    Reconnecting,
+    /// This device is signed out or was removed. The connection stops.
+    SignedOut,
+}
+
+fn text(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().to_string()
+}
+
+fn states(v: &Value) -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = v
+        .as_object()
+        .map(|map| map.iter().map(|(id, kept)| (id.clone(), kept["state"].clone())).filter(|(_, s)| !s.is_null()).collect())
+        .unwrap_or_default();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn devices(v: &Value) -> Vec<Device> {
+    v.as_array()
+        .map(|list| {
+            list.iter()
+                .map(|d| Device {
+                    id: text(d, "id"),
+                    name: text(d, "name"),
+                    kind: text(d, "kind"),
+                    model: text(d, "model"),
+                    version: text(d, "version"),
+                    can_play: d["can_play"].as_bool().unwrap_or(true),
+                })
+                .filter(|d| !d.id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A message from the hub as an event. None for anything unknown.
+fn event(v: &Value) -> Option<Event> {
+    Some(match v["type"].as_str()? {
+        "welcome" => Event::Welcome {
+            you: text(v, "you"),
+            devices: devices(&v["devices"]),
+            states: states(&v["states"]),
+        },
+        "devices" => Event::Devices(devices(&v["devices"])),
+        "state" => Event::State { from: text(v, "from"), state: v["state"].clone() },
+        "command" => Event::Command {
+            from: text(v, "from"),
+            from_name: text(v, "from_name"),
+            command: text(v, "command"),
+            args: v["args"].clone(),
+        },
+        "give_up" => Event::GiveUp { to: text(v, "to"), to_name: text(v, "to_name") },
+        "take_over" => Event::TakeOver(HandOff {
+            from: text(v, "from"),
+            from_name: text(v, "from_name"),
+            session: Session::parse(&v["session"].to_string())?,
+            playing: v["playing"].as_bool().unwrap_or(false),
+            position_ms: v["position_ms"].as_u64().unwrap_or(0),
+            at_srv: v["at_srv"].as_u64(),
+        }),
+        "take_over_cancelled" => Event::TakeOverCancelled,
+        "released" => Event::Released { to: text(v, "to") },
+        "carry_on" => Event::CarryOn,
+        "error" => Event::Refused(text(v, "error")),
+        "removed" => Event::SignedOut,
+        _ => return None,
+    })
+}
+
+fn connect_event(incoming: Incoming) -> Option<Event> {
+    match incoming {
+        Incoming::Message(v) => event(&v),
+        Incoming::Reconnecting => Some(Event::Reconnecting),
+        Incoming::Refused(_) | Incoming::Removed => Some(Event::SignedOut),
+    }
+}
+
+/// The live connection to the account's hub. It reconnects by itself until
+/// this device is signed out or it is dropped. This device's latest `state`
+/// is sent again on reconnecting.
+pub struct Connect {
+    socket: Socket,
+}
+
+impl Connect {
+    /// Connects as this device. None when it isn't signed in.
+    /// `version` is the app's; `can_play` false for a remote-only device.
+    pub fn start(version: &str, can_play: bool) -> Option<Connect> {
+        let token = account::token()?;
+        Some(Connect::with_token(token, version, can_play))
+    }
+
+    /// As [`Connect::start`], with a device token given.
+    pub fn with_token(token: String, version: &str, can_play: bool) -> Connect {
+        let socket = Socket::open(Options {
+            path: "/v1/connect".into(),
+            token,
+            name: "connect",
+            hello: Some(json!({ "type": "hello", "version": version, "can_play": can_play })),
+            resend: &["state"],
+            ends: &["removed"],
+        });
+        Connect { socket }
+    }
+
+    /// The server's time now in milliseconds, as best this device knows it.
+    pub fn server_now(&self) -> Option<u64> {
+        self.socket.server_now()
+    }
+
+    /// What this device plays now (null: nothing), for the others. Stamped with the server's time (`at_srv`) when known, so
+    /// remotes can tell how old the place in it is. The state is the same
+    /// shape as a Party host's (`song`, `playing`, `position_ms`,
+    /// `duration_ms`, `next`), plus `volume`, `shuffle` and `repeat`.
+    pub fn send_state(&self, mut state: Value) {
+        if let (Some(now), Some(map)) = (self.server_now(), state.as_object_mut()) {
+            map.insert("at_srv".into(), json!(now));
+        }
+        self.socket.send(json!({ "type": "state", "state": state }));
+    }
+
+    /// Asks device `to` to do something: see [`Event::Command`] for the
+    /// commands and their `args`.
+    pub fn command(&self, to: &str, command: &str, args: Value) {
+        self.socket.send(json!({ "type": "command", "to": to, "command": command, "args": args }));
+    }
+
+    /// Moves what device `from` plays to device `to`; `from` stops once
+    /// `to` plays. Either may be this device.
+    pub fn transfer(&self, from: &str, to: &str) {
+        self.socket.send(json!({ "type": "transfer", "from": from, "to": to }));
+    }
+
+    /// The answer to [`Event::GiveUp`]: what was playing, handed to the new
+    /// device. `position_ms` is the place in the song as the device paused.
+    pub fn hand_off(&self, session: &Session, playing: bool, position_ms: u64) {
+        let session: Value = serde_json::from_str(&session.serialize()).unwrap_or(Value::Null);
+        let mut message =
+            json!({ "type": "hand_off", "session": session, "playing": playing, "position_ms": position_ms });
+        if let Some(now) = self.server_now() {
+            message["at_srv"] = json!(now);
+        }
+        self.socket.send(message);
+    }
+
+    /// Events since the last call.
+    pub fn events(&self) -> Vec<Event> {
+        self.socket.incoming().into_iter().filter_map(connect_event).collect()
+    }
+
+    /// Waits up to `wait` for the next event.
+    pub fn next_event(&self, wait: Duration) -> Option<Event> {
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if let Some(event) = connect_event(self.socket.next(left)?) {
+                return Some(event);
+            }
+            if left.is_zero() {
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hubs_messages_become_events() {
+        let welcome = json!({
+            "type": "welcome", "you": "d1",
+            "states": {"d2": {"state": {"playing": true}, "at": 1}, "d1": {"state": null, "at": 1}},
+            "devices": [
+                {"id": "d1", "name": "Laptop", "kind": "computer", "model": "", "version": "0.17.0", "can_play": true},
+                {"id": "d2", "name": "S22 Ultra", "kind": "phone"},
+                {"name": "no id"}
+            ]
+        });
+        let Some(Event::Welcome { you, devices, states }) = event(&welcome) else { panic!() };
+        assert_eq!(you, "d1");
+        assert_eq!(states.len(), 1);
+        assert_eq!((states[0].0.as_str(), &states[0].1["playing"]), ("d2", &json!(true)));
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[1].kind, "phone");
+        assert!(devices[1].can_play);
+
+        let none = json!({"type": "devices", "devices": []});
+        assert!(matches!(event(&none), Some(Event::Devices(d)) if d.is_empty()));
+        let command = json!({"type": "command", "from": "d1", "from_name": "Laptop", "command": "seek", "args": {"ms": 5000}});
+        let Some(Event::Command { command, args, .. }) = event(&command) else { panic!() };
+        assert_eq!((command.as_str(), args["ms"].as_u64()), ("seek", Some(5000)));
+        assert!(matches!(event(&json!({"type": "give_up", "to": "d2"})), Some(Event::GiveUp { .. })));
+        assert!(matches!(event(&json!({"type": "carry_on"})), Some(Event::CarryOn)));
+        assert!(matches!(event(&json!({"type": "removed"})), Some(Event::SignedOut)));
+        assert!(event(&json!({"type": "something new"})).is_none());
+    }
+
+    #[test]
+    fn a_hand_off_carries_the_queue_and_starts_where_it_should() {
+        let item = |id: &str| crate::innertube::model::Item {
+            title: format!("Song {id}"),
+            video_id: Some(id.into()),
+            ..Default::default()
+        };
+        let session = Session { queue: vec![item("a"), item("b")], index: 1, position: 61.0, volume: 0.5, ..Default::default() };
+        let sent: Value = serde_json::from_str(&session.serialize()).unwrap();
+        let message = json!({
+            "type": "take_over", "from": "d1", "from_name": "Laptop",
+            "session": sent, "playing": true, "position_ms": 61_000, "at_srv": 100_000
+        });
+        let Some(Event::TakeOver(hand)) = event(&message) else { panic!() };
+        assert_eq!(hand.session.queue.len(), 2);
+        assert_eq!(hand.session.index, 1);
+        assert_eq!(hand.session.queue[1].video_id.as_deref(), Some("b"));
+        // The move took 400 ms while it played.
+        assert_eq!(hand.start_ms(Some(100_400)), 61_400);
+        // Without the clock, the place as handed over.
+        assert_eq!(hand.start_ms(None), 61_000);
+        // A clock far off doesn't send it miles on.
+        assert_eq!(hand.start_ms(Some(10_000_000)), 91_000);
+        // Paused: the place as it was.
+        let paused = HandOff { playing: false, ..hand };
+        assert_eq!(paused.start_ms(Some(200_000)), 61_000);
+
+        // A session that can't be read isn't a move.
+        assert!(event(&json!({"type": "take_over", "session": {"queue": []}})).is_none());
+    }
+}

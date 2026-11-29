@@ -9,13 +9,7 @@
 use crate::account::{self, Qr};
 use crate::innertube::agent;
 use serde_json::{json, Value};
-use crate::party_sync::{mono_ms, ClockSync};
-use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
-use std::thread;
+use crate::live::{Incoming, Options, Socket};
 use std::time::{Duration, Instant};
 
 /// Where Party links point. The site opens the app (an Android App Link)
@@ -417,45 +411,37 @@ fn event(v: &Value) -> Option<Event> {
     })
 }
 
-/// The live connection to a Party's room. It reconnects by itself (1 s,
-/// doubling up to 60 s) until the Party ends, this device is removed, or it
-/// is dropped. Messages sent while it is reconnecting are dropped, except the
-/// host's latest `state`, which is sent again on reconnecting.
+/// The live connection to a Party's room (a [`live::Socket`]). It reconnects
+/// by itself until the Party ends, this device is removed, or it is dropped.
+/// Messages sent while it is reconnecting are dropped, except the host's
+/// latest `state`, which is sent again on reconnecting.
 pub struct Live {
-    out: Sender<Value>,
-    events: std::sync::Mutex<Receiver<Event>>,
-    stop: Arc<AtomicBool>,
-    /// This device's offset from the room server's clock, measured on the
-    /// connection's thread.
-    clock: Arc<std::sync::Mutex<ClockSync>>,
+    socket: Socket,
 }
 
 impl Live {
     pub fn connect(ticket: &Ticket) -> Live {
-        let (out, outgoing) = mpsc::channel();
-        let (incoming, events) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let ticket = ticket.clone();
-        let quit = stop.clone();
-        let clock = Arc::new(std::sync::Mutex::new(ClockSync::default()));
-        let measured = clock.clone();
-        thread::Builder::new()
-            .name("party".into())
-            .spawn(move || run(ticket, outgoing, incoming, quit, measured))
-            .ok();
-        Live { out, events: std::sync::Mutex::new(events), stop, clock }
+        let socket = Socket::open(Options {
+            path: format!("/v1/party/{}/live", ticket.code),
+            token: ticket.token.clone(),
+            name: "party",
+            hello: None,
+            resend: &["state"],
+            ends: &["removed", "ended"],
+        });
+        Live { socket }
     }
 
     /// The room server's time now in milliseconds, as best this device
     /// knows it. None until the room has answered a time request (and for
     /// good with a server that doesn't know them).
     pub fn server_now(&self) -> Option<u64> {
-        self.clock.lock().ok()?.server_now()
+        self.socket.server_now()
     }
 
     /// Sends one message to the room: `{"type": "add", ...}` and so on.
     pub fn send(&self, message: Value) {
-        let _ = self.out.send(message);
+        self.socket.send(message);
     }
 
     /// The host's state, for the guests. Stamped with the room server's time
@@ -469,297 +455,33 @@ impl Live {
 
     /// Events since the last call.
     pub fn events(&self) -> Vec<Event> {
-        self.events.lock().map(|e| e.try_iter().collect()).unwrap_or_default()
+        self.socket.incoming().into_iter().filter_map(party_event).collect()
     }
 
     /// Waits up to `wait` for the next event.
     pub fn next_event(&self, wait: Duration) -> Option<Event> {
-        self.events.lock().ok()?.recv_timeout(wait).ok()
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-/// A connection to the server, with or without TLS.
-enum Stream {
-    Plain(TcpStream),
-    #[cfg(not(target_os = "android"))]
-    Tls(native_tls::TlsStream<TcpStream>),
-    #[cfg(target_os = "android")]
-    Tls(rustls::StreamOwned<rustls::ClientConnection, TcpStream>),
-}
-
-impl Stream {
-    fn tcp(&self) -> &TcpStream {
-        match self {
-            Stream::Plain(s) => s,
-            #[cfg(not(target_os = "android"))]
-            Stream::Tls(s) => s.get_ref(),
-            #[cfg(target_os = "android")]
-            Stream::Tls(s) => &s.sock,
-        }
-    }
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Stream::Plain(s) => s.read(buf),
-            Stream::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            Stream::Plain(s) => s.write(buf),
-            Stream::Tls(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Stream::Plain(s) => s.flush(),
-            Stream::Tls(s) => s.flush(),
-        }
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-fn secure(host: &str, tcp: TcpStream) -> Result<Stream, String> {
-    let connector = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
-    connector.connect(host, tcp).map(Stream::Tls).map_err(|e| format!("secure connection failed: {e}"))
-}
-
-#[cfg(target_os = "android")]
-fn secure(host: &str, mut tcp: TcpStream) -> Result<Stream, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
-    let mut connection = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
-    while connection.is_handshaking() {
-        connection.complete_io(&mut tcp).map_err(|e| format!("secure connection failed: {e}"))?;
-    }
-    Ok(Stream::Tls(rustls::StreamOwned::new(connection, tcp)))
-}
-
-/// Why a connection attempt ended.
-enum Stop {
-    /// Try again after a wait.
-    Retry(String),
-    /// Don't: the Party is gone, or this device was removed.
-    Done,
-}
-
-fn run(
-    ticket: Ticket,
-    outgoing: Receiver<Value>,
-    events: Sender<Event>,
-    stop: Arc<AtomicBool>,
-    clock: Arc<std::sync::Mutex<ClockSync>>,
-) {
-    let mut wait = Duration::from_secs(1);
-    // Cleared for good when the server turns out not to know time requests.
-    let timing = AtomicBool::new(true);
-    let mut last_state: Option<Value> = None;
-    let mut first = true;
-    while !stop.load(Ordering::Relaxed) {
-        if !first {
-            let _ = events.send(Event::Reconnecting);
-        }
-        first = false;
-        let started = Instant::now();
-        match session(&ticket, &outgoing, &events, &stop, &mut last_state, &clock, &timing) {
-            Stop::Done => return,
-            Stop::Retry(why) => eprintln!("party: connection dropped ({why})"),
-        }
-        // A connection that lasted a while starts the waits over.
-        if started.elapsed() > Duration::from_secs(60) {
-            wait = Duration::from_secs(1);
-        }
         let until = Instant::now() + wait;
-        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(100));
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let incoming = self.socket.next(left)?;
+            if let Some(event) = party_event(incoming) {
+                return Some(event);
+            }
+            if left.is_zero() {
+                return None;
+            }
         }
-        wait = (wait * 2).min(Duration::from_secs(60));
     }
 }
 
-/// One connection, until it drops or the Party ends.
-fn session(
-    ticket: &Ticket,
-    outgoing: &Receiver<Value>,
-    events: &Sender<Event>,
-    stop: &AtomicBool,
-    last_state: &mut Option<Value>,
-    clock: &std::sync::Mutex<ClockSync>,
-    timing: &AtomicBool,
-) -> Stop {
-    let server = account::server();
-    let (tls, rest) = match server.split_once("://") {
-        Some(("https", rest)) => (true, rest),
-        Some(("http", rest)) => (false, rest),
-        _ => return Stop::Retry(format!("bad server address {server}")),
-    };
-    let host_port = rest.split('/').next().unwrap_or(rest);
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(if tls { 443 } else { 80 })),
-        None => (host_port.to_string(), if tls { 443 } else { 80 }),
-    };
-    let Some(addr) = (host.as_str(), port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-        return Stop::Retry(format!("couldn't find {host}"));
-    };
-    let tcp = match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
-        Ok(tcp) => tcp,
-        Err(e) => return Stop::Retry(e.to_string()),
-    };
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = tcp.set_nodelay(true);
-    let stream = if tls {
-        match secure(&host, tcp) {
-            Ok(s) => s,
-            Err(e) => return Stop::Retry(e),
-        }
-    } else {
-        Stream::Plain(tcp)
-    };
-
-    let scheme = if tls { "wss" } else { "ws" };
-    let url = format!("{scheme}://{host_port}/v1/party/{}/live", ticket.code);
-    let request = match tungstenite::http::Request::builder()
-        .uri(&url)
-        .header("host", host_port)
-        .header("authorization", format!("Bearer {}", ticket.token))
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", tungstenite::handshake::client::generate_key())
-        .body(())
-    {
-        Ok(r) => r,
-        Err(e) => return Stop::Retry(e.to_string()),
-    };
-    let mut socket = match tungstenite::client(request, stream) {
-        Ok((socket, _)) => socket,
-        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
-            // Gone or not ours any more: no point trying again.
-            if matches!(response.status().as_u16(), 401 | 404) {
-                let _ = events.send(Event::Ended("The Party has ended".into()));
-                return Stop::Done;
-            }
-            return Stop::Retry(format!("the server answered {}", response.status()));
-        }
-        Err(e) => return Stop::Retry(e.to_string()),
-    };
-    // Short reads from here, so sending isn't held up waiting for messages.
-    let _ = socket.get_ref().tcp().set_read_timeout(Some(Duration::from_millis(100)));
-
-    // The host's state again after a reconnect, so guests don't miss a change.
-    if let Some(state) = last_state.clone() {
-        let _ = socket.send(tungstenite::Message::text(json!({ "type": "state", "state": state }).to_string()));
-    }
-    let mut pinged = Instant::now();
-    // Time requests: quick ones at first, to learn the offset soon, then
-    // now and then to keep it. A server that doesn't answer is given up on.
-    let mut timed: Option<Instant> = None;
-    let mut asked = 0u32;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            let _ = socket.close(None);
-            let _ = socket.flush();
-            return Stop::Done;
-        }
-        loop {
-            match outgoing.try_recv() {
-                Ok(message) => {
-                    if message["type"] == "state" {
-                        *last_state = Some(message["state"].clone());
-                    }
-                    if let Err(e) = socket.send(tungstenite::Message::text(message.to_string())) {
-                        return Stop::Retry(e.to_string());
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    let _ = socket.close(None);
-                    return Stop::Done;
-                }
-            }
-        }
-        // The room answers "ping" with "pong" without waking up; it keeps
-        // the connection open through routers that drop quiet ones.
-        if pinged.elapsed() > Duration::from_secs(25) {
-            pinged = Instant::now();
-            if let Err(e) = socket.send(tungstenite::Message::text("ping")) {
-                return Stop::Retry(e.to_string());
-            }
-        }
-        if timing.load(Ordering::Relaxed) {
-            let have = clock.lock().map(|c| c.samples()).unwrap_or(0);
-            let every = if have < 6 { Duration::from_millis(800) } else { Duration::from_secs(15) };
-            if timed.is_none_or(|at| at.elapsed() >= every) {
-                timed = Some(Instant::now());
-                asked += 1;
-                if have == 0 && asked > 5 {
-                    timing.store(false, Ordering::Relaxed);
-                } else if let Err(e) = socket
-                    .send(tungstenite::Message::text(json!({ "type": "time", "t0": mono_ms() }).to_string()))
-                {
-                    return Stop::Retry(e.to_string());
-                }
-            }
-        }
-        match socket.read() {
-            Ok(tungstenite::Message::Text(raw)) => {
-                // Stamped before anything else, for the trip's length.
-                let received = mono_ms();
-                if raw.as_str() == "pong" {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(raw.as_str()) else { continue };
-                if v["type"] == "time" {
-                    if let (Some(sent), Some(server)) = (v["t0"].as_u64(), v["now"].as_u64()) {
-                        if let Ok(mut c) = clock.lock() {
-                            c.add(sent, received, server);
-                        }
-                    }
-                    continue;
-                }
-                // An older server doesn't know time requests: stop asking,
-                // and don't bother anyone with its answer.
-                if v["type"] == "error" && v["error"].as_str().is_some_and(|e| e.starts_with("unknown message time")) {
-                    timing.store(false, Ordering::Relaxed);
-                    continue;
-                }
-                if let Some(e) = event(&v) {
-                    let done = matches!(e, Event::Removed | Event::Ended(_));
-                    let _ = events.send(e);
-                    if done {
-                        return Stop::Done;
-                    }
-                }
-            }
-            Ok(tungstenite::Message::Close(frame)) => {
-                if frame.as_ref().is_some_and(|f| u16::from(f.code) == 4001) {
-                    let _ = events.send(Event::Removed);
-                    return Stop::Done;
-                }
-                return Stop::Retry("closed".into());
-            }
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(e) => return Stop::Retry(e.to_string()),
-        }
+/// What came in on the room's connection, as a Party event.
+fn party_event(incoming: Incoming) -> Option<Event> {
+    match incoming {
+        Incoming::Message(v) => event(&v),
+        Incoming::Reconnecting => Some(Event::Reconnecting),
+        // Gone or not ours any more.
+        Incoming::Refused(_) => Some(Event::Ended("The Party has ended".into())),
+        Incoming::Removed => Some(Event::Removed),
     }
 }
 

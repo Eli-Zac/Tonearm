@@ -3,11 +3,14 @@
 import { sendMail, type MailEnv } from "./mail";
 import { PartyRoom, partyCode, cleanPartyCode } from "./party";
 
-export { PartyRoom };
+import { ConnectHub } from "./connect";
+
+export { PartyRoom, ConnectHub };
 
 interface Env extends MailEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
+  CONNECT: any; // DurableObjectNamespace of ConnectHub
   BASE_HOST: string;
   PARTY_LINK: string;
 }
@@ -288,7 +291,36 @@ async function removeDevice(s: Session, env: Env, id: string): Promise<Response>
     .bind(id, s.account_id)
     .run();
   if (!done.meta.changes) throw new Fail(404, "no such device");
+  // Close the device's live connection. A hub failure never fails the removal.
+  try {
+    await hub(env, s.account_id).fetch(
+      new Request("https://connect/drop", { method: "POST", body: JSON.stringify({ device_id: id }) }),
+    );
+  } catch (e) {
+    console.error("telling the hub about a removed device failed:", e);
+  }
   return json({ ok: true });
+}
+
+const hub = (env: Env, accountId: string) => env.CONNECT.get(env.CONNECT.idFromName(accountId));
+
+// GET /v1/connect  (signed in, WebSocket)  ->  the account's Tonearm Connect hub
+async function connect(s: Session, env: Env, req: Request): Promise<Response> {
+  if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new Fail(426, "WebSocket only");
+  const row = await env.DB.prepare("SELECT name, kind, model FROM devices WHERE id = ?").bind(s.device_id).first();
+  if (!row) throw new Fail(401, "this device is signed out");
+  // A fresh set of headers: the device's details come from its row, never from the client.
+  const headers = new Headers();
+  for (const name of ["upgrade", "connection", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions"]) {
+    const value = req.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  // Encoded, since a header can't carry every character a name can.
+  headers.set("x-device-id", s.device_id);
+  headers.set("x-device-name", encodeURIComponent(row.name ?? ""));
+  headers.set("x-device-kind", encodeURIComponent(row.kind ?? ""));
+  headers.set("x-device-model", encodeURIComponent(row.model ?? ""));
+  return hub(env, s.account_id).fetch(new Request("https://connect/live", { method: "GET", headers }));
 }
 
 // GET /v1/settings?since=<ms>  ->  changed entries (deleted ones have value null)
@@ -462,6 +494,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path.startsWith("/v1/devices/") && method === "DELETE") {
       return removeDevice(s, env, path.slice("/v1/devices/".length));
     }
+    if (path === "/v1/connect" && method === "GET") return connect(s, env, req);
     if (path === "/v1/settings" && method === "GET") return readSettings(s, env, url);
     if (path === "/v1/settings" && method === "PUT") return writeSettings(s, env, req);
   }

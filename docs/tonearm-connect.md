@@ -20,7 +20,10 @@ code and commit messages.
 - **Pick up:** a device that opens while another plays shows that playback,
   and can take it over with one tap.
 
-One device on an account plays at a time. The others are remotes for it.
+Devices play on their own, several at once if wanted (the laptop in one
+room, the phone in another): playing on one device never stops another.
+Only a move does, and only the device it moves from. Any device can be a
+remote for any other that plays.
 
 ## What exists already
 
@@ -55,9 +58,10 @@ connections. Each device that is signed in and open keeps a WebSocket to it.
 - The hub uses the hibernation WebSocket API, so idle connections cost
   nothing while nobody is playing.
 - The hub keeps, in memory and in its own storage: which devices are online,
-  which one is active, and the active device's last reported state. A device
+  each online device's last reported state, and a move under way. A device
   that connects gets that at once, so it can show what is playing without
-  waiting.
+  waiting. A device's state is forgotten when it goes offline (it sends it
+  again on reconnecting).
 - The hub only passes messages along and keeps the latest state. Playback
   itself happens on the devices.
 
@@ -74,52 +78,69 @@ From a device to the hub:
 | type | what it carries |
 | --- | --- |
 | `hello` | app version, device kind, whether it can play (a device can be a remote only) |
-| `state` | the active device's state: song (video id, title, artists, art, length), playing or paused, position and when it was measured, volume, shuffle, repeat, the next few songs |
-| `command` | `to` (a device id) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {0..1}`, `shuffle {on}`, `repeat {mode}`, `play_item {item}`, `add {item, next}` |
-| `transfer` | `to`: move playback to that device |
+| `state` | what this device plays: song (video id, title, artists, art, length), playing or paused, position and when it was measured, volume, shuffle, repeat, the next few songs. `null` once it plays nothing |
+| `command` | `to` (a device id, required) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {level}`, `shuffle {on}`, `repeat {mode}`, `play_item {item}`, `add {item, next}` |
+| `transfer` | `from` and `to`: move what `from` plays to `to` |
 | `hand_off` | the old device's answer to a transfer: the `Session`, playing or not, the position and when it was measured |
 
 From the hub to a device:
 
 | type | what it carries |
 | --- | --- |
-| `devices` | the online devices, and which one is active. Sent on connect and on every change |
-| `state` | the active device's latest state, passed on to everyone else |
-| `command` | a command for this device to carry out |
-| `give_up` | this device is asked to hand off playback (a transfer away from it) |
+| `welcome` | on connecting: this device's id (`you`), the online devices, and what each one plays (`states`, by device id) |
+| `devices` | the online devices. Sent on every change |
+| `state` | what a device plays (`from`), passed on to everyone else; `null` once it plays nothing or goes offline |
+| `command` | a command for this device to carry out, with `from` and `from_name` |
+| `give_up` | this device is asked to hand off playback (a transfer away from it, `to` and `to_name`) |
 | `take_over` | this device is to play the `hand_off` that came with it |
+| `take_over_cancelled` | a move to this device fell through before it started playing |
+| `released` | what this device played moved to `to`: stop |
+| `carry_on` | a move away from this device fell through: play on as before |
+| `removed` | this device was signed out or removed; the socket closes with 4001 |
 | `error` | why something was refused, for example a transfer to a device that went offline |
 
-The active device sends `state` when something changes (song, play or pause,
-a seek, volume, shuffle, repeat, the queue), and every 15 seconds while
-playing. Remotes draw the progress bar from the position and its timestamp, so
-nothing is sent every second. The server's time comes with every message, so
-each device can correct for its own clock.
+Every message carries the server's `now`, and a `time {t0}` request is
+answered at once, as in a Party, so devices share the server's clock
+(`party_sync::ClockSync`). A device stamps its state with `at_srv`, and a
+`hand_off` too, so the new device starts at the place plus the time the
+move took (`connect::HandOff::start_ms`).
+
+The state is the shape a Party host sends (`song`, `playing`,
+`position_ms`, `duration_ms`, `next`), plus `volume`, `shuffle` and
+`repeat`.
+
+A device that plays sends `state` when something changes (song, play or
+pause, a seek, volume, shuffle, repeat, the queue), and every 15 seconds
+while playing. Remotes draw the progress bar from the position and its
+timestamp, so nothing is sent every second.
 
 ### Moving playback
 
-1. A remote (or the device itself) sends `transfer {to: B}`.
-2. The hub sends `give_up` to the active device A.
+1. A remote (or either device) sends `transfer {from: A, to: B}`.
+2. The hub sends `give_up` to A.
 3. A pauses, and answers `hand_off` with its `Session`, whether it was
    playing, and the position with its timestamp.
-4. The hub sends `take_over` to B, and marks B active.
-5. B loads the queue, seeks to the position plus the time the move took, and
-   plays if A was playing. It then sends `state`.
-6. A stops, keeps nothing playing, and becomes a remote showing B.
+4. The hub sends `take_over` to B.
+5. B loads the queue (in place of whatever it played), seeks to the
+   position plus the time the move took, and plays if A was playing. It
+   then sends `state`.
+6. The hub sends `released` to A, which stops and plays nothing.
 
 If B is offline or does not send `state` within about 10 seconds, the hub
 tells A to carry on and sends `error` to whoever asked. Nothing is lost
-before B confirms.
+before B confirms. One move at a time per account.
 
-A device that nobody has made active (the app just opened) becomes active by
-pressing play on itself: it sends `state`, and the hub moves "active" to it
-and tells the old active device to pause. Two devices never play at once.
+Pressing play on a device plays there and nowhere else changes: two
+devices can play different songs at once. (Tried with two pretend devices
+in `examples/connect.rs` against `wrangler dev`: both playing, one pausing
+and seeking the other, a move while paused and while playing, and a move
+to a device that isn't there.)
 
 ### Last.fm, Discord and history
 
-Only the active device scrobbles, sets "now playing", adds to the YouTube
-Music history and records listening. A remote does none of these, so nothing
-is counted twice.
+Only a device that plays scrobbles, sets "now playing", adds to the
+YouTube Music history and records listening. A remote does none of these
+for what it controls, so nothing is counted twice.
 
 Discord can only be shown from the desktop app. A desktop app that is a
 remote for a phone can show the phone's song as its Discord status, from the
@@ -130,7 +151,9 @@ the account" item on the account plan. It is off unless the user turns it on.
 
 ### Core (`crates/tonearm-core/src/connect.rs`)
 
-Shared by both apps, as `account.rs` is.
+Shared by both apps, as `account.rs` is. The live connection itself
+(reconnecting, pings, the shared clock, the latest `state` sent again after
+a reconnect) is `live.rs`, which a Party's `party::Live` uses too.
 
 - A background thread that keeps the WebSocket open while the device is
   signed in: it connects, sends `hello`, reconnects with backoff (1 s up to
@@ -156,8 +179,8 @@ Shared by both apps, as `account.rs` is.
 - **Active mode:** the app sends `state` from the places that already update
   the player bar, the taskbar and Discord, and carries out commands through
   the same functions its own buttons call.
-- **Cast:** casting is something the active device does. A desktop that is
-  casting is still the active device, and its `state` says it is casting to
+- **Cast:** casting is something a playing device does. A desktop that is
+  casting still plays, and its `state` says it is casting to
   which speaker.
 
 ### Android
@@ -197,14 +220,18 @@ Each phase can be used on its own and is tested before the next starts.
    `connect.rs` with tests. Tried with two desktop copies under their own
    profiles (`TONEARM_PROFILE`) and a small command-line client in the core's
    examples: devices appear and disappear, state passes along, a transfer
-   completes and times out correctly.
-2. **Desktop.** The Devices panel section, active mode (state and commands),
+   completes and times out correctly. **Built** (2026-11-29): `server/src/connect.ts`,
+   `crates/tonearm-core/src/connect.rs` and `live.rs`, `examples/connect.rs`
+   (and `examples/account.rs` `code`/`signin` for test profiles). Tried
+   against `wrangler dev`, all but the 10-second timeout. Not deployed yet:
+   it goes out with phase 2, when an app first uses it.
+2. **Desktop.** The Devices panel section, playing mode (state and commands),
    remote mode, and moving playback. Tried between two desktop copies, then
    a real PC and a laptop.
 3. **Android.** The same on the phone, with the foreground service rules.
    Tried phone to PC, PC to phone (app open, then app playing in the
    background), and on the emulator.
-4. **The rest.** Only the active device scrobbles; Discord from a remote
+4. **The rest.** Only a playing device scrobbles; Discord from a remote
    device; the "play here or there" question; error and offline messages;
    reconnecting after sleep and network changes.
 5. **Later, if wanted.** Push messages to wake an idle phone; volume from the
@@ -217,7 +244,7 @@ phase 4 about one, plus testing on real devices throughout.
 
 - Should a device that opens while another plays offer to take over (a bar at
   the bottom: "Playing on Pixel. Play here?"), or only show it?
-- When a song is picked on a remote, play it on the active device by default,
+- When a song is picked on a remote, play it on the device being controlled by default,
   or ask the first time?
 - Should Tonearm Connect be on for every signed-in device, or have a switch in
   Settings?

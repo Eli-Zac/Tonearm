@@ -19,12 +19,18 @@
       "migrations_dir": "migrations"
     }
   ],
-  // One PartyRoom per Party (src/party.ts), with SQLite storage, which the
-  // free plan includes.
+  // One PartyRoom per Party (src/party.ts) and one ConnectHub per account
+  // (src/connect.ts), with SQLite storage, which the free plan includes.
   "durable_objects": {
-    "bindings": [{ "name": "PARTY", "class_name": "PartyRoom" }]
+    "bindings": [
+      { "name": "PARTY", "class_name": "PartyRoom" },
+      { "name": "CONNECT", "class_name": "ConnectHub" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PartyRoom"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PartyRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["ConnectHub"] }
+  ],
   "vars": {
     // Where Party links point: the landing page, which opens the app.
     "PARTY_LINK": "https://tonearm.eli-zac.dev/party/",

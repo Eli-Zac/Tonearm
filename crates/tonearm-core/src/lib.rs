@@ -13,6 +13,7 @@ pub mod backdrop;
 #[cfg(feature = "beat-model")]
 pub mod beat_model;
 pub mod cast;
+pub mod connect;
 pub mod decode;
 pub mod explore;
 pub mod history;
@@ -27,6 +28,7 @@ pub mod mix;
 /// UI-agnostic editor state and picture data for playlist transitions.
 pub mod mix_editor;
 pub mod offline;
+pub mod live;
 pub mod party;
 pub mod party_sync;
 pub mod pool;
