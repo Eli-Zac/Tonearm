@@ -172,6 +172,19 @@ has come:
   headphones, which would pause the whole Party. On the desktop the host's
   songs stand in for the queue while the guest's own is put aside, and
   nothing of the Party is saved as the session.
+- **Where a guest listens** (phone). Joining asks "Where do you want to
+  listen?": the host's speaker alone, or this phone as well. Backing out is
+  the host's speaker. It can change any time from the Party's ⋯ menu ("Play
+  on this phone"). Listening here, the core's `party_follow` (on the Party's
+  thread) opens the host's song in the guest's own engine, past the queue,
+  at the host's place, and keeps it playing or paused as the host is,
+  seeking when it drifts more than 2.5 seconds. The queue thread leaves the
+  queue's upkeep (advancing, saving the session, history) alone meanwhile.
+  This phone then holds audio focus like a player, but a call, another app
+  or unplugged headphones only silence this phone (`party_mute`), never the
+  host. Leaving puts the guest's own song back, paused at the place it was
+  left. When the host doesn't let others change what's playing, a guest's
+  play and pause on this phone are this phone's own.
 - Not yet: the confirmation "Add to the Party's queue?" when a guest picks a
   song to play and the host doesn't let others change what's playing (a
   note says it was added instead).

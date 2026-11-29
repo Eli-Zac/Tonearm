@@ -240,8 +240,15 @@ fun PartyHeader(core: Core, ui: PartyUi, modifier: Modifier = Modifier) {
                 if (ui.menu) {
                     // Read when the menu opens: whether it casts changes without the Party changing.
                     var tv by remember { mutableStateOf(core.partyTv()) }
+                    // Read when the menu opens, as the TV's toggles are.
+                    var here by remember { mutableStateOf(core.partyListeningHere()) }
                     PartyMenu(
                         host = p.host,
+                        listeningHere = here.takeIf { !p.host },
+                        onListenHere = { on ->
+                            here = on
+                            scope.launch(Dispatchers.IO) { core.partyListenHere(on) }
+                        },
                         tv = tv.takeIf { it.available },
                         onTv = { part, on ->
                             tv = when (part) {
@@ -305,6 +312,8 @@ private fun partyLine(p: PartyView): String = when {
 @Composable
 private fun PartyMenu(
     host: Boolean,
+    listeningHere: Boolean?,
+    onListenHere: (Boolean) -> Unit,
     tv: PartyTv?,
     onTv: (Int, Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -323,6 +332,12 @@ private fun PartyMenu(
                 .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel)).padding(vertical = 6.dp),
         ) {
             MenuChoice("Members", Tonearm.text, onMembers)
+            if (listeningHere != null) {
+                // A guest hears the host's phone either way; this adds their own.
+                Column(Modifier.padding(horizontal = 12.dp)) {
+                    PartyToggle("Play on this phone", listeningHere) { onListenHere(!listeningHere) }
+                }
+            }
             if (tv != null) {
                 // What the TV shows, for the host casting to Tonearm's own receiver.
                 Dim("On the TV", 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
