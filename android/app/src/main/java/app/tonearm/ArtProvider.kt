@@ -110,7 +110,15 @@ class ArtProvider : ContentProvider() {
             Uri.Builder().scheme("content").authority(AUTHORITY).path(path)
                 .appendQueryParameter("v", VERSION).appendQueryParameter(key, value).build()
 
-        /** The car's way to a cover: a link or a download's file path. */
+        /** The link or file path inside one of this provider's cover addresses;
+         *  anything else comes back as it is. The reverse of [uri]. */
+        fun source(art: Uri?): String? {
+            if (art == null) return null
+            if (art.scheme == "content" && art.authority == AUTHORITY) return art.getQueryParameter("u")
+            return art.toString()
+        }
+
+        /** The car's and the watch's way to a cover: a link or a download's file path. */
         fun uri(art: String?): Uri? {
             if (art.isNullOrEmpty()) return null
             // The version is part of the address: Android Auto remembers a cover

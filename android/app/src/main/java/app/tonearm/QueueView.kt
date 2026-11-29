@@ -71,7 +71,7 @@ fun QueueSheet(
     // Now playing, so the sheet reads as part of it. The cover is the
     // core's, as Now playing picks it.
     val playing = remember(now.id, now.queueVersion) { core.nowPlaying()?.takeIf { it.videoId == now.id } }
-    val cover = playing?.cover?.ifEmpty { null } ?: now.meta?.artworkUri?.toString()
+    val cover = playing?.cover?.ifEmpty { null } ?: ArtProvider.source(now.meta?.artworkUri)
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
         FlowingBackdrop(cover, Modifier.fillMaxSize())
         QueueSheetBody(core, party, now, controller, onMenu, onClose)
@@ -113,7 +113,7 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
             .clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.island).clickable(onClick = onOpen),
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Art(now.meta?.artworkUri?.toString(), 44.dp)
+            Art(ArtProvider.source(now.meta?.artworkUri), 44.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Title(now.meta?.title?.toString() ?: "", size = 15.sp)
                 PlayerLine(now)
