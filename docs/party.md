@@ -76,9 +76,9 @@ way a Tonearm Connect remote works (see `docs/tonearm-connect.md`).
   (in HKCU, so no admin rights). The web page has an "Open in Tonearm" button
   that opens `tonearm://party/K7Q-M4P`. Pasting the link or the code into the
   app's Join box works everywhere. The desktop app started with a Party
-  link as its argument joins it (registering `tonearm://` in the installer
-  is still to do, and a link given while Tonearm already runs only brings
-  that copy forward).
+  link as its argument joins it. A link given while Tonearm already runs is
+  passed to that copy (through a small file in the data folder and the
+  single instance event in `src/single.rs`), which comes forward and joins.
 - The phone's in-app scanner also accepts party links, next to pairing links.
 
 ### The server

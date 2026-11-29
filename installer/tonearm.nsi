@@ -23,6 +23,7 @@ SetCompressor /SOLID lzma
 
 !define NAME "Tonearm"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tonearm"
+!define PROTOCOL_KEY "Software\Classes\tonearm"
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -123,6 +124,13 @@ Section "Tonearm"
   ; shell reads it afresh.
   IfFileExists "$DESKTOP\Tonearm.lnk" 0 +2
     CreateShortcut "$DESKTOP\Tonearm.lnk" "$INSTDIR\tonearm.exe"
+
+  ; Party links. tonearm://party/K7Q-M4P starts Tonearm with the link as its
+  ; argument, or hands it to the copy already running. In HKCU, so no admin.
+  WriteRegStr HKCU "${PROTOCOL_KEY}" "" "URL:Tonearm"
+  WriteRegStr HKCU "${PROTOCOL_KEY}" "URL Protocol" ""
+  WriteRegStr HKCU "${PROTOCOL_KEY}\DefaultIcon" "" '"$INSTDIR\tonearm.exe",0'
+  WriteRegStr HKCU "${PROTOCOL_KEY}\shell\open\command" "" '"$INSTDIR\tonearm.exe" "%1"'
   Call RefreshIcons
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${NAME}"
@@ -190,6 +198,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Tonearm.lnk"
   Delete "$DESKTOP\Tonearm.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegKey HKCU "${PROTOCOL_KEY}"
   ; Settings, sign in, history and downloads stay, in case Tonearm comes
   ; back. They live in the user's AppData, not here.
 SectionEnd

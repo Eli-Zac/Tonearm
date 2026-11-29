@@ -6252,9 +6252,14 @@ fn main() -> Result<(), slint::PlatformError> {
         probe(&args[1..]);
         return Ok(());
     }
-    // Already running, perhaps in the tray: that copy comes forward instead.
+    // Already running, perhaps in the tray: that copy comes forward instead,
+    // and takes a Party link this copy was started with.
     #[cfg(windows)]
-    let Some(instance) = single::claim() else {
+    let Some(instance) = single::claim(
+        args.iter()
+            .find(|a| tonearm_core::party::code_from(a).is_some())
+            .map(String::as_str),
+    ) else {
         return Ok(());
     };
 
@@ -6635,7 +6640,14 @@ translate: Cell::new(load_translate()),
     }
     // Not `run`, which quits as soon as the window hides in the tray.
     #[cfg(windows)]
-    instance.listen(|| on_ui(|app| app.show_window()));
+    instance.listen(|link| {
+        on_ui(move |app| {
+            app.show_window();
+            if let Some(link) = link {
+                app.party_join(link);
+            }
+        })
+    });
     app.ui.show()?;
     let result = slint::run_event_loop_until_quit();
     let _ = app.ui.hide();

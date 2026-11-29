@@ -5,6 +5,10 @@
 //! copy finds the mutex taken, sets the event, and exits. Both names carry
 //! the data folder, so a test copy with a `TONEARM_PROFILE` of its own runs
 //! beside the real one.
+//!
+//! A copy started by a `tonearm://` link leaves the link in a small file in
+//! the data folder before it sets the event. The first copy reads the file
+//! and deletes it when the event wakes it.
 
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
@@ -22,6 +26,11 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Where a link waits for the running copy.
+fn link_file() -> Option<std::path::PathBuf> {
+    Some(crate::store::data_dir()?.join("pending-link.txt"))
+}
+
 /// Names for this profile's mutex and event.
 fn names() -> (Vec<u16>, Vec<u16>) {
     use std::hash::{Hash, Hasher};
@@ -35,8 +44,9 @@ fn names() -> (Vec<u16>, Vec<u16>) {
 }
 
 /// Claims this copy as the one that runs. None when another copy already
-/// does: it has been asked to show itself, and this one should quit.
-pub fn claim() -> Option<Instance> {
+/// does: it has been asked to show itself (and to open `link`, if there is
+/// one), and this one should quit.
+pub fn claim(link: Option<&str>) -> Option<Instance> {
     let (mutex_name, event_name) = names();
     // SAFETY: plain Win32 calls with valid, nul terminated names. Handles
     // are closed in Drop, or here when this copy gives way.
@@ -48,6 +58,9 @@ pub fn claim() -> Option<Instance> {
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(mutex);
+            if let (Some(link), Some(file)) = (link, link_file()) {
+                let _ = std::fs::write(file, link);
+            }
             let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
             if !event.is_null() {
                 SetEvent(event);
@@ -62,8 +75,9 @@ pub fn claim() -> Option<Instance> {
 }
 
 impl Instance {
-    /// Calls `show` on a thread of its own each time another copy starts.
-    pub fn listen(&self, show: impl Fn() + Send + 'static) {
+    /// Calls `show` on a thread of its own each time another copy starts,
+    /// with the link that copy was started with, if it had one.
+    pub fn listen(&self, show: impl Fn(Option<String>) + Send + 'static) {
         if self.event.is_null() {
             return;
         }
@@ -78,7 +92,12 @@ impl Instance {
                 if woke != WAIT_OBJECT_0 {
                     return;
                 }
-                show();
+                let link = link_file().and_then(|file| {
+                    let text = std::fs::read_to_string(&file).ok();
+                    let _ = std::fs::remove_file(&file);
+                    text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                });
+                show(link);
             });
     }
 }
