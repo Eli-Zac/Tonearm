@@ -387,7 +387,13 @@ impl Tonearm {
             let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
             (here.songs.first().map(|(s, _)| s.clone()), here.clock.clone(), here.muted)
         };
-        let (Some(song), Some(clock)) = (song, clock) else { return };
+        let (Some(song), Some(clock)) = (song, clock) else {
+            // The host plays nothing now: nothing to follow on.
+            if LOADED.lock().unwrap().is_some() && self.party_listening_here() {
+                self.audio.pause();
+            }
+            return;
+        };
         let want = clock.playing && !muted;
         let status = &self.audio.status;
         let state = status.state.load(Ordering::SeqCst);

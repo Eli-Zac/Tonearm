@@ -185,6 +185,15 @@ has come:
   host. Leaving puts the guest's own song back, paused at the place it was
   left. When the host doesn't let others change what's playing, a guest's
   play and pause on this phone are this phone's own.
+- **Desktop** does the same. Joining opens a dialog (ui/app.slint,
+  `party-listen-open`), and the Party's ⋯ menu has "Play on this computer".
+  `party_follow` in src/party.rs runs on the Party's 250 ms timer and opens
+  the host's song in the engine under a generation far above the player's
+  (`LOCAL_GENERATION`), so `tick`'s song-end, crossfade, history and cast
+  code, which run only for the player's own generation, never see it. The
+  stream is found off the UI thread and opened at the host's place as it is
+  when the lookup ends. Leaving stops the engine and puts the guest's own
+  queue back as before.
 - Not yet: the confirmation "Add to the Party's queue?" when a guest picks a
   song to play and the host doesn't let others change what's playing (a
   note says it was added instead).

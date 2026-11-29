@@ -7,6 +7,11 @@
 //! the queue (the guest's own is put aside, with its place, and comes back
 //! on leaving), the clock runs from the host's state, and play, pause, skip,
 //! seek, picks and drags go to the host.
+//!
+//! A guest can also listen on this computer: the engine then plays the
+//! host's song itself, kept in step with the host's clock (`party_follow`),
+//! under a generation of its own so the queue's end-of-song, crossfade and
+//! history code never sees it. The host's speaker plays on as well.
 
 use crate::{on_ui, App};
 use serde_json::{json, Value};
@@ -14,9 +19,10 @@ use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tonearm_core::audio;
 use tonearm_core::innertube::model::Item;
+use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 
 /// A guest's own queue, put aside while the host's shows.
@@ -50,7 +56,36 @@ pub(crate) struct Here {
     /// The host's picks for what the TV shows of the Party. Memory only: a
     /// new Party starts with all on.
     tv: tonearm_core::cast::TvToggles,
+    /// A guest listens on this computer too, not only on the host's speaker.
+    local: bool,
+    /// Pause pressed on this computer's sound alone, as the host doesn't let
+    /// guests change what's playing.
+    muted: bool,
+    /// The host's song as this computer's engine has it.
+    loaded: Option<Loaded>,
+    /// The song whose stream is being looked up, so it isn't asked for twice.
+    opening: Option<String>,
+    /// The engine generation the last of the host's songs was loaded under.
+    generation: u64,
 }
+
+/// The host's song in this computer's engine, while a guest listens here.
+struct Loaded {
+    video_id: String,
+    generation: u64,
+    tried: Instant,
+    last_seek: Instant,
+    /// The song wouldn't open; it is tried again after a pause.
+    failed: bool,
+}
+
+/// Engine generations for the host's songs start here, far from the
+/// player's own count, so the two are never taken for each other.
+const LOCAL_GENERATION: u64 = 1 << 62;
+/// How long a song that wouldn't open waits before the next try.
+const RETRY: Duration = Duration::from_secs(5);
+/// How far this computer may drift from the host's place before it seeks.
+const DRIFT_MS: u64 = 2500;
 
 /// Avatar colours, picked by name, as the car's avatars are.
 const COLOURS: [u32; 6] = [0xE0565B, 0x4C8DF6, 0x3FB27F, 0xE39B3B, 0x9B6BE0, 0x2BB3C0];
@@ -185,7 +220,15 @@ impl App {
             clock: None,
             own: None,
             tv: Default::default(),
+            local: false,
+            muted: false,
+            loaded: None,
+            opening: None,
+            generation: LOCAL_GENERATION,
         });
+        // A guest is asked where to listen.
+        self.ui.set_party_listening(false);
+        self.ui.set_party_listen_open(!self.party.borrow().as_ref().is_some_and(|h| h.ticket.host));
         self.show_party_tv();
         self.cast_parts_changed();
         let weak = Rc::downgrade(self);
@@ -199,7 +242,13 @@ impl App {
     /// Back to no Party, with `note` as a toast when there is one.
     fn party_leave(self: &Rc<Self>, note: &str) {
         self.party_timer.stop();
-        let own = self.party.borrow_mut().take().and_then(|h| h.own);
+        let here = self.party.borrow_mut().take();
+        if here.as_ref().is_some_and(|h| h.local) {
+            self.party_silence();
+        }
+        let own = here.and_then(|h| h.own);
+        self.ui.set_party_listen_open(false);
+        self.ui.set_party_listening(false);
         self.ui.set_party_line("".into());
         self.ui.set_party_locked(false);
         if let Some(own) = own {
@@ -231,6 +280,9 @@ impl App {
             });
             self.party_leave("The Party ended");
         } else {
+            if here.local {
+                self.party_silence();
+            }
             if let Some(own) = own {
                 self.party_own_back(own);
             }
@@ -455,6 +507,8 @@ impl App {
                 }
             }
         }
+        // A guest listening here keeps the host's song going.
+        self.party_follow();
         // The host's state, when it changed or now and then.
         let host = self.party.borrow().as_ref().is_some_and(|h| h.ticket.host);
         if host {
@@ -604,6 +658,171 @@ impl App {
         self.save_session();
     }
 
+    /// A guest's answer to "where do you want to listen": this computer as
+    /// well as the host's speaker, or the host's speaker alone. Can change
+    /// any time while in the Party.
+    pub(crate) fn party_listen(self: &Rc<Self>, on: bool) {
+        self.ui.set_party_listen_open(false);
+        let was = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut().filter(|h| !h.ticket.host) else { return };
+            let was = here.local;
+            here.local = on;
+            here.muted = false;
+            here.loaded = None;
+            here.opening = None;
+            was
+        };
+        if was && !on {
+            self.party_silence();
+        }
+        self.ui.set_party_listening(on);
+    }
+
+    /// Stops what this computer's engine plays of the host's songs.
+    fn party_silence(&self) {
+        self.audio.stop();
+        self.play_hold.set(false);
+    }
+
+    /// A guest who listens here: the host's song in this computer's engine,
+    /// at the host's place, playing and pausing as the host does. Each beat
+    /// of the Party's timer; nothing unless a guest listens here.
+    fn party_follow(self: &Rc<Self>) {
+        enum Act {
+            Open,
+            Sync(Option<u64>),
+            Nothing,
+        }
+        let (item, clock, muted, opening) = {
+            let party = self.party.borrow();
+            let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
+            let player = self.player.borrow();
+            let song = here.own.as_ref().and_then(|_| player.queue.first().cloned());
+            match (song, here.clock.clone()) {
+                (Some(item), Some(clock)) => (item, clock, here.muted, here.opening.clone()),
+                _ => {
+                    // The host plays nothing now: nothing to follow on.
+                    if here.loaded.is_some() {
+                        self.audio.pause();
+                    }
+                    return;
+                }
+            }
+        };
+        let Some(id) = item.video_id.clone() else { return };
+        let want = clock.playing && !muted;
+        let status = &self.audio.status;
+        let state = status.state.load(Ordering::SeqCst);
+        let act = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut() else { return };
+            match here.loaded.as_mut() {
+                None => Act::Open,
+                Some(l) if l.video_id != id => Act::Open,
+                Some(l) if (l.failed || state == audio::FAILED) && l.tried.elapsed() >= RETRY => Act::Open,
+                Some(l) if l.failed || status.generation.load(Ordering::SeqCst) != l.generation => Act::Nothing,
+                Some(l) => {
+                    let mut seek = None;
+                    if matches!(state, audio::PLAYING | audio::PAUSED) && l.last_seek.elapsed() >= Duration::from_secs(3) {
+                        let host = clock.position_ms();
+                        let ours = status.position_ms.load(Ordering::SeqCst);
+                        let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
+                        if host.abs_diff(ours) > DRIFT_MS && !near_end {
+                            l.last_seek = Instant::now();
+                            seek = Some(host);
+                        }
+                    }
+                    Act::Sync(seek)
+                }
+            }
+        };
+        match act {
+            // A computer paused by its own guest waits to be unpaused before it opens anything.
+            Act::Open => {
+                if !muted && opening.as_deref() != Some(id.as_str()) {
+                    self.party_open(&id);
+                }
+            }
+            Act::Sync(seek) => {
+                match state {
+                    audio::PLAYING if !want => self.audio.pause(),
+                    audio::PAUSED if want => self.audio.play(),
+                    _ => {}
+                }
+                if let Some(ms) = seek {
+                    self.audio.seek(ms as f32 / 1000.0);
+                }
+            }
+            Act::Nothing => {}
+        }
+    }
+
+    /// Finds the stream of the host's song `id` and opens it here.
+    fn party_open(self: &Rc<Self>, id: &str) {
+        let generation = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut() else { return };
+            here.generation += 1;
+            here.opening = Some(id.to_string());
+            here.generation
+        };
+        if let Some(path) = offline::local_file(id) {
+            self.party_opened(id, generation, Ok(audio::Input::File(path)));
+            return;
+        }
+        let Some(resolver) = self.resolver.clone() else {
+            self.party_opened(id, generation, Err("Playback is not set up yet".into()));
+            return;
+        };
+        let id = id.to_string();
+        self.api.run(move || {
+            let result = resolver.resolve(&id);
+            on_ui(move |app| {
+                let input = result.map(|stream| audio::Input::Http {
+                    url: stream.url,
+                    headers: stream.headers,
+                    cache_as: Some(id.clone()),
+                });
+                app.party_opened(&id, generation, input);
+            });
+        });
+    }
+
+    /// The host's song's stream is found (or not): opened at the host's
+    /// place as it is now, which has moved on while it was looked up.
+    fn party_opened(&self, id: &str, generation: u64, input: Result<audio::Input, String>) {
+        let mut party = self.party.borrow_mut();
+        let Some(here) = party.as_mut() else { return };
+        if here.opening.as_deref() != Some(id) {
+            return;
+        }
+        here.opening = None;
+        // The guest may have left, turned this off, or the host moved on.
+        let current = self.player.borrow().queue.first().and_then(|i| i.video_id.clone());
+        let Some(clock) = here.clock.clone().filter(|_| here.local && current.as_deref() == Some(id)) else { return };
+        let now = Instant::now();
+        let mut loaded = Loaded { video_id: id.to_string(), generation, tried: now, last_seek: now, failed: false };
+        match input {
+            Ok(input) => {
+                self.audio.load(input, generation);
+                // Commands run in order, so these land once the song is open.
+                let at = clock.position_ms();
+                if at > 0 {
+                    self.audio.seek(at as f32 / 1000.0);
+                }
+                if !clock.playing || here.muted {
+                    self.audio.pause();
+                }
+            }
+            Err(message) => {
+                eprintln!("tonearm: the Party's song didn't open: {message}");
+                loaded.failed = true;
+            }
+        }
+        here.loaded = Some(loaded);
+    }
+
     /// Whether the host's songs stand in for this computer's queue.
     pub(crate) fn party_showing(&self) -> bool {
         self.party.borrow().as_ref().is_some_and(|h| h.own.is_some())
@@ -612,9 +831,13 @@ impl App {
     /// The guest's player from the host's clock, each tick. The time into
     /// the song in milliseconds, for the lyrics; None unless a guest.
     pub(crate) fn party_tick_clock(&self) -> Option<u64> {
-        let clock = self.party.borrow().as_ref().filter(|h| h.own.is_some())?.clock.clone()?;
+        let (clock, muted) = {
+            let party = self.party.borrow();
+            let here = party.as_ref().filter(|h| h.own.is_some())?;
+            (here.clock.clone()?, here.local && here.muted)
+        };
         let ui = &self.ui;
-        let playing = clock.playing;
+        let playing = clock.playing && !muted;
         if ui.get_playing() != playing {
             ui.set_playing(playing);
             ui.global::<crate::Now>().set_playing(playing);
@@ -647,6 +870,20 @@ impl App {
     pub(crate) fn party_remote(&self, command: &str, args: Value) -> bool {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut().filter(|h| h.own.is_some()) else { return false };
+        if here.local {
+            // Play on this computer is wanted again. With the host not letting
+            // guests control, play and pause are this computer's alone.
+            if command == "play" {
+                here.muted = false;
+            }
+            if !here.others_control && matches!(command, "play" | "pause") {
+                here.muted = command == "pause";
+                if command == "pause" {
+                    self.audio.pause();
+                }
+                return true;
+            }
+        }
         if here.others_control {
             if let Some(clock) = here.clock.as_mut() {
                 match command {
@@ -665,7 +902,11 @@ impl App {
 
     /// A guest's play or pause: the opposite of what the host's clock says.
     pub(crate) fn party_remote_toggle(&self) -> bool {
-        let playing = self.party.borrow().as_ref().and_then(|h| h.clock.as_ref().map(|c| c.playing));
+        let playing = self
+            .party
+            .borrow()
+            .as_ref()
+            .and_then(|h| h.clock.as_ref().map(|c| c.playing && !(h.local && h.muted)));
         match playing {
             Some(playing) => self.party_remote(if playing { "pause" } else { "play" }, json!({})),
             None => false,

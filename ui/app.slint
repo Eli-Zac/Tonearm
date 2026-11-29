@@ -5537,6 +5537,11 @@ export component AppWindow inherits Window {
     in property <bool> party-tv-queue;
     callback party-tv-toggled(int);
     callback party-remove(string);
+    // A guest chooses where to listen: this computer as well as the host's
+    // speaker (true), or the host's speaker alone. Asked on joining.
+    in-out property <bool> party-listen-open;
+    in property <bool> party-listening;
+    callback party-listen(bool);
 
     callback tonearm-open();
     callback tonearm-request-code(string);
@@ -7727,7 +7732,7 @@ export component AppWindow inherits Window {
                             x: parent.width - self.width;
                             y: parent.height + 4px;
                             width: 200px;
-                            height: 2 * 34px + 2px + 10px + (root.party-tv ? 26px + 3 * 40px + 6px : 0px);
+                            height: 2 * 34px + 2px + 10px + (root.party-tv ? 26px + 3 * 40px + 6px : 0px) + (!root.party-host ? 42px : 0px);
                             close-policy: close-on-click-outside;
                             Rectangle {
                                 border-radius: 12px;
@@ -7742,6 +7747,14 @@ export component AppWindow inherits Window {
                                     PartyMenuLine {
                                         text: "Members";
                                         clicked => { root.party-members-open = !root.party-members-open; party-menu.close(); }
+                                    }
+                                    if !root.party-host: VerticalLayout {
+                                        padding-left: 5px;
+                                        SlimToggle {
+                                            title: "Play on this computer";
+                                            on: root.party-listening;
+                                            toggled => { root.party-listen(!root.party-listening); }
+                                        }
                                     }
                                     if root.party-tv: VerticalLayout {
                                         spacing: 0px;
@@ -9899,6 +9912,75 @@ export component AppWindow inherits Window {
                                 root.prompt-done(root.prompt-text);
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Asked of a guest on joining a Party: where to listen. Closing it
+    // any other way is the host's speaker alone.
+    if root.party-listen-open: Rectangle {
+        background: #00000090;
+        TouchArea {
+            clicked => { root.party-listen(false); }
+        }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.party-listen(false);
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                x: (root.width - self.width) / 2;
+                y: (root.height - self.height) / 2;
+                width: 420px;
+                height: 196px;
+                border-radius: 16px;
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.line;
+                drop-shadow-blur: 30px;
+                drop-shadow-color: #000000a0;
+                // Keeps clicks on the box from closing it.
+                TouchArea { }
+                Text {
+                    x: 24px;
+                    y: 22px;
+                    width: parent.width - 48px;
+                    text: "Where do you want to listen?";
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 800;
+                    overflow: elide;
+                }
+                Text {
+                    x: 24px;
+                    y: 58px;
+                    width: parent.width - 48px;
+                    text: "The host's speaker is already playing. You can also play the music on this computer, in step with the host. Change it any time from the Party's menu.";
+                    color: Theme.dim;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    x: 24px;
+                    y: parent.height - 24px - 36px;
+                    width: parent.width - 48px;
+                    height: 36px;
+                    alignment: end;
+                    spacing: 10px;
+                    PillButton {
+                        text: "Host's speaker";
+                        clicked => { root.party-listen(false); }
+                    }
+                    PillButton {
+                        text: "This computer";
+                        primary: true;
+                        clicked => { root.party-listen(true); }
                     }
                 }
             }
