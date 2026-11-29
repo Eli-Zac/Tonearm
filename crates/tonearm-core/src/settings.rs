@@ -41,6 +41,18 @@ pub fn set_crossfade_manual(on: bool) {
     let _ = store::save("crossfade-manual", if on { "1" } else { "0" });
 }
 
+/// Whether this device takes part in Tonearm Connect while signed in to a
+/// Tonearm account. On until turned off. This device's alone: it doesn't
+/// sync, so two devices can be used separately.
+pub fn connect_on() -> bool {
+    store::load("connect").is_none_or(|text| text.trim() != "0")
+}
+
+/// Saves whether this device takes part in Tonearm Connect.
+pub fn set_connect_on(on: bool) {
+    let _ = store::save("connect", if on { "1" } else { "0" });
+}
+
 /// What the TV shows when casting to Tonearm's receiver: lyrics, album
 /// cover, song titles and the queue. Each is on until turned off, and
 /// syncs through the account as "1" or "0".

@@ -20,10 +20,12 @@ code and commit messages.
 - **Pick up:** a device that opens while another plays shows that playback,
   and can take it over with one tap.
 
-Devices play on their own, several at once if wanted (the laptop in one
-room, the phone in another): playing on one device never stops another.
-Only a move does, and only the device it moves from. Any device can be a
-remote for any other that plays.
+It works as Spotify's does: one device is active, and every other online
+device shows its playback and controls it. Starting playback on a device
+makes it the active one, and the device that was active pauses and becomes
+a remote. Each device has a "Tonearm Connect" switch (on the Tonearm account
+page) for the rare times two devices should play separately: turned off,
+that device doesn't connect and plays on its own.
 
 ## What exists already
 
@@ -130,11 +132,19 @@ If B is offline or does not send `state` within about 10 seconds, the hub
 tells A to carry on and sends `error` to whoever asked. Nothing is lost
 before B confirms. One move at a time per account.
 
-Pressing play on a device plays there and nowhere else changes: two
-devices can play different songs at once. (Tried with two pretend devices
-in `examples/connect.rs` against `wrangler dev`: both playing, one pausing
-and seeking the other, a move while paused and while playing, and a move
-to a device that isn't there.)
+### The active device
+
+The hub doesn't pick one; each device works it out the same way from the
+states it has (`connect::active`). A device's state carries `since`, the
+server's time it last started playing. Among the devices that report a
+state (not null), the one with the latest `since` is active (0 for one that
+hasn't played since it opened; ties go by device id, so every device agrees).
+A device that isn't active sends a null state and shows the active one's.
+
+So starting to play on the phone while the laptop plays makes the phone
+active, and the laptop pauses on seeing the phone's newer `since`. A remote's
+own buttons and picks go to the active device, so the only ways to make
+another device active are to play there or to move playback there.
 
 ### Last.fm, Discord and history
 
@@ -226,8 +236,13 @@ Each phase can be used on its own and is tested before the next starts.
    against `wrangler dev`, all but the 10-second timeout. Not deployed yet:
    it goes out with phase 2, when an app first uses it.
 2. **Desktop.** The Devices panel section, playing mode (state and commands),
-   remote mode, and moving playback. Tried between two desktop copies, then
-   a real PC and a laptop.
+   remote mode, and moving playback. **Built** (2026-11-29):
+   `src/tonearm_connect.rs`, the Devices panel's section, "Playing on
+   <device>" in the player bar, and the switch on the Tonearm account page.
+   Tried against `wrangler dev` with the pretend device: state both ways, a
+   remote's buttons and picks, moves both ways while playing, commands
+   carried out, the later start taking over, and the switch. Still to try:
+   two real computers.
 3. **Android.** The same on the phone, with the foreground service rules.
    Tried phone to PC, PC to phone (app open, then app playing in the
    background), and on the emulator.
@@ -243,9 +258,9 @@ phase 4 about one, plus testing on real devices throughout.
 ## Open questions
 
 - Should a device that opens while another plays offer to take over (a bar at
-  the bottom: "Playing on Pixel. Play here?"), or only show it?
-- When a song is picked on a remote, play it on the device being controlled by default,
-  or ask the first time?
-- Should Tonearm Connect be on for every signed-in device, or have a switch in
-  Settings?
-- Does the old device keep the queue (paused) after a move, or clear it?
+  the bottom: "Playing on Pixel. Play here?"), or only show it? (For now it
+  shows it, and the Devices panel moves it.)
+- A song picked on a remote plays on the active device, as on Spotify. Only
+  the song goes, not the list it was picked from.
+- The old device keeps its own queue aside after a move and gets it back,
+  paused, once no other device plays.

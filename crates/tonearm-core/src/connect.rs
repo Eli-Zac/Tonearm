@@ -3,9 +3,9 @@
 //! `docs/tonearm-connect.md`; the server's side is `server/src/connect.ts`.
 //!
 //! Each signed-in device keeps a live connection ([`Connect`]) to its
-//! account's hub on the server. Each device plays on its own, several at
-//! once if wanted; the hub passes each one's state to the others, and
-//! commands to the device they are for. Only a move stops a device.
+//! account's hub on the server. The hub passes each one's state to the
+//! others, and commands to the device they are for. As on Spotify, one
+//! device is active (see [`active`]) and the others are remotes for it.
 
 use crate::account;
 use crate::live::{Incoming, Options, Socket};
@@ -86,6 +86,22 @@ pub enum Event {
     Reconnecting,
     /// This device is signed out or was removed. The connection stops.
     SignedOut,
+}
+
+/// The account's active device, as Spotify has one: among the devices that
+/// report a state (not null), the one that started playing last, by
+/// `since` (the server's time it did, in its state; 0 when it hasn't played
+/// since it opened), then by id so every device picks the same one.
+/// `states` are (device id, state), this device's own among them.
+///
+/// Every other device is a remote for it. A device that plays and finds
+/// another active pauses and becomes a remote.
+pub fn active<'a>(states: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Option<&'a str> {
+    states
+        .into_iter()
+        .filter(|(_, state)| state.is_object())
+        .max_by(|a, b| (a.1["since"].as_u64().unwrap_or(0), a.0).cmp(&(b.1["since"].as_u64().unwrap_or(0), b.0)))
+        .map(|(id, _)| id)
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -281,6 +297,24 @@ mod tests {
         assert!(matches!(event(&json!({"type": "carry_on"})), Some(Event::CarryOn)));
         assert!(matches!(event(&json!({"type": "removed"})), Some(Event::SignedOut)));
         assert!(event(&json!({"type": "something new"})).is_none());
+    }
+
+    #[test]
+    fn the_device_that_started_last_is_active() {
+        let laptop = json!({"playing": true, "since": 100});
+        let phone = json!({"playing": false, "since": 200});
+        let fresh = json!({"playing": false});
+        let none = Value::Null;
+        // The phone started later, so it is active though paused now.
+        assert_eq!(active([("laptop", &laptop), ("phone", &phone)]), Some("phone"));
+        // Nothing reported: no active device.
+        assert_eq!(active([("laptop", &none), ("phone", &none)]), None);
+        assert_eq!(active([("laptop", &none), ("phone", &fresh)]), Some("phone"));
+        // Two that never played: the same one for everyone, by id.
+        assert_eq!(active([("b", &fresh), ("a", &fresh)]), Some("b"));
+        assert_eq!(active([("a", &fresh), ("b", &fresh)]), Some("b"));
+        // One that played beats one that only opened.
+        assert_eq!(active([("z", &fresh), ("a", &laptop)]), Some("a"));
     }
 
     #[test]

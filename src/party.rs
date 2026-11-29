@@ -26,8 +26,9 @@ use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_sync::Governor;
 
-/// A guest's own queue, put aside while the host's shows.
-struct Own {
+/// This computer's own queue, put aside while another device's songs show
+/// (a Party's host's, or the device Tonearm Connect controls).
+pub(crate) struct Own {
     queue: Vec<Item>,
     index: usize,
     unshuffled: Option<Vec<Item>>,
@@ -665,6 +666,15 @@ impl App {
     /// Puts the guest's own queue aside, stopped where it was, as the
     /// host's first song comes.
     fn party_put_own_aside(&self) {
+        let own = self.take_own();
+        if let Some(here) = self.party.borrow_mut().as_mut() {
+            here.own = Some(own);
+        }
+    }
+
+    /// This computer's own queue, taken out of the player and stopped where
+    /// it was, as another device's songs come to show.
+    pub(crate) fn take_own(&self) -> Own {
         let own = {
             let player = self.player.borrow();
             let status = &self.audio.status;
@@ -691,13 +701,11 @@ impl App {
         // A stream still being found for the guest's own song is for a song
         // that no longer plays: its result is dropped.
         self.player.borrow_mut().generation += 1;
-        if let Some(here) = self.party.borrow_mut().as_mut() {
-            here.own = Some(own);
-        }
+        own
     }
 
     /// The guest's own queue and song again, paused where they were.
-    fn party_own_back(self: &Rc<Self>, own: Own) {
+    pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
         *self.playing_from.borrow_mut() = own.playing_from;
         {
             let mut player = self.player.borrow_mut();
@@ -1004,8 +1012,13 @@ impl App {
             let here = party.as_ref().filter(|h| h.own.is_some())?;
             (here.clock.clone()?, here.local && here.muted)
         };
+        Some(self.run_remote_clock(&clock, clock.playing && !muted))
+    }
+
+    /// The player bar from another device's clock: play or pause, the
+    /// timeline and the times. The time into the song in milliseconds.
+    pub(crate) fn run_remote_clock(&self, clock: &Clock, playing: bool) -> u64 {
         let ui = &self.ui;
-        let playing = clock.playing && !muted;
         if ui.get_playing() != playing {
             ui.set_playing(playing);
             ui.global::<crate::Now>().set_playing(playing);
@@ -1029,7 +1042,7 @@ impl App {
         let seconds = time as f32 / 1000.0;
         ui.set_position_text(crate::clock_text(seconds));
         ui.set_progress(if duration > 0.0 { (seconds / duration).min(1.0) } else { 0.0 });
-        Some(time)
+        time
     }
 
     /// As a guest, asks the host for `command` instead of doing it here.
@@ -1144,7 +1157,6 @@ impl App {
 
     /// Carries out a guest's request, as host.
     fn party_command(self: &Rc<Self>, from: &str, from_name: &str, command: &str, args: &Value) {
-        let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
         match command {
             "add" => {
                 let Some(item) = party::song_from(&args["item"]) else { return };
@@ -1170,6 +1182,17 @@ impl App {
                 }
                 self.toast(format!("{from_name} added {title}"));
             }
+            _ => self.carry_out(command, args),
+        }
+    }
+
+    /// Carries out what another device asked for, with the functions this
+    /// computer's own buttons call: play, pause, next, previous, seek
+    /// (`ms`), play_item (`item`, and `index` among the next songs when it
+    /// came from there) and move (`from`, `to`, `video_id`).
+    pub(crate) fn carry_out(self: &Rc<Self>, command: &str, args: &Value) {
+        let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
+        match command {
             "play" if !playing => self.toggle_play(),
             "pause" if playing => self.toggle_play(),
             "next" => self.next(),

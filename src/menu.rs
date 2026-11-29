@@ -686,7 +686,7 @@ impl App {
         let Some(video_id) = item.video_id.clone() else {
             return;
         };
-        if self.party_guest_add(&item, true) {
+        if self.party_guest_add(&item, true) || self.connect_add(&item, true) {
             return;
         }
         if self.player.borrow().queue.is_empty() {
@@ -728,7 +728,7 @@ impl App {
         let Some(video_id) = item.video_id.clone() else {
             return;
         };
-        if self.party_guest_add(&item, false) {
+        if self.party_guest_add(&item, false) || self.connect_add(&item, false) {
             return;
         }
         let (empty, known) = {

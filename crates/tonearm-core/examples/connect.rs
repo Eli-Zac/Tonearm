@@ -8,16 +8,17 @@
 //!       what happens. It pretends to be a player: a command from another
 //!       device (play, pause, seek) changes its place, and a move to it or
 //!       from it takes or hands over the queue.
-//!       Typing `play <title>` plays a song here, `pause` and `resume` stop
-//!       and start it, `state` sends its state, `to <device id> <command>
-//!       [json args]` asks that device, `move <from id> <to id>` moves what
-//!       one device plays to another, and `quit` leaves. Several devices can
-//!       play at once; only a move stops one.
+//!       Typing `play <video id> <title>` plays a song here, `pause` and
+//!       `resume` stop and start it, `state` sends its state, `to <device
+//!       id> <command> [json args]` asks that device, `move <from id> <to
+//!       id>` moves what one device plays to another, and `quit` leaves.
+//!       As in the apps, the device that started playing last is active:
+//!       this one pauses when another starts later (`connect::active`).
 
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::time::{Duration, Instant};
-use tonearm_core::connect::{Connect, Device, Event};
+use tonearm_core::connect::{self, Connect, Device, Event};
 use tonearm_core::innertube::model::Item;
 use tonearm_core::session::Session;
 use tonearm_core::store;
@@ -25,6 +26,9 @@ use tonearm_core::store;
 /// The pretend player: what it plays, and where in it.
 struct Player {
     title: String,
+    video_id: String,
+    /// When it last started playing, by the server's clock.
+    started: Option<u64>,
     playing: bool,
     /// The place in the song when `since` was taken.
     base_ms: u64,
@@ -56,13 +60,23 @@ impl Player {
     }
 
     fn state(&self) -> Value {
-        json!({
-            "song": { "title": self.title, "video_id": "demo" },
+        if self.video_id.is_empty() {
+            return Value::Null;
+        }
+        let mut state = json!({
+            "song": { "title": self.title, "subtitle": "Pretend device", "video_id": self.video_id },
             "playing": self.playing,
             "position_ms": self.position_ms(),
             "duration_ms": 300000,
             "next": [],
-        })
+            "volume": 1.0,
+            "shuffle": false,
+            "repeat": 0,
+        });
+        if let Some(started) = self.started {
+            state["since"] = json!(started);
+        }
+        state
     }
 }
 
@@ -107,14 +121,28 @@ fn main() {
         }
     });
 
-    let mut player = Player { title: "nothing".into(), playing: false, base_ms: 0, since: Instant::now() };
+    let mut player = Player {
+        title: "nothing".into(),
+        video_id: String::new(),
+        started: None,
+        playing: false,
+        base_ms: 0,
+        since: Instant::now(),
+    };
+    let mut you = String::new();
+    // What the other devices play, for who is active.
+    let mut others: std::collections::HashMap<String, Value> = Default::default();
+    let now = |connect: &Connect| connect.server_now().unwrap_or_default();
     // Whether it was playing when playback was given up, for a carry on.
     let mut playing_before_give_up = false;
 
     loop {
         if let Some(event) = connect.next_event(Duration::from_millis(200)) {
             match event {
-                Event::Welcome { you, devices: list, states } => {
+                Event::Welcome { you: me, devices: list, states } => {
+                    you = me.clone();
+                    others = states.iter().filter(|(id, _)| *id != me).cloned().collect();
+                    let you = &me;
                     let playing: Vec<String> = states
                         .iter()
                         .map(|(id, s)| format!("{id}: {}", s["song"]["title"].as_str().unwrap_or("?")))
@@ -122,8 +150,20 @@ fn main() {
                     println!("welcome: you={you} devices={} playing=[{}]", names(&list), playing.join(", "));
                 }
                 Event::Devices(list) => println!("devices: {}", names(&list)),
-                Event::State { from, state } if state.is_null() => println!("state from {from}: stopped"),
+                Event::State { from, state } if state.is_null() => {
+                    others.remove(&from);
+                    println!("state from {from}: stopped");
+                }
                 Event::State { from, state } => {
+                    others.insert(from.clone(), state.clone());
+                    let mine = player.state();
+                    let all = others.iter().map(|(id, s)| (id.as_str(), s)).chain([(you.as_str(), &mine)]);
+                    if player.playing && connect::active(all).is_some_and(|id| id != you) {
+                        // Another device started later: pause, as the apps do.
+                        println!("{from} started later: pausing here");
+                        player.set_playing(false);
+                        connect.send_state(player.state());
+                    }
                     let title = state["song"]["title"].as_str().unwrap_or("nothing");
                     let playing = state["playing"].as_bool().unwrap_or(false);
                     let secs = state["position_ms"].as_u64().unwrap_or(0) / 1000;
@@ -137,6 +177,15 @@ fn main() {
                     match command.as_str() {
                         "play" => {
                             player.set_playing(true);
+                            connect.send_state(player.state());
+                        }
+                        "play_item" | "add" => {
+                            let item = &args["item"];
+                            if command == "play_item" || player.video_id.is_empty() {
+                                player.title = item["title"].as_str().unwrap_or("?").to_string();
+                                player.video_id = item["video_id"].as_str().unwrap_or_default().to_string();
+                                player.set(None, 0, true);
+                            }
                             connect.send_state(player.state());
                         }
                         "pause" => {
@@ -160,7 +209,7 @@ fn main() {
                     let session = Session {
                         queue: vec![Item {
                             title: player.title.clone(),
-                            video_id: Some("demo".into()),
+                            video_id: Some(player.video_id.clone()),
                             ..Default::default()
                         }],
                         index: 0,
@@ -181,6 +230,11 @@ fn main() {
                         start_ms / 1000,
                         hand.playing
                     );
+                    player.video_id = queue
+                        .get(hand.session.index)
+                        .and_then(|item| item.video_id.clone())
+                        .unwrap_or_default();
+                    player.started = Some(now(&connect));
                     player.set(title, start_ms, hand.playing);
                     connect.send_state(player.state());
                 }
@@ -189,6 +243,8 @@ fn main() {
                     // Moved away: this device stops and plays nothing.
                     println!("released -> {to}");
                     player.set(Some("nothing".into()), 0, false);
+                    player.video_id.clear();
+                    player.started = None;
                     connect.send_state(Value::Null);
                 }
                 Event::CarryOn => {
@@ -210,7 +266,10 @@ fn main() {
             let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
             match word {
                 "play" => {
-                    player.set(Some(rest.to_string()), 0, true);
+                    let (id, title) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "A song"));
+                    player.video_id = id.to_string();
+                    player.started = Some(now(&connect));
+                    player.set(Some(title.to_string()), 0, true);
                     connect.send_state(player.state());
                 }
                 "pause" => {
@@ -218,6 +277,7 @@ fn main() {
                     connect.send_state(player.state());
                 }
                 "resume" => {
+                    player.started = Some(now(&connect));
                     player.set_playing(true);
                     connect.send_state(player.state());
                 }

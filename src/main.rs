@@ -21,6 +21,7 @@ mod single;
 #[cfg(windows)]
 mod taskbar;
 mod tonearm_account;
+mod tonearm_connect;
 mod motion;
 mod update;
 mod wheel;
@@ -526,6 +527,10 @@ struct App {
     /// The Party this computer is in, and its tick (src/party.rs).
     party: RefCell<Option<party::Here>>,
     party_timer: Timer,
+    /// Tonearm Connect: the live link to the account's other devices, and
+    /// its tick (src/tonearm_connect.rs).
+    connect: RefCell<Option<tonearm_connect::Linked>>,
+    connect_timer: Timer,
     /// What the toast's button does, while it shows one.
     toast_action: RefCell<Option<Box<dyn Fn(&Rc<App>)>>>,
     release: RefCell<Option<update::Release>>,
@@ -2660,7 +2665,7 @@ impl App {
     ) {
         // A Party guest's pick goes to the Party; their own queue stays.
         if let Some(item) = items.get(index) {
-            if self.party_guest_play(item) {
+            if self.party_guest_play(item) || self.connect_play(item) {
                 return;
             }
         }
@@ -3093,14 +3098,26 @@ impl App {
     /// Saves the queue, the playing song and how far into it you are, in
     /// the background.
     fn save_session(&self) {
-        // The host's songs showing in a Party are not this computer's queue.
-        if self.party_showing() {
+        // The host's songs showing in a Party, or the songs of a device
+        // Tonearm Connect controls, are not this computer's queue.
+        if self.party_showing() || self.connect_showing() {
             return;
         }
-        let text = {
+        let Some(session) = self.current_session() else {
+            return;
+        };
+        let text = session.serialize();
+        self.session_saved.set(Instant::now());
+        self.disk.run(move || session::Session::save(text));
+    }
+
+    /// The queue, the song and the place in it, as saved or handed to
+    /// another device. None with nothing queued.
+    fn current_session(&self) -> Option<session::Session> {
+        {
             let player = self.player.borrow();
             if player.queue.is_empty() {
-                return;
+                return None;
             }
             let status = &self.audio.status;
             let current = player.queue.get(player.index).and_then(|i| i.video_id.as_ref());
@@ -3112,18 +3129,15 @@ impl App {
                 }
                 _ => 0.0,
             };
-            session::Session {
+            Some(session::Session {
                 queue: player.queue.clone(),
                 index: player.index,
                 position,
                 volume: self.local_volume(),
                 shuffle: player.shuffle,
                 repeat: player.repeat,
-            }
-            .serialize()
-        };
-        self.session_saved.set(Instant::now());
-        self.disk.run(move || session::Session::save(text));
+            })
+        }
     }
 
     /// Puts back what was playing when the app last closed, paused.
@@ -3131,6 +3145,12 @@ impl App {
         let Some(saved) = session::Session::load() else {
             return;
         };
+        self.apply_session(saved);
+    }
+
+    /// Puts a session in the player, paused at its place: the one saved, or
+    /// one handed over by another device.
+    fn apply_session(self: &Rc<Self>, saved: session::Session) {
         self.ui.set_volume(saved.volume);
         self.audio.volume(saved.volume * saved.volume);
         self.ui.set_shuffle(saved.shuffle);
@@ -3175,7 +3195,8 @@ impl App {
     /// Seeks the playing song. A restored song that has not started yet
     /// moves its start point instead.
     fn seek_to(&self, seconds: f32) {
-        if self.party_remote("seek", serde_json::json!({ "ms": (seconds.max(0.0) * 1000.0) as u64 })) {
+        let ms = serde_json::json!({ "ms": (seconds.max(0.0) * 1000.0) as u64 });
+        if self.party_remote("seek", ms.clone()) || self.connect_remote("seek", ms) {
             return;
         }
         let pending = {
@@ -3202,7 +3223,7 @@ impl App {
     /// its old order.
     fn toggle_shuffle(self: &Rc<Self>) {
         // A Party guest's queue is the host's, to look at.
-        if self.party_showing() {
+        if self.party_showing() || self.connect_remote_shuffle() {
             return;
         }
         // Off, then shuffle, then smart shuffle, then off again.
@@ -3246,7 +3267,7 @@ impl App {
     }
 
     fn cycle_repeat(self: &Rc<Self>) {
-        if self.party_showing() {
+        if self.party_showing() || self.connect_remote_repeat() {
             return;
         }
         let repeat = {
@@ -3368,8 +3389,9 @@ impl App {
     fn set_volume(&self, volume: f32) {
         let volume = volume.clamp(0.0, 1.0);
         self.ui.set_volume(volume);
-        // A Cast device has its own volume, on its own scale.
-        if self.cast_volume(volume) {
+        // A Cast device has its own volume, on its own scale, as has the
+        // device Tonearm Connect controls.
+        if self.cast_volume(volume) || self.connect_remote("volume", serde_json::json!({ "level": volume })) {
             return;
         }
         self.audio.volume(volume * volume);
@@ -4233,7 +4255,7 @@ impl App {
 
     fn toggle_play(self: &Rc<Self>) {
         // A Party guest's button is the host's.
-        if self.party_remote_toggle() {
+        if self.party_remote_toggle() || self.connect_remote_toggle() {
             return;
         }
         // Toggles what is shown, so a quick second press undoes the first.
@@ -4255,7 +4277,7 @@ impl App {
     }
 
     fn next(self: &Rc<Self>) {
-        if self.party_remote("next", serde_json::json!({})) {
+        if self.party_remote("next", serde_json::json!({})) || self.connect_remote("next", serde_json::json!({})) {
             return;
         }
         let index = {
@@ -4271,7 +4293,9 @@ impl App {
     }
 
     fn previous(self: &Rc<Self>) {
-        if self.party_remote("previous", serde_json::json!({})) {
+        if self.party_remote("previous", serde_json::json!({}))
+            || self.connect_remote("previous", serde_json::json!({}))
+        {
             return;
         }
         let (index, len, repeat) = {
@@ -4776,8 +4800,9 @@ impl App {
             } else {
                 0.0
             });
-        } else if let Some(at) = self.party_tick_clock() {
-            // A Party guest's player runs on the host's clock.
+        } else if let Some(at) = self.party_tick_clock().or_else(|| self.connect_tick_clock()) {
+            // A Party guest's player runs on the host's clock, a Tonearm
+            // Connect remote's on the device it controls.
             time = at;
         }
 
@@ -6380,6 +6405,8 @@ translate: Cell::new(load_translate()),
         toast_timer: Timer::default(),
         party: RefCell::new(None),
         party_timer: Timer::default(),
+        connect: RefCell::new(None),
+        connect_timer: Timer::default(),
         toast_action: RefCell::default(),
         release: RefCell::new(None),
         suggest: RefCell::default(),
@@ -6445,7 +6472,7 @@ translate: Cell::new(load_translate()),
     on!(on_item_play, |app, id| app.item_play(id as usize));
     on!(on_lyrics_width_changed, |app| app.rewrap_lyrics());
     on!(on_queue_activated, |app, index| {
-        if !app.party_remote_pick(index as usize) {
+        if !app.party_remote_pick(index as usize) && !app.connect_remote_pick(index as usize) {
             app.play_index(index as usize);
         }
     });
@@ -6489,7 +6516,7 @@ translate: Cell::new(load_translate()),
         let weak = Rc::downgrade(&app);
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(app) = weak.upgrade() {
-                if !app.party_remote_move(from as usize, to as usize) {
+                if !app.party_remote_move(from as usize, to as usize) && !app.connect_showing() {
                     app.move_queued(from as usize, to as usize);
                 }
             }
@@ -6525,6 +6552,12 @@ translate: Cell::new(load_translate()),
     on!(on_party_tv_toggled, |app, part| app.party_set_tv(part));
     on!(on_party_remove, |app, id| app.party_remove(id.to_string()));
     on!(on_tonearm_sign_out, |app| app.tonearm_sign_out());
+    on!(on_connect_choice_changed, |app, choice| app.connect_set_on(choice == 0));
+    on!(on_connect_picked, |app, index| app.connect_picked(index as usize));
+    on!(on_open_tonearm_account, |app| {
+        app.ui.invoke_show_tonearm_account();
+        app.ui.set_nav(3);
+    });
     on!(on_tonearm_remove_device, |app, index| app.tonearm_remove_device(index.max(0) as usize));
     app.show_tonearm_account();
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
@@ -6628,6 +6661,8 @@ translate: Cell::new(load_translate()),
     app.ui
         .set_up_next(ModelRc::from(app.player.borrow().up_next.clone()));
     app.restore_session();
+    app.ui.set_connect_choice(i32::from(!tonearm_core::settings::connect_on()));
+    app.connect_begin();
     app.repair_downloads();
     app.check_update(true);
     app.schedule_syncs();
