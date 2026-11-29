@@ -3160,6 +3160,13 @@ impl App {
             player.shuffle = saved.shuffle;
             player.repeat = saved.repeat;
             player.queue_generation += 1;
+            // In place of whatever was queued: a session handed over by
+            // another device comes in on top of this one's.
+            player.queue.clear();
+            player.index = 0;
+            player.unshuffled = None;
+            player.resume_at = None;
+            player.model.set_vec(Vec::new());
             self.ui.set_queue(ModelRc::from(player.model.clone()));
         }
         self.extend_queue(saved.queue);

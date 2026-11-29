@@ -14,6 +14,7 @@ pub mod backdrop;
 pub mod beat_model;
 pub mod cast;
 pub mod connect;
+pub mod connect_link;
 pub mod decode;
 pub mod explore;
 pub mod history;

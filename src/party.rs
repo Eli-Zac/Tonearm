@@ -1186,46 +1186,11 @@ impl App {
         }
     }
 
-    /// Carries out what another device asked for, with the functions this
-    /// computer's own buttons call: play, pause, next, previous, seek
-    /// (`ms`), play_item (`item`, and `index` among the next songs when it
-    /// came from there) and move (`from`, `to`, `video_id`).
+    /// Carries out a Party guest's request: a drag in the queue (`move`:
+    /// `from`, `to`, `video_id`), else a command as Tonearm Connect has
+    /// them (`carry_out_command`).
     pub(crate) fn carry_out(self: &Rc<Self>, command: &str, args: &Value) {
-        let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
         match command {
-            "play" if !playing => self.toggle_play(),
-            "pause" if playing => self.toggle_play(),
-            "next" => self.next(),
-            "previous" => self.previous(),
-            "seek" => {
-                if let Some(ms) = args["ms"].as_f64() {
-                    self.seek_to((ms / 1000.0) as f32);
-                }
-            }
-            // A song tapped in a guest's queue: `index` is its place among
-            // the next songs, when it came from there. From anywhere else
-            // (or when the queue moved meanwhile) it plays next, then now.
-            "play_item" => {
-                let Some(item) = party::song_from(&args["item"]) else { return };
-                let (at, playing_now) = {
-                    let player = self.player.borrow();
-                    let same = |i: &Item| i.video_id.is_some() && i.video_id == item.video_id;
-                    let at = args["index"]
-                        .as_u64()
-                        .map(|i| player.index + 1 + i as usize)
-                        .filter(|&at| player.queue.get(at).is_some_and(same));
-                    (at, player.queue.get(player.index).is_some_and(same))
-                };
-                match at {
-                    Some(at) => self.play_index(at),
-                    None if playing_now => {}
-                    None if self.player.borrow().queue.is_empty() => self.set_queue(vec![item], 0),
-                    None => {
-                        self.play_next(item);
-                        self.next();
-                    }
-                }
-            }
             // A guest's drag: places among the next songs, checked against
             // the song they saw there.
             "move" => {
@@ -1243,7 +1208,11 @@ impl App {
                     self.move_queued(from, to);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(command) = tonearm_core::connect_link::Command::parse(command, args) {
+                    self.carry_out_command(command);
+                }
+            }
         }
     }
 

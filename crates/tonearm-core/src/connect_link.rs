@@ -1,0 +1,512 @@
+//! Tonearm Connect as both apps use it: the live link ([`Connect`]) plus
+//! everything about it that isn't one app's player or screens. Which device
+//! is active, when this one becomes a remote for it and stops being one,
+//! what it shows as a remote, the Devices panel's lines, moves, and the
+//! commands a remote sends and a playing device carries out.
+//!
+//! It works as Spotify's does: one device is active (see
+//! [`connect::active`]) and every other is a remote for it. A device that
+//! plays and finds another started later pauses and becomes its remote.
+//!
+//! An app owns one [`Link`] while signed in with Tonearm Connect on, and
+//! each beat (a few times a second) it calls [`Link::events`] and carries
+//! out what comes back, then [`Link::step`] with what it plays itself.
+
+use crate::connect::{self, Connect, Device, Event, HandOff};
+use crate::innertube::model::Item;
+use crate::party::{self, Clock, Pacer};
+use crate::session::{Repeat, Session};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// Something for the app to do, from the hub.
+#[derive(Debug)]
+pub enum Todo {
+    /// Another device asks this one, as its own buttons would.
+    Command(Command),
+    /// Playback moves to another device: the app pauses and answers with
+    /// [`Link::give_up`].
+    GiveUp { to_name: String },
+    /// Play this, moved here: the queue in place of this device's own,
+    /// paused or playing as it was. Then [`Link::took_over`].
+    TakeOver(HandOff),
+    /// A move to here was called off before it started.
+    TakeOverCancelled,
+    /// What this device played moved away: stop.
+    Released,
+    /// A move away fell through; `play` again if it played before.
+    CarryOn { play: bool },
+    /// The hub refused something, with why, for a toast.
+    Refused(String),
+    /// Signed out or removed: the app drops the link.
+    SignedOut,
+}
+
+/// A command between devices, read from its name and arguments.
+#[derive(Clone, Debug)]
+pub enum Command {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek(u64),
+    /// 0 to 1.
+    Volume(f32),
+    Shuffle(bool),
+    Repeat(Repeat),
+    /// A song picked; `index` is its place among the next songs when it was
+    /// picked from the queue.
+    PlayItem { item: Item, index: Option<usize> },
+    Add { item: Item, next: bool },
+}
+
+impl Command {
+    pub fn parse(name: &str, args: &Value) -> Option<Command> {
+        Some(match name {
+            "play" => Command::Play,
+            "pause" => Command::Pause,
+            "next" => Command::Next,
+            "previous" => Command::Previous,
+            "seek" => Command::Seek(args["ms"].as_f64()?.max(0.0) as u64),
+            "volume" => Command::Volume(args["level"].as_f64()?.clamp(0.0, 1.0) as f32),
+            "shuffle" => Command::Shuffle(args["on"].as_bool()?),
+            "repeat" => Command::Repeat(Repeat::from_number(args["mode"].as_i64()?)),
+            "play_item" => Command::PlayItem {
+                item: party::song_from(&args["item"])?,
+                index: args["index"].as_u64().map(|i| i as usize),
+            },
+            "add" => Command::Add { item: party::song_from(&args["item"])?, next: args["next"].as_bool().unwrap_or(false) },
+            _ => return None,
+        })
+    }
+}
+
+/// What a device plays, as it tells the others: the song, playing or not,
+/// the place, the next songs (up to 30), volume, shuffle and repeat. Null
+/// with nothing in the queue. `since` is added by [`Link::step`].
+#[allow(clippy::too_many_arguments)]
+pub fn state(
+    song: Option<&Item>,
+    next: &[Item],
+    playing: bool,
+    position_ms: u64,
+    duration_ms: u64,
+    volume: f32,
+    shuffle: bool,
+    repeat: Repeat,
+) -> Value {
+    let Some(song) = song else { return Value::Null };
+    json!({
+        "song": party::song_json(song),
+        "playing": playing,
+        "position_ms": position_ms,
+        "duration_ms": duration_ms,
+        "next": next.iter().take(30).map(party::song_json).collect::<Vec<_>>(),
+        "volume": volume,
+        "shuffle": shuffle,
+        "repeat": repeat.number(),
+    })
+}
+
+/// The active device, while this one is its remote: what the player shows.
+#[derive(Clone, Debug)]
+pub struct Remote {
+    pub id: String,
+    pub name: String,
+    /// "phone", "tablet" or "computer".
+    pub kind: String,
+    pub state: Value,
+    /// Its place, run on from its state. None while its song can't be shown.
+    pub clock: Option<Clock>,
+    /// Its song, then the next ones.
+    pub songs: Vec<Item>,
+}
+
+impl Remote {
+    pub fn shuffle(&self) -> bool {
+        self.state["shuffle"].as_bool().unwrap_or(false)
+    }
+
+    pub fn repeat(&self) -> Repeat {
+        Repeat::from_number(self.state["repeat"].as_i64().unwrap_or(0))
+    }
+
+    pub fn volume(&self) -> Option<f32> {
+        self.state["volume"].as_f64().map(|v| v as f32)
+    }
+
+    pub fn playing(&self) -> bool {
+        self.clock.as_ref().is_some_and(|c| c.playing)
+    }
+
+    /// "Playing on Pixel", under the song.
+    pub fn line(&self) -> String {
+        format!("Playing on {}", self.name)
+    }
+}
+
+/// How this device stands after a [`Link::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    /// It plays its own (or nothing, with no other device playing).
+    Own,
+    /// It just became a remote: the app pauses its own playback and puts
+    /// [`Link::remote`] in the player.
+    BecameRemote,
+    /// Still a remote; `changed` when what the active device plays changed.
+    Remote { changed: bool },
+    /// No other device plays any more: the app puts its own playback back.
+    LeftRemote,
+}
+
+/// A line in the Devices panel's Tonearm Connect section: another device
+/// to move playback to, or this one ("Move playback here") while a remote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// None for this device.
+    pub id: Option<String>,
+    /// Empty for this device: the app names it ("This computer").
+    pub name: String,
+    /// What it plays, or "Move playback here".
+    pub line: String,
+    /// "phone", "tablet", "computer", or "" for this device.
+    pub kind: String,
+}
+
+/// What a device plays, for its line in the Devices panel.
+pub fn playing_line(state: Option<&Value>) -> String {
+    let Some(state) = state else { return "Not playing".into() };
+    let song = &state["song"];
+    let title = song["title"].as_str().unwrap_or_default();
+    if title.is_empty() {
+        return "Not playing".into();
+    }
+    let by = song["subtitle"].as_str().unwrap_or_default();
+    let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
+    if state["playing"].as_bool().unwrap_or(false) {
+        what
+    } else {
+        format!("Paused · {what}")
+    }
+}
+
+/// The live link and what it knows. See the module's notes.
+pub struct Link {
+    live: Connect,
+    you: String,
+    devices: Vec<Device>,
+    /// What each other device plays, by id. Those that play nothing are left out.
+    states: HashMap<String, Value>,
+    /// The hub's welcome has come since (re)connecting.
+    live_now: bool,
+    pacer: Pacer,
+    /// When this device last started playing, by the server's clock.
+    since: Option<u64>,
+    was_playing: bool,
+    /// This device plays nothing of its own (its last state was null).
+    idle: bool,
+    remote: Option<Remote>,
+    /// A move away is under way: whether it played when asked.
+    giving_up: Option<bool>,
+}
+
+impl Link {
+    /// Connects as this device. None when it isn't signed in.
+    pub fn start(version: &str) -> Option<Link> {
+        Some(Link::with(Connect::start(version, true)?))
+    }
+
+    fn with(live: Connect) -> Link {
+        Link {
+            live,
+            you: String::new(),
+            devices: Vec::new(),
+            states: HashMap::new(),
+            live_now: false,
+            pacer: Pacer::default(),
+            since: None,
+            was_playing: false,
+            idle: true,
+            remote: None,
+            giving_up: None,
+        }
+    }
+
+    /// Connected and welcomed.
+    pub fn is_live(&self) -> bool {
+        self.live_now
+    }
+
+    pub fn server_now(&self) -> u64 {
+        self.live.server_now().unwrap_or_else(party::now_ms)
+    }
+
+    /// The active device, while this one is its remote.
+    pub fn remote(&self) -> Option<&Remote> {
+        self.remote.as_ref()
+    }
+
+    /// What came from the hub since the last call, kept here where it is
+    /// about who plays what, and the rest for the app to carry out.
+    pub fn events(&mut self) -> Vec<Todo> {
+        let mut todo = Vec::new();
+        for event in self.live.events() {
+            match event {
+                Event::Welcome { you, devices, states } => {
+                    self.states = states.into_iter().filter(|(id, _)| *id != you).collect();
+                    self.you = you;
+                    self.devices = devices;
+                    self.live_now = true;
+                    self.pacer.reset();
+                }
+                Event::Devices(devices) => {
+                    self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));
+                    self.devices = devices;
+                }
+                Event::State { from, state } if from != self.you => {
+                    if state.is_object() {
+                        self.states.insert(from, state);
+                    } else {
+                        self.states.remove(&from);
+                    }
+                }
+                Event::State { .. } => {}
+                Event::Command { command, args, .. } => {
+                    // A remote has nothing of its own playing to change.
+                    if self.remote.is_none() {
+                        todo.extend(Command::parse(&command, &args).map(Todo::Command));
+                    }
+                }
+                Event::GiveUp { to_name, .. } => todo.push(Todo::GiveUp { to_name }),
+                Event::TakeOver(hand) => todo.push(Todo::TakeOver(hand)),
+                Event::TakeOverCancelled => todo.push(Todo::TakeOverCancelled),
+                Event::Released { .. } => {
+                    self.giving_up = None;
+                    self.since = None;
+                    self.was_playing = false;
+                    todo.push(Todo::Released);
+                }
+                Event::CarryOn => todo.push(Todo::CarryOn { play: self.giving_up.take() == Some(true) }),
+                Event::Refused(message) => {
+                    let mut letters = message.chars();
+                    let message = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or(message);
+                    todo.push(Todo::Refused(message));
+                }
+                Event::Reconnecting => self.live_now = false,
+                Event::SignedOut => todo.push(Todo::SignedOut),
+            }
+        }
+        todo
+    }
+
+    /// Each beat, after [`Link::events`]: what this device plays itself
+    /// (from [`state`]; ignored while a remote) and whether it plays now.
+    /// Works out who is active, sends this device's state when due, and
+    /// says how this device stands. `may_be_remote` false keeps this device
+    /// on its own (a Party has its player).
+    pub fn step(&mut self, mine: Value, playing: bool, may_be_remote: bool) -> Role {
+        if !self.live_now {
+            return if self.remote.is_some() { Role::Remote { changed: false } } else { Role::Own };
+        }
+        let mut mine = if self.remote.is_some() { Value::Null } else { mine };
+        if self.remote.is_none() {
+            if playing && !self.was_playing {
+                self.since = Some(self.server_now());
+            }
+            self.was_playing = playing;
+            if mine.is_null() {
+                self.since = None;
+            }
+            if let (Some(since), Some(map)) = (self.since, mine.as_object_mut()) {
+                map.insert("since".into(), json!(since));
+            }
+        }
+        self.idle = mine.is_null();
+        let active = {
+            let all = self.states.iter().map(|(id, s)| (id.as_str(), s)).chain([(self.you.as_str(), &mine)]);
+            connect::active(all).filter(|id| *id != self.you && may_be_remote).map(str::to_string)
+        };
+        let role = match active {
+            Some(id) => {
+                let state = self.states.get(&id).cloned().unwrap_or(Value::Null);
+                let became = self.remote.is_none();
+                let changed = self.remote.as_ref().is_none_or(|r| r.id != id || r.state != state);
+                if changed {
+                    self.remote = Some(self.remote_of(id, state));
+                }
+                if became {
+                    self.since = None;
+                    self.was_playing = false;
+                    mine = Value::Null;
+                    self.idle = true;
+                    Role::BecameRemote
+                } else {
+                    Role::Remote { changed }
+                }
+            }
+            None if self.remote.take().is_some() => Role::LeftRemote,
+            None => Role::Own,
+        };
+        if self.pacer.due(&mine) {
+            self.live.send_state(mine);
+        }
+        role
+    }
+
+    fn remote_of(&self, id: String, state: Value) -> Remote {
+        let device = self.devices.iter().find(|d| d.id == id);
+        let songs: Vec<Item> = party::state_songs(&state).into_iter().map(|(item, _)| item).collect();
+        let clock = (!songs.is_empty()).then(|| Clock::of_at(&state, false, self.live.server_now()));
+        Remote {
+            name: device.map_or_else(|| "Another device".into(), |d| d.name.clone()),
+            kind: device.map(|d| d.kind.clone()).unwrap_or_default(),
+            id,
+            state,
+            clock,
+            songs,
+        }
+    }
+
+    /// While a remote, sends `command` to the active device and shows it
+    /// at once (play, pause, seek, shuffle, repeat, volume). False unless a
+    /// remote: the app then does it itself.
+    pub fn remote_command(&mut self, command: &str, args: Value) -> bool {
+        let Some(remote) = self.remote.as_mut() else { return false };
+        match command {
+            "play" | "pause" | "seek" => {
+                if let Some(clock) = remote.clock.as_mut() {
+                    match command {
+                        "play" => clock.expect(None, Some(true)),
+                        "pause" => clock.expect(None, Some(false)),
+                        _ => clock.expect(args["ms"].as_u64(), None),
+                    }
+                }
+            }
+            "shuffle" => remote.state["shuffle"] = args["on"].clone(),
+            "repeat" => remote.state["repeat"] = args["mode"].clone(),
+            "volume" => remote.state["volume"] = args["level"].clone(),
+            _ => {}
+        }
+        self.live.command(&remote.id, command, args);
+        true
+    }
+
+    /// A remote's play/pause button: the opposite of what the active device does.
+    pub fn remote_toggle(&mut self) -> bool {
+        let Some(playing) = self.remote.as_ref().map(Remote::playing) else { return false };
+        self.remote_command(if playing { "pause" } else { "play" }, json!({}))
+    }
+
+    /// A remote's shuffle button: the active device's shuffle turned over.
+    pub fn remote_shuffle(&mut self) -> bool {
+        let Some(on) = self.remote.as_ref().map(|r| !r.shuffle()) else { return false };
+        self.remote_command("shuffle", json!({ "on": on }))
+    }
+
+    /// A remote's repeat button: the active device's next repeat mode.
+    pub fn remote_repeat(&mut self) -> bool {
+        let Some(mode) = self.remote.as_ref().map(|r| r.repeat().next().number()) else { return false };
+        self.remote_command("repeat", json!({ "mode": mode }))
+    }
+
+    /// A song picked while a remote: from its queue by place (0 is the one
+    /// playing), with `index`, or from anywhere else.
+    pub fn remote_play(&mut self, item: &Item, index: Option<usize>) -> bool {
+        let mut args = json!({ "item": party::song_json(item) });
+        if let Some(index) = index {
+            if index == 0 {
+                return self.remote.is_some();
+            }
+            args["index"] = json!(index - 1);
+        }
+        self.remote_command("play_item", args)
+    }
+
+    /// Play next or Add to queue while a remote: what to tell the user, or
+    /// None unless a remote.
+    pub fn remote_add(&mut self, item: &Item, next: bool) -> Option<String> {
+        let name = self.remote.as_ref()?.name.clone();
+        self.remote_command("add", json!({ "item": party::song_json(item), "next": next }));
+        Some(if next {
+            format!("{} plays next on {name}", item.title)
+        } else {
+            format!("Added {} to the queue on {name}", item.title)
+        })
+    }
+
+    /// The Devices panel's lines: this device first while a remote, then
+    /// the other online devices but the active one.
+    pub fn rows(&self) -> Vec<Row> {
+        let remote = self.remote.as_ref().map(|r| r.id.as_str());
+        let mut rows = Vec::new();
+        if remote.is_some() {
+            rows.push(Row { id: None, name: String::new(), line: "Move playback here".into(), kind: String::new() });
+        }
+        for device in self.devices.iter().filter(|d| d.id != self.you && Some(d.id.as_str()) != remote) {
+            let line = if device.can_play { playing_line(self.states.get(&device.id)) } else { "Remote only".into() };
+            rows.push(Row { id: Some(device.id.clone()), name: device.name.clone(), line, kind: device.kind.clone() });
+        }
+        rows
+    }
+
+    /// Moves playback to the device of a row from [`Link::rows`]: from the
+    /// active device, which is this one unless a remote. What to tell the user.
+    pub fn move_to(&self, row: &Row) -> String {
+        let from = self.remote.as_ref().map_or(self.you.as_str(), |r| r.id.as_str());
+        if self.remote.is_none() && self.idle {
+            return "Nothing is playing to move".into();
+        }
+        let to = row.id.as_deref().unwrap_or(&self.you);
+        self.live.transfer(from, to);
+        match row.id {
+            None => "Moving here…".into(),
+            Some(_) => format!("Moving to {}…", row.name),
+        }
+    }
+
+    /// The answer to [`Todo::GiveUp`]: what this device played, for the new one.
+    pub fn give_up(&mut self, session: &Session, playing: bool, position_ms: u64) {
+        self.giving_up = Some(playing);
+        self.live.hand_off(session, playing, position_ms);
+    }
+
+    /// After carrying out [`Todo::TakeOver`]: this device is active now.
+    pub fn took_over(&mut self, playing: bool) {
+        self.remote = None;
+        self.since = Some(self.server_now());
+        self.was_playing = playing;
+        self.pacer.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_read_from_their_names_and_arguments() {
+        assert!(matches!(Command::parse("seek", &json!({"ms": 5000})), Some(Command::Seek(5000))));
+        assert!(matches!(Command::parse("volume", &json!({"level": 2.0})), Some(Command::Volume(v)) if v == 1.0));
+        assert!(matches!(Command::parse("repeat", &json!({"mode": 2})), Some(Command::Repeat(Repeat::One))));
+        assert!(Command::parse("shuffle", &json!({})).is_none());
+        let item = json!({"item": {"video_id": "abc", "title": "Guide light"}, "index": 2});
+        let Some(Command::PlayItem { item, index }) = Command::parse("play_item", &item) else { panic!() };
+        assert_eq!((item.video_id.as_deref(), index), (Some("abc"), Some(2)));
+        assert!(Command::parse("something new", &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_state_is_null_with_nothing_queued() {
+        assert!(state(None, &[], false, 0, 0, 1.0, false, Repeat::Off).is_null());
+        let song = Item { title: "A".into(), video_id: Some("a".into()), ..Default::default() };
+        let s = state(Some(&song), &[song.clone()], true, 1000, 200_000, 0.5, true, Repeat::All);
+        assert_eq!((s["playing"].as_bool(), s["repeat"].as_i64(), s["next"].as_array().map(Vec::len)), (Some(true), Some(1), Some(1)));
+    }
+
+    #[test]
+    fn lines_say_what_a_device_plays() {
+        assert_eq!(playing_line(None), "Not playing");
+        let s = json!({"song": {"title": "Guide light", "subtitle": "Wisp"}, "playing": false});
+        assert_eq!(playing_line(Some(&s)), "Paused · Guide light · Wisp");
+    }
+}
