@@ -426,6 +426,21 @@ impl Tonearm {
         let want = clock.playing && !muted;
         let host = clock.position_ms();
         let mut loaded = LOADED.lock().unwrap();
+        // The sleep timer was set to the end of the song, and the song here
+        // is over: the host moved on, or this copy ran out. The queue
+        // thread, which checks this for the phone's own songs, stands aside.
+        let song_over = loaded
+            .as_ref()
+            .is_some_and(|l| !l.failed && (l.video_id != song.video_id || state == audio::ENDED));
+        if song_over && !muted && self.sleeps_after_song() {
+            if state == audio::PLAYING {
+                self.audio.pause();
+            }
+            drop(loaded);
+            self.party_paused_here();
+            self.sleep_done();
+            return;
+        }
         let reload = match loaded.as_ref() {
             None => true,
             Some(l) if l.video_id != song.video_id => true,

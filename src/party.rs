@@ -783,6 +783,20 @@ impl App {
         let want = clock.playing && !muted;
         let status = &self.audio.status;
         let state = status.state.load(Ordering::SeqCst);
+        // The sleep timer was set to the end of the song, and the song here
+        // is over: the host moved on, or this copy ran out. `tick`, which
+        // checks this for the player's own songs, never sees the host's.
+        let song_over = self.party.borrow().as_ref().and_then(|h| h.loaded.as_ref()).is_some_and(|l| {
+            !l.failed && (l.video_id != id || state == audio::ENDED)
+        });
+        if song_over && !muted && self.sleep.get().ends_with_song() {
+            if state == audio::PLAYING {
+                self.audio.pause();
+            }
+            self.party_paused_here();
+            self.sleep_done();
+            return;
+        }
         let act = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
