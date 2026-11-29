@@ -833,6 +833,10 @@ impl Tonearm {
         if self.party_remote("play", serde_json::json!({})) {
             return;
         }
+        // The engine holds the host's song, which the host isn't playing: not for this phone to start.
+        if self.party_engine_borrowed() {
+            return;
+        }
         // The song put back from last time opens now, at its place.
         if self.play_waiting() {
             return;
@@ -1025,6 +1029,8 @@ impl Tonearm {
     pub(crate) fn pause_here(&self) {
         self.play_hold.set(false);
         self.audio.pause();
+        // A guest listening here is not started again by the Party's next beat.
+        self.party_paused_here();
     }
 
     /// Says what came of adding a song to the queue, and starts it when the
@@ -1229,7 +1235,7 @@ fn watch(tonearm: Weak<Tonearm>) {
                 let Some(tonearm) = tonearm.upgrade() else { return };
                 // A guest listening here plays the host's songs, not this
                 // phone's queue: nothing of the queue's upkeep applies.
-                let guest = tonearm.party_listening_here();
+                let guest = tonearm.party_engine_borrowed();
                 if !guest {
                     tonearm.tick();
                 }

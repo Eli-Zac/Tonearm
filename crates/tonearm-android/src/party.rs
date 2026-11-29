@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tonearm_core::audio::{self, Input};
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party_sync::Governor;
 
 /// Someone in the Party, for the queue's header and the car.
 #[derive(uniffi::Record, Clone)]
@@ -78,15 +79,18 @@ struct Loaded {
     video_id: String,
     generation: u64,
     tried: Instant,
-    last_seek: Instant,
+    /// Keeps this phone's place in step with the host's.
+    governor: Governor,
     /// The song wouldn't open; it is tried again after a pause.
     failed: bool,
 }
 
 /// How long a song that wouldn't open waits before the next try.
 const RETRY: Duration = Duration::from_secs(5);
-/// How far this phone may drift from the host's place before it seeks.
-const DRIFT_MS: u64 = 2500;
+/// How soon a copy that ran out or stopped early is opened again.
+const REOPEN: Duration = Duration::from_secs(2);
+/// A seek takes a moment to land, in which the host plays on: aim a little past.
+const SEEK_LEAD_MS: u64 = 150;
 
 /// The "On the TV" toggles in the Party menu.
 #[derive(uniffi::Record, Clone)]
@@ -117,6 +121,11 @@ pub(crate) struct Remote {
 static PARTY: Mutex<Option<Here>> = Mutex::new(None);
 /// The host's song in this phone's engine, while a guest listens here.
 static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+/// The song whose stream is being found for the engine, so it isn't asked for twice.
+static OPENING: Mutex<Option<String>> = Mutex::new(None);
+/// Engine generations for the host's songs start here, far from the queue's
+/// own count, so the queue's thread never mistakes one for the other.
+static LOCAL_GENERATION: AtomicU64 = AtomicU64::new(1 << 62);
 /// Where the guest's own song stood when they joined, to put back on leaving.
 static OWN_MS: AtomicU64 = AtomicU64::new(0);
 /// The host's state should go again whatever it is: just connected again.
@@ -184,7 +193,7 @@ fn queued_song(song: &Song, adders: &HashMap<String, String>) -> Value {
 /// A guest's view of the host's state: its songs, and a clock for its place.
 fn take_state(here: &mut Here, state: Value, stored: bool) {
     here.playing = playing_line(&state);
-    here.clock = state["song"].is_object().then(|| Clock::of(&state, stored));
+    here.clock = state["song"].is_object().then(|| Clock::of_at(&state, stored, here.live.server_now()));
     here.songs = party::state_songs(&state)
         .into_iter()
         .filter_map(|(item, by)| Some((song(&item)?, by)))
@@ -352,10 +361,17 @@ impl Tonearm {
     /// Silences or brings back the sound on this phone alone (a call, another
     /// app), leaving the Party where it is.
     pub fn party_mute(&self, on: bool) {
-        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| !h.ticket.host && h.local) {
-            here.muted = on;
-        }
-        if on {
+        let listening = {
+            let mut party = PARTY.lock().unwrap();
+            match party.as_mut().filter(|h| !h.ticket.host && h.local) {
+                Some(here) => {
+                    here.muted = on;
+                    true
+                }
+                None => false,
+            }
+        };
+        if on && listening {
             self.pause_here();
         }
         bump();
@@ -380,62 +396,134 @@ impl Tonearm {
     /// A guest who listens on this phone: the host's song in this phone's
     /// engine, at the host's place, playing and pausing as the host does.
     /// Called every beat of the Party's thread, and does nothing unless a
-    /// guest listens here.
-    fn party_follow(&self) {
+    /// guest listens here. Never blocks: a song's stream is found on a
+    /// thread of its own.
+    fn party_follow(self: &Arc<Self>) {
         let (song, clock, muted) = {
             let party = PARTY.lock().unwrap();
             let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
             (here.songs.first().map(|(s, _)| s.clone()), here.clock.clone(), here.muted)
         };
+        let status = &self.audio.status;
+        let state = status.state.load(Ordering::SeqCst);
         let (Some(song), Some(clock)) = (song, clock) else {
             // The host plays nothing now: nothing to follow on.
-            if LOADED.lock().unwrap().is_some() && self.party_listening_here() {
+            if state == audio::PLAYING && LOADED.lock().unwrap().is_some() {
                 self.audio.pause();
             }
             return;
         };
         let want = clock.playing && !muted;
-        let status = &self.audio.status;
-        let state = status.state.load(Ordering::SeqCst);
+        let host = clock.position_ms();
         let mut loaded = LOADED.lock().unwrap();
         let reload = match loaded.as_ref() {
             None => true,
             Some(l) if l.video_id != song.video_id => true,
-            Some(l) => (l.failed || state == audio::FAILED) && l.tried.elapsed() >= RETRY,
+            // Something else took the engine (the guest's own song, say).
+            Some(l) if !l.failed && status.generation.load(Ordering::SeqCst) != l.generation => true,
+            Some(l) => {
+                let waited = l.tried.elapsed();
+                // The copy ran out or stopped while the host is still in the song.
+                let ended_early = state == audio::ENDED
+                    && want
+                    && clock.duration_ms() > 0
+                    && host + 3000 < clock.duration_ms();
+                ((l.failed || state == audio::FAILED) && waited >= RETRY)
+                    || ((ended_early || (state == audio::IDLE && want)) && waited >= REOPEN)
+            }
         };
         if reload {
+            let retry = loaded.as_ref().is_some_and(|l| l.video_id == song.video_id);
+            // The song before the host's skip must not play on while the next is found.
+            if !retry && state == audio::PLAYING {
+                self.audio.pause();
+            }
             drop(loaded);
             // A phone silenced by a call waits to be unmuted before it opens anything.
             if !muted {
-                self.party_load(&song, clock.position_ms(), clock.playing);
+                self.party_open(song, retry);
             }
             return;
         }
         let Some(l) = loaded.as_mut() else { return };
-        if l.failed || status.generation.load(Ordering::SeqCst) != l.generation {
+        if l.failed {
             return;
         }
+        let now = Instant::now();
         match state {
-            audio::PLAYING if !want => self.audio.pause(),
-            audio::PAUSED if want => self.audio.play(),
+            audio::PLAYING if !want => {
+                self.audio.pause();
+                self.audio.speed(1.0);
+                l.governor = Governor::new();
+            }
+            audio::PAUSED if want => {
+                // Playing again after a pause: the first readings are not trusted.
+                l.governor.reset(now);
+                self.audio.play();
+            }
+            // Playing along: how far this phone is from the host, judged over
+            // a few readings, closed by a hair of speed or, if big, a jump.
+            audio::PLAYING => {
+                let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
+                let ours = status.position_ms.load(Ordering::SeqCst);
+                if !near_end {
+                    let fix = l.governor.step(ours as i64 - host as i64, now);
+                    if fix.seek {
+                        self.audio.seek((host + SEEK_LEAD_MS) as f32 / 1000.0);
+                    }
+                    if let Some(speed) = fix.speed {
+                        self.audio.speed(speed);
+                    }
+                }
+            }
             _ => {}
         }
-        if matches!(state, audio::PLAYING | audio::PAUSED) && l.last_seek.elapsed() >= Duration::from_secs(3) {
-            let host = clock.position_ms();
-            let ours = status.position_ms.load(Ordering::SeqCst);
-            let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
-            if host.abs_diff(ours) > DRIFT_MS && !near_end {
-                l.last_seek = Instant::now();
-                self.audio.seek(host as f32 / 1000.0);
+    }
+
+    /// Finds the stream of the host's song and opens it, on a thread of its
+    /// own, so the Party's events and clock carry on meanwhile.
+    fn party_open(self: &Arc<Self>, song: Song, retry: bool) {
+        {
+            let mut opening = OPENING.lock().unwrap();
+            if opening.as_deref() == Some(song.video_id.as_str()) {
+                return;
+            }
+            *opening = Some(song.video_id.clone());
+        }
+        let me = self.clone();
+        let id = song.video_id.clone();
+        let spawned = std::thread::Builder::new().name("party-open".into()).spawn(move || {
+            // Cleared however this ends.
+            struct Done(String);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    let mut opening = OPENING.lock().unwrap();
+                    if opening.as_deref() == Some(self.0.as_str()) {
+                        *opening = None;
+                    }
+                }
+            }
+            let _done = Done(song.video_id.clone());
+            me.party_load(&song, retry);
+        });
+        if spawned.is_err() {
+            let mut opening = OPENING.lock().unwrap();
+            if opening.as_deref() == Some(id.as_str()) {
+                *opening = None;
             }
         }
     }
 
-    /// Opens the host's song in this phone's engine, at `at_ms`, playing or
-    /// held paused as the host is. Blocks while its stream is found.
-    fn party_load(&self, song: &Song, at_ms: u64, play: bool) {
+    /// Opens the host's song in this phone's engine, at the host's place as
+    /// it is once the stream is found, playing or held paused as the host
+    /// is. Blocks while the stream is found.
+    fn party_load(&self, song: &Song, retry: bool) {
         let now = Instant::now();
-        let mut mark = Loaded { video_id: song.video_id.clone(), generation: 0, tried: now, last_seek: now, failed: false };
+        let mut mark = Loaded { video_id: song.video_id.clone(), generation: 0, tried: now, governor: Governor::new(), failed: false };
+        // A link that failed once is not asked for again as it was.
+        if retry {
+            self.resolver.forget(&song.video_id);
+        }
         let input = match tonearm_core::offline::local_file(&song.video_id) {
             Some(path) => Input::File(path),
             None => match self.resolver.resolve(&song.video_id) {
@@ -443,26 +531,54 @@ impl Tonearm {
                 Err(message) => {
                     eprintln!("tonearm: the Party's song didn't open: {message}");
                     mark.failed = true;
-                    *LOADED.lock().unwrap() = Some(mark);
+                    if self.party_listening_here() {
+                        *LOADED.lock().unwrap() = Some(mark);
+                    }
                     return;
                 }
             },
         };
-        // The guest may have left, or turned this off, while it was found.
-        if !self.party_listening_here() {
-            return;
-        }
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Held from the check to the load, so leaving the Party or turning
+        // this off can't land between them and leave the host's song playing.
+        let mut loaded = LOADED.lock().unwrap();
+        // The host's place now, which moved on while the stream was found.
+        // The guest may have left, or turned this off, or the host changed song.
+        let (at_ms, play) = {
+            let party = PARTY.lock().unwrap();
+            let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
+            let current = here.songs.first().map(|(s, _)| s.video_id.as_str());
+            match here.clock.as_ref().filter(|_| current == Some(song.video_id.as_str())) {
+                Some(clock) => (clock.position_ms(), clock.playing && !here.muted),
+                None => return,
+            }
+        };
+        // A range of its own, so the queue's thread never takes the host's
+        // song for the phone's own.
+        let generation = LOCAL_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         self.audio.load(input, generation);
-        // Commands run in order, so the seek lands once the song is open.
+        // Commands run in order, so these land once the song is open.
         if at_ms > 0 {
-            self.audio.seek(at_ms as f32 / 1000.0);
+            self.audio.seek((at_ms + SEEK_LEAD_MS) as f32 / 1000.0);
         }
         if !play {
             self.audio.pause();
         }
+        mark.governor.reset(Instant::now());
         mark.generation = generation;
-        *LOADED.lock().unwrap() = Some(mark);
+        *loaded = Some(mark);
+    }
+
+    /// Whether this phone's engine holds the host's song, not the phone's own.
+    pub(crate) fn party_engine_borrowed(&self) -> bool {
+        LOADED.lock().unwrap().is_some()
+    }
+
+    /// This phone's sound was paused by something here (the sleep timer, a
+    /// call): a guest listening here stays silent until they press play.
+    pub(crate) fn party_paused_here(&self) {
+        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| !h.ticket.host && h.local) {
+            here.muted = true;
+        }
     }
 
     /// The guest's own song back where it was left, paused, after the
@@ -795,7 +911,13 @@ impl Tonearm {
             // Play on this phone is wanted again. With the host not letting
             // guests control, play and pause are this phone's alone.
             if command == "play" {
-                here.muted = false;
+                // Only this phone was silent, and the host plays on: just unmute.
+                let host_playing = here.clock.as_ref().is_some_and(|c| c.playing);
+                if std::mem::replace(&mut here.muted, false) && host_playing {
+                    drop(party);
+                    bump();
+                    return true;
+                }
             }
             if !here.others_control && matches!(command, "play" | "pause") {
                 here.muted = command == "pause";

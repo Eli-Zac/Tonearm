@@ -112,7 +112,9 @@ fun App(core: Core, controller: MediaController?) {
                 runCatching { core.takeCastNote() }.getOrNull()?.let { toast = it }
                 // "Sam added Guide Light", "The host ended the Party".
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
-                chooseListening = runCatching { core.partyNeedsChoice() }.getOrDefault(false)
+                val needs = runCatching { core.partyNeedsChoice() }.getOrDefault(false)
+                // Looked at again where the answer is given, so one just given isn't undone by this read.
+                withContext(Dispatchers.Main) { chooseListening = needs && core.partyNeedsChoice() }
                 runCatching { core.sleepTimer() }.getOrNull()?.let { now ->
                     val before = sleep
                     if (before != null && now.stops > before.stops) toast = "Sleep timer stopped the music"

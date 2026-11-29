@@ -3423,6 +3423,8 @@ impl App {
         let sleep = self.sleep.get();
         if sleep.is_due() {
             self.audio.pause();
+            // A Party guest listening here would be started again by the Party's next beat.
+            self.party_paused_here();
             self.sleep_done();
             return;
         }
