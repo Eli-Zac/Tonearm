@@ -62,12 +62,26 @@ fun PartyAvatar(name: String, size: Dp, ring: Color? = null) {
             .then(if (ring != null) Modifier.border(2.dp, ring, CircleShape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
+        // Sized from the circle, not the phone's font size setting: a larger
+        // setting would grow the letter past the circle, and the Box would
+        // squeeze its line from the bottom, pushing the letter low. One em
+        // tall, trimmed, so the letter sits in the middle on any phone.
+        val letter = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.44f).toSp() }
         Text(
             name.firstOrNull()?.uppercase() ?: "?",
-            color = Color.White,
-            fontFamily = Tonearm.font,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.44f).sp,
+            modifier = Modifier.wrapContentSize(unbounded = true),
+            style = TextStyle(
+                color = Color.White,
+                fontFamily = Tonearm.font,
+                fontWeight = FontWeight.Bold,
+                fontSize = letter,
+                lineHeight = letter,
+                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                    alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                    trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
+                ),
+            ),
         )
     }
 }
