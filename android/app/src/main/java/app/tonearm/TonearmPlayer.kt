@@ -78,13 +78,15 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         if (now.version != before.version) queue = core.queue()
         // A guest in a Party is a remote: the host's phone plays, so this
         // one holds no audio focus and never pauses for calls or unplugged
-        // headphones (that would pause the whole Party).
-        val remote = now.party.isNotEmpty()
+        // headphones (that would pause the whole Party). A guest who chose
+        // to listen here plays too, so it holds focus like any player, but a
+        // call only silences this phone.
+        val remote = remote()
         if (remote && hasFocus) abandonFocus()
         // Songs also start from the app's own screens, straight through
         // the core. Whoever started it, playing means holding focus.
         if (!remote && now.state == PlayState.PLAYING && !hasFocus && !focus()) {
-            core.pause()
+            pauseHere()
         }
         if (now.state != before.state || now.version != before.version ||
             now.durationMs != before.durationMs || now.repeat != before.repeat ||
@@ -102,6 +104,20 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
             castLevel = level
             invalidateState()
         }
+    }
+
+    /** A guest in a Party who hears it on the host's phone alone: nothing
+     *  plays on this one. */
+    private fun remote() = playback.party.isNotEmpty() && !core.partyListeningHere()
+
+    /** Pauses what plays on this phone: for a guest listening here, only
+     *  this phone's sound, never the host's. */
+    private fun pauseHere() {
+        if (core.partyListeningHere()) core.partyMute(true) else core.pause()
+    }
+
+    private fun resumeHere() {
+        if (core.partyListeningHere()) core.partyMute(false) else core.resume()
     }
 
     /** Whether the music plays on a Cast device, and its volume, 0 to 1. */
@@ -189,7 +205,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         pausedForFocus = false
         if (playWhenReady) {
-            if (playback.party.isNotEmpty() || focus()) core.resume()
+            if (remote() || focus()) core.resume()
         } else {
             core.pause()
         }
@@ -310,24 +326,24 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     // ---------------------------------------------------------- audio focus
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (playback.party.isNotEmpty()) return@OnAudioFocusChangeListener
+        if (remote()) return@OnAudioFocusChangeListener
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 // Another app is playing now. Stay paused.
                 pausedForFocus = false
                 hasFocus = false
-                core.pause()
+                pauseHere()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 // A call, or a voice note. Carry on after.
                 if (playback.state == PlayState.PLAYING) {
                     pausedForFocus = true
-                    core.pause()
+                    pauseHere()
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> if (pausedForFocus) {
                 pausedForFocus = false
-                core.resume()
+                resumeHere()
             }
             // Navigation prompts and the like: Android lowers the volume
             // itself while they speak.
@@ -362,7 +378,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     private val unplugged = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             // Headphones out or Bluetooth gone: never on to the speaker.
-            core.pause()
+            pauseHere()
             refresh()
         }
     }

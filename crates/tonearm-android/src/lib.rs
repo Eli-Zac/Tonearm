@@ -878,7 +878,7 @@ impl Tonearm {
     pub fn playback(&self) -> Playback {
         if let Some(remote) = self.party_remote_view() {
             return Playback {
-                state: if remote.clock.playing { PlayState::Playing } else { PlayState::Paused },
+                state: if remote.clock.playing && !remote.muted { PlayState::Playing } else { PlayState::Paused },
                 position_ms: remote.clock.position_ms(),
                 duration_ms: remote.clock.duration_ms(),
                 error: String::new(),
@@ -1227,8 +1227,16 @@ fn watch(tonearm: Weak<Tonearm>) {
             loop {
                 std::thread::sleep(Duration::from_millis(250));
                 let Some(tonearm) = tonearm.upgrade() else { return };
-                tonearm.tick();
+                // A guest listening here plays the host's songs, not this
+                // phone's queue: nothing of the queue's upkeep applies.
+                let guest = tonearm.party_listening_here();
+                if !guest {
+                    tonearm.tick();
+                }
                 tonearm.sleep_tick();
+                if guest {
+                    continue;
+                }
                 let status = &tonearm.audio.status;
                 tonearm.save_session(status.state.load(Ordering::SeqCst));
                 let generation = status.generation.load(Ordering::SeqCst);

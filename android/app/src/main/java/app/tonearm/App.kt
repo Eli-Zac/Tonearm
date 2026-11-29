@@ -88,6 +88,8 @@ fun App(core: Core, controller: MediaController?) {
     val partyUi = remember(core) { PartyUi() }
     LaunchedEffect(nowPlayingOpen) { if (!nowPlayingOpen) queueOpen = false }
     var toast by remember { mutableStateOf<String?>(null) }
+    // A guest who has just joined a Party is asked where to listen.
+    var chooseListening by remember { mutableStateOf(false) }
     // The item whose menu is open, from a long press.
     var menuItem by remember { mutableStateOf<MenuRequest?>(null) }
     // The Devices sheet, from Now Playing's cast button, and what the core
@@ -110,6 +112,7 @@ fun App(core: Core, controller: MediaController?) {
                 runCatching { core.takeCastNote() }.getOrNull()?.let { toast = it }
                 // "Sam added Guide Light", "The host ended the Party".
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
+                chooseListening = runCatching { core.partyNeedsChoice() }.getOrDefault(false)
                 runCatching { core.sleepTimer() }.getOrNull()?.let { now ->
                     val before = sleep
                     if (before != null && now.stops > before.stops) toast = "Sleep timer stopped the music"
@@ -546,6 +549,22 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         toast?.let { Toast(it, Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp)) }
+        if (chooseListening) {
+            // Backing out is the host's speaker alone, as it was before there was a choice.
+            val answer = { here: Boolean ->
+                // Right away (it only sets a flag), so the next look finds it answered.
+                core.partyListenHere(here)
+                chooseListening = false
+            }
+            ConfirmDialog(
+                title = "Where do you want to listen?",
+                text = "The host's speaker is already playing. You can also play the music on this phone, in step with the host. Change it any time from the Party's menu.",
+                cancel = "Host's speaker",
+                confirm = "This phone",
+                onDismiss = { answer(false) },
+                onConfirm = { answer(true) },
+            )
+        }
         if (needsSignIn) {
             SignInDialog(onDismiss = { needsSignIn = false; answeredFor = failed }) {
                 needsSignIn = false
