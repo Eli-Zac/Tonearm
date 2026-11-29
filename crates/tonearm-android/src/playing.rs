@@ -35,7 +35,7 @@ extern "C" {
 
 /// A line in logcat under the tag `Tonearm`, for what a skip did. Nothing
 /// off Android, where the bindings are generated.
-fn log(line: &str) {
+pub(crate) fn log(line: &str) {
     #[cfg(target_os = "android")]
     {
         let mut text: Vec<u8> = line.bytes().filter(|b| *b != 0).collect();

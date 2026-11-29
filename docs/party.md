@@ -257,10 +257,18 @@ is done the way multiroom players such as Snapcast do it, in
   device's sound here (the sleep timer, a call) mutes it, so the follower
   doesn't start it again. Pressing play on a muted device while the host
   plays on only unmutes it.
-- **Not done:** the delay between the engine's place and the sound leaving
-  the speaker. Bluetooth headphones add 100 to 300 ms that the engine can't
-  see, so a guest on them hears the song that much later than the host's
-  own speaker. A per device trim in Settings is the way to cover it.
+- **Bluetooth on the phone** (`OutputLatency.kt`, `party_output_latency`).
+  Bluetooth headphones add 100 to 300 ms after the engine that it can't see,
+  so a guest on them would hear the song that much after the host's own
+  speaker. The phone measures it: a short silent `AudioTrack` whose
+  playback timestamps include the Bluetooth delay, less its own buffer.
+  It measures when the service starts and 2.5 s after an output comes or
+  goes. On the built-in speaker the result is kept as the baseline; on any
+  other output the guest aims that much more (capped at 600 ms) ahead of
+  the host, and the `Governor` starts over when the figure changes. Galaxy
+  Buds measured 240 ms over the speaker and sounded in step by ear.
+- **Not done:** the same on the desktop, where rodio can't tell the
+  output's delay. A guest on Bluetooth there still hears the song late.
 - **Server:** `server/src/party.ts` answers `time` before anything else.
   It must be deployed (`wrangler deploy` in `server/`) for guests to get
   the shared clock. Until then the apps work as before: an older server

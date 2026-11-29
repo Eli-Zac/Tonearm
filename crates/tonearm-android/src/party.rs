@@ -100,6 +100,19 @@ const REOPEN: Duration = Duration::from_secs(2);
 /// A seek takes a moment to land, in which the host plays on: aim a little past.
 const SEEK_LEAD_MS: u64 = 150;
 
+/// How much later this phone's sound reaches the ear than on its own
+/// speaker: Bluetooth's 100 to 300 ms, 0 on the speaker. Measured by the
+/// app (`party_output_latency`) when the output changes. A guest listening
+/// here plays this far ahead, so it is heard in step with the host.
+static OUTPUT_LATENCY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The most that is believed: a wild reading is not acted on.
+const MAX_OUTPUT_LATENCY_MS: u64 = 600;
+
+fn output_latency() -> u64 {
+    OUTPUT_LATENCY_MS.load(Ordering::Relaxed)
+}
+
 /// The "On the TV" toggles in the Party menu.
 #[derive(uniffi::Record, Clone)]
 pub struct PartyTv {
@@ -368,6 +381,20 @@ impl Tonearm {
         PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && h.local)
     }
 
+    /// How long the current output takes to be heard, in milliseconds, as the
+    /// app measured it. A Party guest listening here plays that far ahead.
+    pub fn party_output_latency(&self, ms: u32) {
+        let ms = (ms as u64).min(MAX_OUTPUT_LATENCY_MS);
+        let was = OUTPUT_LATENCY_MS.swap(ms, Ordering::Relaxed);
+        if was != ms {
+            crate::playing::log(&format!("party: output latency {ms} ms"));
+            // Judged afresh against the new aim.
+            if let Some(l) = LOADED.lock().unwrap().as_mut() {
+                l.governor.reset(Instant::now());
+            }
+        }
+    }
+
     /// Silences or brings back the sound on this phone alone (a call, another
     /// app), leaving the Party where it is.
     pub fn party_mute(&self, on: bool) {
@@ -487,8 +514,8 @@ impl Tonearm {
                 // Silenced here a while (a call, another app) while the host
                 // played on: to the host's place first, not the old one.
                 let ours = status.position_ms.load(Ordering::SeqCst);
-                if (ours as i64 - host as i64).abs() >= Governor::SEEK_MS {
-                    self.audio.seek((host + SEEK_LEAD_MS) as f32 / 1000.0);
+                if (ours as i64 - (host + output_latency()) as i64).abs() >= Governor::SEEK_MS {
+                    self.audio.seek((host + output_latency() + SEEK_LEAD_MS) as f32 / 1000.0);
                 }
                 self.audio.play();
             }
@@ -496,11 +523,14 @@ impl Tonearm {
             // a few readings, closed by a hair of speed or, if big, a jump.
             audio::PLAYING => {
                 let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
+                // Where the engine should be: the host's place, plus how long
+                // this phone's sound takes to reach the ear.
+                let aim = host + output_latency();
                 let ours = status.position_ms.load(Ordering::SeqCst);
                 if !near_end {
-                    let fix = l.governor.step(ours as i64 - host as i64, now);
+                    let fix = l.governor.step(ours as i64 - aim as i64, now);
                     if fix.seek {
-                        self.audio.seek((host + SEEK_LEAD_MS) as f32 / 1000.0);
+                        self.audio.seek((aim + SEEK_LEAD_MS) as f32 / 1000.0);
                     }
                     if let Some(speed) = fix.speed {
                         self.audio.speed(speed);
@@ -588,8 +618,8 @@ impl Tonearm {
         let generation = LOCAL_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         self.audio.load(input, generation);
         // Commands run in order, so these land once the song is open.
-        if at_ms > 0 {
-            self.audio.seek((at_ms + SEEK_LEAD_MS) as f32 / 1000.0);
+        if at_ms > 0 || output_latency() > 0 {
+            self.audio.seek((at_ms + output_latency() + SEEK_LEAD_MS) as f32 / 1000.0);
         }
         if !play {
             self.audio.pause();

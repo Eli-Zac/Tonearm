@@ -89,6 +89,10 @@ class PlaybackService : MediaLibraryService() {
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
         val main = Handler(Looper.getMainLooper())
         val reopen = Runnable { core.audioDevicesChanged() }
+        // How much later the output is heard than the speaker, for a Party
+        // guest; measured again once a new route has settled.
+        val latency = Runnable { OutputLatency.measure(this, core) }
+        main.postDelayed(latency, 1000)
         devices = object : AudioDeviceCallback() {
             // Registering reports every device there already; only later
             // calls are changes.
@@ -103,6 +107,8 @@ class PlaybackService : MediaLibraryService() {
                 main.removeCallbacks(reopen)
                 core.audioDevicesChanged()
                 main.postDelayed(reopen, 1500)
+                main.removeCallbacks(latency)
+                main.postDelayed(latency, 2500)
             }
         }.also { audio.registerAudioDeviceCallback(it, main) }
         // Tonearm's own icon in the status bar, not the generic one.
