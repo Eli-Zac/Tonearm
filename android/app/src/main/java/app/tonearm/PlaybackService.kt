@@ -55,7 +55,9 @@ class PlaybackService : MediaLibraryService() {
         val work = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
         val car = CarControls(core, work)
         controls = car
-        session = MediaLibrarySession.Builder(this, player, Callback(core, player, AutoLibrary(core), car, work))
+        // The cover as a picture, not a link, for a Galaxy Watch (CoverPlayer).
+        val shown = CoverPlayer(player, this, work)
+        session = MediaLibrarySession.Builder(this, shown, Callback(core, player, shown, AutoLibrary(core), car, work))
             .setSessionActivity(open)
             .setBitmapLoader(ArtBitmapLoader(this))
             .setMediaButtonPreferences(car.buttons(full = false))
@@ -126,13 +128,18 @@ class PlaybackService : MediaLibraryService() {
     private class Callback(
         private val core: Tonearm,
         private val player: TonearmPlayer,
+        private val shown: CoverPlayer,
         private val library: AutoLibrary,
         private val car: CarControls,
         /** The car's browsing reaches the network, so it runs off the main thread. */
         private val work: ListeningExecutorService,
     ) : MediaLibrarySession.Callback {
+        /** Android Auto's controllers now: the session gives a car the cover's link. */
+        private val cars = mutableSetOf<MediaSession.ControllerInfo>()
+
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
             CarLag.disconnected(controller.uid)
+            if (cars.remove(controller)) shown.carConnected = cars.isNotEmpty()
         }
 
         /** Everyone gets the usual commands, plus shuffle, repeat and like. */
@@ -143,6 +150,10 @@ class PlaybackService : MediaLibraryService() {
                 .apply { car.commands.forEach { add(it) } }
                 .build()
             CarLag.connected(controller.uid, controller.packageName)
+            if (session.isAutoCompanionController(controller) || session.isAutomotiveController(controller)) {
+                cars += controller
+                shown.carConnected = true
+            }
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailableSessionCommands(commands)
                 // Play, pause and skip for every controller. Media3 gives

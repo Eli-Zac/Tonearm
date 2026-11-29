@@ -43,6 +43,15 @@ class ArtProvider : ContentProvider() {
 
         private val PARTY_PATHS = setOf("/party-qr", "/avatar", "/tile")
 
+        /** The cover's file if it is on disk already, without the network. */
+        fun cached(context: android.content.Context, source: String): File? =
+            if (source.startsWith("/")) {
+                runCatching { file(context, source) }.getOrNull()
+            } else {
+                val name = MessageDigest.getInstance("SHA-1").digest(source.toByteArray()).joinToString("") { "%02x".format(it) }
+                File(File(context.cacheDir, "art"), "$name.jpg").takeIf { it.isFile }
+            }
+
         /** The cover's file, fetched the first time it is asked for. */
         private fun fetch(link: String, folder: File): File {
             val url = runCatching { URL(link) }.getOrNull() ?: throw FileNotFoundException("bad link")
