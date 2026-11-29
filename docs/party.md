@@ -234,7 +234,11 @@ is done the way multiroom players such as Snapcast do it, in
   nudge once started runs on until the gap is under 30 ms); up to 500 ms it
   plays a hair faster or slower, at most 1%, aiming to close the gap in
   about 4 seconds, which is not audible; from 500 ms it seeks, at most once
-  in 2 seconds, and for 1.2 seconds afterwards trusts no reading. Speed is
+  in 2 seconds, and for 1.2 seconds afterwards trusts no reading. Just
+  after a seek or a new song (the first 6 seconds once settled) it jumps
+  from 150 ms instead, at most twice: the host itself takes a moment to
+  really play from its new place, so a guest often lands 200 to 400 ms off,
+  which a 1% nudge would leave as an echo for half a minute. Speed is
   `Audio::speed`, a `rodio::Sink::set_speed`, and goes back to normal on a
   new song, a pause and a seek. The nudge is sent again each beat while it
   lasts, because a new output (Bluetooth coming or going) starts at normal.

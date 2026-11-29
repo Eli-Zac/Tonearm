@@ -105,6 +105,12 @@ pub struct Governor {
     /// After a seek or a new song, the engine's place is not to be trusted
     /// for a moment.
     settled: Instant,
+    /// Until when a gap is still from landing (after a seek or a new song,
+    /// the host itself takes a moment to really play from its new place),
+    /// and is jumped from a smaller size than later on.
+    fresh_until: Instant,
+    /// How many of those smaller jumps were made since landing.
+    early_seeks: u32,
 }
 
 impl Governor {
@@ -126,15 +132,33 @@ impl Governor {
     const SEEK_EVERY: Duration = Duration::from_secs(2);
     /// How long the engine's place is left alone after a seek or a new song.
     const SETTLE: Duration = Duration::from_millis(1200);
+    /// Just after landing, a gap this big is jumped: at 1% it would be heard
+    /// as an echo for half a minute, and a second small jump is less noticed.
+    pub const EARLY_SEEK_MS: i64 = 150;
+    /// How long after settling a gap counts as one from landing.
+    const FRESH: Duration = Duration::from_secs(6);
+    /// The most of those small jumps per landing, so a gap that won't close
+    /// isn't jumped at again and again.
+    const EARLY_SEEKS: u32 = 2;
 
     pub fn new() -> Governor {
-        Governor { errors: VecDeque::new(), speed: 1.0, last_seek: None, settled: Instant::now() }
+        let now = Instant::now();
+        Governor {
+            errors: VecDeque::new(),
+            speed: 1.0,
+            last_seek: None,
+            settled: now,
+            fresh_until: now + Self::FRESH,
+            early_seeks: 0,
+        }
     }
 
     /// A new song was opened, or the engine was seeked: forget what was seen.
     pub fn reset(&mut self, now: Instant) {
         self.errors.clear();
         self.settled = now + Self::SETTLE;
+        self.fresh_until = self.settled + Self::FRESH;
+        self.early_seeks = 0;
     }
 
     /// The speed the engine should have, for when it was moved onto another
@@ -167,6 +191,18 @@ impl Governor {
             }
             self.last_seek = Some(now);
             self.reset(now);
+            let back = (self.speed != 1.0).then_some(1.0);
+            self.speed = 1.0;
+            return Correction { seek: true, speed: back };
+        }
+
+        // Just landed and still off by more than a nudge should carry: one
+        // more small jump. It doesn't open a new landing of its own.
+        if now < self.fresh_until && self.early_seeks < Self::EARLY_SEEKS && median.abs() >= Self::EARLY_SEEK_MS {
+            self.early_seeks += 1;
+            self.last_seek = Some(now);
+            self.errors.clear();
+            self.settled = now + Self::SETTLE;
             let back = (self.speed != 1.0).then_some(1.0);
             self.speed = 1.0;
             return Correction { seek: true, speed: back };
@@ -231,10 +267,15 @@ mod tests {
         assert_eq!(clock.offset(), Some(200));
     }
 
-    /// `beats` readings of the same error, a quarter second apart, and what
-    /// each one said to do.
+    /// `beats` readings of the same error, a quarter second apart, in steady
+    /// playing (past the landing), and what each one said to do.
     fn feed(governor: &mut Governor, error: i64, beats: usize) -> Vec<Correction> {
-        let mut now = governor.settled + Duration::from_millis(1);
+        let start = governor.settled.max(governor.fresh_until) + Duration::from_millis(1);
+        feed_from(governor, error, beats, start)
+    }
+
+    fn feed_from(governor: &mut Governor, error: i64, beats: usize, start: Instant) -> Vec<Correction> {
+        let mut now = start;
         (0..beats)
             .map(|_| {
                 let fix = governor.step(error, now);
@@ -298,6 +339,31 @@ mod tests {
         let fixes = feed(&mut governor, 800, 6);
         assert!(fixes.contains(&Correction { seek: true, speed: Some(1.0) }));
         assert_eq!(governor.speed(), 1.0);
+    }
+
+    #[test]
+    fn a_gap_just_after_landing_is_jumped_not_nudged() {
+        let mut governor = Governor::new();
+        let now = Instant::now();
+        governor.reset(now);
+        // 350 ms off just after a seek: jumped, not half a minute of echo.
+        let start = governor.settled + Duration::from_millis(1);
+        let fixes = feed_from(&mut governor, 350, 5, start);
+        assert_eq!(fixes.iter().filter(|f| f.seek).count(), 1);
+        // The same gap in steady playing is nudged.
+        let mut steady = Governor::new();
+        assert!(feed(&mut steady, 350, 6).iter().all(|f| !f.seek));
+    }
+
+    #[test]
+    fn small_jumps_after_landing_are_limited() {
+        let mut governor = Governor::new();
+        governor.reset(Instant::now());
+        // A gap that won't close: two small jumps, then nudging.
+        let start = governor.settled + Duration::from_millis(1);
+        let fixes = feed_from(&mut governor, 300, 22, start);
+        assert_eq!(fixes.iter().filter(|f| f.seek).count(), 2);
+        assert!(fixes.last().unwrap().speed.is_some());
     }
 
     #[test]
