@@ -65,6 +65,9 @@ enum Command {
     Play,
     Pause,
     Seek(f32),
+    /// Plays a hair faster or slower than normal (1.0), to close a small gap
+    /// to another device's place. A new song starts at normal.
+    Speed(f32),
     Volume(f32),
     /// Plays into a Cast device's stream from now on, or with None, back
     /// on this computer.
@@ -237,6 +240,11 @@ impl Audio {
     pub fn seek(&self, seconds: f32) {
         let _ = self.tx.send(Command::Seek(seconds));
     }
+    /// The playback speed, 1.0 being normal. Only for the speaker on this
+    /// device: a Cast device plays at its own pace.
+    pub fn speed(&self, speed: f32) {
+        let _ = self.tx.send(Command::Speed(speed));
+    }
     pub fn volume(&self, volume: f32) {
         let _ = self.tx.send(Command::Volume(volume));
     }
@@ -319,6 +327,12 @@ impl Out {
         match self {
             Out::Device(sink) => sink.empty(),
             Out::Cast { pipe, feed } => !pipe.has(*feed),
+        }
+    }
+
+    fn speed(&self, speed: f32) {
+        if let Out::Device(sink) = self {
+            sink.set_speed(speed.clamp(0.5, 2.0));
         }
     }
 
@@ -628,6 +642,11 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 if let Some(p) = &playing {
                     p.out.pause();
                     status.state.store(PAUSED, Ordering::SeqCst);
+                }
+            }
+            Ok(Command::Speed(speed)) => {
+                if let Some(p) = &playing {
+                    p.out.speed(speed);
                 }
             }
             Ok(Command::Seek(seconds)) => {

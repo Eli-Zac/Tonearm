@@ -28,6 +28,7 @@ pub mod mix;
 pub mod mix_editor;
 pub mod offline;
 pub mod party;
+pub mod party_sync;
 pub mod pool;
 pub mod queue;
 pub mod quick_access;

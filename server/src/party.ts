@@ -283,6 +283,12 @@ export class PartyRoom extends DurableObject {
       this.send(ws, { type: "error", error: "send JSON" });
       return;
     }
+    // A device finding its offset from this clock: the answer carries `now`
+    // (see `send`) and echoes `t0`, so it can tell how long the trip took.
+    if (message?.type === "time") {
+      this.send(ws, { type: "time", t0: message.t0 });
+      return;
+    }
     const party = await this.party();
     if (!party) return;
     const [id] = this.ctx.getTags(ws);

@@ -24,6 +24,7 @@ use tonearm_core::audio;
 use tonearm_core::innertube::model::Item;
 use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party_sync::Governor;
 
 /// A guest's own queue, put aside while the host's shows.
 struct Own {
@@ -74,7 +75,8 @@ struct Loaded {
     video_id: String,
     generation: u64,
     tried: Instant,
-    last_seek: Instant,
+    /// Keeps this computer's place in step with the host's.
+    governor: Governor,
     /// The song wouldn't open; it is tried again after a pause.
     failed: bool,
 }
@@ -84,8 +86,10 @@ struct Loaded {
 const LOCAL_GENERATION: u64 = 1 << 62;
 /// How long a song that wouldn't open waits before the next try.
 const RETRY: Duration = Duration::from_secs(5);
-/// How far this computer may drift from the host's place before it seeks.
-const DRIFT_MS: u64 = 2500;
+/// How soon a copy that ran out or stopped early is opened again.
+const REOPEN: Duration = Duration::from_secs(2);
+/// A seek takes a moment to land, in which the host plays on: aim a little past.
+const SEEK_LEAD_MS: u64 = 150;
 
 /// Avatar colours, picked by name, as the car's avatars are.
 const COLOURS: [u32; 6] = [0xE0565B, 0x4C8DF6, 0x3FB27F, 0xE39B3B, 0x9B6BE0, 0x2BB3C0];
@@ -543,7 +547,9 @@ impl App {
             return;
         }
         let songs = party::state_songs(&state);
-        let clock = state["song"].is_object().then(|| Clock::of(&state, stored));
+        let server_now = self.party.borrow().as_ref().and_then(|h| h.live.server_now());
+        // A song the host plays that has no id can't be followed: no clock for it.
+        let clock = (state["song"].is_object() && !songs.is_empty()).then(|| Clock::of_at(&state, stored, server_now));
         let showing = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
@@ -619,6 +625,9 @@ impl App {
         self.save_session();
         self.play_hold.set(false);
         self.audio.stop();
+        // A stream still being found for the guest's own song is for a song
+        // that no longer plays: its result is dropped.
+        self.player.borrow_mut().generation += 1;
         if let Some(here) = self.party.borrow_mut().as_mut() {
             here.own = Some(own);
         }
@@ -679,6 +688,14 @@ impl App {
         self.ui.set_party_listening(on);
     }
 
+    /// This computer's sound was paused by something here (the sleep timer):
+    /// a guest listening here stays silent until they press play.
+    pub(crate) fn party_paused_here(&self) {
+        if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| !h.ticket.host && h.local) {
+            here.muted = true;
+        }
+    }
+
     /// Stops what this computer's engine plays of the host's songs.
     fn party_silence(&self) {
         self.audio.stop();
@@ -690,8 +707,11 @@ impl App {
     /// of the Party's timer; nothing unless a guest listens here.
     fn party_follow(self: &Rc<Self>) {
         enum Act {
-            Open,
-            Sync(Option<u64>),
+            /// Find the stream and open it; `retry` when this song's was tried before.
+            Open { retry: bool },
+            /// Playing along: pause or play as the host does, and what the
+            /// governor says about the gap.
+            Sync { pause: bool, play: bool, seek: Option<u64>, speed: Option<f32> },
             Nothing,
         }
         let (item, clock, muted, opening) = {
@@ -703,7 +723,7 @@ impl App {
                 (Some(item), Some(clock)) => (item, clock, here.muted, here.opening.clone()),
                 _ => {
                     // The host plays nothing now: nothing to follow on.
-                    if here.loaded.is_some() {
+                    if here.loaded.is_some() && self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING {
                         self.audio.pause();
                     }
                     return;
@@ -717,41 +737,86 @@ impl App {
         let act = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
+            let host = clock.position_ms();
             match here.loaded.as_mut() {
-                None => Act::Open,
-                Some(l) if l.video_id != id => Act::Open,
-                Some(l) if (l.failed || state == audio::FAILED) && l.tried.elapsed() >= RETRY => Act::Open,
-                Some(l) if l.failed || status.generation.load(Ordering::SeqCst) != l.generation => Act::Nothing,
-                Some(l) => {
-                    let mut seek = None;
-                    if matches!(state, audio::PLAYING | audio::PAUSED) && l.last_seek.elapsed() >= Duration::from_secs(3) {
-                        let host = clock.position_ms();
-                        let ours = status.position_ms.load(Ordering::SeqCst);
-                        let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
-                        if host.abs_diff(ours) > DRIFT_MS && !near_end {
-                            l.last_seek = Instant::now();
-                            seek = Some(host);
-                        }
+                None => Act::Open { retry: false },
+                Some(l) if l.video_id != id => {
+                    // The song before the host's skip must not play on while the next is found.
+                    if state == audio::PLAYING {
+                        self.audio.pause();
                     }
-                    Act::Sync(seek)
+                    Act::Open { retry: false }
+                }
+                // Something else took the engine (the guest's own song, say).
+                Some(l) if !l.failed && status.generation.load(Ordering::SeqCst) != l.generation => {
+                    Act::Open { retry: false }
+                }
+                Some(l) if (l.failed || state == audio::FAILED) && l.tried.elapsed() >= RETRY => {
+                    Act::Open { retry: true }
+                }
+                // The copy ran out or stopped while the host is still in the song.
+                Some(l)
+                    if want
+                        && l.tried.elapsed() >= REOPEN
+                        && (state == audio::IDLE
+                            || (state == audio::ENDED
+                                && clock.duration_ms() > 0
+                                && host + 3000 < clock.duration_ms())) =>
+                {
+                    Act::Open { retry: true }
+                }
+                Some(l) if l.failed => Act::Nothing,
+                Some(l) => {
+                    let now = Instant::now();
+                    let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
+                    let (mut pause, mut play, mut seek, mut speed) = (false, false, None, None);
+                    match state {
+                        audio::PLAYING if !want => {
+                            pause = true;
+                            speed = Some(1.0);
+                            l.governor = Governor::new();
+                        }
+                        audio::PAUSED if want => {
+                            // Playing again after a pause: the first readings are not trusted.
+                            l.governor.reset(now);
+                            play = true;
+                        }
+                        audio::PLAYING if !near_end => {
+                            // How far this computer is from the host, judged
+                            // over a few readings, closed by a hair of speed
+                            // or, if big, a jump.
+                            let ours = status.position_ms.load(Ordering::SeqCst);
+                            let fix = l.governor.step(ours as i64 - host as i64, now);
+                            if fix.seek {
+                                seek = Some(host + SEEK_LEAD_MS);
+                            }
+                            speed = fix.speed;
+                        }
+                        _ => {}
+                    }
+                    Act::Sync { pause, play, seek, speed }
                 }
             }
         };
         match act {
             // A computer paused by its own guest waits to be unpaused before it opens anything.
-            Act::Open => {
+            Act::Open { retry } => {
                 if !muted && opening.as_deref() != Some(id.as_str()) {
-                    self.party_open(&id);
+                    self.party_open(&id, retry);
                 }
             }
-            Act::Sync(seek) => {
-                match state {
-                    audio::PLAYING if !want => self.audio.pause(),
-                    audio::PAUSED if want => self.audio.play(),
-                    _ => {}
+            Act::Sync { pause, play, seek, speed } => {
+                if pause {
+                    self.audio.pause();
+                }
+                if play {
+                    self.audio.play();
                 }
                 if let Some(ms) = seek {
                     self.audio.seek(ms as f32 / 1000.0);
+                }
+                if let Some(speed) = speed {
+                    self.audio.speed(speed);
                 }
             }
             Act::Nothing => {}
@@ -759,7 +824,7 @@ impl App {
     }
 
     /// Finds the stream of the host's song `id` and opens it here.
-    fn party_open(self: &Rc<Self>, id: &str) {
+    fn party_open(self: &Rc<Self>, id: &str, retry: bool) {
         let generation = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
@@ -777,6 +842,10 @@ impl App {
         };
         let id = id.to_string();
         self.api.run(move || {
+            // A link that failed once is not asked for again as it was.
+            if retry {
+                resolver.forget(&id);
+            }
             let result = resolver.resolve(&id);
             on_ui(move |app| {
                 let input = result.map(|stream| audio::Input::Http {
@@ -802,15 +871,16 @@ impl App {
         let current = self.player.borrow().queue.first().and_then(|i| i.video_id.clone());
         let Some(clock) = here.clock.clone().filter(|_| here.local && current.as_deref() == Some(id)) else { return };
         let now = Instant::now();
-        let mut loaded = Loaded { video_id: id.to_string(), generation, tried: now, last_seek: now, failed: false };
+        let mut loaded = Loaded { video_id: id.to_string(), generation, tried: now, governor: Governor::new(), failed: false };
         match input {
             Ok(input) => {
                 self.audio.load(input, generation);
                 // Commands run in order, so these land once the song is open.
                 let at = clock.position_ms();
                 if at > 0 {
-                    self.audio.seek(at as f32 / 1000.0);
+                    self.audio.seek((at + SEEK_LEAD_MS) as f32 / 1000.0);
                 }
+                loaded.governor.reset(Instant::now());
                 if !clock.playing || here.muted {
                     self.audio.pause();
                 }
@@ -874,7 +944,11 @@ impl App {
             // Play on this computer is wanted again. With the host not letting
             // guests control, play and pause are this computer's alone.
             if command == "play" {
-                here.muted = false;
+                // Only this computer was silent, and the host plays on: just unmute.
+                let host_playing = here.clock.as_ref().is_some_and(|c| c.playing);
+                if std::mem::replace(&mut here.muted, false) && host_playing {
+                    return true;
+                }
             }
             if !here.others_control && matches!(command, "play" | "pause") {
                 here.muted = command == "pause";
@@ -909,7 +983,8 @@ impl App {
             .and_then(|h| h.clock.as_ref().map(|c| c.playing && !(h.local && h.muted)));
         match playing {
             Some(playing) => self.party_remote(if playing { "pause" } else { "play" }, json!({})),
-            None => false,
+            // A guest listening here, and the host plays nothing: nothing for this button to start.
+            None => self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host && h.local && h.loaded.is_some()),
         }
     }
 

@@ -198,6 +198,63 @@ has come:
   song to play and the host doesn't let others change what's playing (a
   note says it was added instead).
 
+### Staying in step
+
+A guest who listens on their own device (see "Where a guest listens") plays
+the host's song from its own stream, so the two must be kept together. This
+is done the way multiroom players such as Snapcast do it, in
+`crates/tonearm-core/src/party_sync.rs`:
+
+- **One clock for both.** Each device asks the room server for the time
+  (`{"type":"time","t0":<our steady clock>}`; the server answers with `t0`
+  and its own `now`) and works out its offset NTP style: the server's stamp
+  sits halfway through the trip, so the error is at most half the round
+  trip. A slow trip is usually a lopsided one, so of the last 8 samples the
+  quickest decides (`ClockSync`). The core's `Live` does this on its own
+  thread, 5 times in the first few seconds and then every 15 seconds, and
+  stamps the arrival time of the answer where the message is read.
+- **The host stamps its state** with the server's time (`at_srv`, added by
+  `Live::send_state`), next to `position_ms`. A guest adds the time since
+  that stamp by the same server's clock (`Clock::of_at`), so the network
+  delay drops out, for a fresh state and for the room's kept copy alike
+  (capped at 30 s). Without both clocks (an older server, or no answer yet)
+  it falls back to the old way: a fresh state as it comes, a kept one aged
+  by the wall clocks.
+- **A steady hand on the engine** (`Governor`). The engine reports its place
+  ten times a second, so one reading is noise. The guest takes the median
+  of the last 5 gaps and acts on it: under 80 ms it leaves things alone (a
+  nudge once started runs on until the gap is under 30 ms); up to 500 ms it
+  plays a hair faster or slower, at most 1%, aiming to close the gap in
+  about 4 seconds, which is not audible; from 500 ms it seeks, at most once
+  in 2 seconds, and for 1.2 seconds afterwards trusts no reading. Speed is
+  `Audio::speed`, a `rodio::Sink::set_speed`, and goes back to normal on a
+  new song, a pause and a seek. The nudge is sent again each beat while it
+  lasts, because a new output (Bluetooth coming or going) starts at normal.
+- When the guest's stream has been found (which can take seconds), it opens
+  at the host's place as it is then, not as it was when the song changed.
+- **Housekeeping the follower does.** A song's stream is found on a thread of
+  its own (never on the Party's thread, which must keep reading the host's
+  states). While it is found, the song before the host's skip is paused. A
+  song that failed is asked for again after 5 seconds with its cached link
+  thrown away. A copy that ended or stopped while the host is still in the
+  song is opened again after 2 seconds. If something else takes the engine,
+  the follower opens the host's song again. The phone gives the host's songs
+  engine generations from 1<<62 up, the queue thread leaves the engine alone
+  while it holds the host's song, and leaving the Party or turning the
+  option off is serialised with a load in flight. Anything that pauses this
+  device's sound here (the sleep timer, a call) mutes it, so the follower
+  doesn't start it again. Pressing play on a muted device while the host
+  plays on only unmutes it.
+- **Not done:** the delay between the engine's place and the sound leaving
+  the speaker. Bluetooth headphones add 100 to 300 ms that the engine can't
+  see, so a guest on them hears the song that much later than the host's
+  own speaker. A per device trim in Settings is the way to cover it.
+- **Server:** `server/src/party.ts` answers `time` before anything else.
+  It must be deployed (`wrangler deploy` in `server/`) for guests to get
+  the shared clock. Until then the apps work as before: an older server
+  answers "unknown message time", which the client takes as "stop asking"
+  and doesn't show.
+
 ### Who can join
 
 - The host needs a Tonearm account (starting a Party is a signed-in request).

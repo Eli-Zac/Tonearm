@@ -9,6 +9,7 @@
 use crate::account::{self, Qr};
 use crate::innertube::agent;
 use serde_json::{json, Value};
+use crate::party_sync::{mono_ms, ClockSync};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -194,11 +195,25 @@ impl Clock {
     /// stamped it is added on. A state passed on at once is taken as it is,
     /// so the two devices' clocks needn't agree.
     pub fn of(state: &Value, stored: bool) -> Clock {
+        Clock::of_at(state, stored, None)
+    }
+
+    /// As [`Clock::of`], but where the host stamped its state with the room
+    /// server's time (`at_srv`) and this device knows that clock too
+    /// (`server_now`, from [`Live::server_now`]), the time since the host
+    /// measured its place is known exactly, whether the state just came or
+    /// the room kept it, and the network delay drops out. Without both, it
+    /// is `of`.
+    pub fn of_at(state: &Value, stored: bool, server_now: Option<u64>) -> Clock {
         let playing = state["playing"].as_bool().unwrap_or(false);
         let mut position_ms = state["position_ms"].as_u64().unwrap_or(0);
+        let cap = STATE_EVERY.as_millis() as u64 * 2;
         let stamped = state["at"].as_u64().unwrap_or(0);
-        if stored && playing && stamped > 0 {
-            position_ms += now_ms().saturating_sub(stamped).min(STATE_EVERY.as_millis() as u64 * 2);
+        match (state["at_srv"].as_u64(), server_now) {
+            (Some(at), Some(now)) if playing => position_ms += now.saturating_sub(at).min(cap),
+            (Some(_), Some(_)) => {}
+            _ if stored && playing && stamped > 0 => position_ms += now_ms().saturating_sub(stamped).min(cap),
+            _ => {}
         }
         Clock { position_ms, duration_ms: state["duration_ms"].as_u64().unwrap_or(0), playing, at: Instant::now() }
     }
@@ -385,6 +400,9 @@ pub struct Live {
     out: Sender<Value>,
     events: std::sync::Mutex<Receiver<Event>>,
     stop: Arc<AtomicBool>,
+    /// This device's offset from the room server's clock, measured on the
+    /// connection's thread.
+    clock: Arc<std::sync::Mutex<ClockSync>>,
 }
 
 impl Live {
@@ -394,11 +412,20 @@ impl Live {
         let stop = Arc::new(AtomicBool::new(false));
         let ticket = ticket.clone();
         let quit = stop.clone();
+        let clock = Arc::new(std::sync::Mutex::new(ClockSync::default()));
+        let measured = clock.clone();
         thread::Builder::new()
             .name("party".into())
-            .spawn(move || run(ticket, outgoing, incoming, quit))
+            .spawn(move || run(ticket, outgoing, incoming, quit, measured))
             .ok();
-        Live { out, events: std::sync::Mutex::new(events), stop }
+        Live { out, events: std::sync::Mutex::new(events), stop, clock }
+    }
+
+    /// The room server's time now in milliseconds, as best this device
+    /// knows it. None until the room has answered a time request (and for
+    /// good with a server that doesn't know them).
+    pub fn server_now(&self) -> Option<u64> {
+        self.clock.lock().ok()?.server_now()
     }
 
     /// Sends one message to the room: `{"type": "add", ...}` and so on.
@@ -406,8 +433,12 @@ impl Live {
         let _ = self.out.send(message);
     }
 
-    /// The host's state, for the guests.
-    pub fn send_state(&self, state: Value) {
+    /// The host's state, for the guests. Stamped with the room server's time
+    /// (`at_srv`) when known, so a guest can tell how old the place in it is.
+    pub fn send_state(&self, mut state: Value) {
+        if let (Some(now), Some(map)) = (self.server_now(), state.as_object_mut()) {
+            map.insert("at_srv".into(), json!(now));
+        }
         self.send(json!({ "type": "state", "state": state }));
     }
 
@@ -505,8 +536,16 @@ enum Stop {
     Done,
 }
 
-fn run(ticket: Ticket, outgoing: Receiver<Value>, events: Sender<Event>, stop: Arc<AtomicBool>) {
+fn run(
+    ticket: Ticket,
+    outgoing: Receiver<Value>,
+    events: Sender<Event>,
+    stop: Arc<AtomicBool>,
+    clock: Arc<std::sync::Mutex<ClockSync>>,
+) {
     let mut wait = Duration::from_secs(1);
+    // Cleared for good when the server turns out not to know time requests.
+    let timing = AtomicBool::new(true);
     let mut last_state: Option<Value> = None;
     let mut first = true;
     while !stop.load(Ordering::Relaxed) {
@@ -515,7 +554,7 @@ fn run(ticket: Ticket, outgoing: Receiver<Value>, events: Sender<Event>, stop: A
         }
         first = false;
         let started = Instant::now();
-        match session(&ticket, &outgoing, &events, &stop, &mut last_state) {
+        match session(&ticket, &outgoing, &events, &stop, &mut last_state, &clock, &timing) {
             Stop::Done => return,
             Stop::Retry(why) => eprintln!("party: connection dropped ({why})"),
         }
@@ -538,6 +577,8 @@ fn session(
     events: &Sender<Event>,
     stop: &AtomicBool,
     last_state: &mut Option<Value>,
+    clock: &std::sync::Mutex<ClockSync>,
+    timing: &AtomicBool,
 ) -> Stop {
     let server = account::server();
     let (tls, rest) = match server.split_once("://") {
@@ -603,6 +644,10 @@ fn session(
         let _ = socket.send(tungstenite::Message::text(json!({ "type": "state", "state": state }).to_string()));
     }
     let mut pinged = Instant::now();
+    // Time requests: quick ones at first, to learn the offset soon, then
+    // now and then to keep it. A server that doesn't answer is given up on.
+    let mut timed: Option<Instant> = None;
+    let mut asked = 0u32;
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = socket.close(None);
@@ -634,12 +679,43 @@ fn session(
                 return Stop::Retry(e.to_string());
             }
         }
+        if timing.load(Ordering::Relaxed) {
+            let have = clock.lock().map(|c| c.samples()).unwrap_or(0);
+            let every = if have < 6 { Duration::from_millis(800) } else { Duration::from_secs(15) };
+            if timed.is_none_or(|at| at.elapsed() >= every) {
+                timed = Some(Instant::now());
+                asked += 1;
+                if have == 0 && asked > 5 {
+                    timing.store(false, Ordering::Relaxed);
+                } else if let Err(e) = socket
+                    .send(tungstenite::Message::text(json!({ "type": "time", "t0": mono_ms() }).to_string()))
+                {
+                    return Stop::Retry(e.to_string());
+                }
+            }
+        }
         match socket.read() {
             Ok(tungstenite::Message::Text(raw)) => {
+                // Stamped before anything else, for the trip's length.
+                let received = mono_ms();
                 if raw.as_str() == "pong" {
                     continue;
                 }
                 let Ok(v) = serde_json::from_str::<Value>(raw.as_str()) else { continue };
+                if v["type"] == "time" {
+                    if let (Some(sent), Some(server)) = (v["t0"].as_u64(), v["now"].as_u64()) {
+                        if let Ok(mut c) = clock.lock() {
+                            c.add(sent, received, server);
+                        }
+                    }
+                    continue;
+                }
+                // An older server doesn't know time requests: stop asking,
+                // and don't bother anyone with its answer.
+                if v["type"] == "error" && v["error"].as_str().is_some_and(|e| e.starts_with("unknown message time")) {
+                    timing.store(false, Ordering::Relaxed);
+                    continue;
+                }
                 if let Some(e) = event(&v) {
                     let done = matches!(e, Event::Removed | Event::Ended(_));
                     let _ = events.send(e);
@@ -685,6 +761,24 @@ mod tests {
     fn a_party_qr_is_square() {
         let qr = qr("K7Q-M4P").unwrap();
         assert_eq!(qr.dark.len(), qr.size * qr.size);
+    }
+
+    #[test]
+    fn a_guest_reads_the_hosts_stamp_against_the_shared_server_clock() {
+        let state = json!({"playing": true, "position_ms": 1000, "duration_ms": 300_000, "at": 1, "at_srv": 50_000});
+        // A live state that took 400 ms to arrive: the stamp says so.
+        assert_eq!(Clock::of_at(&state, false, Some(50_400)).position_ms(), 1400);
+        // The room's kept copy, old: the same, by the same clock.
+        assert_eq!(Clock::of_at(&state, true, Some(58_000)).position_ms(), 9000);
+        // Not older than twice the host's resend.
+        assert_eq!(Clock::of_at(&state, true, Some(500_000)).position_ms(), 31_000);
+        // A guest's clock a little behind the stamp doesn't run backwards.
+        assert_eq!(Clock::of_at(&state, false, Some(49_000)).position_ms(), 1000);
+        // Paused, nothing runs on.
+        let paused = json!({"playing": false, "position_ms": 1000, "at_srv": 50_000});
+        assert_eq!(Clock::of_at(&paused, true, Some(58_000)).position_ms(), 1000);
+        // Without a shared clock it is as it was: a live state is taken as it comes.
+        assert_eq!(Clock::of_at(&state, false, None).position_ms(), 1000);
     }
 
     #[test]
