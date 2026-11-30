@@ -298,8 +298,6 @@ fn load_close_to_tray() -> bool {
     store::load("close-to-tray").map_or(true, |text| text.trim() != "0")
 }
 
-/// A fade shorter than this, left after a late start, is not worth it.
-const SHORTEST_FADE: f32 = next_song::SHORTEST_FADE;
 /// Which service a playlist is on, for its badge: 1 YouTube Music, 2
 /// Spotify, 0 when it is not a playlist, or is one of Tonearm's own pages.
 fn service_of(browse_id: Option<&str>, playlist: bool) -> i32 {
@@ -2833,17 +2831,15 @@ impl App {
     /// should simply start: the setting is off, nothing is playing, too
     /// little of the playing song is left to fade, or it is the song playing.
     fn fade_to_index(self: &Rc<Self>, index: usize) -> bool {
-        let seconds = self.crossfade.get() as f32;
-        if !self.crossfade_manual.get() || seconds <= 0.0 {
-            return false;
-        }
         let status = &self.audio.status;
-        if status.state.load(Ordering::SeqCst) != audio::PLAYING {
-            return false;
-        }
-        let duration = status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        if duration <= 0.0 || left < SHORTEST_FADE {
+        let fade = next_song::hand_fade_seconds(
+            self.crossfade_manual.get(),
+            self.crossfade.get(),
+            status.state.load(Ordering::SeqCst) == audio::PLAYING,
+            status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0,
+            status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0,
+        );
+        if fade.is_none() {
             return false;
         }
         let (video_id, generation) = {
@@ -2885,7 +2881,7 @@ impl App {
         };
         let status = &self.audio.status;
         if status.prepared.load(Ordering::SeqCst) != token {
-            if since.elapsed() > Duration::from_secs(8) {
+            if since.elapsed() > next_song::HAND_FADE_WAIT {
                 self.hand_fade.borrow_mut().take();
                 self.fade_next.borrow_mut().take();
                 self.start_index(index);
@@ -2894,22 +2890,16 @@ impl App {
             return false;
         }
         self.hand_fade.borrow_mut().take();
-        // The playing song went on meanwhile: what is left of it now.
+        // The playing song went on meanwhile: what is left of it now. Only
+        // checked while it plays.
         let duration = status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        if duration <= 0.0 || left < SHORTEST_FADE {
+        let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        let Some(seconds) = next_song::hand_fade_seconds(true, self.crossfade.get(), true, duration, position) else {
             self.fade_next.borrow_mut().take();
             self.start_index(index);
             return true;
-        }
-        let seconds = (self.crossfade.get() as f32).min(left);
-        let plan = transition::plan(
-            transition::Settings::auto(None, None, false),
-            None,
-            duration as f64,
-            None,
-            seconds as f64,
-        );
+        };
+        let plan = next_song::hand_plan(duration, seconds);
         let next_duration = self
             .fade_next
             .borrow()

@@ -7,7 +7,7 @@ use crate::{song_item, Tonearm};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tonearm_core::listen::Moment;
-use tonearm_core::{audio, history, next_song, offline, services, transition};
+use tonearm_core::{audio, history, next_song, offline, services};
 
 /// Now, in Unix seconds, as Discord's timer counts.
 fn unix_now() -> u64 {
@@ -17,8 +17,6 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// A fade shorter than this, left after a late start, is not worth it.
-const SHORTEST_FADE: f32 = 0.5;
 
 #[cfg(target_os = "android")]
 #[link(name = "log")]
@@ -157,17 +155,14 @@ impl Tonearm {
     /// crossfade is off, nothing is playing, or too little of the old song is
     /// left to fade. A short song left shortens the fade to what it has.
     pub(crate) fn manual_fade_seconds(&self) -> Option<f32> {
-        if !self.crossfade_manual.load(Ordering::SeqCst) {
-            return None;
-        }
-        let seconds = self.crossfade.load(Ordering::SeqCst) as f32;
         let status = &self.audio.status;
-        if seconds <= 0.0 || status.state.load(Ordering::SeqCst) != audio::PLAYING {
-            return None;
-        }
-        let duration = status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        (duration > 0.0 && left >= SHORTEST_FADE).then(|| seconds.min(left))
+        next_song::hand_fade_seconds(
+            self.crossfade_manual.load(Ordering::SeqCst),
+            self.crossfade.load(Ordering::SeqCst),
+            status.state.load(Ordering::SeqCst) == audio::PLAYING,
+            status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0,
+            status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0,
+        )
     }
 
     /// Opens `input` in the background and mixes the playing song into it,
@@ -187,7 +182,7 @@ impl Tonearm {
                 log("manual fade: superseded by a newer request");
                 return Faded::Superseded;
             }
-            if waited.elapsed() > std::time::Duration::from_secs(8) {
+            if waited.elapsed() > next_song::HAND_FADE_WAIT {
                 log("manual fade: the song did not open in time, cutting");
                 return Faded::Cut(input);
             }
@@ -195,23 +190,19 @@ impl Tonearm {
         }
         // The old song went on playing meanwhile: what is left of it now.
         let duration = status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        if status.state.load(Ordering::SeqCst) != audio::PLAYING || duration <= 0.0 || left < SHORTEST_FADE {
+        let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        let left = duration - position;
+        let playing = status.state.load(Ordering::SeqCst) == audio::PLAYING;
+        let Some(left_fade) = next_song::hand_fade_seconds(true, self.crossfade.load(Ordering::SeqCst), playing, duration, position) else {
             log("manual fade: nothing left of the old song, cutting");
             return Faded::Cut(input);
-        }
-        let seconds = seconds.min(left);
+        };
+        let seconds = seconds.min(left_fade);
         log(&format!(
             "manual fade: mixing over {seconds:.1} s, opened in {} ms, {left:.1} s of the old song left",
             waited.elapsed().as_millis()
         ));
-        let plan = transition::plan(
-            transition::Settings::auto(None, None, false),
-            None,
-            duration as f64,
-            None,
-            seconds as f64,
-        );
+        let plan = next_song::hand_plan(duration, seconds);
         let index = self.queue.lock().unwrap().index();
         self.mix_into(token, index, plan);
         self.loading.store(false, Ordering::SeqCst);
