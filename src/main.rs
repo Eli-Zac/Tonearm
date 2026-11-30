@@ -6725,6 +6725,7 @@ translate: Cell::new(load_translate()),
             .position(|&c| c == app.crossfade.get())
             .unwrap_or(0) as i32,
     );
+    app.ui.set_crossfade_last(tonearm_core::settings::crossfade_last_choice() as i32);
     app.ui.set_crossfade_manual_choice(i32::from(app.crossfade_manual.get()));
     app.ui.set_translate_choice(app.translate.get() as i32);
     app.show_cast_parts();

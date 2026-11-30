@@ -96,6 +96,11 @@ impl Tonearm {
         choices(&core::CROSSFADE_NAMES, core::crossfade_choice())
     }
 
+    /// The choice turning crossfade on brings back.
+    pub fn crossfade_last(&self) -> u32 {
+        core::crossfade_last_choice() as u32
+    }
+
     pub fn set_crossfade(&self, choice: u32) {
         let seconds = core::set_crossfade_choice(choice as i32);
         self.crossfade.store(seconds, Ordering::SeqCst);
@@ -170,6 +175,11 @@ impl Tonearm {
 
     pub fn cache_choices(&self) -> Choices {
         choices(&CACHE_NAMES, offline::cache_choice())
+    }
+
+    /// The choice turning the cache on brings back.
+    pub fn cache_last(&self) -> u32 {
+        offline::cache_last_choice() as u32
     }
 
     pub fn set_cache(&self, choice: u32) {

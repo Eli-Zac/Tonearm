@@ -1876,8 +1876,8 @@ component StepSlider inherits HorizontalLayout {
 
 // A setting whose first choice is Off and the rest are amounts: a switch on
 // its row, and, while it is on, a slider under it with a stop for each
-// amount. Turning it on again brings back the amount it had, or `fallback`
-// (a choice index) the first time. The phone's SwitchedSlider.
+// amount. Turning it on again brings back the amount it had (`last`, a
+// choice index). The phone's SwitchedSlider.
 component SwitchedSlider inherits VerticalLayout {
     in property <string> title;
     in property <string> subtitle;
@@ -1885,9 +1885,11 @@ component SwitchedSlider inherits VerticalLayout {
     // these, and so on.
     in property <[string]> amounts;
     in-out property <int> selected;
-    in property <int> fallback: 1;
+    // The choice turning it on brings back. Bound two ways to the window,
+    // which the app fills from what is saved: this row goes when its page
+    // does.
+    in-out property <int> last: 1;
     callback changed(int);
-    property <int> last: root.fallback;
     function pick(i: int) {
         if i == root.selected { return; }
         // Turned off: the amount it had comes back when it is turned on.
@@ -5694,10 +5696,14 @@ export component AppWindow inherits Window {
     in property <string> storage-note;
     // Index into the cache sizes: off, 512 MB, 1 GB, 2 GB, 5 GB.
     in-out property <int> cache-choice: 2;
+    // The size turning the cache on brings back.
+    in-out property <int> cache-last: 2;
     callback cache-choice-changed(int);
     callback clear-cache();
     // Index into the crossfade lengths: off, 1, 2, 3, 4, 6, 8, 10, 12 s.
     in-out property <int> crossfade-choice: 0;
+    // The length turning crossfade on brings back: 6 s if it never had one.
+    in-out property <int> crossfade-last: 5;
     callback crossfade-choice-changed(int);
     // 0 off, 1 on: songs changed by hand crossfade with that length too.
     in-out property <int> crossfade-manual-choice: 0;
@@ -7096,8 +7102,7 @@ export component AppWindow inherits Window {
                             SwitchedSlider {
                                 title: "Crossfade";
                                 amounts: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
-                                // 6 s, when it is turned on the first time.
-                                fallback: 5;
+                                last <=> root.crossfade-last;
                                 selected <=> root.crossfade-choice;
                                 changed(i) => { root.crossfade-choice-changed(i); }
                             }
@@ -7166,8 +7171,7 @@ export component AppWindow inherits Window {
                             SwitchedSlider {
                                 title: "Song cache";
                                 amounts: ["512 MB", "1 GB", "2 GB", "5 GB"];
-                                // 1 GB, the size it starts at.
-                                fallback: 2;
+                                last <=> root.cache-last;
                                 selected <=> root.cache-choice;
                                 changed(i) => { root.cache-choice-changed(i); }
                             }

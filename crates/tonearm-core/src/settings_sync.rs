@@ -99,11 +99,19 @@ fn write_local(key: &str, value: Option<&str>) {
         }
         QuickAccess::save(list.serialize());
     } else if KEYS.contains(&key) {
+        // A sync that turns crossfade off keeps the length it had here.
+        let crossfade = key == "crossfade";
+        if crossfade {
+            crate::settings::keep_crossfade();
+        }
         match value {
             Some(v) => {
                 let _ = store::save(key, v);
             }
             None => store::clear(key),
+        }
+        if crossfade {
+            crate::settings::keep_crossfade();
         }
     }
 }

@@ -211,6 +211,7 @@ impl App {
                 "crossfade" => {
                     self.crossfade.set(settings::crossfade());
                     self.ui.set_crossfade_choice(settings::crossfade_choice() as i32);
+                    self.ui.set_crossfade_last(settings::crossfade_last_choice() as i32);
                     self.forget_plan();
                 }
                 "crossfade-manual" => {

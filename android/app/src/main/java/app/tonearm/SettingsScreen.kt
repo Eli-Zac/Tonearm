@@ -416,8 +416,7 @@ private fun PlaybackPage(core: Core) {
         SwitchedSlider(
             "Crossfade",
             remember(Prefs.version) { core.crossfadeChoices() },
-            // 6 s, when it is turned on the first time.
-            fallback = 5,
+            remembered = remember(Prefs.version) { core.crossfadeLast().toInt() },
             modifier = Modifier.padding(20.dp),
         ) {
             core.setCrossfade(it.toUInt())
@@ -507,8 +506,7 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
             SwitchedSlider(
                 "Song cache",
                 remember { core.cacheChoices() },
-                // 1 GB, the size it starts at.
-                fallback = 2,
+                remembered = remember { core.cacheLast().toInt() },
             ) {
                 scope.launch {
                     withContext(Dispatchers.IO) { core.setCache(it.toUInt()) }
@@ -931,19 +929,19 @@ internal fun SwitchSetting(
 /**
  * A setting whose first choice is Off and the rest are amounts: a switch
  * on its row, and, while it is on, a slider under it with a stop for each
- * amount. Turning it on again brings back the amount it had, or [fallback]
- * (a choice index) the first time.
+ * amount. Turning it on again brings back the amount it had: [remembered]
+ * (a choice index) is the one the core saved, for after leaving the page.
  */
 @Composable
 private fun SwitchedSlider(
     title: String,
     choices: Choices,
-    fallback: Int,
+    remembered: Int,
     modifier: Modifier = Modifier,
     onPick: (Int) -> Unit,
 ) {
     var selected by remember(choices) { mutableIntStateOf(choices.selected.toInt()) }
-    var last by remember { mutableIntStateOf(fallback) }
+    var last by remember(remembered) { mutableIntStateOf(remembered) }
     fun pick(i: Int) {
         if (i == selected) return
         // Turned off: the amount it had comes back when it is turned on.

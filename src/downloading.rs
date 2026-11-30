@@ -111,6 +111,7 @@ impl crate::App {
     pub fn show_storage(&self) {
         self.ui.set_storage_note(offline::storage_note().into());
         self.ui.set_cache_choice(offline::cache_choice() as i32);
+        self.ui.set_cache_last(offline::cache_last_choice() as i32);
     }
 
     pub fn set_cache_choice(self: &Rc<Self>, choice: i32) {

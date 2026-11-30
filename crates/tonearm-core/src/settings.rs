@@ -26,8 +26,30 @@ pub fn crossfade_choice() -> usize {
 /// Saves one of `CROSSFADE_CHOICES`, giving its length in seconds.
 pub fn set_crossfade_choice(choice: i32) -> u32 {
     let seconds = CROSSFADE_CHOICES.get(choice.max(0) as usize).copied().unwrap_or(0);
+    keep_crossfade();
     let _ = store::save("crossfade", &seconds.to_string());
+    keep_crossfade();
     seconds
+}
+
+/// Remembers the saved length, unless crossfade is off, so turning it on
+/// again brings it back. Called on both sides of a change to the setting,
+/// made here or by a sync. This device's alone: it doesn't sync.
+pub(crate) fn keep_crossfade() {
+    let seconds = crossfade();
+    if seconds > 0 {
+        let _ = store::save("crossfade-last", &seconds.to_string());
+    }
+}
+
+/// Which of `CROSSFADE_CHOICES` turning crossfade on brings back: the last
+/// length it had, or 6 s if it never had one.
+pub fn crossfade_last_choice() -> usize {
+    store::load("crossfade-last")
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .and_then(|seconds| CROSSFADE_CHOICES.iter().position(|&c| c == seconds))
+        .filter(|&choice| choice > 0)
+        .unwrap_or(5)
 }
 
 /// Whether a song changed by hand (skip, previous, picking another to play)

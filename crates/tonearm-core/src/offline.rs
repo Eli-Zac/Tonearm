@@ -260,6 +260,11 @@ fn load_cache_limit() -> Option<u64> {
 }
 
 pub fn set_cache_limit_mb(mb: u64) {
+    // The last size the cache had, for turning it on again.
+    let kept = if mb > 0 { mb } else { cache_limit_mb() };
+    if kept > 0 {
+        let _ = crate::store::save("cache-last", &kept.to_string());
+    }
     state().cache_mb = Some(mb);
     if let Some(path) = limit_file() {
         let _ = write_atomic(&path, mb.to_string().as_bytes());
@@ -720,6 +725,16 @@ pub fn storage_note() -> String {
 pub fn cache_choice() -> usize {
     let limit = cache_limit_mb();
     CACHE_CHOICES.iter().position(|&c| c == limit).unwrap_or(2)
+}
+
+/// Which of `CACHE_CHOICES` turning the cache on brings back: the last
+/// size it had, or the default if it never had one.
+pub fn cache_last_choice() -> usize {
+    crate::store::load("cache-last")
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .and_then(|mb| CACHE_CHOICES.iter().position(|&c| c == mb))
+        .filter(|&choice| choice > 0)
+        .unwrap_or(2)
 }
 
 /// The size in MB of one of `CACHE_CHOICES`.
