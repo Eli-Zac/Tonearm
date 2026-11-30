@@ -44,6 +44,10 @@ pub struct Item {
     pub color: Option<u32>,
     /// On a chart, how the song's place moved since the last one.
     pub trend: Trend,
+    /// A song on a playlist page: which copy in the playlist it is, to
+    /// take that one out.
+    #[uniffi(default = None)]
+    pub set_video_id: Option<String>,
 }
 
 /// A chart song's move, marked beside its rank.
@@ -83,6 +87,9 @@ pub enum ShelfLayout {
     Grid,
     /// Wide cards, side by side, for videos.
     Wide,
+    /// Big cards nearly the width of the screen, the title over the art,
+    /// one after the other: "Your daily discover".
+    Feature,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -195,6 +202,7 @@ pub fn item(i: &model::Item) -> Item {
             model::Trend::Down => Trend::Down,
             model::Trend::Same => Trend::Same,
         },
+        set_video_id: i.set_video_id.clone(),
     }
 }
 
@@ -234,10 +242,22 @@ fn shelf(s: &model::Shelf) -> Shelf {
             match s.layout {
                 model::Layout::Grid => ShelfLayout::Grid,
                 model::Layout::Wide => ShelfLayout::Wide,
+                model::Layout::Feature => ShelfLayout::Feature,
                 model::Layout::Cards | model::Layout::Wrapped => ShelfLayout::Cards,
             }
         },
-        items: s.items.iter().map(item).collect(),
+        items: s
+            .items
+            .iter()
+            .map(|i| {
+                let mut out = item(i);
+                // A big card nearly the screen's width wants sharper art.
+                if s.layout == model::Layout::Feature {
+                    out.thumb = art(&i.thumb, 1080);
+                }
+                out
+            })
+            .collect(),
         more_id: s.more.as_ref().map(|(id, _)| id.clone()),
         more_params: s.more.as_ref().and_then(|(_, params)| params.clone()),
         ranked: !s.carousel

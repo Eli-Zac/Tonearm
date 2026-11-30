@@ -62,6 +62,7 @@ impl Tonearm {
         let ms = (saved.position.max(0.0) * 1000.0) as u64;
         let length = (crate::lyrics::seconds_of(&current.duration) * 1000.0) as u64;
         let ms = if length > 0 && ms + NEAR_END_MS > length { 0 } else { ms };
+        self.stop_spotify_filling();
         {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(songs, start, saved.shuffle);
@@ -216,6 +217,7 @@ impl Tonearm {
             return;
         }
         let id = top.video_id.clone();
+        self.stop_spotify_filling();
         {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(vec![top], 0, false);

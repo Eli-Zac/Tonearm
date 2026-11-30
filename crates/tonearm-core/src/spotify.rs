@@ -373,6 +373,11 @@ pub fn playlists_cached(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist
     Ok(lists)
 }
 
+/// Drops the kept playlists, when the account signed in changes.
+pub fn forget_playlists() {
+    *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 // ------------------------------------------------------------------- edits
 //
 // What two-way sync changes on Spotify, done as the web player does it:
@@ -1177,12 +1182,14 @@ enum Source {
 }
 
 /// The best result for the song with its score. Between results that fit
-/// as well, the one played most wins: the original over a re-upload.
-fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Option<(f32, Item)> {
+/// as well, the one played most wins: the original over a re-upload. An
+/// error when the search itself did not go through.
+fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Result<Option<(f32, Item)>, ()> {
     let tab = if source == Source::Videos { 6 } else { 1 };
-    let page = client.search_in(query, tab).ok()?;
+    let page = client.search_in(query, tab).map_err(|_| ())?;
     let rank = |(s, i): &(f32, Item)| *s as f64 + 0.1 * (1.0 + plays_in(&i.subtitle)).log10();
-    page.shelves
+    Ok(page
+        .shelves
         .into_iter()
         .flat_map(|s| s.items)
         .filter(|i| i.video_id.is_some())
@@ -1199,7 +1206,7 @@ fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Optio
             };
             Some((judged, i))
         })
-        .max_by(|a, b| rank(a).total_cmp(&rank(b)))
+        .max_by(|a, b| rank(a).total_cmp(&rank(b))))
 }
 
 /// The YouTube Music song that is this Spotify song, searched for by its
@@ -1207,7 +1214,8 @@ fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Optio
 /// finds nothing good. Last of all, a video: some songs are only on
 /// YouTube as the artist's own upload, "Artist - Song (Official Audio)".
 /// The row keeps Spotify's names and cover either way; only the sound
-/// comes from the video. Remembered either way.
+/// comes from the video. Remembered either way, unless a search failed and
+/// nothing was found: then `known` still says it has not been looked for.
 pub fn find(client: &Client, track: &Track) -> Option<Item> {
     let artist = track.artists.first().map(String::as_str).unwrap_or("");
     let bare = track.title.split(" - ").next().unwrap_or(&track.title);
@@ -1217,17 +1225,23 @@ pub fn find(client: &Client, track: &Track) -> Option<Item> {
         (format!("{bare} {artist}"), Source::Videos),
     ];
     let mut best: Option<(f32, Item)> = None;
+    let mut failed = false;
     for (query, source) in tries {
         if best.as_ref().is_some_and(|(s, _)| *s >= ENOUGH) {
             break;
         }
-        let found = best_of(client, track, &query, source);
+        let found = best_of(client, track, &query, source).unwrap_or_else(|()| {
+            failed = true;
+            None
+        });
         if found.as_ref().map(|f| f.0) > best.as_ref().map(|b| b.0) {
             best = found;
         }
     }
     let found = best.filter(|(s, _)| *s >= ENOUGH).map(|(_, item)| item);
-    remember(track, found.as_ref());
+    if found.is_some() || !failed {
+        remember(track, found.as_ref());
+    }
     found
 }
 

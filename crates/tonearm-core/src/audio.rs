@@ -992,6 +992,9 @@ struct Shared {
     opening: AtomicBool,
     /// Told the bytes so far and the whole size as the download goes.
     progress: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
+    /// A song playing: a dropped connection is waited out and the download
+    /// carries on from where it stopped, rather than the song failing.
+    patient: bool,
 }
 
 /// Stops the download when the last reader of it goes away.
@@ -1036,7 +1039,10 @@ pub struct HttpSource {
 
 impl HttpSource {
     pub fn open(url: String, headers: Vec<(String, String)>, cache_as: Option<String>) -> Self {
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            patient: true,
+            ..Shared::default()
+        });
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("download".into())
@@ -1079,11 +1085,13 @@ impl HttpSource {
 /// serves short ranges at full speed.
 fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<(), String> {
     let http = crate::innertube::agent(Duration::from_secs(20));
-    let mut offset = 0u64;
     loop {
         if shared.cancelled.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // The bytes are kept in order from the start, so what is there says
+        // where to carry on, after a dropped connection too.
+        let offset = shared.buffer.lock().unwrap().data.len() as u64;
         let range = format!("bytes={offset}-{}", offset + CHUNK - 1);
         let mut request = http.get(url).set("Range", &range);
         if !headers
@@ -1098,6 +1106,11 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         let response = match request.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(416, _)) => return Ok(()),
+            // No connection: a song playing waits for it to come back.
+            Err(ureq::Error::Transport(_)) if shared.patient => {
+                wait_to_retry(shared);
+                continue;
+            }
             Err(e) => return Err(stream_error(e)),
         };
         let total = response
@@ -1113,10 +1126,18 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         let mut reader = response.into_reader();
         let mut chunk = [0u8; 16 * 1024];
         let mut received = 0u64;
+        let mut dropped = false;
         loop {
-            let n = reader
-                .read(&mut chunk)
-                .map_err(|e| format!("{STREAM_FAILED}: the connection dropped ({})", e.kind()))?;
+            let n = match reader.read(&mut chunk) {
+                Ok(n) => n,
+                // Cut off partway: the bytes so far are kept, and a song
+                // playing asks for the rest once the connection is back.
+                Err(_) if shared.patient => {
+                    dropped = true;
+                    break;
+                }
+                Err(e) => return Err(format!("{STREAM_FAILED}: the connection dropped ({})", e.kind())),
+            };
             if n == 0 || shared.cancelled.load(Ordering::SeqCst) {
                 break;
             }
@@ -1136,10 +1157,25 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
                 report(so_far, whole);
             }
         }
-        offset += received;
+        if dropped {
+            wait_to_retry(shared);
+            continue;
+        }
+        let offset = offset + received;
         if whole_file || received == 0 || total.is_some_and(|t| offset >= t) {
             return Ok(());
         }
+    }
+}
+
+/// A couple of seconds before asking again after a dropped connection, cut
+/// short when the song is let go of.
+fn wait_to_retry(shared: &Shared) {
+    for _ in 0..8 {
+        if shared.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -1357,4 +1393,48 @@ fn engine_plays_seeks_mixes_and_follows() {
     audio.seek(length as f32 / 1000.0 - 0.5);
     wait("ended", &|| s.state.load(Ordering::SeqCst) == ENDED);
     audio.stop();
+}
+
+/// A song's download cut off partway carries on from where it stopped
+/// once the connection answers again, and the song gets every byte.
+#[cfg(test)]
+#[test]
+fn a_dropped_stream_carries_on_where_it_stopped() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let data: Vec<u8> = (0..700_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let served = data.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut range = (0u64, served.len() as u64 - 1);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    let (a, b) = r.trim().split_once('-').unwrap();
+                    range = (a.parse().unwrap(), b.parse::<u64>().unwrap().min(served.len() as u64 - 1));
+                }
+            }
+            let body = &served[range.0 as usize..=range.1 as usize];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                range.0, range.1, served.len(), body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            // The first answer is cut off a third of the way through.
+            let end = if n == 0 { body.len() / 3 } else { body.len() };
+            let _ = stream.write_all(&body[..end]);
+        }
+    });
+    let mut source = HttpSource::open(url, Vec::new(), None);
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
+    assert_eq!(got.len(), data.len());
+    assert!(got == data, "the bytes after the drop follow on from those before it");
 }

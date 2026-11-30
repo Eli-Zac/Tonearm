@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -40,7 +41,13 @@ private val EaseInOut = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
  * recomposition.
  */
 @Composable
-fun Marquee(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+fun Marquee(text: String, style: TextStyle, modifier: Modifier = Modifier) =
+    Marquee(AnnotatedString(text), style, modifier)
+
+/** `Marquee` for text in more than one style, as the mini player's
+ *  "title • artist". */
+@Composable
+fun Marquee(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     BoxWithConstraints(modifier.clipToBounds()) {

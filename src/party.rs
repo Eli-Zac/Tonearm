@@ -1223,9 +1223,9 @@ impl App {
         }
     }
 
-    /// A guest's Add to queue lands after the other songs guests added,
-    /// before the rest of the queue, as Spotify's Jam does it. A song
-    /// already queued stays where it is.
+    /// A guest's Add to queue lands after the other songs queued by hand
+    /// (the guests' and the host's), before the rest of the list, as
+    /// Spotify's Jam does it. A song already queued stays where it is.
     fn party_queue(self: &Rc<Self>, item: Item) {
         let Some(id) = item.video_id.clone() else { return };
         let (empty, known) = {
@@ -1239,24 +1239,8 @@ impl App {
         if known {
             return;
         }
-        {
-            let party = self.party.borrow();
-            let adders = party.as_ref().map(|h| &h.adders);
-            let mut player = self.player.borrow_mut();
-            let current = player.index;
-            // After the last guest's song after the one playing.
-            let last_guest = player
-                .queue
-                .iter()
-                .enumerate()
-                .skip(current + 1)
-                .filter(|(_, i)| {
-                    i.video_id.as_ref().is_some_and(|v| v != &id && adders.is_some_and(|a| a.contains_key(v)))
-                })
-                .map(|(at, _)| at)
-                .last();
-            let at = last_guest.map_or(current + 1, |last| last + 1).min(player.queue.len());
-            player.queue.insert(at, item);
+        if self.player.borrow_mut().queue_by_hand(item).is_err() {
+            return;
         }
         self.rebuild_queue_model();
         self.prefetch_next();

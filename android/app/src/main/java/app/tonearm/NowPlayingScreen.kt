@@ -1,5 +1,7 @@
 package app.tonearm
 
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -475,6 +477,13 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
     }
     val position = target ?: now.position
     val shown = dragging ?: if (duration > 0) position.toFloat() / duration else 0f
+    // The song's audio on its way. Only once it has taken a moment: a song
+    // found at once shouldn't flash.
+    var waiting by remember { mutableStateOf(false) }
+    LaunchedEffect(now.loading) {
+        if (now.loading) delay(LOADING_AFTER_MS)
+        waiting = now.loading
+    }
     Column(Modifier.fillMaxWidth()) {
         Box(
             Modifier
@@ -499,7 +508,12 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF))) {
-                Box(Modifier.fillMaxWidth(shown.coerceIn(0f, 1f)).fillMaxHeight().background(Tonearm.text))
+                // In the bar's own place, so nothing moves.
+                if (waiting && dragging == null) {
+                    LoadingSweep()
+                } else {
+                    Box(Modifier.fillMaxWidth(shown.coerceIn(0f, 1f)).fillMaxHeight().background(Tonearm.text))
+                }
             }
         }
         Row(Modifier.fillMaxWidth()) {
@@ -509,6 +523,35 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
             Dim(if (duration > 0) clock(duration) else "", 12.sp)
         }
     }
+}
+
+internal const val LOADING_AFTER_MS = 200L
+private const val LOADING_SWEEP_MS = 1100
+
+/** A soft band of light running along the seek bar while the audio loads. */
+@Composable
+internal fun LoadingSweep() {
+    // Read while drawing, so it moves without recomposing.
+    val at = rememberInfiniteTransition(label = "loading").animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(LOADING_SWEEP_MS, easing = FastOutSlowInEasing)),
+        label = "sweep",
+    )
+    Box(
+        Modifier.fillMaxSize().drawBehind {
+            val band = size.width * 0.4f
+            // From just off one end to just off the other.
+            val start = at.value * (size.width + band) - band
+            drawRect(
+                Brush.horizontalGradient(
+                    0f to Color.Transparent, 0.5f to Tonearm.text, 1f to Color.Transparent,
+                    startX = start, endX = start + band,
+                ),
+                topLeft = Offset(start, 0f),
+                size = Size(band, size.height),
+            )
+        },
+    )
 }
 
 @Composable

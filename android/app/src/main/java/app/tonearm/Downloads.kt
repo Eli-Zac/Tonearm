@@ -167,6 +167,8 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
     // Read again as songs land or go; the list keeps its place meanwhile.
     var songs by remember { mutableStateOf<List<Item>?>(null) }
     var summary by remember { mutableStateOf("") }
+    // A row swiped left: its download, asked about first.
+    var removing by remember { mutableStateOf<Item?>(null) }
     LaunchedEffect(downloads.saved) {
         val (page, line) = withContext(Dispatchers.IO) { core.downloadsPage() to core.downloadsSummary() }
         songs = page.shelves.flatMap { it.items }.filter { it.videoId != null }
@@ -213,16 +215,31 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
                     }
                 }
                 else -> itemsIndexed(list, key = { _, it -> it.videoId!! }, contentType = { _, _ -> "row" }) { i, item ->
-                    ItemRow(
-                        item,
-                        playing = item.videoId == actions.playing,
-                        // The page plays as a list, so it keeps playing
-                        // offline: no radio that would need the network.
-                        onClick = { actions.playList(list, i) },
-                        onPlay = { actions.menu(item) },
-                    )
+                    // Right into the queue; left asks to delete the download.
+                    SwipeRow(onQueue = { actions.addToQueue(item) }, onRemove = { removing = item }) {
+                        ItemRow(
+                            item,
+                            playing = item.videoId == actions.playing,
+                            // The page plays as a list, so it keeps playing
+                            // offline: no radio that would need the network.
+                            onClick = { actions.playList(list, i) },
+                            onPlay = { actions.menu(item) },
+                        )
+                    }
                 }
             }
+        }
+        removing?.let { item ->
+            ConfirmDialog(
+                title = "Remove download?",
+                text = "${item.title} will no longer be saved on this phone.",
+                confirm = "Remove",
+                onDismiss = { removing = null },
+                onConfirm = {
+                    removing = null
+                    item.videoId?.let { actions.removeDownloads(listOf(it)) }
+                },
+            )
         }
         StatusBar(listState.scrolledDown())
         Box(

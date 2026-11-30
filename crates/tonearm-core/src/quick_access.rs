@@ -1,4 +1,5 @@
-//! Quick access: albums, artists and playlists pinned to the side menu.
+//! Quick access: songs, albums, artists and playlists pinned to the side
+//! menu, and the top of the phone's Home.
 //!
 //! They are kept as plain items in a JSON file in the data folder, oldest
 //! first, so the list reads in the order it was built up. Nothing in it is
@@ -22,17 +23,20 @@ fn path() -> Option<PathBuf> {
     Some(crate::store::data_dir()?.join(FILE))
 }
 
-/// What names a pin: the page it opens.
+/// What names a pin: a song's video, or the page an album, artist or
+/// playlist opens. The two never clash: a page id is never a video id.
 fn key(item: &Item) -> Option<&str> {
-    item.browse_id.as_deref()
+    match item.video_id.as_deref() {
+        Some(video) => Some(video),
+        None => item.browse_id.as_deref(),
+    }
 }
 
-/// Whether something can be pinned: an album, artist or playlist with a
-/// page to open. Songs cannot, and neither can mixes with no page.
+/// Whether something can be pinned: a song, which plays from its tile, or
+/// an album, artist or playlist with a page to open. Not mixes with no page.
 pub fn can_pin(item: &Item) -> bool {
-    item.video_id.is_none()
-        && key(item).is_some()
-        && matches!(item.kind, Kind::Album | Kind::Artist | Kind::Playlist)
+    key(item).is_some()
+        && (item.video_id.is_some() || matches!(item.kind, Kind::Album | Kind::Artist | Kind::Playlist))
 }
 
 /// The pin an open page stands for, made from its hero and the id it was
@@ -66,6 +70,10 @@ pub fn from_page(header: &Header, id: &str, params: Option<&str>) -> Option<Item
 pub fn refresh(client: &crate::innertube::Client) -> bool {
     let mut fresh: Vec<Item> = Vec::new();
     for pin in QuickAccess::load().items() {
+        // A song's cover is YouTube's own, which lasts; it has no page.
+        if pin.video_id.is_some() {
+            continue;
+        }
         let Some(id) = key(pin) else { continue };
         let Ok(page) = client.browse(id, pin.params.as_deref()) else { continue };
         let Some(header) = page.header else { continue };
@@ -204,16 +212,28 @@ mod tests {
     }
 
     #[test]
-    fn songs_and_pageless_items_cannot_be_pinned() {
+    fn songs_pin_but_pageless_items_do_not() {
         let song = Item {
             kind: Kind::Song,
+            title: "Guide Light".into(),
             video_id: Some("v".into()),
             browse_id: Some("b".into()),
             ..Item::default()
         };
-        assert!(!can_pin(&song));
+        assert!(can_pin(&song));
         assert!(!can_pin(&Item { kind: Kind::Album, ..Item::default() }));
         assert!(can_pin(&album("a", "One")));
+
+        // A song is named by its video, so it pins and unpins on its own,
+        // apart from its album, and survives being saved.
+        let mut pinned = QuickAccess::default();
+        assert!(pinned.toggle(&album("b", "Album")));
+        assert!(pinned.toggle(&song));
+        assert_eq!(pinned.items().len(), 2);
+        let back = parse(&pinned.serialize());
+        assert_eq!(back[1].video_id.as_deref(), Some("v"));
+        assert!(!pinned.toggle(&song));
+        assert_eq!(pinned.items().len(), 1);
     }
 
     #[test]

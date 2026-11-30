@@ -8,6 +8,10 @@ use std::io::Read;
 #[derive(Clone)]
 pub struct Release {
     pub version: String,
+    /// The release's notes as written on GitHub, in Markdown.
+    pub notes: String,
+    /// When it was published, as GitHub gives it: `2026-11-29T10:00:00Z`.
+    pub published: String,
     url: String,
     size: u64,
     sha256: Option<String>,
@@ -17,6 +21,11 @@ impl Release {
     /// Whether GitHub gave a SHA-256 to check the download against.
     pub fn has_digest(&self) -> bool {
         self.sha256.is_some()
+    }
+
+    /// The file's size in bytes, or 0 when GitHub didn't say.
+    pub fn size(&self) -> u64 {
+        self.size
     }
 }
 
@@ -80,6 +89,8 @@ pub fn latest_matching(
     let asset = file;
     Ok(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
+        notes: body["body"].as_str().unwrap_or("").replace("\r\n", "\n"),
+        published: body["published_at"].as_str().unwrap_or("").to_string(),
         url: asset["browser_download_url"]
             .as_str()
             .ok_or("The release has no download link")?
@@ -94,17 +105,33 @@ pub fn latest_matching(
 
 /// Downloads a release file and checks it against GitHub's digest.
 pub fn download(http: &ureq::Agent, release: &Release) -> Result<Vec<u8>, String> {
+    download_with_progress(http, release, |_, _| {})
+}
+
+/// As [`download`], telling `progress` the bytes so far and the whole
+/// file's size (0 when GitHub didn't say) as they come in.
+pub fn download_with_progress(
+    http: &ureq::Agent,
+    release: &Release,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Vec<u8>, String> {
     let response = http
         .get(&release.url)
         .set("User-Agent", "tonearm-updater")
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
     let mut bytes = Vec::with_capacity(release.size as usize);
-    response
-        .into_reader()
-        .take(256 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Download failed: {e}"))?;
+    let mut reader = response.into_reader().take(256 * 1024 * 1024);
+    let mut chunk = vec![0u8; 64 * 1024];
+    progress(0, release.size);
+    loop {
+        let read = reader.read(&mut chunk).map_err(|e| format!("Download failed: {e}"))?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        progress(bytes.len() as u64, release.size);
+    }
     if release.size > 0 && bytes.len() as u64 != release.size {
         return Err("The download was cut short. Try again.".into());
     }

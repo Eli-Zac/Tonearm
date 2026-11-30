@@ -1,5 +1,13 @@
 package app.tonearm
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +41,8 @@ private enum class Shown(val label: String, val kind: ItemKind?) {
     Playlists("Playlists", ItemKind.PLAYLIST),
     Albums("Albums", ItemKind.ALBUM),
     Artists("Artists", ItemKind.ARTIST),
+    /** A list of its own, and a chip only while Spotify is signed in. */
+    Spotify("Spotify", null),
 }
 
 /**
@@ -51,6 +62,8 @@ private object LibraryStore {
     private var at = 0L
     var index = 0
     var offset = 0
+    /** Spotify's list, as last read. */
+    var spotify: List<Item>? = null
 
     fun kept(epoch: Int): List<Item>? = items.takeIf { this.epoch == epoch }
 
@@ -93,11 +106,29 @@ private object LibraryStore {
  * list, with Downloads above both.
  */
 @Composable
-fun LibraryScreen(core: Core, actions: Actions, epoch: Int) {
+fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
     var items by remember(epoch) { mutableStateOf(LibraryStore.kept(epoch)) }
     var error by remember(epoch) { mutableStateOf<String?>(null) }
     var shown by rememberSaveable { mutableStateOf(Shown.All) }
     var byName by rememberSaveable { mutableStateOf(false) }
+    val spotifyLinked = remember { core.connections().canvasLinked }
+    if (!spotifyLinked) {
+        LibraryStore.spotify = null
+        if (shown == Shown.Spotify) shown = Shown.All
+    }
+    val onSpotify = shown == Shown.Spotify
+    var spotify by remember { mutableStateOf(LibraryStore.spotify) }
+    var spotifyError by remember { mutableStateOf<String?>(null) }
+    // Read only once its chip is chosen. The core keeps it a few minutes.
+    LaunchedEffect(onSpotify) {
+        if (!onSpotify) return@LaunchedEffect
+        try {
+            spotify = withContext(Dispatchers.IO) { core.spotifyLibrary() }.also { LibraryStore.spotify = it }
+            spotifyError = null
+        } catch (e: Exception) {
+            spotifyError = e.message ?: "Couldn't load your Spotify library"
+        }
+    }
     LaunchedEffect(epoch) {
         if (LibraryStore.fresh(epoch)) return@LaunchedEffect
         try {
@@ -111,9 +142,13 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int) {
     val all = items.orEmpty()
     val liked = all.firstOrNull { it.browseId == LIKED }
     val episodes = all.firstOrNull { it.browseId == EPISODES }
-    val rows = remember(all, shown, byName) {
-        all.filter { it.browseId != LIKED && it.browseId != EPISODES }
-            .filter { shown.kind == null || it.kind == shown.kind }
+    // The list the chip shows: YouTube Music's library, or Spotify's.
+    val loaded = if (onSpotify) spotify else items
+    // What was shown stays up when a newer Spotify list will not load.
+    val failure = if (onSpotify) spotifyError.takeIf { spotify == null } else error
+    val rows = remember(all, spotify, shown, byName) {
+        val from = if (onSpotify) spotify.orEmpty() else all.filter { it.browseId != LIKED && it.browseId != EPISODES }
+        from.filter { shown.kind == null || it.kind == shown.kind }
             .let { list -> if (byName) list.sortedBy { it.title.lowercase() } else list }
     }
 
@@ -126,14 +161,14 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int) {
     }
     val scrolled by remember { derivedStateOf { state.scrolledDown() } }
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp)) {
         item(contentType = "heading") { Box(Modifier.statusBarsPadding()) { TabHeading("Library") } }
         item(contentType = "chips") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(Shown.entries) { s ->
+                items(Shown.entries.filter { it != Shown.Spotify || spotifyLinked }) { s ->
                     Chip(s.label, selected = s == shown) { shown = if (s == shown) Shown.All else s }
                 }
             }
@@ -148,7 +183,7 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int) {
             ) {
                 Dim(
                     when {
-                        items == null -> " "
+                        loaded == null -> " "
                         rows.size == 1 -> "1 item"
                         else -> "${rows.size} items"
                     },
@@ -166,8 +201,8 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int) {
             }
         }
         when {
-            error != null -> item { Message(error!!) }
-            items == null -> items(8) { RowSkeleton(it + 2) }
+            failure != null -> item { Message(failure) }
+            loaded == null -> items(8) { RowSkeleton(it + 2) }
             rows.isEmpty() -> item {
                 Dim(
                     if (shown == Shown.All) "Nothing in your library yet." else "No ${shown.label.lowercase()} in your library.",
@@ -175,11 +210,68 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int) {
                 )
             }
             else -> items(rows, key = { it.browseId ?: it.videoId ?: it.title }, contentType = { "row" }) { item ->
-                ItemRow(item, playing = false, onClick = { actions.tap(item) }, onPlay = { actions.menu(item) })
+                if (onSpotify) {
+                    // Only to open: Quick access and the menu would offer
+                    // to play it.
+                    ItemRow(item, playing = false, onClick = { actions.open(item.browseId!!, null, item.title) })
+                } else {
+                    // A song swipes right into the queue.
+                    SwipeRow(onQueue = if (item.videoId != null) ({ actions.addToQueue(item) }) else null) {
+                        ItemRow(item, playing = false, onClick = { actions.tap(item) }, onPlay = { actions.menu(item) })
+                    }
+                }
             }
         }
     }
     StatusBar(scrolled)
+    NewButton(compact = scrollingDown(state), Modifier.align(Alignment.BottomEnd).padding(16.dp), onNew)
+    }
+}
+
+/** Whether the list was last scrolled down, away from its top. */
+@Composable
+private fun scrollingDown(state: LazyListState): Boolean {
+    var down by remember(state) { mutableStateOf(state.scrolledDown()) }
+    // A few pixels of wobble under a resting finger don't count.
+    val slop = with(LocalDensity.current) { 4.dp.roundToPx() }
+    LaunchedEffect(state) {
+        var index = state.firstVisibleItemIndex
+        var offset = state.firstVisibleItemScrollOffset
+        snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }.collect { (i, o) ->
+            if (i == index && kotlin.math.abs(o - offset) < slop && !(i == 0 && o == 0)) return@collect
+            down = !(i == 0 && o == 0) && (i > index || (i == index && o > offset))
+            index = i
+            offset = o
+        }
+    }
+    return down
+}
+
+/** YouTube Music's "+ New", floating over the end of the list. `compact`,
+ *  it folds to a round "+". */
+@Composable
+private fun NewButton(compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(56.dp).clip(RoundedCornerShape(28.dp)).background(Tonearm.text)
+            .clickable(onClick = onClick).padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+            val width = 2.dp.toPx()
+            val cap = androidx.compose.ui.graphics.StrokeCap.Round
+            drawLine(Tonearm.bg, androidx.compose.ui.geometry.Offset(0f, center.y),
+                androidx.compose.ui.geometry.Offset(size.width, center.y), width, cap)
+            drawLine(Tonearm.bg, androidx.compose.ui.geometry.Offset(center.x, 0f),
+                androidx.compose.ui.geometry.Offset(center.x, size.height), width, cap)
+        }
+        AnimatedVisibility(
+            !compact,
+            enter = expandHorizontally(tween(200)) + fadeIn(tween(200)),
+            exit = shrinkHorizontally(tween(200)) + fadeOut(tween(120)),
+        ) {
+            Title("New", size = 15.sp, weight = FontWeight.Bold, color = Tonearm.bg,
+                modifier = Modifier.padding(start = 10.dp, end = 4.dp))
+        }
     }
 }
 

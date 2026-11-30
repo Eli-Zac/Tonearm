@@ -1388,7 +1388,8 @@ component SubpageRow inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
-            Text {
+            // None: the title alone, in the middle.
+            if root.subtitle != "": Text {
                 text: root.subtitle;
                 color: Theme.dim;
                 font-size: 14px;
@@ -1753,6 +1754,160 @@ component SettingRow inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         @children
+    }
+}
+
+// A switch, as the Mix sheet's: the knob slides to the end and the track
+// takes the accent when on. The phone's ToggleSwitch.
+component Switch inherits Rectangle {
+    in property <bool> on;
+    callback toggled(bool);
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.on ? Theme.accent : (touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff30;
+    animate background { duration: 150ms; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        animate x { duration: 150ms; easing: ease-out; }
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #ffffff;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.on); }
+    }
+}
+
+// A slider that stops only at each of `labels`, a dot marking each stop,
+// and the label it is on at its right. A drag shows where it is going and
+// picks it once let go; a click picks the stop nearest. The phone's
+// StepSlider.
+component StepSlider inherits HorizontalLayout {
+    in property <[string]> labels;
+    // Index into labels.
+    in property <int> value;
+    callback picked(int);
+    property <int> steps: max(1, root.labels.length - 1);
+    property <int> dragged;
+    property <int> shown: touch.pressed ? root.dragged : root.value;
+    // The knob's radius: the stops sit this far in from each end.
+    property <length> radius: 9px;
+    pure function stop-at(x: length, width: length) -> int {
+        clamp(round((x - root.radius) / max(1px, width - 2 * root.radius) * root.steps), 0, root.steps)
+    }
+    spacing: 16px;
+    track := Rectangle {
+        horizontal-stretch: 1;
+        height: 32px;
+        property <length> span: self.width - 2 * root.radius;
+        // Under the pointer while held, so it keeps up; on its stop otherwise.
+        property <length> at: touch.pressed
+            ? clamp(touch.mouse-x, root.radius, root.radius + self.span)
+            : root.radius + self.span * root.value / root.steps;
+        Rectangle {
+            x: root.radius;
+            y: (parent.height - self.height) / 2;
+            width: track.span;
+            height: 4px;
+            border-radius: 2px;
+            background: #ffffff24;
+        }
+        fill := Rectangle {
+            x: root.radius;
+            y: (parent.height - self.height) / 2;
+            width: track.at - root.radius;
+            animate width { duration: touch.pressed ? 0ms : 150ms; easing: ease-out; }
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+        for label[i] in root.labels: Rectangle {
+            x: root.radius + track.span * i / root.steps - 2px;
+            y: (parent.height - self.height) / 2;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: root.radius + track.span * i / root.steps <= track.at + 0.5px ? #ffffffb0 : #ffffff50;
+        }
+        Rectangle {
+            x: track.at - root.radius;
+            animate x { duration: touch.pressed ? 0ms : 150ms; easing: ease-out; }
+            y: (parent.height - self.height) / 2;
+            width: 2 * root.radius;
+            height: 2 * root.radius;
+            border-radius: root.radius;
+            background: #ffffff;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #00000060;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left {
+                    if event.kind == PointerEventKind.down {
+                        root.dragged = root.stop-at(self.mouse-x, self.width);
+                    } else if event.kind == PointerEventKind.up {
+                        if root.dragged != root.value {
+                            root.picked(root.dragged);
+                        }
+                    }
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.dragged = root.stop-at(self.mouse-x, self.width);
+                }
+            }
+        }
+    }
+    Text {
+        width: 64px;
+        text: root.labels[root.shown];
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// A setting whose first choice is Off and the rest are amounts: a switch on
+// its row, and, while it is on, a slider under it with a stop for each
+// amount. Turning it on again brings back the amount it had, or `fallback`
+// (a choice index) the first time. The phone's SwitchedSlider.
+component SwitchedSlider inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    // The choices after Off: `selected` is 0 for Off, 1 for the first of
+    // these, and so on.
+    in property <[string]> amounts;
+    in-out property <int> selected;
+    in property <int> fallback: 1;
+    callback changed(int);
+    property <int> last: root.fallback;
+    function pick(i: int) {
+        if i == root.selected { return; }
+        // Turned off: the amount it had comes back when it is turned on.
+        if i == 0 { root.last = root.selected; }
+        root.selected = i;
+        root.changed(i);
+    }
+    spacing: 8px;
+    SettingRow {
+        title: root.title;
+        subtitle: root.subtitle;
+        Switch {
+            on: root.selected > 0;
+            toggled(on) => { root.pick(on ? root.last : 0); }
+        }
+    }
+    if root.selected > 0: StepSlider {
+        labels: root.amounts;
+        value: root.selected - 1;
+        picked(i) => { root.pick(i + 1); }
     }
 }
 
@@ -6492,25 +6647,21 @@ export component AppWindow inherits Window {
                     SubpageRow {
                         icon: Icons.artist;
                         title: "Accounts";
-                        subtitle: "Tonearm, YouTube Music, Spotify, Last.fm and Discord";
                         clicked => { root.settings-page = 7; }
                     }
                     SubpageRow {
                         icon: Icons.speaker-high;
                         title: "Playback";
-                        subtitle: "Crossfade and volume levelling";
                         clicked => { root.settings-page = 4; }
                     }
                     SubpageRow {
                         icon: Icons.sparkle;
                         title: "Customization";
-                        subtitle: "Covers in Now playing, lyrics translation and the cast screen";
                         clicked => { root.settings-page = 3; }
                     }
                     SubpageRow {
                         icon: Icons.download;
                         title: "Storage and history";
-                        subtitle: "Song cache, and what Tonearm remembers you played";
                         clicked => { root.settings-page = 5; }
                     }
                     Rectangle {
@@ -6878,34 +7029,42 @@ export component AppWindow inherits Window {
                             spacing: 12px;
                             SettingRow {
                                 title: "Lyrics";
-                                Dropdown {
-                                    options: ["Off", "On"];
-                                    selected <=> root.cast-lyrics;
-                                    changed(i) => { root.cast-part-changed(0, i); }
+                                Switch {
+                                    on: root.cast-lyrics == 1;
+                                    toggled(on) => {
+                                        root.cast-lyrics = on ? 1 : 0;
+                                        root.cast-part-changed(0, root.cast-lyrics);
+                                    }
                                 }
                             }
                             SettingRow {
                                 title: "Album cover";
-                                Dropdown {
-                                    options: ["Off", "On"];
-                                    selected <=> root.cast-cover;
-                                    changed(i) => { root.cast-part-changed(1, i); }
+                                Switch {
+                                    on: root.cast-cover == 1;
+                                    toggled(on) => {
+                                        root.cast-cover = on ? 1 : 0;
+                                        root.cast-part-changed(1, root.cast-cover);
+                                    }
                                 }
                             }
                             SettingRow {
                                 title: "Song titles";
-                                Dropdown {
-                                    options: ["Off", "On"];
-                                    selected <=> root.cast-titles;
-                                    changed(i) => { root.cast-part-changed(2, i); }
+                                Switch {
+                                    on: root.cast-titles == 1;
+                                    toggled(on) => {
+                                        root.cast-titles = on ? 1 : 0;
+                                        root.cast-part-changed(2, root.cast-titles);
+                                    }
                                 }
                             }
                             SettingRow {
                                 title: "Up next";
-                                Dropdown {
-                                    options: ["Off", "On"];
-                                    selected <=> root.cast-queue;
-                                    changed(i) => { root.cast-part-changed(3, i); }
+                                Switch {
+                                    on: root.cast-queue == 1;
+                                    toggled(on) => {
+                                        root.cast-queue = on ? 1 : 0;
+                                        root.cast-part-changed(3, root.cast-queue);
+                                    }
                                 }
                             }
                         }
@@ -6934,14 +7093,13 @@ export component AppWindow inherits Window {
                         background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
-                            SettingRow {
+                            SwitchedSlider {
                                 title: "Crossfade";
-                                subtitle: "As a song ends, the next one fades in while it fades out.";
-                                Dropdown {
-                                    options: ["Off", "1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
-                                    selected <=> root.crossfade-choice;
-                                    changed(i) => { root.crossfade-choice-changed(i); }
-                                }
+                                amounts: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
+                                // 6 s, when it is turned on the first time.
+                                fallback: 5;
+                                selected <=> root.crossfade-choice;
+                                changed(i) => { root.crossfade-choice-changed(i); }
                             }
                         }
                     }
@@ -6953,11 +7111,12 @@ export component AppWindow inherits Window {
                             padding: 20px;
                             SettingRow {
                                 title: "Crossfade when you change songs";
-                                subtitle: "Skipping, going back or playing another song fades into it over the crossfade length, instead of switching at once. Needs a crossfade length above.";
-                                Dropdown {
-                                    options: ["Off", "On"];
-                                    selected <=> root.crossfade-manual-choice;
-                                    changed(i) => { root.crossfade-manual-choice-changed(i); }
+                                Switch {
+                                    on: root.crossfade-manual-choice == 1;
+                                    toggled(on) => {
+                                        root.crossfade-manual-choice = on ? 1 : 0;
+                                        root.crossfade-manual-choice-changed(root.crossfade-manual-choice);
+                                    }
                                 }
                             }
                         }
@@ -7004,14 +7163,13 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 20px;
                             spacing: 12px;
-                            SettingRow {
+                            SwitchedSlider {
                                 title: "Song cache";
-                                subtitle: "Songs you play are kept so they start at once next time. The least recently played go first when it fills up.";
-                                Dropdown {
-                                    options: ["Off", "512 MB", "1 GB", "2 GB", "5 GB"];
-                                    selected <=> root.cache-choice;
-                                    changed(i) => { root.cache-choice-changed(i); }
-                                }
+                                amounts: ["512 MB", "1 GB", "2 GB", "5 GB"];
+                                // 1 GB, the size it starts at.
+                                fallback: 2;
+                                selected <=> root.cache-choice;
+                                changed(i) => { root.cache-choice-changed(i); }
                             }
                             SettingRow {
                                 title: "Storage";
@@ -7199,10 +7357,12 @@ export component AppWindow inherits Window {
                         SettingRow {
                             title: "On this computer";
                             subtitle: "Shows what your other devices play, controls them from here and moves playback between them, as one player. Turn it off to use this computer on its own.";
-                            Dropdown {
-                                options: ["On", "Off"];
-                                selected <=> root.connect-choice;
-                                changed(i) => { root.connect-choice-changed(i); }
+                            Switch {
+                                on: root.connect-choice == 0;
+                                toggled(on) => {
+                                    root.connect-choice = on ? 0 : 1;
+                                    root.connect-choice-changed(root.connect-choice);
+                                }
                             }
                         }
                     }

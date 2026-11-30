@@ -235,9 +235,9 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
                 14.sp, lines = 5,
             )
             var on by remember { mutableStateOf(core.connectView().on) }
-            ChoiceDropdown("On this phone", listOf("On", "Off"), if (on) 0 else 1) { picked ->
-                on = picked == 0
-                scope.launch { withContext(Dispatchers.IO) { core.setConnectOn(picked == 0) } }
+            SwitchSetting("On this phone", on) { now ->
+                on = now
+                scope.launch { withContext(Dispatchers.IO) { core.setConnectOn(now) } }
             }
         }
     }

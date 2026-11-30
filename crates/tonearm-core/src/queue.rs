@@ -7,6 +7,11 @@
 //!   at the start of the queue with nothing to wrap to.
 //! - A song that ends plays again with repeat one, or else moves on.
 //!
+//! As on Spotify, the songs the user queues are kept apart from the list
+//! playing: they sit right after the song playing, ahead of the rest of
+//! the list (or radio). Play next puts a song first among them, Add to
+//! queue last among them, and shuffle and smart shuffle leave them be.
+//!
 //! The Android app uses it. The desktop app still has its own copy of
 //! these rules in main.rs, to move over to this.
 
@@ -63,6 +68,10 @@ pub const RESTART_AFTER_MS: u64 = 3000;
 pub struct Queue<T> {
     items: Vec<T>,
     index: usize,
+    /// Where the songs the user queued end: they are the ones after the
+    /// song playing and before this place. Read through `queued_end`,
+    /// which keeps it in range.
+    end: usize,
     pub repeat: Repeat,
     shuffle: bool,
     /// Smart shuffle: shuffle that also mixes in suggested songs.
@@ -76,6 +85,7 @@ impl<T> Default for Queue<T> {
         Queue {
             items: Vec::new(),
             index: 0,
+            end: 1,
             repeat: Repeat::Off,
             shuffle: false,
             smart: false,
@@ -101,10 +111,11 @@ impl<T: Clone> Queue<T> {
         self.smart = on && self.shuffle;
     }
 
-    /// Mixes suggested songs into what is still to come, as `mix_in` does.
+    /// Mixes suggested songs into what is still to come, as `mix_in` does,
+    /// after the songs the user queued.
     pub fn mix_in(&mut self, picks: impl IntoIterator<Item = T>) {
-        let index = self.index;
-        mix_in(&mut self.items, index, picks);
+        let last_queued = self.queued_end().max(1) - 1;
+        mix_in(&mut self.items, last_queued, picks);
     }
 
     /// Takes out songs still to come that `suggested` picks out: smart
@@ -112,12 +123,18 @@ impl<T: Clone> Queue<T> {
     pub fn take_out(&mut self, suggested: impl Fn(&T) -> bool) -> bool {
         let before = self.items.len();
         let index = self.index;
+        let end = self.queued_end();
+        let mut gone_before_end = 0;
         let mut position = 0;
         self.items.retain(|item| {
             let keep = position <= index || !suggested(item);
+            if !keep && position < end {
+                gone_before_end += 1;
+            }
             position += 1;
             keep
         });
+        self.end = end - gone_before_end;
         before != self.items.len()
     }
 
@@ -156,14 +173,17 @@ impl<T: Clone> Queue<T> {
         if !on {
             self.smart = false;
         }
+        // The songs the user queued stay as they are, next.
+        let end = self.queued_end();
         if on {
             self.unshuffled = Some(self.items.clone());
-            if self.index + 1 < self.items.len() {
-                let rest = self.items.split_off(self.index + 1);
+            if end < self.items.len() {
+                let rest = self.items.split_off(end);
                 self.items.extend(shuffled(rest));
             }
         } else if let Some(mut out) = self.unshuffled.take() {
             let Some(current) = self.current().cloned() else { return };
+            let queued: Vec<T> = self.items[self.index + 1..end].to_vec();
             // Songs added while shuffled go at the end; songs taken out
             // stay out.
             for item in &self.items {
@@ -172,17 +192,37 @@ impl<T: Clone> Queue<T> {
                 }
             }
             out.retain(|o| self.items.iter().any(|q| same(q, o)));
+            out.retain(|o| same(o, &current) || !queued.iter().any(|q| same(q, o)));
             let index = out.iter().position(|o| same(o, &current)).unwrap_or(0);
+            let count = queued.len();
+            let tail = out.split_off((index + 1).min(out.len()));
+            out.extend(queued);
+            out.extend(tail);
             self.set(out, index);
+            self.end = index + 1 + count;
         }
     }
 }
 
 impl<T> Queue<T> {
     /// Puts `items` in the queue, at `index`.
+    /// None of them counts as queued by the user.
     pub fn set(&mut self, items: Vec<T>, index: usize) {
         self.index = index.min(items.len().saturating_sub(1));
+        self.end = self.index + 1;
         self.items = items;
+    }
+
+    /// The place after the last song the user queued: where Add to queue
+    /// puts the next one, and where the rest of the list carries on.
+    pub fn queued_end(&self) -> usize {
+        self.end.max(self.index + 1).min(self.items.len())
+    }
+
+    /// How many songs the user queued are still to come, right after the
+    /// song playing: the queue view's "Next in queue".
+    pub fn queued(&self) -> usize {
+        self.queued_end().saturating_sub(self.index + 1)
     }
 
     pub fn items(&self) -> &[T] {
@@ -203,9 +243,24 @@ impl<T> Queue<T> {
         self.items.extend(items);
     }
 
-    /// Makes `index` the song playing. Ignored past the end.
+    /// Puts `item` in at `at`, or the end if that is past it. The song
+    /// playing stays the one playing; one put among the songs the user
+    /// queued counts as one of them.
+    pub fn insert(&mut self, at: usize, item: T) {
+        let at = at.min(self.items.len());
+        let end = self.queued_end();
+        if !self.items.is_empty() && at <= self.index {
+            self.index += 1;
+        }
+        self.end = if at < end { end + 1 } else { end };
+        self.items.insert(at, item);
+    }
+
+    /// Makes `index` the song playing. Ignored past the end. Songs the
+    /// user queued that it skips past count as played.
     pub fn go(&mut self, index: usize) {
         if index < self.items.len() {
+            self.end = self.queued_end().max(index + 1);
             self.index = index;
         }
     }
@@ -222,39 +277,75 @@ impl<T> Queue<T> {
             return Added::Playing;
         }
         if self.items.get(self.index + 1).is_some_and(&same) {
+            // Next already, now as one the user queued.
+            self.end = self.queued_end().max(self.index + 2);
             return Added::AlreadyNext;
         }
-        if let Some(at) = self.items.iter().position(&same) {
-            self.items.remove(at);
-            if at < self.index {
-                self.index -= 1;
-            }
-        }
+        self.take_away(&same);
         let at = (self.index + 1).min(self.items.len());
-        self.items.insert(at, item);
+        self.insert(at, item);
+        // First of the songs the user queued, even when there were none.
+        self.end = self.end.max(at + 1);
         Added::Added
     }
 
-    /// Adds `item` at the end, unless it is already queued.
+    /// Add to queue: after the other songs the user queued, before the
+    /// rest of the list. A song further on in the list moves up into them;
+    /// one queued already stays where it is.
     pub fn add(&mut self, item: T, same: impl Fn(&T) -> bool) -> Added {
         if self.items.is_empty() {
             self.set(vec![item], 0);
-            Added::Started
-        } else if self.items.iter().any(same) {
-            Added::AlreadyQueued
-        } else {
-            self.items.push(item);
-            Added::Added
+            return Added::Started;
+        }
+        if self.current().is_some_and(&same) {
+            return Added::Playing;
+        }
+        let end = self.queued_end();
+        if self.items[self.index + 1..end].iter().any(&same) {
+            return Added::AlreadyQueued;
+        }
+        self.take_away(&same);
+        let at = self.queued_end();
+        self.insert(at, item);
+        // Put at the end of the user's songs, it is one of them.
+        self.end = at + 1;
+        Added::Added
+    }
+
+    /// Takes out the song `same` picks out, other than the one playing,
+    /// so that it can go back in elsewhere without showing twice.
+    fn take_away(&mut self, same: impl Fn(&T) -> bool) {
+        let Some(at) = self.items.iter().enumerate().position(|(i, s)| i != self.index && same(s)) else {
+            return;
+        };
+        let end = self.queued_end();
+        self.items.remove(at);
+        if at < self.index {
+            self.index -= 1;
+        }
+        if at < end {
+            self.end = end - 1;
         }
     }
 
     /// Moves the song at `from` to `to`, the rest closing up behind it. The
-    /// song playing stays the one playing, wherever it ends up.
+    /// song playing stays the one playing, wherever it ends up. A song
+    /// dragged among the ones the user queued becomes one of them, and one
+    /// dragged out of them one of the list's.
     pub fn move_item(&mut self, from: usize, to: usize) {
         let len = self.items.len();
         if from >= len || to >= len || from == to {
             return;
         }
+        let mut end = self.queued_end();
+        let was_queued = from > self.index && from < end;
+        if from < end {
+            end -= 1;
+        }
+        if to < end || (to == end && was_queued) {
+            end += 1;
+        }
+        self.end = end;
         let item = self.items.remove(from);
         self.items.insert(to, item);
         let index = self.index;
@@ -336,6 +427,18 @@ pub fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_keeps_the_song_playing() {
+        let mut q: Queue<u32> = Queue::default();
+        q.insert(5, 1);
+        assert_eq!((q.items(), q.index()), (&[1][..], 0));
+        q.insert(0, 0);
+        assert_eq!((q.items(), q.index()), (&[0, 1][..], 1));
+        q.insert(9, 3);
+        q.insert(2, 2);
+        assert_eq!((q.items(), q.index()), (&[0, 1, 2, 3][..], 1));
+    }
 
     #[test]
     fn smart_shuffle_mixes_in_and_takes_out() {
@@ -458,11 +561,86 @@ mod tests {
     }
 
     #[test]
-    fn add_skips_songs_already_queued() {
-        let mut q = queue(3, 0, Repeat::Off);
-        assert_eq!(q.add(5, |&s| s == 5), Added::Added);
-        assert_eq!(q.add(2, |&s| s == 2), Added::AlreadyQueued);
-        assert_eq!(q.items(), &[0, 1, 2, 5]);
+    fn add_goes_after_the_songs_queued_before_the_list() {
+        let mut q = queue(5, 0, Repeat::Off);
+        assert_eq!(q.add(10, |&s| s == 10), Added::Added);
+        assert_eq!(q.add(11, |&s| s == 11), Added::Added);
+        assert_eq!(q.items(), &[0, 10, 11, 1, 2, 3, 4]);
+        assert_eq!(q.queued(), 2);
+        // Play next goes ahead of them, and counts as queued.
+        assert_eq!(q.play_next(12, |&s| s == 12), Added::Added);
+        assert_eq!(q.items(), &[0, 12, 10, 11, 1, 2, 3, 4]);
+        assert_eq!(q.add(13, |&s| s == 13), Added::Added);
+        assert_eq!(q.items(), &[0, 12, 10, 11, 13, 1, 2, 3, 4]);
+        // Already queued: stays. Further on in the list: moves up.
+        assert_eq!(q.add(10, |&s| s == 10), Added::AlreadyQueued);
+        assert_eq!(q.add(3, |&s| s == 3), Added::Added);
+        assert_eq!(q.items(), &[0, 12, 10, 11, 13, 3, 1, 2, 4]);
+        assert_eq!(q.add(0, |&s| s == 0), Added::Playing);
+        // Playing through them uses them up.
+        q.go(2);
+        assert_eq!(q.queued(), 3);
+        q.go(6);
+        assert_eq!(q.queued(), 0);
+        assert_eq!(q.add(20, |&s| s == 20), Added::Added);
+        assert_eq!(q.items(), &[0, 12, 10, 11, 13, 3, 1, 20, 2, 4]);
+        // A new list has none.
+        q.start(vec![1, 2, 3], 0);
+        assert_eq!(q.queued(), 0);
+        let mut empty = queue(0, 0, Repeat::Off);
+        assert_eq!(empty.add(7, |&s| s == 7), Added::Started);
+    }
+
+    #[test]
+    fn play_next_onto_an_empty_block_is_queued() {
+        let mut q = queue(4, 1, Repeat::Off);
+        q.play_next(9, |&s| s == 9);
+        q.add(8, |&s| s == 8);
+        assert_eq!(q.items(), &[0, 1, 9, 8, 2, 3]);
+        // The song already next becomes queued by the user.
+        let mut q = queue(4, 1, Repeat::Off);
+        assert_eq!(q.play_next(2, |&s| s == 2), Added::AlreadyNext);
+        q.add(8, |&s| s == 8);
+        assert_eq!(q.items(), &[0, 1, 2, 8, 3]);
+    }
+
+    #[test]
+    fn shuffle_and_smart_leave_the_queued_songs_next() {
+        let mut q = queue(30, 0, Repeat::Off);
+        q.add(100, |&s| s == 100);
+        q.add(101, |&s| s == 101);
+        q.set_shuffle(true, |a, b| a == b);
+        assert_eq!(&q.items()[..3], &[0, 100, 101]);
+        q.set_smart(true);
+        q.mix_in([200]);
+        assert_eq!(&q.items()[..3], &[0, 100, 101]);
+        assert_eq!(q.items()[6], 200);
+        assert!(q.take_out(|&s| s >= 200));
+        assert_eq!(q.queued(), 2);
+        q.set_shuffle(false, |a, b| a == b);
+        let mut expected = vec![0, 100, 101];
+        expected.extend(1..30);
+        assert_eq!(q.items(), &expected[..]);
+        assert_eq!(q.queued(), 2);
+    }
+
+    #[test]
+    fn dragging_in_and_out_of_the_queued_songs() {
+        let mut q = queue(5, 0, Repeat::Off);
+        q.add(10, |&s| s == 10);
+        q.add(11, |&s| s == 11);
+        // [0, 10, 11, 1, 2, 3, 4]: 3 dragged among the queued.
+        q.move_item(5, 2);
+        assert_eq!(q.items(), &[0, 10, 3, 11, 1, 2, 4]);
+        assert_eq!(q.queued(), 3);
+        // 10 dragged out, past the list's first song.
+        q.move_item(1, 4);
+        assert_eq!(q.items(), &[0, 3, 11, 1, 10, 2, 4]);
+        assert_eq!(q.queued(), 2);
+        // 3 dragged to the edge of them stays queued.
+        q.move_item(1, 2);
+        assert_eq!(q.items(), &[0, 11, 3, 1, 10, 2, 4]);
+        assert_eq!(q.queued(), 2);
     }
 
     #[test]

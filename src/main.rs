@@ -216,6 +216,48 @@ struct Player {
     smart: bool,
     /// Video ids of the songs smart shuffle mixed in, to take out again.
     suggested: HashSet<String>,
+    /// Video ids of the songs queued by hand (Play next, Add to queue). As
+    /// on Spotify, and as the core's queue keeps them on the phone, they
+    /// sit right after the song playing, ahead of the rest of the list.
+    queued: HashSet<String>,
+}
+
+impl Player {
+    /// The place after the songs queued by hand that follow the song
+    /// playing: where Add to queue puts the next one, and where the list
+    /// (and shuffle, and smart shuffle's picks) carries on.
+    fn queued_end(&self) -> usize {
+        let mut at = (self.index + 1).min(self.queue.len());
+        while self.queue.get(at).and_then(|i| i.video_id.as_ref()).is_some_and(|id| self.queued.contains(id)) {
+            at += 1;
+        }
+        at
+    }
+
+    /// Puts `item` after the songs queued by hand, as one of them. A copy
+    /// further on in the list (or played already) moves up instead of
+    /// showing twice. What to tell the user when it doesn't go in.
+    fn queue_by_hand(&mut self, item: Item) -> Result<(), &'static str> {
+        let Some(id) = item.video_id.clone() else { return Err("Nothing to add") };
+        let same = |i: &Item| i.video_id.as_deref() == Some(id.as_str());
+        if self.queue.get(self.index).is_some_and(same) {
+            return Err("That is playing now");
+        }
+        let end = self.queued_end();
+        if self.queue[(self.index + 1).min(end)..end].iter().any(same) {
+            return Err("That is already in the queue");
+        }
+        if let Some(at) = self.queue.iter().position(same) {
+            self.queue.remove(at);
+            if at < self.index {
+                self.index -= 1;
+            }
+        }
+        let at = self.queued_end();
+        self.queue.insert(at, item);
+        self.queued.insert(id);
+        Ok(())
+    }
 }
 
 pub use session::Repeat;
@@ -1278,7 +1320,8 @@ impl App {
         {
             let mut player = self.player.borrow_mut();
             let player = &mut *player;
-            shuffle_into(&mut player.queue, player.index, player.unshuffled.as_mut(), items, random_below);
+            let last_queued = player.queued_end().max(1) - 1;
+            shuffle_into(&mut player.queue, last_queued, player.unshuffled.as_mut(), items, random_below);
         }
         self.rebuild_queue_model();
         self.prefetch_next();
@@ -1955,7 +1998,9 @@ impl App {
                             }
                             data
                         }
-                        Layout::Cards | Layout::Wrapped => self.item_data(&item, next_id, 192, target),
+                        Layout::Cards | Layout::Wrapped | Layout::Feature => {
+                            self.item_data(&item, next_id, 192, target)
+                        }
                     };
                     cards.push(data);
                     places.push(Place::Card(cards.clone(), index));
@@ -1968,7 +2013,8 @@ impl App {
                         Layout::Wide => 11,
                         Layout::Cards if wrap => 13,
                         Layout::Wrapped => 13,
-                        Layout::Cards => 2,
+                        // The phone's big cards; here, cards as any shelf's.
+                        Layout::Cards | Layout::Feature => 2,
                     },
                     cards: ModelRc::from(cards),
                     ..RowData::default()
@@ -2665,7 +2711,7 @@ impl App {
     ) {
         // A Party guest's pick goes to the Party; their own queue stays.
         if let Some(item) = items.get(index) {
-            if self.party_guest_play(item) || self.connect_play(item) {
+            if self.party_guest_play(item) || self.connect_play_list(&items, index) {
                 return;
             }
         }
@@ -2684,6 +2730,8 @@ impl App {
         {
             let mut player = self.player.borrow_mut();
             player.queue = Vec::new();
+            // A new list: nothing in it was queued by hand.
+            player.queued.clear();
             player.queue_generation += 1;
             player.model = Rc::new(VecModel::default());
             player.extending = false;
@@ -3255,15 +3303,25 @@ impl App {
             player.shuffle = !player.shuffle;
             self.ui.set_shuffle(player.shuffle);
             let index = player.index;
+            // The songs queued by hand stay as they are, next.
+            let end = player.queued_end();
             if player.shuffle {
                 player.unshuffled = Some(player.queue.clone());
-                if index + 1 < player.queue.len() {
-                    let rest = player.queue.split_off(index + 1);
+                if end < player.queue.len() {
+                    let rest = player.queue.split_off(end);
                     player.queue.extend(shuffled(rest));
                 }
             } else if let Some(original) = player.unshuffled.take() {
                 if let Some(current) = player.queue.get(index).cloned() {
-                    let (queue, index) = unshuffle(original, &player.queue, &current);
+                    let queued: Vec<Item> = player.queue[index + 1..end].to_vec();
+                    let (mut queue, index) = unshuffle(original, &player.queue, &current);
+                    let is_queued = |i: &Item| queued.iter().any(|q| q.video_id == i.video_id);
+                    let before = queue[..index].iter().filter(|i| is_queued(i)).count();
+                    queue.retain(|i| i.video_id == current.video_id || !is_queued(i));
+                    let index = index - before;
+                    let tail = queue.split_off(index + 1);
+                    queue.extend(queued);
+                    queue.extend(tail);
                     player.queue = queue;
                     player.index = index;
                 }
@@ -3356,9 +3414,10 @@ impl App {
                             player.suggested.insert(id);
                         }
                     }
-                    // Placed as the phone places them.
-                    let index = player.index;
-                    tonearm_core::queue::mix_in(&mut player.queue, index, picks);
+                    // Placed as the phone places them, after the songs
+                    // queued by hand.
+                    let last_queued = player.queued_end().max(1) - 1;
+                    tonearm_core::queue::mix_in(&mut player.queue, last_queued, picks);
                 }
                 app.rebuild_queue_model();
                 app.prefetch_next();
@@ -5722,6 +5781,33 @@ fn probe(args: &[String]) {
             }
         }),
         "browse" => client.browse(arg(1), None),
+        // A page and every page after it, as scrolling to the end loads
+        // them: how many items each brings, and where it stops.
+        // --probe all <browse id>
+        "all" => {
+            let mut page = match client.browse(arg(1), None) {
+                Ok(page) => page,
+                Err(e) => return println!("error: {e}"),
+            };
+            let mut total = 0;
+            for round in 0.. {
+                let count: usize = page.shelves.iter().map(|s| s.items.len()).sum();
+                total += count;
+                println!("page {round}: {count} items, {total} in all, more {}", page.continuation.is_some());
+                let Some(token) = page.continuation.clone() else { break };
+                page = match client.more(&token) {
+                    Ok(next) => next,
+                    Err(e) => return println!("error on page {}: {e}", round + 1),
+                };
+            }
+            return;
+        }
+        // Home as the app puts it together, with nothing of this
+        // computer's history: --probe home
+        "home" => tonearm_core::home::compose(
+            tonearm_core::home::fetch(&client),
+            &history::History::default(),
+        ),
         "featured" => client.search_featured(arg(1)),
         "explore" => tonearm_core::explore::fetch(&client),
         // `--probe cast` lists the Cast devices on the network for ten

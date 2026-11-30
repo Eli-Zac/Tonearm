@@ -4,6 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -55,6 +60,7 @@ import uniffi.tonearm_android.MixRow
 import uniffi.tonearm_android.Page
 import uniffi.tonearm_android.Shelf
 import uniffi.tonearm_android.ShelfLayout
+import uniffi.tonearm_android.SpotifyMatches
 import uniffi.tonearm_android.Trend
 
 /** What a tap on an item does, decided as the desktop does. */
@@ -65,6 +71,9 @@ interface Actions {
     fun playList(items: List<Item>, index: Int)
     /** A song on a playlist page, retaining that playlist as queue source. */
     fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) = playList(items, index)
+    /** A Spotify playlist: from a row, or with none from its start. */
+    fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {}
+    fun spotifyMatches(id: String, seen: UInt): SpotifyMatches? = null
     /** A song card: plays it, then its radio. */
     fun playRadio(item: Item)
     /** A card's play button: plays the album, playlist, artist or mix. */
@@ -73,6 +82,13 @@ interface Actions {
     fun playWatch(item: Item)
     /** An item's menu, on a long press. */
     fun menu(item: Item)
+    /** A song row swiped right: into the queue, after the songs queued
+     *  by hand. */
+    fun addToQueue(item: Item) {}
+    /** A song row swiped left on one of the user's playlists, and the
+     *  question answered yes: takes that copy out. Blocks; says what to
+     *  tell the user. */
+    fun removeFromPlaylist(playlistId: String, item: Item): String = ""
     /** A page's own menu, from its dots, saying whether its artist is
      *  followed so the menu offers Follow or Unfollow to match. */
     fun pageMenu(item: Item, followed: Boolean) = menu(item)
@@ -247,6 +263,86 @@ fun Explicit() {
 
 // ----------------------------------------------------------------- cards
 
+/**
+ * A song in a column of four, as YouTube Music's "Song mixes": its art, its
+ * title and artist, and a ⋮ at the end for its menu (a long press opens it
+ * too).
+ */
+@Composable
+fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onMenu)
+            .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Art(item.thumb, 56.dp, if (item.round()) CircleShape else RoundedCornerShape(6.dp))
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.explicit) Explicit()
+                Dim(item.line())
+            }
+        }
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu),
+            contentAlignment = Alignment.Center,
+        ) {
+            // The three dots stood upright, as YouTube Music's ⋮. Only the
+            // filled icon font has them.
+            Icon(Icons.dots, size = 20.sp, color = Tonearm.dim, filled = true, modifier = Modifier.rotate(90f))
+        }
+    }
+}
+
+/**
+ * A big square card, as YouTube Music's "Your daily discover": the art
+ * fills it, the title and the line under it over a shade at its top. A
+ * playlist or mix has an arrow after its title and plays from a button in
+ * the corner; a song plays from a tap. A long press opens its menu.
+ */
+@Composable
+fun FeatureCard(item: Item, size: Dp, actions: Actions) {
+    val song = item.videoId != null
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+            .combinedClickable(onClick = { actions.tap(item) }, onLongClick = { actions.menu(item) }),
+    ) {
+        AsyncImage(
+            model = item.thumb.ifEmpty { null },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        // The words stay readable over any art.
+        Box(
+            Modifier.fillMaxWidth().fillMaxHeight(0.5f)
+                .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))),
+        )
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Title(item.title, size = 18.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
+                if (!song) Icon(Icons.right, size = 16.sp, modifier = Modifier.padding(start = 6.dp))
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                item.line(), color = Color(0xD9FFFFFF), fontFamily = Tonearm.font, fontSize = 15.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp,
+            )
+        }
+        if (!song) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(14.dp).size(48.dp).clip(CircleShape)
+                    .background(Color(0xCC08080A)).clickable { actions.playItem(item) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.play, size = 22.sp, filled = true)
+            }
+        }
+    }
+}
+
 @Composable
 fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     val shape = if (item.round()) CircleShape else RoundedCornerShape(Tonearm.radius)
@@ -301,6 +397,11 @@ fun LazyListScope.shelf(
     mixRows: Map<String, MixRow> = emptyMap(),
     playlistId: String? = null,
     mixItems: Map<String, Item> = emptyMap(),
+    /** The page's id, when it is a Spotify playlist. */
+    spotifyId: String? = null,
+    /** One of the user's own playlists: a song row swiped left asks to
+     *  take it out. */
+    onRemove: ((Item) -> Unit)? = null,
 ) {
     if (shelf.title.isNotEmpty()) {
         item(contentType = "title") {
@@ -309,6 +410,19 @@ fun LazyListScope.shelf(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Title(shelf.title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                // Rows of songs to play, as "Song mixes": an outlined "Play
+                // all" plays them in order, as YouTube Music's.
+                if (shelf.layout == ShelfLayout.GRID && shelf.moreId == null && shelf.items.any { it.videoId != null }) {
+                    Box(
+                        Modifier.padding(end = 8.dp).height(34.dp).clip(RoundedCornerShape(17.dp))
+                            .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(17.dp))
+                            .clickable { actions.playList(shelf.items.filter { it.videoId != null }, 0) }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Title("Play all", size = 14.sp)
+                    }
+                }
                 // A quiet "Show all" on the right, as the desktop's shelf titles.
                 shelf.moreId?.let { id ->
                     Box(
@@ -326,21 +440,33 @@ fun LazyListScope.shelf(
     when (shelf.layout) {
         ShelfLayout.LIST -> itemsIndexed(shelf.items, contentType = { _, _ -> "row" }) { i, item ->
             Column {
+                // A Spotify song not matched yet has no menu to offer.
+                val viewOnly = item.videoId == null && item.browseId == null && item.playlistId == null
+                // A song swipes right into the queue, and on the user's
+                // own playlist left to come out of it.
+                val song = item.videoId != null
+                SwipeRow(
+                    onQueue = if (song) ({ actions.addToQueue(item) }) else null,
+                    onRemove = if (song && item.setVideoId != null) onRemove?.let { remove -> { remove(item) } } else null,
+                ) {
                 ItemRow(
                     item,
                     playing = item.videoId != null && item.videoId == actions.playing,
                     onClick = {
-                        if (item.videoId != null) {
+                        if (spotifyId != null) {
+                            actions.spotifyPlay(spotifyId, i, false)
+                        } else if (item.videoId != null) {
                             if (playlistId != null) actions.playListFromPlaylist(shelf.items, i, playlistId)
                             else actions.playList(shelf.items, i)
                         } else actions.tap(item)
                     },
                     // A long press: its menu.
-                    onPlay = { actions.menu(item) },
+                    onPlay = if (viewOnly) null else ({ actions.menu(item) }),
                     rank = if (shelf.ranked) i + 1 else 0,
                     // An album's own page needs no album name on every row.
                     showAlbum = !onAlbum,
                 )
+                }
                 if (mixing && item.videoId != null) {
                     MixRowLine(mixRows[item.videoId]) { row ->
                         row.toVideoId?.let { next ->
@@ -373,20 +499,42 @@ fun LazyListScope.shelf(
             }
         }
         ShelfLayout.GRID -> item(contentType = "grid") {
-            // Four songs to a column, columns side by side: "Quick picks".
-            LazyRow(contentPadding = PaddingValues(end = 16.dp)) {
-                items(shelf.items.chunked(4)) { column ->
-                    Column(Modifier.width(320.dp)) {
-                        column.forEach { item ->
-                            ItemRow(
+            // Four songs to a column, columns side by side, as YouTube
+            // Music's "Song mixes" and "Quick picks": each column nearly the
+            // screen's width, the next one peeking in, and a fling settling
+            // on a column's start.
+            val state = rememberLazyListState()
+            val column = LocalConfiguration.current.screenWidthDp.dp - 40.dp
+            LazyRow(
+                state = state,
+                flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Start),
+            ) {
+                items(shelf.items.chunked(4)) { rows ->
+                    Column(Modifier.width(column)) {
+                        rows.forEach { item ->
+                            GridRow(
                                 item,
                                 playing = item.videoId != null && item.videoId == actions.playing,
                                 onClick = { actions.tap(item) },
-                                onPlay = { actions.menu(item) },
+                                onMenu = { actions.menu(item) },
                             )
                         }
                     }
                 }
+            }
+        }
+        ShelfLayout.FEATURE -> item(contentType = "feature") {
+            // Big cards one after the other, the next peeking in, as
+            // YouTube Music's "Your daily discover".
+            val state = rememberLazyListState()
+            val card = LocalConfiguration.current.screenWidthDp.dp - 56.dp
+            LazyRow(
+                state = state,
+                flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Start),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(shelf.items) { FeatureCard(it, card, actions) }
             }
         }
     }
@@ -440,13 +588,18 @@ fun PageHeader(
         }
         // The desktop's row: the big round play button, then icons alone.
         // An artist's play button plays their shuffle, as YouTube Music's.
+        // A Spotify playlist's play and shuffle match what they need, so
+        // they are there before any song is matched.
+        val spotify = pageId?.takeIf { it.startsWith("spotify:") }
         val play: (() -> Unit)? = when {
+            spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
             header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
             header.playlistId != null -> { { actions.playItem(playlistItem(header.playlistId!!, header.title)) } }
             songs.isNotEmpty() -> { { actions.playList(songs, 0) } }
             else -> null
         }
         val shuffle: (() -> Unit)? = when {
+            spotify != null -> { { actions.spotifyPlay(spotify, null, true) } }
             header.banner -> null
             header.shuffle != null -> { { actions.playWatch(header.shuffle!!) } }
             header.playlistId != null && songs.size > 1 -> {
@@ -485,7 +638,7 @@ fun PageHeader(
             // playlist's songs. A playlist still loading its rest is
             // fetched whole first.
             // Once every song is saved, a tap offers to delete them again.
-            if (!header.banner) {
+            if (!header.banner && spotify == null) {
                 val downloads = LocalDownloads.current
                 var removing by remember { mutableStateOf(false) }
                 HeaderDownload(songs) {
@@ -509,7 +662,9 @@ fun PageHeader(
                     }
                 }
             }
-            HeroIcon(Icons.dots, filled = true) {
+            // A Spotify playlist has only play and shuffle: its menu is
+            // for YouTube Music's.
+            if (spotify == null) HeroIcon(Icons.dots, filled = true) {
                 val item = header.asItem(saved, pageId, pageParams)
                 if (header.banner) actions.pageMenu(item, followed == true) else actions.menu(item)
             }
@@ -940,13 +1095,25 @@ private fun PageViewBody(
     var page by remember(key) { mutableStateOf(kept?.page) }
     var error by remember(key) { mutableStateOf<String?>(null) }
     var loadingMore by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key) {
-        if (kept != null && kept.fresh()) return@LaunchedEffect
+    // Each try to load: Try again, or the phone coming back online, makes
+    // another.
+    var attempt by remember(key) { mutableIntStateOf(0) }
+    LaunchedEffect(key, attempt) {
+        if (attempt == 0 && kept != null && kept.fresh()) return@LaunchedEffect
         try {
             page = load().also { PageCache.loaded(key, it) }
+            error = null
         } catch (e: Exception) {
             // A kept page stays up when the newer one will not load.
             if (page == null) error = e.message ?: "Couldn't load this page"
+        }
+    }
+    // Failed offline: loads by itself once there is a connection again.
+    val online = Connection.online
+    LaunchedEffect(online) {
+        if (online && error != null && page == null) {
+            error = null
+            attempt++
         }
     }
     // More shelves scrolled into: kept with the page.
@@ -957,7 +1124,14 @@ private fun PageViewBody(
         // Library's way to Downloads stays there offline.
         error != null && shown == null -> Column(Modifier.fillMaxSize()) {
             if (topWhileLoading) top?.invoke(null)
-            Message(error!!)
+            LoadFailed(
+                error!!,
+                offline = !online || isNetworkFailure(error!!),
+                onDownloads = { actions.open(DOWNLOADS_ROUTE, null, "Downloads") },
+            ) {
+                error = null
+                attempt++
+            }
         }
         shown == null -> Column(Modifier.fillMaxSize()) {
             if (topWhileLoading) top?.invoke(null)
@@ -972,6 +1146,10 @@ private fun PageViewBody(
             val header = shown.header
             val playlistId = header?.playlistId
             val canMix = header?.editable == true && playlistId != null
+            // The user's own YouTube Music playlist: songs can come out.
+            val canRemove = canMix && !(pageId?.startsWith("spotify:") ?: false)
+            var removing by remember(key) { mutableStateOf<Item?>(null) }
+            val scope = rememberCoroutineScope()
             var mixing by remember(key, playlistId) { mutableStateOf<Boolean?>(if (canMix) null else false) }
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
             var mixRows by remember(key) { mutableStateOf<Map<String, MixRow>>(emptyMap()) }
@@ -997,6 +1175,34 @@ private fun PageViewBody(
                     delay(750)
                 }
             }
+            // A Spotify playlist's rows become playable as they match.
+            val spotifyId = pageId?.takeIf { it.startsWith("spotify:") }
+            LaunchedEffect(key, spotifyId) {
+                if (spotifyId == null) return@LaunchedEffect
+                var seen = UInt.MAX_VALUE
+                var searched = false
+                while (true) {
+                    val matches = withContext(Dispatchers.IO) { actions.spotifyMatches(spotifyId, seen) }
+                    if (matches != null) {
+                        seen = matches.done
+                        page = page?.let { p ->
+                            p.copy(shelves = p.shelves.take(1).map { it.copy(items = matches.items) })
+                        }
+                        if (matches.left > 0u) searched = true
+                        else {
+                            val missing = matches.missing.toInt()
+                            if (searched && missing > 0) {
+                                actions.notify(
+                                    if (missing == 1) "1 song from this playlist isn't on YouTube Music"
+                                    else "$missing songs from this playlist aren't on YouTube Music"
+                                )
+                            }
+                            break
+                        }
+                    }
+                    delay(1000)
+                }
+            }
             // Near the end: the next shelves.
             val nearEnd by remember(key) {
                 derivedStateOf {
@@ -1004,18 +1210,45 @@ private fun PageViewBody(
                     last >= state.layoutInfo.totalItemsCount - 3
                 }
             }
-            LaunchedEffect(nearEnd, shown.continuation) {
-                val token = shown.continuation
-                if (nearEnd && token != null && !loadingMore) {
+            // Each try at the next shelves; a failed one is tried again a
+            // few times, then left to Try again at the end of the list.
+            var moreAttempt by remember(key) { mutableIntStateOf(0) }
+            var moreFailures by remember(key) { mutableIntStateOf(0) }
+            val moreStuck = moreFailures >= MORE_RETRIES
+            // One loader for the page's life, watching for the end. It sees a
+            // load through even while the list scrolls on, then looks again,
+            // so a long playlist loads page after page to its last song.
+            // (Started afresh on every change, a scroll cancelled the load
+            // under way, and the list could stop partway down for good.)
+            LaunchedEffect(key) {
+                snapshotFlow { Triple(nearEnd, page?.continuation, moreAttempt) }.collect { (near, token, _) ->
+                    val current = page
+                    if (!near || token == null || current == null || moreFailures >= MORE_RETRIES) return@collect
                     loadingMore = true
                     try {
                         val next = more(token)
-                        page = shown.copy(shelves = shown.shelves + next.shelves, continuation = next.continuation)
+                        page = current.copy(shelves = joined(current.shelves, next.shelves), continuation = next.continuation)
+                        moreFailures = 0
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        page = shown.copy(continuation = null)
+                        // A slow or dropped connection: keep the way on, and
+                        // try again in a moment.
+                        moreFailures++
+                        if (moreFailures < MORE_RETRIES) {
+                            delay(1500L * moreFailures)
+                            moreAttempt++
+                        }
                     } finally {
                         loadingMore = false
                     }
+                }
+            }
+            // Stuck for want of a connection: carries on once it is back.
+            LaunchedEffect(online, moreStuck) {
+                if (online && moreStuck) {
+                    moreFailures = 0
+                    moreAttempt++
                 }
             }
             LaunchedEffect(state) {
@@ -1050,11 +1283,56 @@ private fun PageViewBody(
                 val onAlbum = shown.header?.label in setOf("Album", "EP", "Single")
                 val sourcePlaylist = playlistId?.takeIf { shown.header?.label == "Playlist" }
                 shown.shelves.forEach {
-                    shelf(it, actions, onAlbum, mixing == true, mixRows, sourcePlaylist, mixItems)
+                    shelf(it, actions, onAlbum, mixing == true, mixRows, sourcePlaylist, mixItems, spotifyId,
+                        onRemove = if (canRemove) ({ removing = it }) else null)
                 }
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.
                 if (loadingMore) items(3) { RowSkeleton(it + 5) }
+                // The rest would not load: says so, rather than the list
+                // just ending as if that were all of it.
+                if (moreStuck && shown.continuation != null && !loadingMore) {
+                    item(contentType = "more failed") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Dim(if (online) "Couldn't load the rest." else "You're offline. The rest loads once you're back.", 14.sp, lines = 2)
+                            Spacer(Modifier.height(12.dp))
+                            PillButton("Try again") {
+                                moreFailures = 0
+                                moreAttempt++
+                            }
+                        }
+                    }
+                }
+            }
+            // A row swiped left on the user's own playlist: asked first.
+            removing?.let { item ->
+                ConfirmDialog(
+                    title = "Remove from playlist?",
+                    text = "${item.title} will be taken out of ${header?.title?.takeIf { it.isNotEmpty() } ?: "this playlist"}.",
+                    confirm = "Remove",
+                    onDismiss = { removing = null },
+                    onConfirm = {
+                        removing = null
+                        val id = playlistId ?: return@ConfirmDialog
+                        scope.launch {
+                            try {
+                                val told = withContext(Dispatchers.IO) { actions.removeFromPlaylist(id, item) }
+                                // Gone from the page at once, that copy only.
+                                page = page?.let { p ->
+                                    p.copy(shelves = p.shelves.map { s ->
+                                        s.copy(items = s.items.filterNot { it.setVideoId == item.setVideoId && it.videoId == item.videoId })
+                                    })
+                                }
+                                if (told.isNotEmpty()) actions.notify(told)
+                            } catch (e: Exception) {
+                                actions.notify(e.message ?: "Couldn't take that out of the playlist")
+                            }
+                        }
+                    },
+                )
             }
         }
     }
@@ -1064,6 +1342,57 @@ private fun PageViewBody(
 fun Loading(modifier: Modifier = Modifier.fillMaxSize()) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(color = Tonearm.accent, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+    }
+}
+
+@Composable
+fun LoadFailed(message: String, offline: Boolean, onDownloads: () -> Unit, onRetry: () -> Unit) {
+    LoadFailedView(message, offline, onDownloads, onRetry)
+}
+
+/** How many times the next shelves are tried before Try again shows. */
+private const val MORE_RETRIES = 3
+
+/**
+ * The shelves loaded so far with the next ones after them. A list that
+ * goes on, as the next hundred songs of a long playlist, joins the list
+ * above it rather than starting another, so it is one list to play from.
+ */
+internal fun joined(shelves: List<Shelf>, next: List<Shelf>): List<Shelf> {
+    val last = shelves.lastOrNull()
+    val first = next.firstOrNull()
+    if (last == null || first == null) return shelves + next
+    val continues = first.title.isEmpty() && first.layout == ShelfLayout.LIST && last.layout == ShelfLayout.LIST
+    return if (continues) {
+        shelves.dropLast(1) + last.copy(items = last.items + first.items) + next.drop(1)
+    } else {
+        shelves + next
+    }
+}
+
+@Composable
+private fun LoadFailedView(message: String, offline: Boolean, onDownloads: () -> Unit, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Title(if (offline) "You're offline" else "Couldn't load this page", size = 20.sp, weight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (offline) {
+                "Check your connection. This page loads by itself once you're back online, and songs you've downloaded still play."
+            } else {
+                message
+            },
+            color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 15.sp, lineHeight = 21.sp,
+            textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (offline) PillButton("Downloads", primary = true, onClick = onDownloads)
+            PillButton("Try again", onClick = onRetry)
+        }
     }
 }
 

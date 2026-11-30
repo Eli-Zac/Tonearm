@@ -329,6 +329,12 @@ impl Tonearm {
                 };
                 let _ = self.after_adding(added, String::new(), String::new());
             }
+            Command::PlayList { items, index } => {
+                let picked = items.get(index).and_then(|i| i.video_id.clone());
+                let songs: Vec<Song> = items.iter().filter_map(song).collect();
+                let at = songs.iter().position(|s| Some(&s.video_id) == picked.as_ref()).unwrap_or(0);
+                let _ = self.set_queue(songs, at as u32);
+            }
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
             // (or when the queue moved meanwhile) it plays next, then now.
@@ -411,10 +417,10 @@ impl Tonearm {
         self.with_remote(|link| item.as_ref().is_none_or(|item| link.remote_play(item, Some(index))))
     }
 
-    /// A song picked to play anywhere in the app while a remote.
-    pub(crate) fn connect_play(&self, song: &Song) -> bool {
-        let item = resume::to_saved(song);
-        self.with_remote(|link| link.remote_play(&item, None))
+    /// A song picked from a list while a remote: the list goes with it.
+    pub(crate) fn connect_play_list(&self, songs: &[Song], index: usize) -> bool {
+        let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
+        self.with_remote(|link| link.remote_play_list(&items, index))
     }
 
     /// Play next or Add to queue while a remote: what to tell the user.

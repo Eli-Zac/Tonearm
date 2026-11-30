@@ -225,6 +225,9 @@ pub enum Layout {
     Grid,
     /// Wide 16:9 cards, such as "Music videos for you".
     Wide,
+    /// Big square cards, nearly the width of the screen, the title over the
+    /// art: "Your daily discover".
+    Feature,
     /// Square cards wrapped onto as many lines as they need, as a page
     /// that is one row of cards draws them. Library's own grid keeps this
     /// under the row of Spotify playlists.

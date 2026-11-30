@@ -352,6 +352,7 @@ impl Tonearm {
         self.service_settings.lock().unwrap().spotify_cookie = cookie;
         self.apply_services();
         spotify_token::forget_token();
+        self.forget_spotify();
         true
     }
 
@@ -369,6 +370,7 @@ impl Tonearm {
     pub fn canvas_unlink(&self) {
         self.service_settings.lock().unwrap().spotify_cookie.clear();
         spotify_token::forget_token();
+        self.forget_spotify();
         self.apply_services();
     }
 }

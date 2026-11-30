@@ -3,7 +3,7 @@
 //! artists you follow, then YouTube Music's own shelves.
 
 use crate::history::{self, History};
-use crate::innertube::model::{Item, Page, Shelf};
+use crate::innertube::model::{Item, Layout, Page, Shelf};
 use crate::innertube::Client;
 use std::collections::HashSet;
 
@@ -44,7 +44,10 @@ pub fn fetch(client: &Client) -> Parts {
                 })
                 .unwrap_or_default()
         });
-        let home = client.browse("FEmusic_home", None);
+        let home = client.browse("FEmusic_home", None).map(|mut page| {
+            follow(client, &mut page);
+            page
+        });
         Parts {
             home,
             releases: releases.join().ok().flatten(),
@@ -52,6 +55,40 @@ pub fn fetch(client: &Client) -> Parts {
             followed: followed.join().unwrap_or_default(),
         }
     })
+}
+
+/// YouTube Music's shelves that lead the page, under Quick access, in this
+/// order. Further down its home, they come up only after a scroll or two.
+const LEAD: [&str; 2] = ["Song mixes", "Your daily discover"];
+
+/// How many more of home's pages to read looking for the `LEAD` shelves.
+/// Each takes about half a second; the rest still come as the page scrolls.
+const LOOK_AHEAD: usize = 4;
+
+/// Reads on down home's pages until it has every `LEAD` shelf, or has read
+/// `LOOK_AHEAD` more.
+fn follow(client: &Client, page: &mut Page) {
+    for _ in 0..LOOK_AHEAD {
+        let found = LEAD
+            .iter()
+            .all(|title| page.shelves.iter().any(|s| s.title.eq_ignore_ascii_case(title)));
+        let Some(token) = page.continuation.clone().filter(|_| !found) else {
+            return;
+        };
+        match client.more(&token) {
+            Ok(next) => {
+                page.shelves.extend(next.shelves);
+                page.continuation = next.continuation;
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Takes the shelf called `title` out of the page.
+fn take(page: &mut Page, title: &str) -> Option<Shelf> {
+    let at = page.shelves.iter().position(|s| s.title.eq_ignore_ascii_case(title))?;
+    Some(page.shelves.remove(at))
 }
 
 /// A mix YouTube Music made for the listener, such as "My Mix 1",
@@ -99,6 +136,22 @@ fn shelf(title: &str, items: Vec<Item>) -> Option<Shelf> {
 /// history kept on this computer.
 pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
     let mut home = parts.home?;
+
+    // Song mixes and Your daily discover lead the page, laid out as
+    // YouTube Music's app has them. Taken out first, so the Discover Mix
+    // stays in its own shelf rather than going to Made for you.
+    let lead: Vec<Shelf> = LEAD
+        .iter()
+        .filter_map(|title| take(&mut home, title))
+        .map(|mut shelf| {
+            shelf.carousel = true;
+            if shelf.title.eq_ignore_ascii_case("Your daily discover") {
+                shelf.layout = Layout::Feature;
+            }
+            shelf
+        })
+        .filter(|shelf| !shelf.items.is_empty())
+        .collect();
 
     // Made for you: every mix, pulled out of whichever shelf it was in.
     let mut mixes = Vec::new();
@@ -186,6 +239,6 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
         shelf(new_title, new),
     ];
     let rest = std::mem::take(&mut home.shelves);
-    home.shelves = ours.into_iter().flatten().chain(rest).collect();
+    home.shelves = lead.into_iter().chain(ours.into_iter().flatten()).chain(rest).collect();
     Ok(home)
 }

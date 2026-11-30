@@ -1,0 +1,261 @@
+package app.tonearm
+
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import uniffi.tonearm_android.PlaylistPrivacy
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** What Library's New button offers, as YouTube Music's. `ready` is whether
+ *  Tonearm can make it yet; the rest are greyed until it can. */
+private class NewChoice(
+    val title: String,
+    val line: String,
+    val ready: Boolean = false,
+    val icon: @Composable () -> Unit,
+)
+
+/** The New sheet, rising from the bottom as the sleep timer's does. */
+@Composable
+fun NewSheet(signedIn: Boolean, onPlaylist: () -> Unit) {
+    val choices = listOf(
+        NewChoice(
+            "Playlist",
+            if (signedIn) "Curate songs and videos" else "Sign in to YouTube Music first",
+            ready = signedIn,
+        ) { Drawn(R.drawable.ic_new_playlist) },
+        NewChoice("Collaborative playlist", "Create a playlist with friends") { Drawn(R.drawable.ic_new_collab) },
+        NewChoice("AI playlist", "Describe what you want, let AI make it") { Icon(Icons.sparkle, size = 26.sp) },
+        NewChoice("Taste match", "Blend friends' tastes into a playlist") { Drawn(R.drawable.ic_new_match) },
+        NewChoice("Mix", "Pick an artist and get a mix") { Icon(Icons.radio, size = 26.sp) },
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .background(Tonearm.raised)
+            .navigationBarsPadding()
+            .padding(top = 10.dp, bottom = 12.dp),
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
+        )
+        Title("New", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
+        choices.forEach { choice ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    // A greyed row still takes the tap, so it doesn't fall
+                    // through to the dimmed page and close the sheet.
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = if (choice.ready) androidx.compose.material3.ripple() else null,
+                    ) { if (choice.ready) onPlaylist() }
+                    .alpha(if (choice.ready) 1f else 0.38f)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { choice.icon() }
+                Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                    Title(choice.title, size = 16.sp, weight = FontWeight.Medium)
+                    Dim(choice.line, 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Drawn(icon: Int) {
+    Image(painterResource(icon), null, Modifier.size(26.dp), colorFilter = ColorFilter.tint(Tonearm.text))
+}
+
+/** Who may see a new playlist, in YouTube Music's words. */
+private class Visibility(val value: PlaylistPrivacy, val title: String, val line: String, val icon: Int)
+
+private val VISIBILITIES = listOf(
+    Visibility(PlaylistPrivacy.PUBLIC, "Public", "Anyone can search for and view", R.drawable.ic_visibility_public),
+    Visibility(PlaylistPrivacy.UNLISTED, "Unlisted", "Anyone with the link can view", R.drawable.ic_visibility_unlisted),
+    Visibility(PlaylistPrivacy.PRIVATE, "Private", "Only you can view", R.drawable.ic_visibility_private),
+)
+
+private val FIELD_SHAPE = RoundedCornerShape(10.dp)
+private val WRONG = Color(0xFFFF8095)
+
+/**
+ * A new playlist, as YouTube Music asks for one: its title, who may see it,
+ * and Collaborate, which Tonearm can't do yet.
+ */
+@Composable
+fun NewPlaylistDialog(onDismiss: () -> Unit, onCreate: (String, PlaylistPrivacy) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var visibility by remember { mutableStateOf(VISIBILITIES.first()) }
+    var choosing by remember { mutableStateOf(false) }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        val focus = LocalFocusManager.current
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+        ) {
+            Title("New playlist", size = 20.sp, weight = FontWeight.Bold)
+            Spacer(Modifier.height(18.dp))
+            TitleField(name) { name = it }
+            Row(
+                Modifier.fillMaxWidth().height(60.dp).clip(FIELD_SHAPE)
+                    .border(1.dp, Color(0x33FFFFFF), FIELD_SHAPE)
+                    .clickable {
+                        focus.clearFocus()
+                        choosing = true
+                    }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Dim("Visibility", 12.sp)
+                    Title(visibility.title, size = 16.sp, weight = FontWeight.Normal)
+                }
+                Icon(Icons.down, size = 20.sp)
+            }
+            // Greyed until Tonearm can invite people.
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).alpha(0.38f).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Title("Collaborate", size = 16.sp, weight = FontWeight.Normal, modifier = Modifier.weight(1f))
+                Switch(checked = false, onCheckedChange = null, enabled = false)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                PillButton("Cancel", onClick = onDismiss)
+                val ready = name.isNotBlank()
+                PillButton("Create", primary = true, modifier = Modifier.alpha(if (ready) 1f else 0.4f)) {
+                    if (ready) onCreate(name.trim(), visibility.value)
+                }
+            }
+        }
+        if (choosing) {
+            VisibilitySheet(visibility, onDismiss = { choosing = false }) {
+                visibility = it
+                choosing = false
+            }
+        }
+    }
+}
+
+/** The title's box: its label inside once there is something to label, and
+ *  red, saying why, when it is left empty. */
+@Composable
+private fun TitleField(value: String, onChange: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    // Only once it has been left: not as the dialog opens.
+    var visited by remember { mutableStateOf(false) }
+    val wrong = visited && !focused && value.isBlank()
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { requester.requestFocus() }
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 16.sp),
+        cursorBrush = SolidColor(Tonearm.text),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged {
+            if (it.isFocused) visited = true
+            focused = it.isFocused
+        },
+        decorationBox = { field ->
+            Column(
+                Modifier.fillMaxWidth().height(60.dp)
+                    .border(
+                        if (focused) 2.dp else 1.dp,
+                        if (wrong) WRONG else if (focused) Tonearm.text else Color(0x33FFFFFF),
+                        FIELD_SHAPE,
+                    )
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                val labelled = focused || value.isNotEmpty()
+                if (labelled) Dim("Title", 12.sp)
+                Box {
+                    if (!labelled) Dim("Choose a title", 16.sp)
+                    // Kept in place while unlabelled, to take the focus.
+                    field()
+                }
+            }
+        },
+    )
+    // Keeps its room, so nothing under it moves when it speaks.
+    Box(Modifier.fillMaxWidth().height(26.dp).padding(start = 2.dp), contentAlignment = Alignment.CenterStart) {
+        if (wrong) Text("A title is required", color = WRONG, fontFamily = Tonearm.font, fontSize = 12.sp)
+    }
+}
+
+/** "Set visibility", rising over the dialog. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: (Visibility) -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Tonearm.raised,
+        shape = RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel),
+        dragHandle = {
+            Box(
+                Modifier.padding(top = 10.dp).size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF)),
+            )
+        },
+    ) {
+        Title("Set visibility", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        Column(Modifier.padding(vertical = 8.dp)) {
+            VISIBILITIES.forEach { choice ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPick(choice) }.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Drawn(choice.icon)
+                    Column(Modifier.weight(1f).padding(horizontal = 20.dp)) {
+                        Title(choice.title, size = 16.sp, weight = FontWeight.Medium)
+                        Dim(choice.line, 13.sp)
+                    }
+                    // Keeps its room on the rows not picked.
+                    Box(Modifier.size(26.dp)) { if (choice === picked) Drawn(R.drawable.ic_check) }
+                }
+            }
+        }
+    }
+}

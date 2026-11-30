@@ -81,7 +81,7 @@ From a device to the hub:
 | --- | --- |
 | `hello` | app version, device kind, whether it can play (a device can be a remote only) |
 | `state` | what this device plays: song (video id, title, artists, art, length), playing or paused, position and when it was measured, volume, shuffle, repeat, the next few songs. `null` once it plays nothing |
-| `command` | `to` (a device id, required) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {level}`, `shuffle {on}`, `repeat {mode}`, `play_item {item}`, `add {item, next}` |
+| `command` | `to` (a device id, required) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {level}`, `shuffle {on}`, `repeat {mode}`, `play_item {item, list?, at?}` (a song picked from a list sends the list around it, up to 56 KB, which takes the queue's place), `add {item, next}` |
 | `transfer` | `from` and `to`: move what `from` plays to `to` |
 | `hand_off` | the old device's answer to a transfer: the `Session`, playing or not, the position and when it was measured |
 
@@ -170,7 +170,9 @@ a reconnect) is `live.rs`, which a Party's `party::Live` uses too.
 
 - A background thread that keeps the WebSocket open while the device is
   signed in: it connects, sends `hello`, reconnects with backoff (1 s up to
-  60 s) when the connection drops, and stops on sign-out.
+  15 s) when the connection drops or hears nothing back for 25 s (pings go
+  every 10 s, so a connection that went quiet after a lost signal or a
+  network change is noticed), and stops on sign-out.
 - An event channel to the app: devices changed, state received, a command to
   carry out, give up, take over, an error.
 - `send_state`, `command`, `transfer` and `hand_off` for the app to call.

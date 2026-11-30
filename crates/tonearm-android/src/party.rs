@@ -896,27 +896,12 @@ impl Tonearm {
     }
 
     /// A guest's Add to queue lands after the other songs guests added,
-    /// before the rest of the queue, as Spotify's Jam does it.
+    /// before the rest of the queue, as Spotify's Jam does it: the core's
+    /// Add to queue, after every song queued by hand.
     fn party_queue(&self, song: Song) -> Result<String, TonearmError> {
         let id = song.video_id.clone();
-        let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
         let mut queue = self.queue.lock().unwrap();
-        let current = queue.index();
-        let added = queue.play_next(song, |s| s.video_id == id);
-        if matches!(added, tonearm_core::queue::Added::Added) {
-            // Where the last guest's song sits after the one playing.
-            let last_guest = queue
-                .items()
-                .iter()
-                .enumerate()
-                .skip(current + 2)
-                .filter(|(_, s)| adders.contains_key(&s.video_id) && s.video_id != id)
-                .map(|(i, _)| i)
-                .last();
-            if let Some(last) = last_guest {
-                queue.move_item(current + 1, last);
-            }
-        }
+        let added = queue.add(song, |s| s.video_id == id);
         drop(queue);
         self.after_adding(added, String::new(), String::new())
     }

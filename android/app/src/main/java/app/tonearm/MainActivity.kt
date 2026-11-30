@@ -12,6 +12,23 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animate
+import kotlinx.coroutines.Job
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -22,6 +39,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val core = (application as TonearmApp).core
+        Connection.start(applicationContext)
         // Light status bar icons on the dark background.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -121,7 +140,9 @@ class NowPlaying(
     val meta: MediaMetadata?,
     val playing: Boolean,
     val loading: Boolean,
-    val position: Long,
+    /** Where the song is, kept apart: it moves every tick, and read from
+     *  this state only what draws it recomposes, not the whole app. */
+    private val clock: LongState,
     val duration: Long,
     val error: String?,
     val index: Int,
@@ -134,16 +155,31 @@ class NowPlaying(
     /** A Tonearm Connect remote: `party` says "Playing on <device>", and
      *  shuffle and repeat reach that device too. */
     val connect: Boolean = false,
-)
+    /** The player's queue length and repeat mode, read where the screens
+     *  draw from the controller: here so a change shows. */
+    val count: Int = 0,
+    val repeat: Int = Player.REPEAT_MODE_OFF,
+) {
+    val position: Long get() = clock.longValue
+
+    /** All but the position the same: nothing to recompose for. */
+    fun same(other: NowPlaying?): Boolean = other != null &&
+        id == other.id && meta == other.meta && playing == other.playing &&
+        loading == other.loading && duration == other.duration && error == other.error &&
+        index == other.index && queueVersion == other.queueVersion && party == other.party &&
+        connect == other.connect && count == other.count && repeat == other.repeat
+}
 
 @Composable
 fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_android.Tonearm): NowPlaying? {
     var now by remember { mutableStateOf<NowPlaying?>(null) }
+    val clock = remember { mutableLongStateOf(0L) }
     LaunchedEffect(controller) {
         val c = controller ?: run { now = null; return@LaunchedEffect }
         fun read() {
             val playback = core.playback()
-            now = if (c.mediaItemCount == 0) null else NowPlaying(
+            clock.longValue = c.currentPosition
+            val next = if (c.mediaItemCount == 0) null else NowPlaying(
                 id = c.currentMediaItem?.mediaId,
                 // The item's own details, not the player's: on a skip the
                 // controller moves to the next item at once, while its
@@ -151,7 +187,7 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
                 meta = c.currentMediaItem?.mediaMetadata ?: c.mediaMetadata,
                 playing = c.playWhenReady && c.playbackState != Player.STATE_ENDED,
                 loading = c.playbackState == Player.STATE_BUFFERING,
-                position = c.currentPosition,
+                clock = clock,
                 duration = c.duration,
                 // From the core: the player keeps errors from Media3.
                 error = playback.takeIf { it.state == uniffi.tonearm_android.PlayState.FAILED }
@@ -160,7 +196,13 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
                 queueVersion = playback.version,
                 party = playback.party,
                 connect = playback.connect,
+                count = c.mediaItemCount,
+                repeat = c.repeatMode,
             )
+            // A new object only when something besides the position moved:
+            // every tick otherwise recomposed the app from the top, which
+            // stuttered the mini player's slide.
+            if (next == null || !next.same(now)) now = next
         }
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = read()
@@ -178,72 +220,307 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
     return now
 }
 
-/** The song playing, in an island above the tabs, as on the desktop.
- *  Tapping it opens Now Playing. Swiping it left skips to the next song and
- *  right goes back to the one before, as the buttons do. */
+/**
+ * The song playing, in an island above the tabs, as Spotify's and YouTube
+ * Music's: the song (cover, "title • artist", and under it where it plays)
+ * then the Devices button and play/pause. Tapping it opens Now Playing.
+ *
+ * Swiping slides the song, not the island: the next song comes in from
+ * the right as the finger goes left, the one before from the left. Let go
+ * far enough (or flicked) and it carries on over to that song, which then
+ * plays; short of it, it slides back. With no song that way it only gives
+ * a little.
+ */
 @Composable
-fun MiniPlayer(now: NowPlaying, controller: MediaController, onOpen: () -> Unit) {
-    val progress = if (now.duration > 0) (now.position.toFloat() / now.duration).coerceIn(0f, 1f) else 0f
-    // How far the island has been dragged. It follows the finger, then
-    // springs back; a long enough drag also skips.
-    val drag = remember { Animatable(0f) }
+fun MiniPlayer(
+    now: NowPlaying,
+    controller: MediaController,
+    cast: uniffi.tonearm_android.CastState?,
+    onDevices: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val output = rememberOutputDevice()
+    val density = LocalDensity.current
+    // A little space between one song and the next as they slide.
+    val gap = with(density) { 24.dp.toPx() }
+    // How fast a flick must be to carry over, short of the halfway mark.
+    val flick = with(density) { 500.dp.toPx() }
     val scope = rememberCoroutineScope()
-    // How far the island must go to skip, or how fast a shorter flick must
-    // move it. It moves about 0.375 of the finger (0.6 of a drag measured
-    // on the island itself, which moves away under the finger), so these
-    // are about 53dp of finger, and 800dp a second.
-    val reach = with(LocalDensity.current) { 20.dp.toPx() }
-    val flick = with(LocalDensity.current) { 300.dp.toPx() }
     val tracker = remember { androidx.compose.ui.input.pointer.util.VelocityTracker() }
+    // How far the song has slid; right is positive. Plain state, set at
+    // once as the finger moves and read only where it is drawn, so a slide
+    // never recomposes the island frame by frame.
+    var pull by remember { mutableFloatStateOf(0f) }
+    // The slide's animation running, if one is: a new touch stops it.
+    var motion by remember { mutableStateOf<Job?>(null) }
+    fun glide(to: Float, spec: AnimationSpec<Float>, then: suspend () -> Unit = {}) {
+        motion?.cancel()
+        motion = scope.launch {
+            animate(pull, to, animationSpec = spec) { value, _ -> pull = value }
+            then()
+        }
+    }
+    var width by remember { mutableFloatStateOf(0f) }
+    val span = width + gap
+
+    // The songs either side, as the player's queue has them.
+    val count = now.count
+    val next = when {
+        now.index + 1 < count -> now.index + 1
+        now.repeat == Player.REPEAT_MODE_ALL && count > 1 -> 0
+        else -> null
+    }
+    val previous = if (now.index > 0 && now.index - 1 < count) now.index - 1 else null
+    fun metaAt(index: Int?): MediaMetadata? =
+        index?.let { runCatching { controller.getMediaItemAt(it).mediaMetadata }.getOrNull() }
+    val hasNext by rememberUpdatedState(next != null)
+    val previousIndex by rememberUpdatedState(previous)
+    val spanNow by rememberUpdatedState(span)
+    val playingId by rememberUpdatedState(now.id)
+
+    // Let go over to a song: which way the queue is moving, until it has.
+    // +1 to the next (the song slid left), -1 to the one before.
+    var pending by remember { mutableIntStateOf(0) }
+    // The song let go from, to know when the player has moved off it.
+    var leaving by remember { mutableStateOf<String?>(null) }
+    // Once the player is on the song slid to, the slide is measured from it
+    // rather than from the song let go of: this shift, the same frame the
+    // song changes, so the new song never shows for a frame at the old
+    // one's place (the flicker on letting go).
+    val shift = if (pending != 0 && now.id != leaving) pending * span else 0f
+    LaunchedEffect(now.id) {
+        if (pending == 0 || now.id == leaving) return@LaunchedEffect
+        // Folded into the slide itself, and it settles into place. The
+        // island's own scope runs it, not this effect's, which another
+        // change to the song would cancel halfway, leaving it stuck there.
+        motion?.cancel()
+        pull += pending * spanNow
+        pending = 0
+        glide(0f, spring(dampingRatio = 1f, stiffness = 600f))
+    }
+    // Which way it is slid, to show the song on that side: this changes
+    // only as it crosses the middle, not every frame.
+    val side by remember(shift) { derivedStateOf { kotlin.math.sign(pull + shift).toInt() } }
+
+    val line = miniLine(now, cast, output)
     Column(
         Modifier
             .padding(horizontal = 8.dp, vertical = 6.dp)
-            .offset { IntOffset(drag.value.roundToInt(), 0) }
             .fillMaxWidth()
             .clip(RoundedCornerShape(Tonearm.radius))
             .background(Tonearm.island)
             .pointerInput(controller) {
                 detectHorizontalDragGestures(
-                    onDragStart = { tracker.resetTracking(); scope.launch { drag.stop() } },
-                    onDragEnd = {
-                        val moved = drag.value
-                        val speed = tracker.calculateVelocity().x
-                        if (moved <= -reach || (speed < -flick && moved < 0f)) controller.seekToNext()
-                        else if (moved >= reach || (speed > flick && moved > 0f)) controller.seekToPrevious()
-                        scope.launch { drag.animateTo(0f) }
-                    },
-                    onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                    onDragStart = { tracker.resetTracking(); motion?.cancel() },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        // The island's own path, which the finger's speed drives.
-                        tracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(drag.value, 0f))
-                        // Resists a little: it is a nudge, not a slide away.
-                        scope.launch { drag.snapTo(drag.value + amount * 0.6f) }
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        val towards = pull + amount
+                        val open = if (towards < 0f) hasNext else previousIndex != null
+                        // No song that way: it only gives a little.
+                        pull += if (open) amount else amount * 0.25f
                     },
+                    onDragEnd = {
+                        val moved = pull
+                        val speed = tracker.calculateVelocity().x
+                        val half = spanNow * 0.4f
+                        val toNext = hasNext && (moved < -half || (speed < -flick && moved < 0f))
+                        val back = previousIndex
+                        val toPrevious = back != null && (moved > half || (speed > flick && moved > 0f))
+                        if (toNext || toPrevious) {
+                            // The song changes once the slide is over, not
+                            // as it starts: the change's work (the session,
+                            // the queue, the screens) then lands on a still
+                            // frame instead of stuttering the slide.
+                            glide(if (toNext) -spanNow else spanNow, tween(200)) {
+                                pending = if (toNext) 1 else -1
+                                leaving = playingId
+                                if (toNext) controller.seekToNext()
+                                // Straight to the song before, not a restart
+                                // of this one, as Previous gives past three
+                                // seconds.
+                                else controller.seekTo(back!!, 0)
+                                // The queue never moved (the end of it, say):
+                                // back it comes.
+                                delay(2500)
+                                if (pending != 0) {
+                                    pending = 0
+                                    glide(0f, spring(dampingRatio = 0.85f, stiffness = 600f))
+                                }
+                            }
+                        } else {
+                            glide(0f, spring(dampingRatio = 0.85f, stiffness = 600f))
+                        }
+                    },
+                    onDragCancel = { glide(0f, spring(dampingRatio = 0.85f, stiffness = 600f)) },
                 )
             }
             .clickable(onClick = onOpen),
     ) {
-        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Art(ArtProvider.source(now.meta?.artworkUri), 44.dp)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Title(now.meta?.title?.toString() ?: "", size = 15.sp)
-                PlayerLine(now)
+        Row(Modifier.padding(top = 10.dp, bottom = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            // As Spotify's: the cover stays put and fades into the coming
+            // song's, the title and artist slide, and where it plays stays.
+            // The song on the side it is slid to, looked up only as the side
+            // changes.
+            val comingIndex = (if (side < 0) next else if (side > 0) previous else null)?.takeIf { it != now.index }
+            val coming = remember(comingIndex, count, now.queueVersion) { metaAt(comingIndex) }
+            // Each song drawn under its own key, its place in the queue: as
+            // the song changes, the cover and words that slid in carry on as
+            // the song playing, rather than the playing song's being handed
+            // the new one to load, which flashed the old one back first.
+            // `at` is which way it lies: 0 playing, -1 coming from the
+            // right (the next), 1 from the left (the one before).
+            val shown = buildList {
+                add(Triple(now.index, now.meta, 0))
+                if (comingIndex != null && coming != null) add(Triple(comingIndex, coming, side))
             }
-            IconButton(Icons.rewind) { controller.seekToPrevious() }
+            Box(Modifier.padding(start = 10.dp).size(44.dp)) {
+                for ((index, meta, at) in shown) key(index) {
+                    Box(Modifier.graphicsLayer { fade(pull + shift, span).let { alpha = if (at == 0) 1f - it else it } }) {
+                        Art(ArtProvider.source(meta?.artworkUri), 44.dp)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
+                // The words slide within their own space, under nothing.
+                Box(Modifier.fillMaxWidth().clipToBounds().onSizeChanged { width = it.width.toFloat() }) {
+                    val joined = line != null
+                    for ((index, meta, at) in shown) key(index) {
+                        val from = when (at) { 0 -> 0f; -1 -> span; else -> -span }
+                        MiniWords(meta, joined, Modifier.offset { IntOffset((pull + shift + from).roundToInt(), 0) })
+                    }
+                }
+                line?.invoke()
+            }
+            // Devices: where it plays, as Now Playing's cast button.
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onDevices),
+                contentAlignment = Alignment.Center,
+            ) {
+                val away = now.connect || (cast != null && (cast.active >= 0 || cast.connecting))
+                CastMark(if (away) Tonearm.accent else Tonearm.text)
+            }
             IconButton(if (now.playing) Icons.pause else Icons.play, size = 26) {
                 if (now.playing) controller.pause() else controller.play()
             }
-            IconButton(Icons.fastForward) { controller.seekToNext() }
         }
         // The progress line along the island's foot.
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Tonearm.line)) {
-            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Tonearm.text))
+        ProgressLine(now)
+    }
+}
+
+/** The thin progress line along a player strip's foot. The position is
+ *  read only as it draws, so its every tick redraws the line alone. */
+@Composable
+fun ProgressLine(now: NowPlaying) {
+    // The song's audio on its way: Now Playing's seek bar's sweep, in the
+    // line's own place. Only once it has taken a moment, so a song found
+    // at once doesn't flash.
+    var waiting by remember { mutableStateOf(false) }
+    LaunchedEffect(now.loading) {
+        if (now.loading) delay(LOADING_AFTER_MS)
+        waiting = now.loading
+    }
+    Box(Modifier.fillMaxWidth().height(2.dp).background(Tonearm.line)) {
+        if (waiting) {
+            LoadingSweep()
+        } else {
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    val progress = if (now.duration > 0) (now.position.toFloat() / now.duration).coerceIn(0f, 1f) else 0f
+                    drawRect(Tonearm.text, size = androidx.compose.ui.geometry.Size(size.width * progress, size.height))
+                },
+            )
         }
     }
 }
 
-/** The mini-player's second line: the artist, or for a guest in a Party
+/** How far the cover has faded into the coming song's, 0 to 1, as the
+ *  words slide across. */
+private fun fade(drag: Float, span: Float): Float =
+    if (span <= 0f) 0f else (kotlin.math.abs(drag) / span).coerceIn(0f, 1f)
+
+/** A song's words in the mini player: the title over the artist, as
+ *  Spotify's; `joined`, with a line under them to show (where it plays, a
+ *  Party), "title • artist" on one line instead. Too long to fit, a line
+ *  scrolls, as Now Playing's title does. */
+@Composable
+private fun MiniWords(meta: MediaMetadata?, joined: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth()) {
+        val title = meta?.title?.toString().orEmpty()
+        val artist = meta?.artist?.toString().orEmpty()
+        val titleStyle = TextStyle(
+            color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp, lineHeight = 18.sp,
+        )
+        if (!joined) {
+            Marquee(title, titleStyle)
+            if (artist.isNotEmpty()) {
+                Marquee(artist, TextStyle(color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 13.sp, lineHeight = 17.sp))
+            }
+            return@Column
+        }
+        Marquee(
+            buildAnnotatedString {
+                append(title)
+                if (artist.isNotEmpty()) {
+                    withStyle(SpanStyle(color = Tonearm.dim, fontWeight = FontWeight.Normal)) { append(" • $artist") }
+                }
+            },
+            titleStyle,
+        )
+    }
+}
+
+/**
+ * The mini player's second line, when it has one: why the song failed, the
+ * Party or Tonearm Connect device it plays on, the Cast device, or the
+ * headphones the phone plays through, by name. Nothing for the phone's own
+ * speaker.
+ */
+private fun miniLine(
+    now: NowPlaying,
+    cast: uniffi.tonearm_android.CastState?,
+    output: OutputDevice?,
+
+): (@Composable () -> Unit)? {
+    val casting = cast?.devices?.getOrNull(cast.active)?.takeIf { cast.active >= 0 }
+    return when {
+        now.error != null -> { { Dim(now.error, 13.sp) } }
+        now.party.isNotEmpty() -> { { DeviceText(now.party) } }
+        casting != null -> {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CastMark(Tonearm.accent, Modifier.size(12.dp))
+                    Spacer(Modifier.width(6.dp))
+                    DeviceText((if (cast.connecting) "Connecting to " else "") + casting.name)
+                }
+            }
+        }
+        output != null -> {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painterResource(if (output.bluetooth) R.drawable.ic_bluetooth else R.drawable.ic_headphones),
+                        null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    DeviceText(output.name)
+                }
+            }
+        }
+        else -> null
+    }
+}
+
+/** Where it plays, under the song: in the accent, but lighter and a touch
+ *  smaller than the title, so it reads as a note and the song comes first. */
+@Composable
+private fun DeviceText(text: String) {
+    Title(text, size = 12.5.sp, color = Tonearm.accent, weight = FontWeight.Medium)
+}
+
+/** The queue sheet's second line: the artist, or for a guest in a Party
  *  "In Eli's Party" in the accent, as casting names the device. */
 @Composable
 fun PlayerLine(now: NowPlaying) {

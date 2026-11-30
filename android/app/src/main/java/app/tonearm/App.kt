@@ -101,6 +101,9 @@ fun App(core: Core, controller: MediaController?) {
     // the core has it: read every second with the cast, saying once when
     // it has stopped the music.
     var sleepOpen by remember { mutableStateOf(false) }
+    // Library's New sheet, and the name it asks for.
+    var newOpen by remember { mutableStateOf(false) }
+    var namingPlaylist by remember { mutableStateOf(false) }
     var sleep by remember { mutableStateOf<SleepTimer?>(null) }
     val sleepOptions = remember(core) { core.sleepOptions() }
     var mixEdit by remember { mutableStateOf<Pair<Item, Item>?>(null) }
@@ -129,12 +132,18 @@ fun App(core: Core, controller: MediaController?) {
             delay(1000)
         }
     }
-    // A newer release on the GitHub releases page: looked for at start, and said so once.
+    // A newer release on the GitHub releases page: looked for at start, and
+    // a dialog tells of it with its notes. Remind me later shows it again the
+    // next time the app opens.
     val appContext = LocalContext.current.applicationContext
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { Updater.check(core, appContext) }
-        Updater.announce?.let { toast = "Tonearm $it is available. Update it in Settings."; Updater.announce = null }
+        if (Updater.announce != null) {
+            Updater.prompt = true
+            Updater.announce = null
+        }
     }
+    UpdateDialog(core)
     // The shared settings follow the Tonearm account: now, then every few
     // minutes. After the first sync the pins' covers are brought up to date,
     // one after the other so the two never write Quick access at once.
@@ -192,6 +201,17 @@ fun App(core: Core, controller: MediaController?) {
     val downloads = rememberDownloads(core) { toast = it }
 
     LaunchedEffect(toast) {
+        // A failure for want of a connection says so in plain words,
+        // never as the network library's own message.
+        toast?.let {
+            if (isNetworkFailure(it) || (!Connection.online && it.startsWith("Couldn't"))) {
+                val plain = "You're offline. Check your connection."
+                if (it != plain) {
+                    toast = plain
+                    return@LaunchedEffect
+                }
+            }
+        }
         if (toast != null) {
             delay(3500)
             toast = null
@@ -229,6 +249,18 @@ fun App(core: Core, controller: MediaController?) {
             openForPlay()
             runPlay { core.playListFromPlaylist(items, index.toUInt(), playlistId) }
         }
+        // Now Playing opens once the song is found: it may not be there.
+        override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { core.spotifyPlay(id, index?.toUInt(), shuffle) }
+                    openForPlay()
+                } catch (e: Exception) {
+                    toast = e.message ?: "Couldn't play that"
+                }
+            }
+        }
+        override fun spotifyMatches(id: String, seen: UInt) = core.spotifyMatches(id, seen)
         override fun playRadio(item: Item) {
             openForPlay()
             runPlay { core.playRadio(item) }
@@ -293,6 +325,17 @@ fun App(core: Core, controller: MediaController?) {
         override fun follow(channelId: String, follow: Boolean, name: String) =
             libraryCall { core.follow(channelId, follow, name) }
         override fun notify(text: String) { toast = text }
+        override fun addToQueue(item: Item) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { core.addToQueue(item) }.takeIf { it.isNotEmpty() }?.let { toast = it }
+                } catch (e: Exception) {
+                    toast = e.message ?: "Couldn't add that to the queue"
+                }
+            }
+        }
+        override fun removeFromPlaylist(playlistId: String, item: Item): String =
+            core.removeFromPlaylist(playlistId, item)
         override fun opened(item: Item) {
             scope.launch(Dispatchers.IO) { runCatching { core.rememberOpen(item) } }
         }
@@ -337,9 +380,10 @@ fun App(core: Core, controller: MediaController?) {
     }
 
     val stack = stacks.getValue(tab)
-    BackHandler(enabled = mixEdit != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = mixEdit != null || newOpen || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             mixEdit != null -> mixEdit = null
+            newOpen -> newOpen = false
             castOpen -> castOpen = false
             sleepOpen -> sleepOpen = false
             menuItem != null -> menuItem = null
@@ -392,13 +436,13 @@ fun App(core: Core, controller: MediaController?) {
                         }
                         Tab.Explore -> ExploreScreen(core, actions)
                         Tab.Search -> Box(Modifier.statusBarsPadding()) { SearchScreen(core, actions) }
-                        Tab.Library -> LibraryScreen(core, actions, libraryEpoch)
+                        Tab.Library -> LibraryScreen(core, actions, libraryEpoch) { newOpen = true }
                     }
                 }
             }
             Column(Modifier.onSizeChanged { below = it.height }) {
                 if (now != null && controller != null) {
-                    MiniPlayer(now, controller) { nowPlayingOpen = true }
+                    MiniPlayer(now, controller, cast, onDevices = { castOpen = true }) { nowPlayingOpen = true }
                 }
                 TabBar(tab) { picked ->
                     // The tab already open goes back to its top.
@@ -441,7 +485,7 @@ fun App(core: Core, controller: MediaController?) {
             exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it },
         ) {
             if (now != null && controller != null) {
-                DragToClose({ queueOpen = false }) {
+                DragToClose(queueOpen, { queueOpen = false }) {
                     QueueSheet(core, partyUi, now, controller, onMenu = { menuItem = MenuRequest(it.asItem()) }) {
                         queueOpen = false
                     }
@@ -467,7 +511,44 @@ fun App(core: Core, controller: MediaController?) {
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            shown?.let { DragToClose({ menuItem = null }) { ItemMenu(it, core, host) { menuItem = null } } }
+            shown?.let { DragToClose(menuItem != null, { menuItem = null }) { ItemMenu(it, core, host) { menuItem = null } } }
+        }
+        // Library's New sheet, the same way.
+        AnimatedVisibility(newOpen, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { newOpen = false },
+            )
+        }
+        AnimatedVisibility(
+            newOpen,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            DragToClose(newOpen, { newOpen = false }) {
+                NewSheet(signedIn = remember { core.signedIn() }) {
+                    newOpen = false
+                    namingPlaylist = true
+                }
+            }
+        }
+        if (namingPlaylist) {
+            NewPlaylistDialog(onDismiss = { namingPlaylist = false }) { name, privacy ->
+                namingPlaylist = false
+                scope.launch {
+                    try {
+                        val id = withContext(Dispatchers.IO) { core.createPlaylist(name, privacy) }
+                        libraryEpoch++
+                        toast = "Made $name"
+                        stacks.getValue(Tab.Library).add(Route("VL$id", null, name))
+                    } catch (e: Exception) {
+                        toast = e.message ?: "Couldn't make the playlist"
+                    }
+                }
+            }
         }
         // The sleep timer's sheet, the same way.
         AnimatedVisibility(sleepOpen, enter = fadeIn(), exit = fadeOut()) {
@@ -484,7 +565,7 @@ fun App(core: Core, controller: MediaController?) {
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            DragToClose({ sleepOpen = false }) {
+            DragToClose(sleepOpen, { sleepOpen = false }) {
                 SleepSheet(sleepOptions, sleep) { choice ->
                     sleepOpen = false
                     scope.launch {
@@ -511,7 +592,7 @@ fun App(core: Core, controller: MediaController?) {
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            DragToClose({ castOpen = false }) {
+            DragToClose(castOpen, { castOpen = false }) {
                 CastSheet(
                     cast,
                     connect,
@@ -969,6 +1050,14 @@ fun SearchBox(query: String, onChange: (String) -> Unit, onFocus: (Boolean) -> U
 // ------------------------------------------------------------------ pages
 
 /** An album, artist or playlist, with a back arrow over it. */
+/** The skeleton that fits a page, from what its id says it is. */
+private fun skeletonOf(id: String) = when {
+    id.startsWith("UC") || id.startsWith("MPLAUC") -> PageSkeleton.Artist
+    id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") -> PageSkeleton.Detail
+    id.startsWith("spotify:") -> PageSkeleton.Spotify
+    else -> PageSkeleton.Shelves
+}
+
 @Composable
 fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, onBack: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
@@ -983,13 +1072,10 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
             pageParams = route.params,
             // What kind of page it is shows in its id, so the skeleton fits
             // before anything has loaded; the rest keep their title up.
-            skeleton = when {
-                route.id.startsWith("UC") || route.id.startsWith("MPLAUC") -> PageSkeleton.Artist
-                route.id.startsWith("MPREb") || route.id.startsWith("VL") || route.id.startsWith("OLAK") -> PageSkeleton.Detail
-                else -> PageSkeleton.Shelves
-            },
-            topWhileLoading = !(route.id.startsWith("UC") || route.id.startsWith("MPLAUC") ||
-                route.id.startsWith("MPREb") || route.id.startsWith("VL") || route.id.startsWith("OLAK")),
+            skeleton = skeletonOf(route.id),
+            // A page with art draws its title over the art once it is
+            // there, so no title goes above it while it loads.
+            topWhileLoading = skeletonOf(route.id) == PageSkeleton.Shelves,
             top = { page ->
                 // Pages without a header (a mood, a genre, "Show all") get
                 // a title beside the back button, as Settings' pages: on

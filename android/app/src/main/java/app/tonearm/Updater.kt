@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import uniffi.tonearm_android.Tonearm as Core
 import java.io.File
 
@@ -37,8 +39,46 @@ object Updater {
     var available by mutableStateOf<String?>(null)
         private set
 
+    /** The newer version's release notes, in Markdown. */
+    var notes by mutableStateOf("")
+        private set
+
+    /** The newer version's download size in bytes, 0 when not known. */
+    var size by mutableStateOf(0L)
+        private set
+
+    /** When the newer version came out, `2026-11-29`, or empty. */
+    var date by mutableStateOf("")
+        private set
+
+    /** How far the download has got, 0 to 1, or -1 while its size isn't known. */
+    var progress by mutableFloatStateOf(-1f)
+        private set
+
+    /** Set when a check asked for by hand found this is the latest version. */
+    var upToDate by mutableStateOf(false)
+        private set
+
     /** Set when a check finds a version the person hasn't been told about. */
     var announce: String? = null
+
+    /** Whether the dialog about the new version shows: its notes, and
+     *  Download now or Remind me later. */
+    var prompt by mutableStateOf(false)
+
+    /** Starts the update in the background, where it outlives the page or
+     *  dialog it was started from. */
+    fun start(core: Core, context: Context) {
+        Prefs.scope.launch { install(core, context) }
+    }
+
+    /** Reads the download's progress from the core while it downloads. */
+    private suspend fun followProgress(core: Core) {
+        while (state is State.Downloading) {
+            progress = runCatching { core.updateProgress() }.getOrDefault(-1f)
+            kotlinx.coroutines.delay(100)
+        }
+    }
 
     /** This app's version name. */
     fun current(context: Context): String =
@@ -48,13 +88,19 @@ object Updater {
     fun check(core: Core, context: Context, quiet: Boolean = true) {
         if (state is State.Checking || state is State.Downloading || state is State.Installing) return
         state = State.Checking
+        upToDate = false
         try {
-            val version = core.updateAvailable(current(context))
-            if (version.isNotEmpty()) {
-                if (available != version) announce = version
-                available = version
+            val update = core.updateAvailable(current(context))
+            if (update != null) {
+                if (available != update.version) announce = update.version
+                available = update.version
+                notes = update.notes
+                size = update.size.toLong()
+                date = update.date
             } else {
                 available = null
+                notes = ""
+                upToDate = !quiet
             }
             state = State.Idle
         } catch (e: Exception) {
@@ -65,7 +111,9 @@ object Updater {
     /** Downloads the update and hands it to Android's installer. */
     fun install(core: Core, context: Context) {
         if (state is State.Downloading || state is State.Installing) return
+        progress = -1f
         state = State.Downloading
+        Prefs.scope.launch { followProgress(core) }
         try {
             val file = File(context.cacheDir, "update.apk")
             core.downloadUpdate(file.absolutePath)

@@ -32,18 +32,29 @@ import kotlinx.coroutines.launch
  * nothing. A list inside scrolls first, and the sheet moves once it is at
  * its top.
  *
+ * `open` is whether the sheet is wanted. One reopened while still sliding
+ * off is the same sheet, so it starts from the top again: it kept how far it
+ * had been pulled, and came back as a dimmed screen with no sheet on it.
+ *
  * It also takes every touch that lands on it. Without that, a drag on an
  * empty part of the sheet fell through to the dimmed screen behind, whose
  * tap closed the sheet when the finger lifted, up or down.
  */
 @Composable
-fun DragToClose(onClose: () -> Unit, content: @Composable () -> Unit) {
+fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     // How far down the sheet has been pulled, in pixels.
     var y by remember { mutableFloatStateOf(0f) }
     var height by remember { mutableIntStateOf(0) }
     var settling by remember { mutableStateOf<Job?>(null) }
     val flick = with(LocalDensity.current) { 1000.dp.toPx() }
+
+    LaunchedEffect(open) {
+        if (open) {
+            settling?.cancel()
+            y = 0f
+        }
+    }
 
     fun pull(dy: Float) {
         settling?.cancel()

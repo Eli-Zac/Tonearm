@@ -288,6 +288,19 @@ pub fn store_cache(video_id: &str, bytes: &[u8]) {
     }
 }
 
+/// Whether YouTube can be reached at all: a quick look, to tell "no
+/// connection" (wait for one) from a song that won't play (say so). With no
+/// network the name lookup fails at once, so it is quick then too.
+pub fn online() -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Ok(mut addresses) = ("music.youtube.com", 443).to_socket_addrs() else {
+        return false;
+    };
+    addresses
+        .next()
+        .is_some_and(|a| TcpStream::connect_timeout(&a, std::time::Duration::from_secs(4)).is_ok())
+}
+
 /// Whether a track can play from disk, without counting it as a play.
 pub fn has_local(video_id: &str) -> bool {
     (is_downloaded(video_id) && download_file(video_id).is_some_and(|p| p.is_file()))

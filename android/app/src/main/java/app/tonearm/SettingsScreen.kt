@@ -3,7 +3,25 @@ package app.tonearm
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.Image
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -254,48 +272,50 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
 
 @Composable
 private fun RootPage(core: Core, onOpen: (String) -> Unit) {
-    SubpageRow(title = "Accounts", subtitle = "Tonearm, YouTube Music, Spotify and Last.fm", icon = Icons.artist) {
+    SubpageRow(title = "Accounts", subtitle = "", icon = Icons.artist) {
         onOpen(SettingsPages.accounts)
     }
-    SubpageRow(title = "Playback", subtitle = "Crossfade and volume levelling", icon = Icons.speakerHigh) {
+    SubpageRow(title = "Playback", subtitle = "", icon = Icons.speakerHigh) {
         onOpen(SettingsPages.playback)
     }
-    SubpageRow(title = "Customization", subtitle = "Covers in Now playing, lyrics translation and the cast screen", icon = Icons.sparkle) {
+    SubpageRow(title = "Customization", subtitle = "", icon = Icons.sparkle) {
         onOpen(SettingsPages.customization)
     }
-    SubpageRow(title = "Storage and history", subtitle = "Song cache, and what Tonearm remembers you played", icon = Icons.download) {
+    SubpageRow(title = "Storage and history", subtitle = "", icon = Icons.download) {
         onOpen(SettingsPages.storage)
     }
     val context = LocalContext.current
     val version = remember { Updater.current(context) }
-    val scope = rememberCoroutineScope()
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Title("Tonearm $version", size = 16.sp)
             val state = Updater.state
             val found = Updater.available
-            // The card keeps its height whatever it says.
-            Dim(
+            val busy = state.busy
+            Dim(updateStatus(), 14.sp, lines = 4)
+            // Room for the bar always, so the buttons never move.
+            UpdateBar(Modifier.padding(vertical = 6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 when {
-                    state is Updater.State.Failed -> state.message
-                    state is Updater.State.Checking -> "Checking for updates…"
-                    state is Updater.State.Downloading -> "Downloading Tonearm $found…"
-                    state is Updater.State.Installing -> "Installing Tonearm $found…"
-                    found != null -> "Tonearm $found is available."
-                    else -> "Updates come from the GitHub releases page."
-                },
-                14.sp,
-                lines = 4,
-            )
-            val busy = state is Updater.State.Checking || state is Updater.State.Downloading || state is Updater.State.Installing
-            Spacer(Modifier.height(6.dp))
-            if (found != null) {
-                PillButton(if (busy) "Updating…" else "Update to $found", primary = true) {
-                    if (!busy) scope.launch(Dispatchers.IO) { Updater.install(core, context) }
-                }
-            } else {
-                PillButton(if (busy) "Checking…" else "Check for updates") {
-                    if (!busy) scope.launch(Dispatchers.IO) { Updater.check(core, context, quiet = false) }
+                    busy -> PillButton(
+                        when (state) {
+                            Updater.State.Checking -> "Checking…"
+                            Updater.State.Installing -> "Installing…"
+                            else -> "Downloading…"
+                        },
+                    ) {}
+                    found != null -> {
+                        PillButton(if (state is Updater.State.Failed) "Try again" else "Update to $found", primary = true) {
+                            Updater.start(core, context)
+                        }
+                        if (Updater.notes.isNotBlank()) {
+                            Spacer(Modifier.width(10.dp))
+                            PillButton("What's new") { Updater.prompt = true }
+                        }
+                    }
+                    else -> PillButton("Check for updates") {
+                        Prefs.scope.launch { Updater.check(core, context, quiet = false) }
+                    }
                 }
             }
         }
@@ -393,28 +413,23 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
 @Composable
 private fun PlaybackPage(core: Core) {
     Card {
-        SettingRow(
+        SwitchedSlider(
             "Crossfade",
-            "As a song ends, the next one fades in while it fades out.",
-            Modifier.padding(20.dp),
+            remember(Prefs.version) { core.crossfadeChoices() },
+            // 6 s, when it is turned on the first time.
+            fallback = 5,
+            modifier = Modifier.padding(20.dp),
         ) {
-            Dropdown(remember(Prefs.version) { core.crossfadeChoices() }, "Crossfade") {
-                core.setCrossfade(it.toUInt())
-                Prefs.syncSoon(core)
-            }
+            core.setCrossfade(it.toUInt())
+            Prefs.syncSoon(core)
         }
     }
     Card {
-        SettingRow(
-            "Crossfade when you change songs",
-            "Skipping, going back or playing another song fades into it over the crossfade length, instead of switching at once. Needs a crossfade length above.",
-            Modifier.padding(20.dp),
-        ) {
-            val on = remember(Prefs.version) { core.crossfadeManual() }
-            ChoiceDropdown("Crossfade when you change songs", listOf("Off", "On"), if (on) 1 else 0) {
-                core.setCrossfadeManual(it == 1)
-                Prefs.syncSoon(core)
-            }
+        var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
+        SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
+            on = it
+            core.setCrossfadeManual(it)
+            Prefs.syncSoon(core)
         }
     }
     Card {
@@ -468,12 +483,11 @@ private fun CustomizationPage(core: Core) {
     }
     for ((part, title) in listOf("Lyrics", "Album cover", "Song titles", "Up next").withIndex()) {
         Card {
-            SettingRow(title, null, Modifier.padding(20.dp)) {
-                val on = remember(Prefs.version) { core.castPart(part.toUInt()) }
-                ChoiceDropdown(title, listOf("Off", "On"), if (on) 1 else 0) {
-                    core.setCastPart(part.toUInt(), it == 1)
-                    Prefs.syncSoon(core)
-                }
+            var on by remember(Prefs.version) { mutableStateOf(core.castPart(part.toUInt())) }
+            SwitchSetting(title, on, Modifier.padding(20.dp)) {
+                on = it
+                core.setCastPart(part.toUInt(), it)
+                Prefs.syncSoon(core)
             }
         }
     }
@@ -490,15 +504,15 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
     }
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingRow(
+            SwitchedSlider(
                 "Song cache",
-                "Songs you play are kept so they start at once next time. The least recently played go first when it fills up.",
+                remember { core.cacheChoices() },
+                // 1 GB, the size it starts at.
+                fallback = 2,
             ) {
-                Dropdown(remember { core.cacheChoices() }, "Song cache") {
-                    scope.launch {
-                        withContext(Dispatchers.IO) { core.setCache(it.toUInt()) }
-                        epoch++
-                    }
+                scope.launch {
+                    withContext(Dispatchers.IO) { core.setCache(it.toUInt()) }
+                    epoch++
                 }
             }
             SettingRow("Storage", note, subtitleSkeleton = note == null) {
@@ -579,7 +593,7 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
             linked = c.canvasLinked,
             title = if (c.canvasLinked) "Spotify sign in connected" else "Spotify sign in not connected",
             subtitle = if (c.canvasLinked) {
-                "Your Spotify sign in is kept on this phone, for Spotify's own features as they come to the app."
+                "Your Spotify playlists are under Library. The sign in stays on this phone."
             } else {
                 "Connect opens Spotify's sign in page. The sign in stays on this phone. It is a private Spotify sign in, so it can stop working when Spotify changes its web player; connect again then."
             },
@@ -747,6 +761,8 @@ internal fun SubpageRow(
         }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Title(title, size = 16.sp)
+            // No line under it at all: the title alone, in the middle.
+            if (subtitle?.isEmpty() == true) return@Column
             Spacer(Modifier.height(3.dp))
             // One height whether it is loading or loaded (a Dim line is
             // 1.3 times its size), so the title above never moves.
@@ -880,6 +896,175 @@ internal fun Field(value: String, onChange: (String) -> Unit, placeholder: Strin
             cursorBrush = SolidColor(Tonearm.accent),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        )
+    }
+}
+
+/**
+ * An on or off setting: its title (and a line under it, if any) with a
+ * switch at the end. A tap anywhere on the row flips it, with the system
+ * switch's own feel.
+ */
+@Composable
+internal fun SwitchSetting(
+    title: String,
+    on: Boolean,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onToggle: (Boolean) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val flip = { to: Boolean ->
+        haptics.performHapticFeedback(if (to) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+        onToggle(to)
+    }
+    val press = remember { MutableInteractionSource() }
+    SettingRow(
+        title,
+        subtitle,
+        modifier.clickable(interactionSource = press, indication = null) { flip(!on) },
+    ) {
+        ToggleSwitch(on) { flip(it) }
+    }
+}
+
+/**
+ * A setting whose first choice is Off and the rest are amounts: a switch
+ * on its row, and, while it is on, a slider under it with a stop for each
+ * amount. Turning it on again brings back the amount it had, or [fallback]
+ * (a choice index) the first time.
+ */
+@Composable
+private fun SwitchedSlider(
+    title: String,
+    choices: Choices,
+    fallback: Int,
+    modifier: Modifier = Modifier,
+    onPick: (Int) -> Unit,
+) {
+    var selected by remember(choices) { mutableIntStateOf(choices.selected.toInt()) }
+    var last by remember { mutableIntStateOf(fallback) }
+    fun pick(i: Int) {
+        if (i == selected) return
+        // Turned off: the amount it had comes back when it is turned on.
+        if (i == 0) last = selected
+        selected = i
+        onPick(i)
+    }
+    Column(modifier) {
+        SwitchSetting(title, selected > 0) { pick(if (it) last else 0) }
+        AnimatedVisibility(selected > 0) {
+            StepSlider(choices.names.drop(1), (if (selected > 0) selected else last) - 1, Modifier.padding(top = 4.dp)) {
+                pick(it + 1)
+            }
+        }
+    }
+}
+
+/** A switch, as the Mix sheet's: the knob slides to the end and the track
+ *  takes the accent when on. */
+@Composable
+internal fun ToggleSwitch(on: Boolean, onToggle: (Boolean) -> Unit) {
+    val knob by animateDpAsState(if (on) 21.dp else 3.dp, tween(150), label = "knob")
+    val track by animateColorAsState(if (on) Tonearm.accent else Color(0x30FFFFFF), tween(150), label = "track")
+    Box(
+        Modifier.size(42.dp, 24.dp).clip(RoundedCornerShape(12.dp)).background(track)
+            .clickable { onToggle(!on) },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.offset(x = knob).size(18.dp).clip(CircleShape).background(Color.White))
+    }
+}
+
+/**
+ * A slider that stops at each of [labels], a dot marking each stop, and the
+ * label nearest its knob at its right. Dragged, the knob stays under the
+ * finger, ticking as it passes each stop, and settles on the nearest stop
+ * once let go, which is then picked. A tap picks the stop nearest. A drag
+ * up or down is left to the page, which scrolls.
+ */
+@Composable
+private fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+    val steps = (labels.size - 1).coerceAtLeast(1)
+    var width by remember { mutableIntStateOf(1) }
+    val radius = with(LocalDensity.current) { 9.dp.toPx() }
+    val haptics = LocalHapticFeedback.current
+    val current by rememberUpdatedState(value)
+    val pick by rememberUpdatedState(onPick)
+    val scope = rememberCoroutineScope()
+    // Where the knob is, 0 to 1 along the track.
+    val knob = remember { Animatable(value.toFloat() / steps) }
+    // The stop nearest the finger while it is down, else null.
+    var near by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(value, steps) {
+        if (near == null) knob.animateTo(value.toFloat() / steps, tween(150))
+    }
+    fun fractionAt(x: Float) = ((x - radius) / (width - 2 * radius).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    fun follow(x: Float) {
+        val f = fractionAt(x)
+        scope.launch { knob.snapTo(f) }
+        val stop = (f * steps).roundToInt()
+        if (stop != near) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        near = stop
+    }
+    fun settle(stop: Int) {
+        near = null
+        scope.launch { knob.animateTo(stop.toFloat() / steps, tween(150)) }
+        if (stop != current) pick(stop)
+    }
+    val shown = near ?: value
+    val accent = Tonearm.accent
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(
+            Modifier.weight(1f).height(40.dp)
+                .onSizeChanged { width = it.width }
+                .pointerInput(steps) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                        if (drag == null) {
+                            // Let go without moving: a tap. Taken by the page
+                            // scrolling: nothing.
+                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                            if (up != null && !up.pressed && !up.isConsumed) {
+                                near = current
+                                follow(up.position.x)
+                                settle(near ?: current)
+                            }
+                        } else {
+                            near = current
+                            follow(drag.position.x)
+                            val ended = horizontalDrag(drag.id) { change ->
+                                follow(change.position.x)
+                                change.consume()
+                            }
+                            settle(if (ended) near ?: current else current)
+                        }
+                    }
+                },
+        ) {
+            val y = size.height / 2
+            val left = radius
+            val span = size.width - 2 * radius
+            val thick = 4.dp.toPx()
+            val at = knob.value
+            drawLine(Color(0x24FFFFFF), Offset(left, y), Offset(left + span, y), thick, StrokeCap.Round)
+            drawLine(accent, Offset(left, y), Offset(left + span * at, y), thick, StrokeCap.Round)
+            for (i in 0..steps) {
+                val f = i.toFloat() / steps
+                drawCircle(
+                    if (f <= at + 0.001f) Color(0xB0FFFFFF) else Color(0x50FFFFFF),
+                    radius = 2.dp.toPx(),
+                    center = Offset(left + span * f, y),
+                )
+            }
+            drawCircle(Color.White, radius, Offset(left + span * at, y))
+        }
+        Text(
+            labels.getOrElse(shown) { "" },
+            color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+            textAlign = TextAlign.End, maxLines = 1,
+            modifier = Modifier.width(64.dp),
         )
     }
 }

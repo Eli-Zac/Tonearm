@@ -227,6 +227,7 @@ impl App {
             }
             Command::Add { item, next: true } => self.play_next(item),
             Command::Add { item, next: false } => self.add_to_queue(item),
+            Command::PlayList { items, index } => self.set_queue(items, index),
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
             // (or when the queue moved meanwhile) it plays next, then now.
@@ -429,9 +430,12 @@ impl App {
         self.with_remote(|link| link.remote_play(&item, Some(index)))
     }
 
-    /// A song picked to play anywhere in the app while a remote.
-    pub(crate) fn connect_play(self: &Rc<Self>, item: &Item) -> bool {
-        self.with_remote(|link| link.remote_play(item, None))
+    /// A song picked from a list while a remote: the list goes with it.
+    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize) -> bool {
+        let playable = |i: &&Item| i.video_id.is_some();
+        let at = items.iter().take(index).filter(playable).count();
+        let songs: Vec<Item> = items.iter().filter(playable).cloned().collect();
+        self.with_remote(|link| link.remote_play_list(&songs, at))
     }
 
     /// Play next or Add to queue while a remote: into the active device's queue.

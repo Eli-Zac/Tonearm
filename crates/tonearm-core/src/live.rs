@@ -3,8 +3,10 @@
 //! (`connect::Connect`) both use it.
 //!
 //! It connects with a token, reconnects with backoff (1 s, doubling up to
-//! 60 s) when the connection drops, pings every 25 s so routers don't drop
-//! a quiet connection, and measures this device's offset from the server's
+//! 15 s) when the connection drops, pings every 10 s so routers don't drop
+//! a quiet connection, takes a connection that has heard nothing back for
+//! 25 s as dead (a phone that lost its signal or changed networks sees no
+//! error, its old connection just goes quiet), and measures this device's offset from the server's
 //! clock (`time` requests, see `party_sync::ClockSync`). Messages are JSON
 //! objects with a `type`; what they mean is the caller's business.
 
@@ -74,6 +76,11 @@ struct Timing {
 
 /// How often the clock is checked once known: while it matters, and while not.
 const TIME_EVERY: Duration = Duration::from_secs(15);
+/// How often a ping goes, which the server answers with a pong.
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// How long a connection may hear nothing back (not even a pong) before
+/// it is taken as dead and opened again: two pings missed, and a little.
+const QUIET_LIMIT: Duration = Duration::from_secs(25);
 const TIME_EVERY_IDLE: Duration = Duration::from_secs(300);
 
 impl Socket {
@@ -239,7 +246,9 @@ fn run(options: Options, outgoing: Receiver<Value>, incoming: Sender<Incoming>, 
         while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(100));
         }
-        wait = (wait * 2).min(Duration::from_secs(60));
+        // Not long at most: a phone back on the network should be back in
+        // the Party soon, and a try with no network fails at once.
+        wait = (wait * 2).min(Duration::from_secs(15));
     }
 }
 
@@ -326,6 +335,9 @@ fn connection(
         }
     }
     let mut pinged = Instant::now();
+    // When anything last came in. The server answers every ping, so a
+    // connection that stays quiet well past one is gone.
+    let mut heard = Instant::now();
     // Time requests: quick ones at first, to learn the offset soon, then
     // now and then to keep it. A server that doesn't answer is given up on.
     let mut timed: Option<Instant> = None;
@@ -357,11 +369,14 @@ fn connection(
         }
         // The server answers "ping" with "pong" without waking up; it keeps
         // the connection open through routers that drop quiet ones.
-        if pinged.elapsed() > Duration::from_secs(25) {
+        if pinged.elapsed() > PING_EVERY {
             pinged = Instant::now();
             if let Err(e) = socket.send(tungstenite::Message::text("ping")) {
                 return Stop::Retry(e.to_string());
             }
+        }
+        if heard.elapsed() > QUIET_LIMIT {
+            return Stop::Retry("nothing heard back".into());
         }
         if kept.timing {
             let have = clock.sync.lock().map(|c| c.samples()).unwrap_or(0);
@@ -380,7 +395,11 @@ fn connection(
                 }
             }
         }
-        match socket.read() {
+        let read = socket.read();
+        if read.is_ok() {
+            heard = Instant::now();
+        }
+        match read {
             Ok(tungstenite::Message::Text(raw)) => {
                 // Stamped before anything else, for the trip's length.
                 let received = mono_ms();
@@ -419,5 +438,54 @@ fn connection(
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => return Stop::Retry(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A phone that lost its signal sees no error: its connection just goes
+    /// quiet. A server that accepts and then never answers is that, and the
+    /// socket must give up on it and connect again. Takes about 30 s, and
+    /// points the account server at this test's own, so it runs on its own:
+    /// `cargo test -p tonearm-core -- --ignored a_quiet_connection`.
+    #[test]
+    #[ignore]
+    fn a_quiet_connection_is_opened_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::env::set_var("TONEARM_ACCOUNT_SERVER", format!("http://127.0.0.1:{port}"));
+        let (accepted, connections) = mpsc::channel();
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                // Accepted, then silent for good: no pong, nothing.
+                if let Ok(socket) = tungstenite::accept(stream) {
+                    held.push(socket);
+                    let _ = accepted.send(Instant::now());
+                }
+            }
+        });
+        let socket = Socket::open(Options {
+            path: "/v1/test/live".into(),
+            token: "t".into(),
+            name: "test",
+            hello: None,
+            resend: &[],
+            ends: &[],
+        });
+        let first = connections.recv_timeout(Duration::from_secs(10)).expect("never connected");
+        let mut reconnecting = false;
+        let until = Instant::now() + QUIET_LIMIT + Duration::from_secs(10);
+        while Instant::now() < until && !reconnecting {
+            reconnecting = matches!(socket.next(Duration::from_millis(200)), Some(Incoming::Reconnecting));
+        }
+        assert!(reconnecting, "a silent connection was never given up on");
+        let second = connections.recv_timeout(Duration::from_secs(10)).expect("never connected again");
+        let gap = second - first;
+        assert!(gap >= QUIET_LIMIT && gap < QUIET_LIMIT + Duration::from_secs(5), "reconnected after {gap:?}");
     }
 }

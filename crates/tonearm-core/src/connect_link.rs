@@ -57,10 +57,24 @@ pub enum Command {
     /// A song picked; `index` is its place among the next songs when it was
     /// picked from the queue.
     PlayItem { item: Item, index: Option<usize> },
+    /// A song picked from a list: the list in place of the queue, playing
+    /// from `index`.
+    PlayList { items: Vec<Item>, index: usize },
     Add { item: Item, next: bool },
 }
 
 impl Command {
+    /// A command from one of the account's own devices. Only they may send
+    /// a list to take the queue's place, so a Party reads with `parse`.
+    fn from_device(name: &str, args: &Value) -> Option<Command> {
+        if name == "play_item" {
+            if let Some(list) = list_from(args) {
+                return Some(list);
+            }
+        }
+        Command::parse(name, args)
+    }
+
     pub fn parse(name: &str, args: &Value) -> Option<Command> {
         Some(match name {
             "play" => Command::Play,
@@ -79,6 +93,44 @@ impl Command {
             _ => return None,
         })
     }
+}
+
+/// The list sent with a picked song, when it holds that song at `at`. A
+/// device too old to read it plays the song alone.
+fn list_from(args: &Value) -> Option<Command> {
+    let picked = party::song_from(&args["item"])?;
+    let items: Vec<Item> = args["list"].as_array()?.iter().filter_map(party::song_from).collect();
+    let at = args["at"].as_u64()? as usize;
+    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at })
+}
+
+/// The most of a list that is sent: the hub takes messages up to 64 KB.
+const MAX_LIST_BYTES: usize = 56 * 1024;
+/// Songs before the picked one that are sent ahead of those after it, for
+/// the previous button.
+const LIST_BEFORE: usize = 20;
+
+/// The part of `items` around `index` that fits one message: a few songs
+/// before, as many after as fit, then more before with any room left. Also
+/// the picked song's place in it.
+fn list_window(items: &[Item], index: usize) -> (Vec<Value>, usize) {
+    let songs: Vec<Value> = items.iter().map(party::song_json).collect();
+    let sizes: Vec<usize> = songs.iter().map(|s| s.to_string().len() + 1).collect();
+    let mut room = MAX_LIST_BYTES.saturating_sub(sizes[index]);
+    let (mut start, mut end) = (index, index + 1);
+    while start > 0 && index - start < LIST_BEFORE && sizes[start - 1] <= room {
+        start -= 1;
+        room -= sizes[start];
+    }
+    while end < songs.len() && sizes[end] <= room {
+        room -= sizes[end];
+        end += 1;
+    }
+    while start > 0 && sizes[start - 1] <= room {
+        start -= 1;
+        room -= sizes[start];
+    }
+    (songs[start..end].to_vec(), index - start)
 }
 
 /// What a device plays, as it tells the others: the song, playing or not,
@@ -291,7 +343,7 @@ impl Link {
                 Event::Command { command, args, .. } => {
                     // A remote has nothing of its own playing to change.
                     if self.remote.is_none() {
-                        todo.extend(Command::parse(&command, &args).map(Todo::Command));
+                        todo.extend(Command::from_device(&command, &args).map(Todo::Command));
                     }
                 }
                 Event::GiveUp { to_name, .. } => todo.push(Todo::GiveUp { to_name }),
@@ -445,6 +497,17 @@ impl Link {
         self.remote_command("play_item", args)
     }
 
+    /// A song picked from a list while a remote: the active device plays the
+    /// list from it. Every song must have a video id.
+    pub fn remote_play_list(&mut self, items: &[Item], index: usize) -> bool {
+        let Some(item) = items.get(index) else { return self.remote.is_some() };
+        if items.len() == 1 {
+            return self.remote_play(item, None);
+        }
+        let (list, at) = list_window(items, index);
+        self.remote_command("play_item", json!({ "item": party::song_json(item), "list": list, "at": at }))
+    }
+
     /// Play next or Add to queue while a remote: what to tell the user, or
     /// None unless a remote.
     pub fn remote_add(&mut self, item: &Item, next: bool) -> Option<String> {
@@ -516,6 +579,33 @@ mod tests {
         let Some(Command::PlayItem { item, index }) = Command::parse("play_item", &item) else { panic!() };
         assert_eq!((item.video_id.as_deref(), index), (Some("abc"), Some(2)));
         assert!(Command::parse("something new", &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_long_list_is_cut_to_fit_around_the_picked_song() {
+        let items: Vec<Item> = (0..2000)
+            .map(|n| Item { video_id: Some(format!("video{n}")), title: "A song title".repeat(4), ..Default::default() })
+            .collect();
+        let (list, at) = list_window(&items, 900);
+        assert_eq!(at, LIST_BEFORE);
+        assert_eq!(list[at]["video_id"], "video900");
+        assert!(list.len() > 100 && Value::Array(list.clone()).to_string().len() <= MAX_LIST_BYTES + 1);
+        // At the end of the list, the room goes to songs before.
+        let (end, at) = list_window(&items, 1999);
+        assert!(at > LIST_BEFORE && at == end.len() - 1);
+        let (all, at) = list_window(&items[..5], 3);
+        assert_eq!((all.len(), at), (5, 3));
+    }
+
+    #[test]
+    fn only_a_device_may_send_a_list() {
+        let args = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}, {"video_id": "b"}], "at": 1});
+        let Some(Command::PlayList { items, index }) = Command::from_device("play_item", &args) else { panic!() };
+        assert_eq!((items.len(), index), (2, 1));
+        assert!(matches!(Command::parse("play_item", &args), Some(Command::PlayItem { .. })));
+        // A list that doesn't hold the song where it says is left alone.
+        let wrong = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}], "at": 0});
+        assert!(matches!(Command::from_device("play_item", &wrong), Some(Command::PlayItem { .. })));
     }
 
     #[test]

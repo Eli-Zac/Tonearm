@@ -26,10 +26,74 @@ pub const USER_AGENT: &str =
 /// Google's image hosts resize on request. Asking for the size we draw
 /// saves both download and decode work.
 pub fn sized(url: &str, px: u32) -> String {
+    if let Some(mix) = sized_mixart(url, px) {
+        return mix;
+    }
     let resizable = url.contains("googleusercontent.com") || url.contains("ggpht.com");
     match url.rfind('=') {
         Some(i) if resizable => format!("{}=w{px}-h{px}-l90-rj", &url[..i]),
         _ => url.to_string(),
+    }
+}
+
+/// A mix's art, as the Discover Mix's: `music.youtube.com/image/mixart?r=…`,
+/// where `r` is a small protobuf in base64url whose first two fields are
+/// the width and height. They are rewritten to `px`; YouTube Music draws the
+/// art at that size. None for any other link, or one not laid out so.
+fn sized_mixart(url: &str, px: u32) -> Option<String> {
+    let (base, r) = url.split_once("/image/mixart?r=")?;
+    let (r, rest) = match r.find('&') {
+        Some(i) => (&r[..i], &r[i..]),
+        None => (r, ""),
+    };
+    let bytes = crate::animated_art::base64url(r)?;
+    // Field 2 (tag 0x10) then field 3 (tag 0x18), each a varint.
+    let varint_end = |from: usize| -> Option<usize> {
+        let mut i = from;
+        while *bytes.get(i)? & 0x80 != 0 {
+            i += 1;
+        }
+        Some(i + 1)
+    };
+    if bytes.first() != Some(&0x10) {
+        return None;
+    }
+    let width_end = varint_end(1)?;
+    if bytes.get(width_end) != Some(&0x18) {
+        return None;
+    }
+    let height_end = varint_end(width_end + 1)?;
+    let mut size = Vec::new();
+    let mut v = px;
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            size.push(byte);
+            break;
+        }
+        size.push(byte | 0x80);
+    }
+    let mut out = vec![0x10];
+    out.extend(&size);
+    out.push(0x18);
+    out.extend(&size);
+    out.extend(&bytes[height_end..]);
+    let r = crate::services::base64(&out).replace('+', "-").replace('/', "_").trim_end_matches('=').to_string();
+    Some(format!("{base}/image/mixart?r={r}{rest}"))
+}
+
+#[cfg(test)]
+mod sized_tests {
+    use super::sized;
+
+    #[test]
+    fn mixart_takes_the_size_asked_for() {
+        let small = "https://music.youtube.com/image/mixart?r=EMgBGMgBMhwIBxoNL2cvMTFqZnE3cXpuOBoJL20vMDkzMzZyYggKBgoECgJlbg";
+        let big = "https://music.youtube.com/image/mixart?r=ENgEGNgEMhwIBxoNL2cvMTFqZnE3cXpuOBoJL20vMDkzMzZyYggKBgoECgJlbg";
+        // 600 is how YouTube Music asks for its larger one.
+        assert_eq!(sized(small, 600), big);
+        assert_eq!(sized(big, 200), small);
     }
 }
 
@@ -877,7 +941,19 @@ impl Client {
 
     /// As `create_playlist`, with a description under the title.
     pub fn create_described(&self, title: &str, description: &str, video_ids: &[String]) -> Result<String, String> {
-        let mut body = json!({"title": title, "description": description, "privacyStatus": "PRIVATE"});
+        self.create_seen_by(title, description, "PRIVATE", video_ids)
+    }
+
+    /// As `create_described`, seen by `privacy`: "PUBLIC", "UNLISTED" or
+    /// "PRIVATE".
+    pub fn create_seen_by(
+        &self,
+        title: &str,
+        description: &str,
+        privacy: &str,
+        video_ids: &[String],
+    ) -> Result<String, String> {
+        let mut body = json!({"title": title, "description": description, "privacyStatus": privacy});
         if !video_ids.is_empty() {
             body["videoIds"] = json!(video_ids);
         }

@@ -107,7 +107,6 @@ private fun QueueSheetBody(
  *  play or pause, with the progress line under, as the mini-player. */
 @Composable
 private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: () -> Unit) {
-    val progress = if (now.duration > 0) (now.position.toFloat() / now.duration).coerceIn(0f, 1f) else 0f
     Column(
         Modifier.padding(horizontal = 8.dp, vertical = 6.dp).fillMaxWidth()
             .clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.island).clickable(onClick = onOpen),
@@ -122,9 +121,7 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
                 if (now.playing) controller.pause() else controller.play()
             }
         }
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Tonearm.line)) {
-            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Tonearm.text))
-        }
+        ProgressLine(now)
     }
 }
 

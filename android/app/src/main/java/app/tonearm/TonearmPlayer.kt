@@ -75,7 +75,9 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         val now = core.playback()
         val before = playback
         playback = now
-        if (now.version != before.version) queue = core.queue()
+        // The version moves on every skip too, with the songs the same:
+        // then the list kept, so its items are not all built again.
+        if (now.version != before.version) queue = core.queue().takeIf { it != queue } ?: queue
         // A guest in a Party is a remote: the host's phone plays, so this
         // one holds no audio focus and never pauses for calls or unplugged
         // headphones (that would pause the whole Party). A guest who chose
@@ -176,11 +178,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
             PlayState.FAILED -> STATE_IDLE
             PlayState.IDLE -> if (queue.isEmpty()) STATE_IDLE else STATE_ENDED
         }
-        val playlist = queue.mapIndexed { i, song ->
-            val item = MediaItemData.Builder(song.videoId + "#" + i).setMediaItem(mediaItem(song))
-            if (i == p.index.toInt() && p.durationMs > 0u) item.setDurationUs(p.durationMs.toLong() * 1000)
-            item.build()
-        }
+        val playlist = playlist(p)
         val builder = State.Builder()
             .setAvailableCommands(commands)
             .setPlaylist(playlist)
@@ -213,6 +211,40 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         // A song that fails just stops here. Its error is shown inside the
         // app from the core: handed to Media3, Android pops it up as well.
         return builder.build()
+    }
+
+    /** The queue as Media3's items, built once per queue: a song change
+     *  asks for the state several times (loading, playing, its length),
+     *  and rebuilding every item each time held up the main thread just as
+     *  the mini player slides. Only the item playing, which carries the
+     *  song's length, is made again. */
+    private var items: List<MediaItemData> = emptyList()
+    private var itemsOf: List<Song>? = null
+    private var itemsAt = -1
+    private var itemsLength = 0uL
+
+    private fun item(i: Int, song: Song, durationMs: ULong): MediaItemData {
+        val item = MediaItemData.Builder(song.videoId + "#" + i).setMediaItem(mediaItem(song))
+        if (durationMs > 0u) item.setDurationUs(durationMs.toLong() * 1000)
+        return item.build()
+    }
+
+    private fun playlist(p: Playback): List<MediaItemData> {
+        val at = p.index.toInt()
+        val length = p.durationMs
+        if (itemsOf !== queue) {
+            items = queue.mapIndexed { i, song -> item(i, song, if (i == at) length else 0u) }
+        } else if (at != itemsAt || length != itemsLength) {
+            val fresh = items.toMutableList()
+            // The song left loses its length, as a freshly built one has none.
+            if (itemsAt in queue.indices && itemsAt != at) fresh[itemsAt] = item(itemsAt, queue[itemsAt], 0u)
+            if (at in queue.indices) fresh[at] = item(at, queue[at], length)
+            items = fresh
+        }
+        itemsOf = queue
+        itemsAt = at
+        itemsLength = length
+        return items
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -305,30 +337,47 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     }
 
     /** Runs a core call that can block on the worker, then reads the core. */
-    private fun work(call: () -> Unit): ListenableFuture<*> {
-        val future = worker.submit {
+    private fun work(call: () -> Unit): ListenableFuture<*> = run(worker, call)
+
+    /**
+     * Runs `call` on `executor`, done only once the core has been read again
+     * here on the main thread. Done before that, Media3 asked for the state
+     * at once and was handed the last reading: a skip to a cached song
+     * (done in a few milliseconds) showed the old song again for a moment.
+     */
+    private fun run(executor: java.util.concurrent.Executor, call: () -> Unit): ListenableFuture<*> {
+        val done = com.google.common.util.concurrent.SettableFuture.create<Unit>()
+        executor.execute {
             try {
                 call()
             } catch (e: Exception) {
                 // The core keeps the reason, which shows as the player's error.
             }
+            handler.post {
+                refresh()
+                done.set(Unit)
+            }
         }
-        future.addListener({ refresh() }, ContextCompat.getMainExecutor(context))
-        return future
+        return done
     }
 
     /** Like [work], but never queued behind another call: the core moves the
      *  queue at once and only the newest song's stream is used. */
     private fun skip(call: () -> Unit): ListenableFuture<*> {
-        val future = MoreExecutors.listeningDecorator(skips).submit {
-            try {
-                call()
-            } catch (e: Exception) {
-                // The core keeps the reason, which shows as the player's error.
+        // A remote (a Party guest, a Tonearm Connect remote) only sends the
+        // skip: its view keeps the old song until the other device answers.
+        // Done at once, Media3 dropped its guess for that view, so the old
+        // song flashed back between the new one and the answer. Held until
+        // the view moves on instead, or a few seconds.
+        val away = playback.party.isNotEmpty()
+        val before = if (away) runCatching { core.nowPlaying()?.videoId }.getOrNull() else null
+        return run(skips) {
+            call()
+            if (away) {
+                val until = System.nanoTime() + 3_000_000_000L
+                while (System.nanoTime() < until && core.nowPlaying()?.videoId == before) Thread.sleep(50)
             }
         }
-        future.addListener({ refresh() }, ContextCompat.getMainExecutor(context))
-        return future
     }
 
     private fun later(call: () -> Unit): ListenableFuture<*> {

@@ -34,6 +34,7 @@ mod resume;
 mod search;
 mod settings;
 mod sleep;
+mod spotify_library;
 mod updates;
 pub use cast::{CastDevice, CastKind, CastState};
 pub use downloads::{DownloadMarks, DownloadProgress};
@@ -44,6 +45,7 @@ pub use pages::{Chip, Header, Item, ItemKind, Link, Page, Shelf, ShelfLayout};
 pub use profile::{Profile, TopArtist};
 pub use search::{SuggestedSearch, Suggestions};
 pub use settings::{Account, Choices, Connections};
+pub use spotify_library::SpotifyMatches;
 
 uniffi::setup_scaffolding!();
 
@@ -75,6 +77,14 @@ pub enum PlayState {
     /// The queue played out.
     Ended,
     Failed,
+}
+
+/// Who may see a playlist.
+#[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
+pub enum PlaylistPrivacy {
+    Public,
+    Unlisted,
+    Private,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
@@ -215,6 +225,8 @@ pub struct Tonearm {
     sleep: Mutex<(tonearm_core::sleep::Sleep, u32)>,
     /// How many times the sleep timer has stopped the music.
     sleep_stops: AtomicU64,
+    /// Spotify playlists being matched, and the one playing.
+    spotify: Mutex<spotify_library::Spotify>,
     /// Video ids of the songs smart shuffle mixed in, to take out again.
     suggested: Mutex<std::collections::HashSet<String>>,
 }
@@ -269,6 +281,7 @@ impl Tonearm {
             note: Mutex::new(String::new()),
             version: AtomicU64::new(0),
             topping: AtomicBool::new(false),
+            spotify: Default::default(),
             topped_for: Mutex::new(String::new()),
             lyrics: Mutex::new(HashMap::new()),
             liked: Mutex::new(HashMap::new()),
@@ -415,6 +428,9 @@ impl Tonearm {
 
     /// Any page by its browse id: an album, artist, playlist, a mood.
     pub fn browse(&self, id: String, params: Option<String>) -> Result<Page, TonearmError> {
+        if id.starts_with(tonearm_core::spotify::PREFIX) {
+            return self.spotify_page(&id);
+        }
         Ok(pages::page(&self.client.browse(&id, params.as_deref())?))
     }
 
@@ -585,11 +601,12 @@ impl Tonearm {
         // A guest's pick plays in the Party, or joins its queue when the
         // host only lets others add songs. Their own queue stays as it is.
         if let Some(song) = songs.get(index as usize) {
-            if self.party_guest_play(song) || self.connect_play(song) {
+            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize) {
                 return Ok(());
             }
         }
         self.preview_mix.lock().unwrap().take();
+        self.stop_spotify_filling();
         let mixed = playlist_id
             .as_ref()
             .is_some_and(|id| tonearm_core::library::mixed_playlists().contains(id));
@@ -626,6 +643,10 @@ impl Tonearm {
         }
         let position = match self.waiting() {
             Some((_, ms)) => ms,
+            // A song that never started (still loading, or failed) is at its
+            // top: the engine's place is still the last song's, which made
+            // Previous only restart this one instead of going back.
+            None if !self.song_started() => 0,
             None => self.audio.status.position_ms.load(Ordering::SeqCst),
         };
         let step = self.queue.lock().unwrap().previous(position);
@@ -658,7 +679,8 @@ impl Tonearm {
         self.after_adding(added, format!("{title} plays next"), format!("{title} already plays next"))
     }
 
-    /// Add to queue: at the end, unless it is queued already.
+    /// Add to queue: after the songs queued before it, ahead of the rest of
+    /// the list, unless it is queued already.
     pub fn add_to_queue(&self, item: Item) -> Result<String, TonearmError> {
         let song = song(&pages::core_item(&item)).ok_or_else(|| "Nothing to add".to_string())?;
         if let Some(told) = self.party_guest_add(&song, false).or_else(|| self.connect_add(&song, false)) {
@@ -777,8 +799,29 @@ impl Tonearm {
             .collect())
     }
 
+    /// Makes an empty playlist on YouTube Music, and gives its id.
+    pub fn create_playlist(&self, name: String, privacy: PlaylistPrivacy) -> Result<String, TonearmError> {
+        let privacy = match privacy {
+            PlaylistPrivacy::Public => "PUBLIC",
+            PlaylistPrivacy::Unlisted => "UNLISTED",
+            PlaylistPrivacy::Private => "PRIVATE",
+        };
+        Ok(self.client.create_seen_by(&name, "", privacy, &[])?)
+    }
+
     pub fn add_to_playlist(&self, playlist_id: String, video_id: String) -> Result<(), TonearmError> {
         Ok(self.client.add_to_playlist(&playlist_id, &video_id)?)
+    }
+
+    /// Takes a song row out of one of the user's playlists, as the
+    /// desktop's "Remove from playlist": the copy the row is. Gives what to
+    /// tell the user.
+    pub fn remove_from_playlist(&self, playlist_id: String, item: Item) -> Result<String, TonearmError> {
+        let (Some(video_id), Some(set)) = (item.video_id.as_deref(), item.set_video_id.as_deref()) else {
+            return Err("That song can't be taken out here".to_string().into());
+        };
+        self.client.remove_from_playlist(&playlist_id, video_id, set)?;
+        Ok(format!("Removed {} from the playlist", item.title))
     }
 
     /// The queue, or for a guest the Party's: the host's song, then what
@@ -1088,6 +1131,9 @@ impl Tonearm {
     /// and the last song's radio not asked for yet. Cheap, for the queue
     /// thread to check often.
     fn wants_top_up(&self) -> bool {
+        if self.spotify_filling() {
+            return false;
+        }
         let queue = self.queue.lock().unwrap();
         queue.repeat == Repeat::Off
             && queue.index() + 2 >= queue.items().len()
@@ -1150,6 +1196,9 @@ impl Tonearm {
                 self.changed();
                 self.play_current()
             }
+            // A song that failed has nothing loaded to go back over: it is
+            // opened again, from the phone if it is saved there.
+            Step::Restart if !self.song_started() => self.play_current(),
             Step::Restart => {
                 self.audio.seek(0.0);
                 self.audio.play();
@@ -1157,6 +1206,14 @@ impl Tonearm {
             }
             Step::Stop => Ok(()),
         }
+    }
+
+    /// Whether the queue's song is loaded in the engine: not still being
+    /// found, and not failed.
+    fn song_started(&self) -> bool {
+        !self.loading.load(Ordering::SeqCst)
+            && self.note.lock().unwrap().is_empty()
+            && self.audio.status.state.load(Ordering::SeqCst) != audio::FAILED
     }
 
     /// Finds the stream of the queue's song and plays it. A newer request
@@ -1192,7 +1249,23 @@ impl Tonearm {
                 if self.request.load(Ordering::SeqCst) != request {
                     return Ok(());
                 }
-                let found = self.resolver.resolve(&song.video_id);
+                let mut found = self.resolver.resolve(&song.video_id);
+                // No connection: still loading, the song waits for one and
+                // then plays, as on Spotify, rather than failing at once.
+                // Another song picked meanwhile (one saved on the phone,
+                // say) takes over.
+                while found.is_err() && !offline::online() {
+                    loop {
+                        std::thread::sleep(Duration::from_secs(2));
+                        if self.request.load(Ordering::SeqCst) != request {
+                            return Ok(());
+                        }
+                        if offline::online() {
+                            break;
+                        }
+                    }
+                    found = self.resolver.resolve(&song.video_id);
+                }
                 if self.request.load(Ordering::SeqCst) != request {
                     return Ok(());
                 }

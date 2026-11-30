@@ -104,6 +104,8 @@ enum class PageSkeleton {
     Detail,
     /** An artist: the same with a round picture. */
     Artist,
+    /** A Spotify playlist: as `Detail`, with only shuffle and play. */
+    Spotify,
 }
 
 /** The skeleton for a page, filling the room it is given. It doesn't
@@ -130,7 +132,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier) {
                 )
                 repeat(10) { RowSkeleton(it + 2) }
             }
-            PageSkeleton.Detail, PageSkeleton.Artist -> {
+            PageSkeleton.Detail, PageSkeleton.Artist, PageSkeleton.Spotify -> {
                 // Laid out as PageHeader, piece for piece, so nothing moves
                 // when the page comes: the art across the top from the edge
                 // (the title is drawn over it), the lines under it, then the
@@ -154,7 +156,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier) {
                         // Follow, then the page's menu.
                         Bone(Modifier.padding(start = 12.dp, end = 4.dp).size(width = 96.dp, height = 36.dp), RoundedCornerShape(18.dp))
                         IconBone()
-                    } else {
+                    } else if (kind == PageSkeleton.Detail) {
                         // Save, download, then the page's menu.
                         repeat(3) { IconBone() }
                     }

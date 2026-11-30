@@ -705,6 +705,8 @@ impl App {
             }
             // Already next: moving it would rebuild the queue for nothing.
             if player.queue.get(current + 1).is_some_and(same) {
+                // Now as one queued by hand.
+                player.queued.insert(video_id.clone());
                 drop(player);
                 self.toast(format!("{title} already plays next"));
                 return;
@@ -717,37 +719,36 @@ impl App {
             }
             let at = (player.index + 1).min(player.queue.len());
             player.queue.insert(at, item);
+            // First of the songs queued by hand.
+            player.queued.insert(video_id);
         }
         self.rebuild_queue_model();
         self.prefetch_next();
         self.toast(format!("{title} plays next"));
     }
 
-    /// Adds a song to the end of the queue.
+    /// Add to queue, as on Spotify: after the songs queued by hand, ahead
+    /// of the rest of the list. A song further on in the list moves up
+    /// into them; one queued by hand already stays where it is.
     pub fn add_to_queue(self: &Rc<Self>, item: Item) {
-        let Some(video_id) = item.video_id.clone() else {
+        if item.video_id.is_none() {
             return;
-        };
+        }
         if self.party_guest_add(&item, false) || self.connect_add(&item, false) {
             return;
         }
-        let (empty, known) = {
-            let player = self.player.borrow();
-            let known = player
-                .queue
-                .iter()
-                .any(|i| i.video_id.as_deref() == Some(video_id.as_str()));
-            (player.queue.is_empty(), known)
-        };
-        if empty {
+        if self.player.borrow().queue.is_empty() {
             self.set_queue(vec![item], 0);
-        } else if known {
-            self.toast("That is already in the queue");
-        } else {
-            let title = item.title.clone();
-            self.extend_queue(vec![item]);
-            self.toast(format!("Added {title} to the queue"));
+            return;
         }
+        let title = item.title.clone();
+        if let Err(told) = self.player.borrow_mut().queue_by_hand(item) {
+            self.toast(told);
+            return;
+        }
+        self.rebuild_queue_model();
+        self.prefetch_next();
+        self.toast(format!("Added {title} to the queue"));
     }
 
     /// Builds the queue list again after songs moved. Ids are positions,

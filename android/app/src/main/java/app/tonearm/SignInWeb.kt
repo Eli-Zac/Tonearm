@@ -162,6 +162,13 @@ private fun SignInWeb(
                 // A fresh sign in each time, not the last one's.
                 CookieManager.getInstance().removeAllCookies(null)
                 WebView(context).apply {
+                    // Compose gives a bare view WRAP_CONTENT, which can leave the
+                    // page a layout height of zero: Spotify's, sized off
+                    // height: 100%, then draws nothing.
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     // Google turns embedded web views away; without the web

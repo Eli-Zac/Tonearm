@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 /** The desktop app's look, from `Theme` in ui/app.slint. Keep the two the
@@ -124,10 +125,13 @@ fun TonearmTheme(content: @Composable () -> Unit) {
             onSurfaceVariant = Tonearm.dim,
             outline = Tonearm.line,
         ),
+        // Material gives these a fixed line height (24sp, 20sp), which any
+        // Text that only sets its size keeps: small text wrapped with wide
+        // gaps. In ems it follows the size, as `Dim` does.
         typography = type.copy(
-            bodyLarge = type.bodyLarge.copy(fontFamily = Tonearm.font),
-            bodyMedium = type.bodyMedium.copy(fontFamily = Tonearm.font),
-            bodySmall = type.bodySmall.copy(fontFamily = Tonearm.font),
+            bodyLarge = type.bodyLarge.copy(fontFamily = Tonearm.font, lineHeight = 1.3.em),
+            bodyMedium = type.bodyMedium.copy(fontFamily = Tonearm.font, lineHeight = 1.3.em),
+            bodySmall = type.bodySmall.copy(fontFamily = Tonearm.font, lineHeight = 1.3.em),
             titleMedium = type.titleMedium.copy(fontFamily = Tonearm.font),
             labelLarge = type.labelLarge.copy(fontFamily = Tonearm.font),
         ),
