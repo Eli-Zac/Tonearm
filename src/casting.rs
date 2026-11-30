@@ -251,7 +251,7 @@ impl App {
         self.cast_queue(session, &mut casting.queue_sent);
         self.cast_party(session, &mut casting.party_sent);
         let player = self.player.borrow();
-        let Some(item) = player.queue.get(player.index) else {
+        let Some(item) = player.queue.current() else {
             return;
         };
         let artist = artist_of(item);
@@ -348,8 +348,9 @@ impl App {
             let player = self.player.borrow();
             player
                 .queue
+                .items()
                 .iter()
-                .skip(player.index + 1)
+                .skip(player.queue.index() + 1)
                 .take(10)
                 .map(|item| {
                     let by = self.party_adder_name(item);

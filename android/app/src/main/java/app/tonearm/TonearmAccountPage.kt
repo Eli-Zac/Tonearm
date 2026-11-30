@@ -296,13 +296,5 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
     }
 }
 
-/** "just now", "5 minutes ago", "3 days ago". */
-private fun ago(millis: Long): String {
-    val seconds = ((System.currentTimeMillis() - millis) / 1000).coerceAtLeast(0)
-    return when {
-        seconds < 90 -> "just now"
-        seconds < 3600 -> "${seconds / 60} minutes ago"
-        seconds < 86400 -> "${seconds / 3600} hours ago"
-        else -> "${seconds / 86400} days ago"
-    }
-}
+/** "just now", "5 minutes ago", "1 day ago", worded by the shared core. */
+private fun ago(millis: Long): String = uniffi.tonearm_android.agoText(millis)

@@ -6,19 +6,7 @@
 use super::*;
 use tonearm_core::account;
 
-/// "just now", "5 minutes ago", "3 days ago".
-fn ago(millis: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    let seconds = ((now - millis) / 1000).max(0);
-    match seconds {
-        0..=89 => "just now".to_string(),
-        90..=3599 => format!("{} minutes ago", seconds / 60),
-        3600..=86399 => format!("{} hours ago", seconds / 3600),
-        _ => format!("{} days ago", seconds / 86400),
-    }
-}
+use tonearm_core::words::ago;
 
 /// A pairing code's QR code as a picture: black on white, a blank border of
 /// two modules, each module 8 pixels square.

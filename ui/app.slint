@@ -799,6 +799,18 @@ component SkeletonLines inherits Rectangle {
     in property <int> lines: 6;
     in property <length> line-height: 22px;
     in property <length> spacing: 14px;
+    // Shows only once this long has gone by, fading in, as the phone's
+    // skeletons do for what is often found at once (lyrics from the
+    // cache), so it never flashes up for a frame or two before them.
+    in property <duration> appear-after: 0ms;
+    property <bool> waited: root.appear-after <= 0ms;
+    Timer {
+        interval: max(1ms, root.appear-after);
+        running: !root.waited;
+        triggered => { root.waited = true; }
+    }
+    opacity: root.waited ? 1 : 0;
+    animate opacity { duration: 200ms; }
     height: lines * (line-height + spacing);
     for i in root.lines: Bone {
         x: 0;
@@ -4516,8 +4528,38 @@ component Bar inherits Rectangle {
     in property <float> zone-from: 1;
     // Off: greyed out, and takes no clicks.
     in property <bool> enabled: true;
+    // The song's audio on its way. A band of light runs along the bar in
+    // the fill's place, as on the phone's seek bar: only once it has taken
+    // 200 ms, so a song found at once doesn't flash, and not while dragged.
+    in property <bool> loading;
     callback picked(float);
     property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1) : value;
+    property <bool> waiting;
+    changed loading => {
+        if (!self.loading) {
+            self.waiting = false;
+        }
+    }
+    Timer {
+        interval: 200ms;
+        running: root.loading && !root.waiting;
+        triggered => {
+            root.waiting = true;
+            root.sweeps += 1;
+        }
+    }
+    property <bool> sweeping: root.waiting && !touch.pressed;
+    // Each pass is one step of `sweeps`; `at` follows it with the phone's
+    // easing, and the part after the decimal point is how far the band has
+    // got. Between passes nothing moves, so a loaded bar lets the window rest.
+    property <int> sweeps;
+    property <float> at: root.sweeps;
+    animate at { duration: 1100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    Timer {
+        interval: 1100ms;
+        running: root.waiting;
+        triggered => { root.sweeps += 1; }
+    }
     height: 16px;
     opacity: enabled ? 1 : 0.35;
     animate opacity { duration: 120ms; }
@@ -4526,6 +4568,7 @@ component Bar inherits Rectangle {
         height: 4px;
         border-radius: 2px;
         background: #ffffff24;
+        clip: true;
         if root.zone-from < 1: Rectangle {
             x: parent.width * root.zone-from;
             width: parent.width * (1 - root.zone-from);
@@ -4536,8 +4579,17 @@ component Bar inherits Rectangle {
             x: 0;
             width: parent.width * root.shown;
             border-radius: 2px;
+            visible: !root.sweeping;
             background: (touch.has-hover && !Scroll.active) || touch.pressed ? Theme.accent : Theme.text;
             animate background { duration: 120ms; }
+        }
+        // In the fill's own place, so nothing moves. From just off one end
+        // to just off the other.
+        if root.sweeping: Rectangle {
+            property <length> band: parent.width * 0.4;
+            x: (root.at - floor(root.at)) * (parent.width + self.band) - self.band;
+            width: self.band;
+            background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text 50%, Theme.text.with-alpha(0) 100%);
         }
     }
     Rectangle {
@@ -5590,6 +5642,8 @@ export component AppWindow inherits Window {
     callback item-play(int);
     callback queue-activated(int);
     callback load-more();
+    // Try again, on a list whose rest would not load.
+    callback load-more-again();
     // A click on a track list's column title.
     callback sort-by(int);
     // A suggestion under a playlist: its Add button, by item id, and the
@@ -6532,6 +6586,26 @@ export component AppWindow inherits Window {
                                 sort-column: root.sort-column;
                                 sort-descending: root.sort-descending;
                                 sort(c) => { root.sort-by(c); }
+                            }
+                            // The rest would not load after a few tries:
+                            // says so, rather than the list just ending, as
+                            // on the phone.
+                            if row.kind == 14: VerticalLayout {
+                                alignment: center;
+                                spacing: 12px;
+                                Text {
+                                    text: row.title;
+                                    color: Theme.dim;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: "Try again";
+                                        clicked => { root.load-more-again(); }
+                                    }
+                                }
                             }
                             if row.kind == 3: Appear {
                                 appeared => { root.load-more(); }
@@ -9527,6 +9601,8 @@ export component AppWindow inherits Window {
                 SkeletonLines {
                     lines: 8;
                     line-height: 24px;
+                    // The phone's SONG_SKELETON_WAIT.
+                    appear-after: 300ms;
                 }
             }
             if root.lyrics-state == 0 || root.lyrics-state == 3: Text {
@@ -9927,16 +10003,14 @@ export component AppWindow inherits Window {
             width: 32px;
             height: 32px;
             // Plain white, no disc behind it, between the two.
-            icon: root.buffering ? "" : root.playing ? Icons.pause : Icons.play;
+            // Loading shows on the seek bar, as on the phone, so the
+            // button keeps its icon.
+            icon: root.playing ? Icons.pause : Icons.play;
             fill: true;
             size: 22px;
             tint: Theme.text;
             tip: root.playing ? "Pause" : "Play";
             clicked => { root.toggle-play(); }
-            if root.buffering: Loader {
-                dot: 5px;
-                tint: Theme.text;
-            }
         }
         IconButton {
             x: parent.width / 2 + 48px - 16px;
@@ -9978,6 +10052,7 @@ export component AppWindow inherits Window {
             y: transport-y + 34px;
             width: centre - 100px;
             value: root.progress;
+            loading: root.buffering;
             zone-from: root.fade-from;
             picked(v) => { root.seek(v); }
         }

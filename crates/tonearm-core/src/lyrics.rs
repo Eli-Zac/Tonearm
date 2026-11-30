@@ -52,6 +52,39 @@ pub struct Lyrics {
     pub source: &'static str,
 }
 
+/// A wait this long between synced lines gets the three interlude dots.
+pub const GAP_MS: u32 = 5000;
+
+/// A row down the lyrics, the same on both apps: a line (by number), or
+/// the dots of a long wait from `start` to `end` before the line `next`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row {
+    Line(usize),
+    Gap { start: u32, end: u32, next: usize },
+}
+
+/// The rows for lyrics whose lines run from and to these times (in
+/// milliseconds). Plain lyrics are only their lines.
+pub fn rows_of(synced: bool, times: impl IntoIterator<Item = (u32, u32)>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut previous_end = 0u32;
+    for (number, (start, end)) in times.into_iter().enumerate() {
+        if synced && start > previous_end.saturating_add(GAP_MS) {
+            rows.push(Row::Gap { start: previous_end, end: start, next: number });
+        }
+        rows.push(Row::Line(number));
+        previous_end = end;
+    }
+    rows
+}
+
+impl Lyrics {
+    /// See [`rows_of`].
+    pub fn rows(&self) -> Vec<Row> {
+        rows_of(self.synced, self.lines.iter().map(|l| (l.start, l.end)))
+    }
+}
+
 pub struct Query<'a> {
     pub video_id: &'a str,
     pub title: &'a str,
@@ -669,6 +702,24 @@ pub fn parse_ttml(ttml: &str) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_wait_gets_the_interlude_dots() {
+        let times = [(6000, 8000), (9000, 12000), (17001, 19000)];
+        assert_eq!(
+            rows_of(true, times),
+            vec![
+                Row::Gap { start: 0, end: 6000, next: 0 },
+                Row::Line(0),
+                Row::Line(1),
+                Row::Gap { start: 12000, end: 17001, next: 2 },
+                Row::Line(2),
+            ]
+        );
+        // Exactly the wait is not long enough, and plain lyrics never wait.
+        assert_eq!(rows_of(true, [(5000, 6000)]), vec![Row::Line(0)]);
+        assert_eq!(rows_of(false, [(0, 0), (0, 0)]), vec![Row::Line(0), Row::Line(1)]);
+    }
 
     const TTML: &str = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body>
       <div><p begin="1:03.354" end="1:04.701" ttm:agent="v1"><span begin="1:03.354" end="1:03.757">One</span> <span begin="1:03.757" end="1:04.207">more</span> <span begin="1:04.207" end="1:04.701">time</span></p>

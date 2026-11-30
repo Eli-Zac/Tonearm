@@ -783,8 +783,7 @@ pub fn connect_shelf() -> Shelf {
 }
 
 fn clock(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
+    crate::words::clock(ms as i64)
 }
 
 /// "808 songs • 52 hours, 3 minutes", as YouTube Music words a playlist.

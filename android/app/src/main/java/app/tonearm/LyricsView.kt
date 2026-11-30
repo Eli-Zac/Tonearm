@@ -83,21 +83,17 @@ private sealed interface LyricRow {
     }
 }
 
-/** A wait this long between lines gets the interlude dots. */
-private const val GAP_MS = 5000
-
-private fun rowsOf(lyrics: Lyrics): List<LyricRow> {
-    val rows = mutableListOf<LyricRow>()
-    var previousEnd = 0L
-    lyrics.lines.forEachIndexed { number, line ->
-        if (lyrics.synced && line.start.toLong() > previousEnd + GAP_MS) {
-            rows += LyricRow.Gap(previousEnd, line.start.toLong(), number)
+/** The rows as the shared core lays them out (the desktop's too): a long
+ *  wait between lines gets the interlude dots. */
+private fun rowsOf(lyrics: Lyrics): List<LyricRow> =
+    lyrics.rows.mapNotNull { row: uniffi.tonearm_android.LyricRow ->
+        val number = row.line.toInt()
+        if (row.gap) {
+            LyricRow.Gap(row.start.toLong(), row.end.toLong(), number)
+        } else {
+            lyrics.lines.getOrNull(number)?.let { LyricRow.Line(number, it) }
         }
-        rows += LyricRow.Line(number, line)
-        previousEnd = line.end.toLong()
     }
-    return rows
-}
 
 /** The line being sung at `t`: the last one started, or -1 before the
  *  first. A sung line stays lit through the quiet after it. */

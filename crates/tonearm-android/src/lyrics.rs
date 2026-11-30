@@ -35,6 +35,27 @@ pub struct Lyrics {
     pub synced: bool,
     /// Where they came from, such as "LRCLIB", to credit under them.
     pub source: String,
+    /// The rows down the lyrics, laid out by the core as the desktop's.
+    pub rows: Vec<LyricRow>,
+}
+
+/// A row down the lyrics: the line `line`, or (`gap`) the three dots of a
+/// long wait from `start` to `end` before the line `line`.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LyricRow {
+    pub gap: bool,
+    pub line: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl From<core::Row> for LyricRow {
+    fn from(row: core::Row) -> Self {
+        match row {
+            core::Row::Line(n) => LyricRow { gap: false, line: n as u32, start: 0, end: 0 },
+            core::Row::Gap { start, end, next } => LyricRow { gap: true, line: next as u32, start, end },
+        }
+    }
 }
 
 fn syllables(from: &[core::Syllable]) -> Vec<Syllable> {
@@ -52,6 +73,7 @@ impl From<&core::Lyrics> for Lyrics {
         Lyrics {
             synced: found.synced,
             source: found.source.to_string(),
+            rows: found.rows().into_iter().map(LyricRow::from).collect(),
             lines: found
                 .lines
                 .iter()

@@ -16,8 +16,8 @@ impl Tonearm {
     /// A song card picked: the song, then its radio, as `play_radio`.
     /// Blocks on the network.
     pub fn radio_songs(&self, item: Item) -> Result<Vec<Song>, TonearmError> {
+        // A video plays as the video, as YouTube Music lists it.
         let core = pages::core_item(&item);
-        let core = self.client.song_for(&core).unwrap_or(core);
         let first = song(&core).ok_or_else(|| "Nothing to play".to_string())?;
         let id = first.video_id.clone();
         let (items, _) = self.client.queue(Some(&id), None)?;

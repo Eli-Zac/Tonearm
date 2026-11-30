@@ -171,6 +171,9 @@ struct PageState {
     rows: Rc<VecModel<RowData>>,
     continuation: Option<String>,
     loading_more: bool,
+    /// Tries at the next part of the page that failed in a row. Past
+    /// `innertube::MORE_RETRIES` the list offers Try again.
+    more_failures: u32,
     /// On search and home, a song click starts that song's radio. On an
     /// album or playlist it queues the page instead.
     radio_on_click: bool,
@@ -194,8 +197,11 @@ struct PageState {
 
 #[derive(Default)]
 struct Player {
-    queue: Vec<Item>,
-    index: usize,
+    /// The songs lined up and the one playing, under the same rules as the
+    /// phone's: tonearm-core's queue. As on Spotify, the songs queued by
+    /// hand (Play next, Add to queue) sit right after the song playing,
+    /// ahead of the rest of the list.
+    queue: Queue<Item>,
     generation: u64,
     queue_generation: u64,
     duration: f32,
@@ -208,85 +214,36 @@ struct Player {
     /// Where to start a song restored from the last run, by its video id
     /// and seconds. Used the first time that song plays.
     resume_at: Option<(String, f32)>,
-    shuffle: bool,
-    /// The queue as it was before shuffle, to put back when shuffle ends.
-    unshuffled: Option<Vec<Item>>,
-    repeat: Repeat,
-    /// Smart shuffle: shuffle that mixes in suggested songs.
-    smart: bool,
     /// Video ids of the songs smart shuffle mixed in, to take out again.
     suggested: HashSet<String>,
-    /// Video ids of the songs queued by hand (Play next, Add to queue). As
-    /// on Spotify, and as the core's queue keeps them on the phone, they
-    /// sit right after the song playing, ahead of the rest of the list.
-    queued: HashSet<String>,
 }
 
 impl Player {
-    /// The place after the songs queued by hand that follow the song
-    /// playing: where Add to queue puts the next one, and where the list
-    /// (and shuffle, and smart shuffle's picks) carries on.
-    fn queued_end(&self) -> usize {
-        let mut at = (self.index + 1).min(self.queue.len());
-        while self.queue.get(at).and_then(|i| i.video_id.as_ref()).is_some_and(|id| self.queued.contains(id)) {
-            at += 1;
-        }
-        at
-    }
-
-    /// Puts `item` after the songs queued by hand, as one of them. A copy
+    /// Add to queue: after the songs queued by hand, as one of them. A copy
     /// further on in the list (or played already) moves up instead of
     /// showing twice. What to tell the user when it doesn't go in.
     fn queue_by_hand(&mut self, item: Item) -> Result<(), &'static str> {
         let Some(id) = item.video_id.clone() else { return Err("Nothing to add") };
-        let same = |i: &Item| i.video_id.as_deref() == Some(id.as_str());
-        if self.queue.get(self.index).is_some_and(same) {
-            return Err("That is playing now");
+        match self.queue.add(item, |i| same_song(i, &id)) {
+            Added::Playing => Err("That is playing now"),
+            Added::AlreadyQueued | Added::AlreadyNext => Err("That is already in the queue"),
+            Added::Started | Added::Added => Ok(()),
         }
-        let end = self.queued_end();
-        if self.queue[(self.index + 1).min(end)..end].iter().any(same) {
-            return Err("That is already in the queue");
-        }
-        if let Some(at) = self.queue.iter().position(same) {
-            self.queue.remove(at);
-            if at < self.index {
-                self.index -= 1;
-            }
-        }
-        let at = self.queued_end();
-        self.queue.insert(at, item);
-        self.queued.insert(id);
-        Ok(())
     }
+}
+
+/// Whether a queue entry is the song with this video id.
+fn same_song(item: &Item, video_id: &str) -> bool {
+    item.video_id.as_deref() == Some(video_id)
+}
+
+/// Whether two queue entries are the same song, for the core queue.
+fn same_item(a: &Item, b: &Item) -> bool {
+    a.video_id.is_some() && a.video_id == b.video_id
 }
 
 pub use session::Repeat;
-
-/// The song at queue position `index` first, the rest shuffled after it.
-fn shuffled_from(mut items: Vec<Item>, index: usize) -> Vec<Item> {
-    if index >= items.len() {
-        return shuffled(items);
-    }
-    let first = items.remove(index);
-    let mut out = vec![first];
-    out.extend(shuffled(items));
-    out
-}
-
-/// Puts the queue back in its order from before shuffle. Songs added
-/// since go at the end. Returns the queue and where `current` is in it.
-fn unshuffle(original: Vec<Item>, queue: &[Item], current: &Item) -> (Vec<Item>, usize) {
-    let id = |i: &Item| i.video_id.clone();
-    let mut out = original;
-    for item in queue {
-        if !out.iter().any(|o| id(o) == id(item)) {
-            out.push(item.clone());
-        }
-    }
-    out.retain(|o| queue.iter().any(|q| id(q) == id(o)));
-    let index = out.iter().position(|o| id(o) == id(current)).unwrap_or(0);
-    (out, index)
-}
+use tonearm_core::queue::{Added, Queue, Step};
 
 #[derive(Default)]
 struct LyricsState {
@@ -629,8 +586,7 @@ fn tint_of(image: &Image, peak: f32) -> Option<slint::Color> {
 }
 
 fn clock_text(seconds: f32) -> SharedString {
-    let total = seconds.max(0.0) as u32;
-    format!("{}:{:02}", total / 60, total % 60).into()
+    tonearm_core::words::clock_seconds(seconds).into()
 }
 
 /// Search results put the kind first and the length last in the subtitle:
@@ -643,18 +599,6 @@ fn canvas_keys(s: &services::Settings) -> canvas::Keys {
     }
 }
 
-/// Where the song at `index` sits after the song at `from` moves to `to`.
-fn index_after_move(index: usize, from: usize, to: usize) -> usize {
-    if from == index {
-        to
-    } else if from < index && to >= index {
-        index - 1
-    } else if from > index && to <= index {
-        index + 1
-    } else {
-        index
-    }
-}
 
 fn credits(item: &Item) -> (String, f32) {
     let (artist, _, seconds) = credits_with_album(item);
@@ -868,8 +812,8 @@ impl App {
                 let player = self.player.borrow();
                 if player.queue_generation == generation {
                     set(&player.model, index);
-                    if index > player.index {
-                        set(&player.up_next, index - player.index - 1);
+                    if index > player.queue.index() {
+                        set(&player.up_next, index - player.queue.index() - 1);
                     }
                 }
             }
@@ -1294,7 +1238,7 @@ impl App {
             (ready, unmatched)
         };
         if *self.playing_from.borrow() == key && !ready.is_empty() {
-            if self.player.borrow().unshuffled.is_some() {
+            if self.player.borrow().queue.has_order() {
                 self.shuffle_in(ready);
             } else {
                 self.extend_queue(ready);
@@ -1317,12 +1261,7 @@ impl App {
     /// there when shuffle dealt them, and at the end of the playlist's own
     /// order, so turning shuffle off puts it where it belongs.
     fn shuffle_in(self: &Rc<Self>, items: Vec<Item>) {
-        {
-            let mut player = self.player.borrow_mut();
-            let player = &mut *player;
-            let last_queued = player.queued_end().max(1) - 1;
-            shuffle_into(&mut player.queue, last_queued, player.unshuffled.as_mut(), items, random_below);
-        }
+        self.player.borrow_mut().queue.shuffle_in(items.into_iter().filter(|i| i.video_id.is_some()), same_item, random_below);
         self.rebuild_queue_model();
         self.prefetch_next();
     }
@@ -2133,8 +2072,71 @@ impl App {
             } else {
                 client.more(&token)
             };
-            on_ui(move |app| app.show(generation, result));
+            on_ui(move |app| match result {
+                Ok(page) => {
+                    app.page.borrow_mut().more_failures = 0;
+                    app.show(generation, Ok(page));
+                }
+                Err(_) => app.more_failed(generation, token),
+            });
         });
+    }
+
+    /// The next part of the page would not load: a slow or dropped
+    /// connection. Keeps the way on and tries again in a moment, a few
+    /// times, as the phone does; then the list says so, with Try again.
+    fn more_failed(self: &Rc<Self>, generation: u64, token: String) {
+        let failures = {
+            let mut page = self.page.borrow_mut();
+            if page.generation != generation {
+                return;
+            }
+            page.loading_more = false;
+            page.continuation = Some(token);
+            page.more_failures += 1;
+            page.more_failures
+        };
+        match innertube::more_retry_after(failures) {
+            Some(wait) => {
+                let app = Rc::downgrade(self);
+                slint::Timer::single_shot(wait, move || {
+                    if let Some(app) = app.upgrade() {
+                        if app.page.borrow().generation == generation {
+                            app.load_more();
+                        }
+                    }
+                });
+            }
+            None => {
+                let rows = self.page.borrow().rows.clone();
+                let last = rows.row_count().wrapping_sub(1);
+                if rows.row_data(last).is_some_and(|r| r.kind == 3) {
+                    rows.set_row_data(
+                        last,
+                        RowData {
+                            kind: 14,
+                            title: "Couldn't load the rest.".into(),
+                            ..RowData::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Try again, on a list whose rest would not load: back to the rows of
+    /// bones, which ask for it as they come into view.
+    fn load_more_again(self: &Rc<Self>) {
+        let rows = {
+            let mut page = self.page.borrow_mut();
+            page.more_failures = 0;
+            page.rows.clone()
+        };
+        let last = rows.row_count().wrapping_sub(1);
+        if rows.row_data(last).is_some_and(|r| r.kind == 14) {
+            rows.set_row_data(last, RowData { kind: 3, ..RowData::default() });
+        }
+        self.load_more();
     }
 
     fn back(self: &Rc<Self>) {
@@ -2595,7 +2597,7 @@ impl App {
             return false;
         }
         let player = self.player.borrow();
-        let song = player.queue.get(player.index).and_then(|i| i.video_id.as_deref());
+        let song = player.queue.current().and_then(|i| i.video_id.as_deref());
         song == Some(key) || *self.playing_from.borrow() == key
     }
 
@@ -2653,10 +2655,10 @@ impl App {
         }
         let (index, id) = {
             let player = self.player.borrow();
-            let Some(id) = player.queue.get(player.index).and_then(|i| i.video_id.clone()) else {
+            let Some(id) = player.queue.current().and_then(|i| i.video_id.clone()) else {
                 return false;
             };
-            (player.index, id)
+            (player.queue.index(), id)
         };
         // One retry per song: the retry itself plays under a new generation.
         if self.retried.replace(Some(id.clone())).as_deref() == Some(id.as_str()) {
@@ -2676,11 +2678,7 @@ impl App {
         let now = self.ui.global::<Now>();
         let song = {
             let player = self.player.borrow();
-            player
-                .queue
-                .get(player.index)
-                .and_then(|i| i.video_id.clone())
-                .unwrap_or_default()
+            player.queue.current().and_then(|i| i.video_id.clone()).unwrap_or_default()
         };
         now.set_song(song.into());
         now.set_from(self.playing_from.borrow().as_str().into());
@@ -2717,28 +2715,22 @@ impl App {
         }
         *self.playing_from.borrow_mut() = from;
         let first = items.get(index).and_then(|i| i.video_id.clone());
-        let (items, index) = {
+        // Only songs with something to play go in; the place moves with them.
+        let index = items.iter().take(index).filter(|i| i.video_id.is_some()).count();
+        let items: Vec<Item> = items.into_iter().filter(|i| i.video_id.is_some()).collect();
+        let index = {
             let mut player = self.player.borrow_mut();
-            if player.shuffle && shuffle {
-                player.unshuffled = Some(items.clone());
-                (shuffled_from(items, index), 0)
+            // A new list: nothing in it was queued by hand. With shuffle on
+            // the chosen song plays first and the rest follow mixed.
+            if shuffle {
+                player.queue.start(items, index);
             } else {
-                player.unshuffled = None;
-                (items, index)
+                player.queue.replace(items, index);
             }
-        };
-        {
-            let mut player = self.player.borrow_mut();
-            player.queue = Vec::new();
-            // A new list: nothing in it was queued by hand.
-            player.queued.clear();
-            player.queue_generation += 1;
-            player.model = Rc::new(VecModel::default());
-            player.extending = false;
             player.resume_at = first.zip(at);
-            self.ui.set_queue(ModelRc::from(player.model.clone()));
-        }
-        self.extend_queue(items);
+            player.queue.index()
+        };
+        self.rebuild_queue_model();
         self.play_index(index);
     }
 
@@ -2747,13 +2739,14 @@ impl App {
             let player = self.player.borrow();
             let known: Vec<String> = player
                 .queue
+                .items()
                 .iter()
                 .filter_map(|i| i.video_id.clone())
                 .collect();
             (
                 player.model.clone(),
                 player.queue_generation,
-                player.queue.len(),
+                player.queue.items().len(),
                 known,
             )
         };
@@ -2767,7 +2760,7 @@ impl App {
         }
         let was_last = {
             let player = self.player.borrow();
-            player.index + 1 == player.queue.len()
+            player.queue.index() + 1 == player.queue.items().len()
         };
         self.player.borrow_mut().queue.extend(fresh);
         self.sync_up_next();
@@ -2780,15 +2773,15 @@ impl App {
     /// Copies the rows after the playing one into "Next up".
     fn sync_up_next(&self) {
         let player = self.player.borrow();
-        let rows: Vec<ItemData> = (player.index + 1..player.model.row_count())
+        let rows: Vec<ItemData> = (player.queue.index() + 1..player.model.row_count())
             .filter_map(|i| player.model.row_data(i))
             .collect();
         player.up_next.set_vec(rows);
         // Who in a Party added each, row for row.
-        let adders: Vec<PartyAdder> = player.queue.iter().skip(player.index + 1).map(|i| self.party_adder(i)).collect();
+        let adders: Vec<PartyAdder> = player.queue.items().iter().skip(player.queue.index() + 1).map(|i| self.party_adder(i)).collect();
         self.ui.set_up_next_adders(ModelRc::new(VecModel::from(adders)));
         self.ui
-            .set_queue_now_adder(player.queue.get(player.index).map(|i| self.party_adder(i)).unwrap_or_default());
+            .set_queue_now_adder(player.queue.current().map(|i| self.party_adder(i)).unwrap_or_default());
     }
 
     /// Moves a queued song from one place to another, by queue position.
@@ -2796,13 +2789,13 @@ impl App {
     fn move_queued(self: &Rc<Self>, from: usize, to: usize) {
         {
             let mut player = self.player.borrow_mut();
-            let len = player.queue.len();
+            let len = player.queue.items().len();
             if from >= len || to >= len || from == to {
                 return;
             }
-            let item = player.queue.remove(from);
-            player.queue.insert(to, item);
-            player.index = index_after_move(player.index, from, to);
+            // Dragged among the songs queued by hand, it becomes one of
+            // them, and dragged out of them, one of the list's.
+            player.queue.move_item(from, to);
         }
         self.rebuild_queue_model();
         self.prefetch_next();
@@ -2813,7 +2806,7 @@ impl App {
     fn extend_with_radio(self: &Rc<Self>) {
         let (generation, last) = {
             let mut player = self.player.borrow_mut();
-            if player.extending || player.repeat != Repeat::Off {
+            if player.extending || player.queue.repeat != Repeat::Off {
                 return;
             }
             // A Spotify playlist still being matched: its songs join the
@@ -2821,7 +2814,7 @@ impl App {
             if self.spotify_jobs.borrow().contains_key(self.playing_from.borrow().as_str()) {
                 return;
             }
-            let Some(last) = player.queue.last().filter(|i| i.video_id.is_some()).cloned() else {
+            let Some(last) = player.queue.items().last().filter(|i| i.video_id.is_some()).cloned() else {
                 return;
             };
             player.extending = true;
@@ -2829,12 +2822,8 @@ impl App {
         };
         let client = self.client.clone();
         self.api.run(move || {
-            // A video's radio is videos. Seed it with the song instead.
-            let seed = client
-                .song_for(&last)
-                .and_then(|s| s.video_id)
-                .or(last.video_id)
-                .unwrap_or_default();
+            // The radio YouTube Music gives for the song or video itself.
+            let seed = last.video_id.unwrap_or_default();
             let result = client.queue(Some(&seed), None);
             on_ui(move |app| {
                 if app.player.borrow().queue_generation != generation {
@@ -2876,10 +2865,10 @@ impl App {
         }
         let (video_id, generation) = {
             let player = self.player.borrow();
-            let Some(item) = player.queue.get(index) else {
+            let Some(item) = player.queue.items().get(index) else {
                 return false;
             };
-            if index == player.index {
+            if index == player.queue.index() {
                 return false;
             }
             let Some(id) = item.video_id.clone() else {
@@ -2964,7 +2953,7 @@ impl App {
                 .take()
                 .filter(|(at, _)| item.video_id.as_ref() == Some(at))
                 .map(|(_, s)| s);
-            (resume, player.repeat)
+            (resume, player.queue.repeat)
         };
         // Repeat loops the queue, so it does not grow a radio tail.
         if near_end && repeat == Repeat::Off {
@@ -3036,12 +3025,13 @@ impl App {
     fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64, bool)> {
         let (item, generation, near_end) = {
             let mut player = self.player.borrow_mut();
-            let item = player.queue.get(index).cloned()?;
-            player.index = index;
+            let item = player.queue.items().get(index).cloned()?;
+            // Songs queued by hand that this skips past count as played.
+            player.queue.go(index);
             player.generation += 1;
             player.liked = false;
             player.duration = credits(&item).1;
-            (item, player.generation, index + 2 >= player.queue.len())
+            (item, player.generation, index + 2 >= player.queue.items().len())
         };
         let (artist, album, seconds) = credits_with_album(&item);
         let ui = &self.ui;
@@ -3164,11 +3154,11 @@ impl App {
     fn current_session(&self) -> Option<session::Session> {
         {
             let player = self.player.borrow();
-            if player.queue.is_empty() {
+            if player.queue.items().is_empty() {
                 return None;
             }
             let status = &self.audio.status;
-            let current = player.queue.get(player.index).and_then(|i| i.video_id.as_ref());
+            let current = player.queue.current().and_then(|i| i.video_id.as_ref());
             let position = match &player.resume_at {
                 // Restored and not played yet: keep the old place.
                 Some((at, seconds)) if current == Some(at) => *seconds,
@@ -3178,12 +3168,12 @@ impl App {
                 _ => 0.0,
             };
             Some(session::Session {
-                queue: player.queue.clone(),
-                index: player.index,
+                queue: player.queue.items().to_vec(),
+                index: player.queue.index(),
                 position,
                 volume: self.local_volume(),
-                shuffle: player.shuffle,
-                repeat: player.repeat,
+                shuffle: player.queue.shuffle(),
+                repeat: player.queue.repeat,
             })
         }
     }
@@ -3203,22 +3193,20 @@ impl App {
         self.audio.volume(saved.volume * saved.volume);
         self.ui.set_shuffle(saved.shuffle);
         self.ui.set_repeat(saved.repeat.number());
-        {
+        let index = {
             let mut player = self.player.borrow_mut();
-            player.shuffle = saved.shuffle;
-            player.repeat = saved.repeat;
-            player.queue_generation += 1;
+            player.queue.repeat = saved.repeat;
             // In place of whatever was queued: a session handed over by
-            // another device comes in on top of this one's.
-            player.queue.clear();
-            player.index = 0;
-            player.unshuffled = None;
+            // another device comes in on top of this one's. Already in its
+            // shuffled order, so nothing is mixed again.
+            let index = saved.queue.iter().take(saved.index).filter(|i| i.video_id.is_some()).count();
+            let items = saved.queue.into_iter().filter(|i| i.video_id.is_some()).collect();
+            player.queue.restore(items, index, saved.shuffle);
             player.resume_at = None;
-            player.model.set_vec(Vec::new());
-            self.ui.set_queue(ModelRc::from(player.model.clone()));
-        }
-        self.extend_queue(saved.queue);
-        let Some((item, _, _)) = self.show_track(saved.index) else {
+            index
+        };
+        self.rebuild_queue_model();
+        let Some((item, _, _)) = self.show_track(index) else {
             return;
         };
         let duration = self.player.borrow().duration;
@@ -3256,7 +3244,7 @@ impl App {
         }
         let pending = {
             let player = self.player.borrow();
-            let current = player.queue.get(player.index).and_then(|i| i.video_id.clone());
+            let current = player.queue.current().and_then(|i| i.video_id.clone());
             player
                 .resume_at
                 .as_ref()
@@ -3284,13 +3272,9 @@ impl App {
         // Off, then shuffle, then smart shuffle, then off again.
         let smart = {
             let mut player = self.player.borrow_mut();
-            if player.shuffle && !player.smart {
-                player.smart = true;
-                true
-            } else {
-                player.smart = false;
-                false
-            }
+            let smart = player.queue.shuffle() && !player.queue.smart();
+            player.queue.set_smart(smart);
+            smart
         };
         self.ui.set_smart_shuffle(smart);
         if smart {
@@ -3300,32 +3284,11 @@ impl App {
         self.take_out_suggestions();
         {
             let mut player = self.player.borrow_mut();
-            player.shuffle = !player.shuffle;
-            self.ui.set_shuffle(player.shuffle);
-            let index = player.index;
-            // The songs queued by hand stay as they are, next.
-            let end = player.queued_end();
-            if player.shuffle {
-                player.unshuffled = Some(player.queue.clone());
-                if end < player.queue.len() {
-                    let rest = player.queue.split_off(end);
-                    player.queue.extend(shuffled(rest));
-                }
-            } else if let Some(original) = player.unshuffled.take() {
-                if let Some(current) = player.queue.get(index).cloned() {
-                    let queued: Vec<Item> = player.queue[index + 1..end].to_vec();
-                    let (mut queue, index) = unshuffle(original, &player.queue, &current);
-                    let is_queued = |i: &Item| queued.iter().any(|q| q.video_id == i.video_id);
-                    let before = queue[..index].iter().filter(|i| is_queued(i)).count();
-                    queue.retain(|i| i.video_id == current.video_id || !is_queued(i));
-                    let index = index - before;
-                    let tail = queue.split_off(index + 1);
-                    queue.extend(queued);
-                    queue.extend(tail);
-                    player.queue = queue;
-                    player.index = index;
-                }
-            }
+            // The songs queued by hand stay as they are, next; turning it
+            // off puts the list's own order back.
+            let on = !player.queue.shuffle();
+            player.queue.set_shuffle(on, same_item);
+            self.ui.set_shuffle(on);
         }
         self.rebuild_queue_model();
         self.prefetch_next();
@@ -3337,15 +3300,15 @@ impl App {
         }
         let repeat = {
             let mut player = self.player.borrow_mut();
-            player.repeat = player.repeat.next();
-            player.repeat
+            player.queue.repeat = player.queue.repeat.next();
+            player.queue.repeat
         };
         self.ui.set_repeat(repeat.number());
         self.save_session();
         // Turning repeat off near the end lets the radio carry on.
         let near_end = {
             let player = self.player.borrow();
-            player.index + 2 >= player.queue.len()
+            player.queue.index() + 2 >= player.queue.items().len()
         };
         if repeat == Repeat::Off && near_end {
             self.extend_with_radio();
@@ -3359,13 +3322,11 @@ impl App {
             self.sleep_done();
             return;
         }
-        let (index, repeat) = {
-            let player = self.player.borrow();
-            (player.index, player.repeat)
-        };
-        if repeat == Repeat::One {
-            self.play_index(index);
+        if self.player.borrow().queue.repeat == Repeat::One {
+            let step = self.player.borrow().queue.ended();
+            self.take_step(step);
         } else {
+            // Through `next`, so a Party guest or a remote passes it on.
             self.next();
         }
     }
@@ -3377,7 +3338,7 @@ impl App {
     fn mix_in_suggestions(self: &Rc<Self>) {
         let (seed, generation) = {
             let player = self.player.borrow();
-            let seed = player.queue.get(player.index).cloned();
+            let seed = player.queue.current().cloned();
             (seed, player.queue_generation)
         };
         let Some(seed) = seed.filter(|s| s.video_id.is_some()) else {
@@ -3385,12 +3346,8 @@ impl App {
         };
         let client = self.client.clone();
         self.api.run(move || {
-            // A video's radio is videos. Seed it with the song instead.
-            let id = client
-                .song_for(&seed)
-                .and_then(|s| s.video_id)
-                .or(seed.video_id)
-                .unwrap_or_default();
+            // The radio YouTube Music gives for the song or video itself.
+            let id = seed.video_id.unwrap_or_default();
             let result = client.queue(Some(&id), None);
             on_ui(move |app| {
                 let Ok((items, _)) = result else {
@@ -3399,25 +3356,15 @@ impl App {
                 };
                 {
                     let mut player = app.player.borrow_mut();
-                    if player.queue_generation != generation || !player.smart {
+                    if player.queue_generation != generation || !player.queue.smart() {
                         return;
                     }
-                    let known: HashSet<String> =
-                        player.queue.iter().filter_map(|i| i.video_id.clone()).collect();
-                    let picks: Vec<Item> = items
-                        .into_iter()
-                        .filter(|i| i.video_id.as_ref().is_some_and(|v| !known.contains(v)))
-                        .take(tonearm_core::queue::SMART_MOST)
-                        .collect();
-                    for item in &picks {
-                        if let Some(id) = item.video_id.clone() {
-                            player.suggested.insert(id);
-                        }
-                    }
+                    let radio = items.into_iter().filter(|i| i.video_id.is_some());
+                    let picks = player.queue.smart_picks(radio, same_item);
+                    player.suggested.extend(picks.iter().filter_map(|i| i.video_id.clone()));
                     // Placed as the phone places them, after the songs
                     // queued by hand.
-                    let last_queued = player.queued_end().max(1) - 1;
-                    tonearm_core::queue::mix_in(&mut player.queue, last_queued, picks);
+                    player.queue.mix_in(picks);
                 }
                 app.rebuild_queue_model();
                 app.prefetch_next();
@@ -3430,20 +3377,9 @@ impl App {
         let changed = {
             let mut player = self.player.borrow_mut();
             let suggested = std::mem::take(&mut player.suggested);
-            if suggested.is_empty() {
-                false
-            } else {
-                let index = player.index;
-                let mut position = 0;
-                let before = player.queue.len();
-                player.queue.retain(|item| {
-                    let keep = position <= index
-                        || !item.video_id.as_ref().is_some_and(|v| suggested.contains(v));
-                    position += 1;
-                    keep
-                });
-                before != player.queue.len()
-            }
+            // Songs played already stay.
+            !suggested.is_empty()
+                && player.queue.take_out(|item| item.video_id.as_ref().is_some_and(|v| suggested.contains(v)))
         };
         if changed {
             self.rebuild_queue_model();
@@ -3564,7 +3500,7 @@ impl App {
             if player.generation != generation {
                 return;
             }
-            player.queue.get(player.index).and_then(|i| i.video_id.clone())
+            player.queue.current().and_then(|i| i.video_id.clone())
         };
         let Some(video_id) = video_id else {
             return;
@@ -3685,7 +3621,7 @@ impl App {
 
     fn playing_id(&self) -> Option<String> {
         let player = self.player.borrow();
-        player.queue.get(player.index)?.video_id.clone()
+        player.queue.current()?.video_id.clone()
     }
 
     /// Shows the playing song's tempo and key in Now playing, once known.
@@ -3715,21 +3651,12 @@ impl App {
     fn crossfade_target(&self) -> Option<(usize, String)> {
         let player = self.player.borrow();
         // The sleep timer stops after this song, so nothing follows it.
-        if player.repeat == Repeat::One || self.sleep.get() == Sleep::EndOfSong {
+        if self.sleep.get() == Sleep::EndOfSong {
             return None;
         }
-        // The same choice `next` makes.
-        let mut next = player.index + 1;
-        if next >= player.queue.len() {
-            if player.repeat == Repeat::Off {
-                return None;
-            }
-            next = 0;
-        }
-        if next == player.index {
-            return None;
-        }
-        let video_id = player.queue.get(next)?.video_id.clone()?;
+        // The same choice `next` makes, never under repeat one.
+        let next = player.queue.follows()?;
+        let video_id = player.queue.items().get(next)?.video_id.clone()?;
         Some((next, video_id))
     }
 
@@ -3978,7 +3905,7 @@ impl App {
         let seconds = plan.length as f32;
         let video_id = {
             let player = self.player.borrow();
-            player.queue.get(player.index).and_then(|i| i.video_id.clone()).unwrap_or_default()
+            player.queue.current().and_then(|i| i.video_id.clone()).unwrap_or_default()
         };
         self.moved_on(index, duration, |app, generation| {
             app.audio.crossfade(token, generation, plan);
@@ -4022,7 +3949,7 @@ impl App {
             self.ui.set_duration_text(clock_text(duration));
         }
         self.save_session();
-        if near_end && self.player.borrow().repeat == Repeat::Off {
+        if near_end && self.player.borrow().queue.repeat == Repeat::Off {
             self.extend_with_radio();
         }
         self.prefetch_next();
@@ -4072,8 +3999,8 @@ impl App {
     fn prefetch_next(self: &Rc<Self>) {
         let (next, after) = {
             let player = self.player.borrow();
-            let id = |n: usize| player.queue.get(n).and_then(|item| item.video_id.clone());
-            (id(player.index + 1), id(player.index + 2))
+            let id = |n: usize| player.queue.items().get(n).and_then(|item| item.video_id.clone());
+            (id(player.queue.index() + 1), id(player.queue.index() + 2))
         };
         // The song after next only gets its link, which costs no download.
         if let Some(video_id) = after {
@@ -4238,7 +4165,7 @@ impl App {
         self.stop_canvas();
         let (title, artist, generation) = {
             let player = self.player.borrow();
-            let Some(item) = player.queue.get(player.index) else { return };
+            let Some(item) = player.queue.current() else { return };
             (item.title.clone(), credits(item).0, player.generation)
         };
         self.load_canvas(&title, &artist, generation);
@@ -4297,7 +4224,7 @@ impl App {
     fn restore_still_cover(self: &Rc<Self>) {
         let (thumb, generation) = {
             let player = self.player.borrow();
-            let Some(item) = player.queue.get(player.index) else { return };
+            let Some(item) = player.queue.current() else { return };
             (item.thumb.clone(), player.generation)
         };
         if let Some(image) = self.thumb(&thumb, 544, Target::Track { generation }) {
@@ -4341,7 +4268,7 @@ impl App {
             }
             audio::LOADING => {}
             _ => {
-                let index = self.player.borrow().index;
+                let index = self.player.borrow().queue.index();
                 self.play_index(index);
             }
         }
@@ -4351,16 +4278,20 @@ impl App {
         if self.party_remote("next", serde_json::json!({})) || self.connect_remote("next", serde_json::json!({})) {
             return;
         }
-        let index = {
-            let player = self.player.borrow();
-            let next = player.index + 1;
-            if next >= player.queue.len() && player.repeat != Repeat::Off {
-                0
-            } else {
-                next
+        let step = self.player.borrow().queue.next();
+        self.take_step(step);
+    }
+
+    /// Carries out what the queue says a button or a song's end leads to.
+    fn take_step(self: &Rc<Self>, step: Step) {
+        match step {
+            Step::Play(index) => self.play_index(index),
+            Step::Restart => {
+                let index = self.player.borrow().queue.index();
+                self.play_index(index);
             }
-        };
-        self.play_index(index);
+            Step::Stop => {}
+        }
     }
 
     fn previous(self: &Rc<Self>) {
@@ -4369,17 +4300,12 @@ impl App {
         {
             return;
         }
-        let (index, len, repeat) = {
-            let player = self.player.borrow();
-            (player.index, player.queue.len(), player.repeat)
-        };
-        let wrap = index == 0 && repeat != Repeat::Off && len > 1;
-        if self.audio.status.position_ms.load(Ordering::SeqCst) > 3000 || (index == 0 && !wrap) {
-            self.audio.seek(0.0);
-        } else if wrap {
-            self.play_index(len - 1);
-        } else {
-            self.play_index(index - 1);
+        let position_ms = self.audio.status.position_ms.load(Ordering::SeqCst);
+        let step = self.player.borrow().queue.previous(position_ms);
+        match step {
+            // Previous starts the song again by seeking, not reloading it.
+            Step::Restart => self.audio.seek(0.0),
+            step => self.take_step(step),
         }
     }
 
@@ -4390,11 +4316,7 @@ impl App {
         }
         let (video_id, liked) = {
             let mut player = self.player.borrow_mut();
-            let Some(id) = player
-                .queue
-                .get(player.index)
-                .and_then(|i| i.video_id.clone())
-            else {
+            let Some(id) = player.queue.current().and_then(|i| i.video_id.clone()) else {
                 return;
             };
             player.liked = !player.liked;
@@ -4416,7 +4338,7 @@ impl App {
     fn load_lyrics(self: &Rc<Self>) {
         let (item, generation) = {
             let player = self.player.borrow();
-            let Some(item) = player.queue.get(player.index).cloned() else {
+            let Some(item) = player.queue.current().cloned() else {
                 return;
             };
             (item, player.generation)
@@ -4544,13 +4466,22 @@ impl App {
         };
         let rows = Rc::new(VecModel::<LyricRow>::default());
         let mut y = 0.0;
-        let mut previous_end = 0u32;
+        // A long wait before a line gets the three interlude dots: the
+        // core's rows, as the phone lays them out.
+        let gaps: HashMap<usize, (u32, u32)> = found
+            .rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                lyrics::Row::Gap { start, end, next } => Some((next, (start, end))),
+                lyrics::Row::Line(_) => None,
+            })
+            .collect();
         for (number, line) in found.lines.iter().enumerate() {
+            let gap = gaps.get(&number).copied();
             let number = number as i32;
             if found.synced {
-                // A long wait before a line gets the three interlude dots.
-                if line.start > previous_end + 5000 {
-                    let (start, end) = (previous_end as i32, line.start as i32);
+                if let Some((start, end)) = gap {
+                    let (start, end) = (start as i32, end as i32);
                     state.rows.push((start, end, y, number - 1));
                     rows.push(LyricRow {
                         kind: 2,
@@ -4569,7 +4500,6 @@ impl App {
                     });
                     y += 18.0;
                 }
-                previous_end = line.end;
             }
             let syllable_data = |syllables: &[lyrics::Syllable]| -> ModelRc<SyllableData> {
                 // No space after a row's last word, so it lines up with the
@@ -5033,7 +4963,7 @@ impl App {
             self.attached.set(true);
             taskbar::set_playing(self.ui.get_playing());
             let player = self.player.borrow();
-            if let Some(item) = player.queue.get(player.index) {
+            if let Some(item) = player.queue.current() {
                 taskbar::set_song(&item.title, &credits_with_album(item).0);
             }
         }
@@ -5069,7 +4999,7 @@ impl App {
                     // It plays, so a later failure deserves a retry again.
                     self.retried.borrow_mut().take();
                     let player = self.player.borrow();
-                    if let Some(item) = player.queue.get(player.index) {
+                    if let Some(item) = player.queue.current() {
                         self.remember(item, 0.25);
                         let (artist, album, seconds) = credits_with_album(item);
                         let seconds = if duration > 0.0 { duration } else { seconds };
@@ -5096,7 +5026,7 @@ impl App {
                 Moment::Counted => {
                     let item = {
                         let player = self.player.borrow();
-                        player.queue.get(player.index).cloned()
+                        player.queue.current().cloned()
                     };
                     if let Some(item) = item {
                         self.remember(&item, 0.75);
@@ -5597,30 +5527,6 @@ fn songs_of(page: &Page) -> Vec<Item> {
         .collect()
 }
 
-/// Puts each song somewhere among those after `index` in a shuffled
-/// queue, and at the end of the queue's own order. A song already queued
-/// is left out. `pick(n)` chooses from 0 to below n.
-fn shuffle_into(
-    queue: &mut Vec<Item>,
-    index: usize,
-    mut order: Option<&mut Vec<Item>>,
-    items: Vec<Item>,
-    pick: impl Fn(usize) -> usize,
-) {
-    for item in items {
-        let Some(id) = item.video_id.as_deref() else { continue };
-        if queue.iter().any(|q| q.video_id.as_deref() == Some(id)) {
-            continue;
-        }
-        if let Some(order) = order.as_deref_mut() {
-            order.push(item.clone());
-        }
-        let first = (index + 1).min(queue.len());
-        let at = (first + pick(queue.len() - first + 1)).min(queue.len());
-        queue.insert(at, item);
-    }
-}
-
 /// A number from 0 to below `n`, different from call to call, for placing
 /// one song at a time somewhere random.
 fn random_below(n: usize) -> usize {
@@ -5830,21 +5736,6 @@ fn probe(args: &[String]) {
                     }
                     Err(e) => println!("    status: {e}"),
                 }
-            }
-            return;
-        }
-        // The song a video in a radio stands for: --probe song <videoId>
-        "song" => {
-            let video = client
-                .queue(Some(arg(1)), None)
-                .ok()
-                .and_then(|(items, _)| items.into_iter().next());
-            match video {
-                Some(video) => match client.song_for(&video) {
-                    Some(song) => println!("{} | {} -> {} | {} {:?}", video.title, video.subtitle, song.title, song.subtitle, song.video_id),
-                    None => println!("{} | {} -> no song", video.title, video.subtitle),
-                },
-                None => println!("no such video"),
             }
             return;
         }
@@ -6070,7 +5961,7 @@ fn probe(args: &[String]) {
             return;
         }
         // `--probe songs <query>`: the Songs tab of a search, with lengths,
-        // as matching a Spotify song sees it. `--probe songs <query> 6`
+        // as matching a Spotify song sees it. `--probe songs <query> 2`
         // searches videos instead.
         "songs" => {
             match client.search_in(arg(1), arg(2).parse().unwrap_or(1)) {
@@ -6579,6 +6470,7 @@ translate: Cell::new(load_translate()),
         }
     });
     on!(on_load_more, |app| app.load_more());
+    on!(on_load_more_again, |app| app.load_more_again());
     on!(on_sort_by, |app, column| app.sort_by(column));
     on!(on_recommend_add, |app, id| app.add_recommended(id as usize));
     on!(on_recommend_refresh, |app| app.refresh_recommended());
@@ -6825,18 +6717,6 @@ mod tests {
         assert_eq!(lead_artist(&plain, "Alex Warren"), "Alex Warren");
     }
 
-    #[test]
-    fn the_playing_song_keeps_its_place_through_moves() {
-        // Moves after the playing song leave it alone.
-        assert_eq!(index_after_move(2, 4, 6), 2);
-        // A song moved from before it to after it pulls it up one.
-        assert_eq!(index_after_move(2, 0, 5), 1);
-        // A song moved from after it to before it pushes it down one.
-        assert_eq!(index_after_move(2, 5, 0), 3);
-        // Moving the playing song itself follows it.
-        assert_eq!(index_after_move(2, 2, 7), 7);
-    }
-
     fn songs(ids: &[&str]) -> Vec<Item> {
         ids.iter()
             .map(|id| Item {
@@ -6851,35 +6731,29 @@ mod tests {
     }
 
     #[test]
-    fn late_songs_shuffle_in_after_the_playing_one_and_join_the_order() {
-        let mut queue = songs(&["a", "b", "c"]);
-        let mut order = songs(&["a", "b", "c"]);
-        // Always the latest spot, then always the earliest.
-        shuffle_into(&mut queue, 1, Some(&mut order), songs(&["d"]), |n| n - 1);
-        assert_eq!(ids(&queue), ["a", "b", "c", "d"]);
-        shuffle_into(&mut queue, 1, Some(&mut order), songs(&["e", "b"]), |_| 0);
-        // Never before or onto the playing song, and never twice.
-        assert_eq!(ids(&queue), ["a", "b", "e", "c", "d"]);
-        assert_eq!(ids(&order), ["a", "b", "c", "d", "e"]);
-    }
-
-    #[test]
-    fn shuffle_starts_with_the_picked_song_and_keeps_every_song() {
-        let out = shuffled_from(songs(&["a", "b", "c", "d", "e"]), 2);
-        assert_eq!(out[0].video_id.as_deref(), Some("c"));
-        let mut all = ids(&out);
+    fn the_desktop_queue_follows_the_shared_rules() {
+        let mut queue: Queue<Item> = Queue::default();
+        queue.set_shuffle(true, same_item);
+        queue.start(songs(&["a", "b", "c", "d", "e"]), 2);
+        // Shuffle starts with the picked song and keeps every song.
+        assert_eq!(queue.current().and_then(|i| i.video_id.as_deref()), Some("c"));
+        let mut all = ids(queue.items());
         all.sort();
         assert_eq!(all, ["a", "b", "c", "d", "e"]);
-    }
-
-    #[test]
-    fn unshuffle_restores_the_order_and_follows_the_playing_song() {
-        let original = songs(&["a", "b", "c", "d"]);
-        // Shuffled, with "b" removed and "x" added meanwhile.
-        let queue = songs(&["c", "a", "x", "d"]);
-        let (out, index) = unshuffle(original, &queue, &queue[1]);
-        assert_eq!(ids(&out), ["a", "c", "d", "x"]);
-        assert_eq!(index, 0);
+        // Songs found late go after the playing one, never twice.
+        queue.shuffle_in(songs(&["f", "b"]), same_item, |_| 0);
+        assert_eq!(queue.items().len(), 6);
+        assert_eq!(queue.items()[1].video_id.as_deref(), Some("f"));
+        // Add to queue sits right after the playing song.
+        let mut player = Player { queue, ..Player::default() };
+        assert!(player.queue_by_hand(songs(&["x"]).remove(0)).is_ok());
+        assert_eq!(player.queue.items()[1].video_id.as_deref(), Some("x"));
+        assert_eq!(player.queue_by_hand(songs(&["x"]).remove(0)), Err("That is already in the queue"));
+        assert_eq!(player.queue_by_hand(songs(&["c"]).remove(0)), Err("That is playing now"));
+        // Shuffle off: the list's own order, "x" next and "f" at the end.
+        player.queue.set_shuffle(false, same_item);
+        assert_eq!(ids(player.queue.items()), ["a", "b", "c", "x", "d", "e", "f"]);
+        assert_eq!(player.queue.index(), 2);
     }
 
     #[test]

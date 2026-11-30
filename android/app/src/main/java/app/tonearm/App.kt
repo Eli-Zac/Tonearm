@@ -325,6 +325,8 @@ fun App(core: Core, controller: MediaController?) {
         override fun follow(channelId: String, follow: Boolean, name: String) =
             libraryCall { core.follow(channelId, follow, name) }
         override fun notify(text: String) { toast = text }
+        override fun recommended(songs: List<String>, shown: List<String>) = core.recommended(songs, shown)
+        override fun addToPlaylistNow(playlistId: String, videoId: String) = core.addToPlaylist(playlistId, videoId)
         override fun addToQueue(item: Item) {
             scope.launch {
                 try {

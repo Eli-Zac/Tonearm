@@ -216,11 +216,7 @@ fn party_song(song: &Song) -> Value {
 
 /// A queued song as the host sends it: with who added it, when a member did.
 fn queued_song(song: &Song, adders: &HashMap<String, String>) -> Value {
-    let mut value = party_song(song);
-    if let Some(name) = adders.get(&song.video_id) {
-        value["added_by"] = json!(name);
-    }
-    value
+    party::with_adder(party_song(song), adders.get(&song.video_id).map(String::as_str))
 }
 
 /// A guest's view of the host's state: its songs, and a clock for its place.
@@ -830,22 +826,19 @@ impl Tonearm {
         let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
         let queue = self.queue.lock().unwrap();
         let song = queue.current().map(|s| queued_song(s, &adders));
-        let next: Vec<Value> =
-            queue.items().iter().skip(queue.index() + 1).take(30).map(|s| queued_song(s, &adders)).collect();
+        let next =
+            queue.items().iter().skip(queue.index() + 1).take(party::STATE_NEXT).map(|s| queued_song(s, &adders)).collect();
         drop(queue);
         let playback = self.playback();
-        json!({
-            "song": song,
-            "playing": matches!(playback.state, crate::PlayState::Playing),
-            // To the millisecond: the copy the player reads can be 50 ms old.
-            "position_ms": playback.position_ms + self.audio.status.position_age_ms(),
-            "duration_ms": playback.duration_ms,
-            "at": party::now_ms(),
-            // How late this phone's own sound is (Bluetooth), so a guest
-            // listening along can be as late.
-            "out_ms": output_latency(),
-            "next": next,
-        })
+        party::HostState {
+            song,
+            next,
+            playing: matches!(playback.state, crate::PlayState::Playing),
+            position_ms: playback.position_ms + self.audio.status.position_age_ms(),
+            duration_ms: playback.duration_ms,
+            out_ms: output_latency(),
+        }
+        .to_json()
     }
 
     /// Carries out a guest's request, as host.
@@ -866,18 +859,13 @@ impl Tonearm {
             // A guest's drag: places among the next songs, checked against
             // the song they saw there.
             "move" => {
-                let (Some(from), Some(to)) = (args["from"].as_u64(), args["to"].as_u64()) else { return };
-                let id = args["video_id"].as_str().unwrap_or_default();
-                let (from, to) = {
+                let places = {
                     let queue = self.queue.lock().unwrap();
-                    let start = queue.index() + 1;
-                    (start + from as usize, start + to as usize)
+                    party::move_places(args, queue.index(), queue.items().len(), |at, id| {
+                        queue.items().get(at).is_some_and(|s| s.video_id == id)
+                    })
                 };
-                let fits = {
-                    let queue = self.queue.lock().unwrap();
-                    to < queue.items().len() && queue.items().get(from).is_some_and(|s| s.video_id == id)
-                };
-                if fits {
+                if let Some((from, to)) = places {
                     self.move_in_queue(from as u32, to as u32);
                 }
             }

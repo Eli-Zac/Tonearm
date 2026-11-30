@@ -86,7 +86,7 @@ impl App {
         let status = &self.audio.status;
         let ours = status.generation.load(Ordering::SeqCst) == player.generation;
         let playing = ours && status.state.load(Ordering::SeqCst) == audio::PLAYING;
-        let song = player.queue.get(player.index);
+        let song = player.queue.current();
         let position = match (&player.resume_at, song) {
             (Some((at, seconds)), Some(song)) if song.video_id.as_ref() == Some(at) => (*seconds * 1000.0) as u64,
             // Just after a seek, the place picked, as the player bar shows
@@ -94,7 +94,7 @@ impl App {
             _ if ours => self.seek_hold.apply(status.position_now_ms(), playing),
             _ => 0,
         };
-        let next = player.queue.get(player.index + 1..).unwrap_or_default();
+        let next = player.queue.items().get(player.queue.index() + 1..).unwrap_or_default();
         let state = connect_link::state(
             song,
             next,
@@ -102,8 +102,8 @@ impl App {
             position,
             (player.duration * 1000.0) as u64,
             Some(self.local_volume()),
-            player.shuffle,
-            player.repeat,
+            player.queue.shuffle(),
+            player.queue.repeat,
             // This computer's own lyrics run on the engine's place too.
             0,
         );
@@ -206,7 +206,7 @@ impl App {
                 for _ in 0..2 {
                     let (shuffle, smart) = {
                         let player = self.player.borrow();
-                        (player.shuffle, player.smart)
+                        (player.queue.shuffle(), player.queue.smart())
                     };
                     if shuffle == on && !(on && smart) {
                         break;
@@ -219,7 +219,7 @@ impl App {
             }
             Command::Repeat(mode) => {
                 for _ in 0..3 {
-                    if self.player.borrow().repeat == mode {
+                    if self.player.borrow().queue.repeat == mode {
                         break;
                     }
                     self.cycle_repeat();
@@ -235,13 +235,13 @@ impl App {
                 let (at, playing_now) = {
                     let player = self.player.borrow();
                     let same = |i: &Item| i.video_id.is_some() && i.video_id == item.video_id;
-                    let at = index.map(|i| player.index + 1 + i).filter(|&at| player.queue.get(at).is_some_and(same));
-                    (at, player.queue.get(player.index).is_some_and(same))
+                    let at = index.map(|i| player.queue.index() + 1 + i).filter(|&at| player.queue.items().get(at).is_some_and(same));
+                    (at, player.queue.current().is_some_and(same))
                 };
                 match at {
                     Some(at) => self.play_index(at),
                     None if playing_now => {}
-                    None if self.player.borrow().queue.is_empty() => self.set_queue(vec![item], 0),
+                    None if self.player.borrow().queue.items().is_empty() => self.set_queue(vec![item], 0),
                     None => {
                         self.play_next(item);
                         self.next();
@@ -291,20 +291,19 @@ impl App {
         let (same_song, same_list) = {
             let player = self.player.borrow();
             let id = |i: &Item| i.video_id.clone();
-            (player.queue.first().map(id) == items.first().map(id), player.queue.iter().map(id).eq(items.iter().map(id)))
+            (player.queue.items().first().map(id) == items.first().map(id), player.queue.items().iter().map(id).eq(items.iter().map(id)))
         };
         if same_list {
             return;
         }
         {
             let mut player = self.player.borrow_mut();
-            player.queue = items;
-            player.index = 0;
-            player.unshuffled = None;
+            // The controlled device's queue in its order.
+            player.queue.replace(items, 0);
             player.resume_at = None;
         }
         self.rebuild_queue_model();
-        if !same_song && !self.player.borrow().queue.is_empty() {
+        if !same_song && !self.player.borrow().queue.items().is_empty() {
             self.show_track(0);
         }
     }
@@ -319,9 +318,9 @@ impl App {
         ui.set_volume(volume);
         self.party_own_back(own);
         let player = self.player.borrow();
-        ui.set_shuffle(player.shuffle);
-        ui.set_smart_shuffle(player.smart);
-        ui.set_repeat(player.repeat.number());
+        ui.set_shuffle(player.queue.shuffle());
+        ui.set_smart_shuffle(player.queue.smart());
+        ui.set_repeat(player.queue.repeat.number());
     }
 
     /// A move to this computer: the queue and the place handed over, played
@@ -426,7 +425,7 @@ impl App {
 
     /// A song picked in the queue while a remote, by its place.
     pub(crate) fn connect_remote_pick(&self, index: usize) -> bool {
-        let Some(item) = self.player.borrow().queue.get(index).cloned() else { return self.connect_showing() };
+        let Some(item) = self.player.borrow().queue.items().get(index).cloned() else { return self.connect_showing() };
         self.with_remote(|link| link.remote_play(&item, Some(index)))
     }
 

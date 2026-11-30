@@ -111,6 +111,21 @@ impl<T: Clone> Queue<T> {
         self.smart = on && self.shuffle;
     }
 
+    /// Smart shuffle's picks from a radio: the songs not in the queue
+    /// already, each once, at most [`SMART_MOST`]. The same on both apps.
+    pub fn smart_picks(&self, radio: impl IntoIterator<Item = T>, same: impl Fn(&T, &T) -> bool) -> Vec<T> {
+        let mut picks: Vec<T> = Vec::new();
+        for item in radio {
+            if picks.len() == SMART_MOST {
+                break;
+            }
+            if !self.items.iter().chain(&picks).any(|known| same(known, &item)) {
+                picks.push(item);
+            }
+        }
+        picks
+    }
+
     /// Mixes suggested songs into what is still to come, as `mix_in` does,
     /// after the songs the user queued.
     pub fn mix_in(&mut self, picks: impl IntoIterator<Item = T>) {
@@ -151,6 +166,40 @@ impl<T: Clone> Queue<T> {
         } else {
             self.unshuffled = None;
             self.set(items, index);
+        }
+    }
+
+    /// A new list as it comes, unshuffled even with shuffle on: a list
+    /// that must keep its order, or a Party host's queue shown to a guest.
+    /// Shuffle stays as it was; turning it off then leaves the order.
+    pub fn replace(&mut self, items: Vec<T>, index: usize) {
+        self.unshuffled = None;
+        self.set(items, index);
+    }
+
+    /// Whether the order from before shuffle is kept, to put back when
+    /// shuffle ends.
+    pub fn has_order(&self) -> bool {
+        self.unshuffled.is_some()
+    }
+
+    /// Songs found after a shuffled list started (a Spotify playlist still
+    /// being matched): each goes somewhere random among the songs still to
+    /// play after the ones the user queued, as if it had been there when
+    /// shuffle dealt them, and at the end of the list's own order, so
+    /// turning shuffle off puts it where it belongs. A song already in the
+    /// queue is left out. `pick(n)` chooses from 0 to below n.
+    pub fn shuffle_in(&mut self, items: impl IntoIterator<Item = T>, same: impl Fn(&T, &T) -> bool, pick: impl Fn(usize) -> usize) {
+        for item in items {
+            if self.items.iter().any(|q| same(q, &item)) {
+                continue;
+            }
+            if let Some(order) = self.unshuffled.as_mut() {
+                order.push(item.clone());
+            }
+            let first = self.queued_end().max((self.index + 1).min(self.items.len()));
+            let at = (first + pick(self.items.len() - first + 1)).min(self.items.len());
+            self.items.insert(at, item);
         }
     }
 
@@ -427,6 +476,46 @@ pub fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn found_songs_go_after_the_ones_queued_and_into_the_old_order() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set_shuffle(true, |a, b| a == b);
+        q.start(vec![1, 2, 3], 0);
+        assert!(q.has_order());
+        q.add(9, |s| *s == 9);
+        // Always the last place it may take: after 9, the song queued.
+        q.shuffle_in([4, 2, 5], |a, b| a == b, |n| n - 1);
+        assert_eq!(q.items().len(), 6, "2 is in already");
+        assert_eq!(q.items()[0], 1);
+        assert_eq!(q.items()[1], 9);
+        assert_eq!(q.queued(), 1);
+        // The first place it may take: still after 9.
+        q.shuffle_in([6], |a, b| a == b, |_| 0);
+        assert_eq!(q.items()[2], 6);
+        // Shuffle off: the list's own order, the found songs at its end.
+        q.set_shuffle(false, |a, b| a == b);
+        assert_eq!(q.items(), &[1, 9, 2, 3, 4, 5, 6][..]);
+    }
+
+    #[test]
+    fn smart_picks_leave_out_songs_queued_or_repeated() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2, 3], 0);
+        let picks = q.smart_picks([2, 4, 4, 5], |a, b| a == b);
+        assert_eq!(picks, vec![4, 5]);
+        let many = q.smart_picks(10..100, |a, b| a == b);
+        assert_eq!(many.len(), SMART_MOST);
+    }
+
+    #[test]
+    fn replace_keeps_the_order_given() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set_shuffle(true, |a, b| a == b);
+        q.replace(vec![1, 2, 3], 1);
+        assert_eq!((q.items(), q.index()), (&[1, 2, 3][..], 1));
+        assert!(q.shuffle() && !q.has_order());
+    }
 
     #[test]
     fn insert_keeps_the_song_playing() {

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tonearm_core::innertube::model::{self, Kind};
+use tonearm_core::innertube::model::Kind;
 use tonearm_core::queue::{Added, Queue, Repeat, Step};
 use tonearm_core::{audio, history, innertube, listen, offline, resolver, services, store, suggest};
 
@@ -532,8 +532,8 @@ impl Tonearm {
     /// A song card tapped: plays the song, then its radio. A music video
     /// plays the album track it is of, so its radio is songs.
     pub fn play_radio(&self, item: Item) -> Result<(), TonearmError> {
+        // A video plays as the video, as YouTube Music lists it.
         let core = pages::core_item(&item);
-        let core = self.client.song_for(&core).unwrap_or(core);
         let Some(first) = song(&core) else {
             return Err("Nothing to play".to_string().into());
         };
@@ -811,6 +811,15 @@ impl Tonearm {
 
     pub fn add_to_playlist(&self, playlist_id: String, video_id: String) -> Result<(), TonearmError> {
         Ok(self.client.add_to_playlist(&playlist_id, &video_id)?)
+    }
+
+    /// "Recommended" under a playlist of the user's own, as the desktop's:
+    /// up to ten songs like the playlist's `songs` (video ids), leaving out
+    /// those and the ones `shown` before. Blocking: call it off the main
+    /// thread.
+    pub fn recommended(&self, songs: Vec<String>, shown: Vec<String>) -> Vec<Item> {
+        let shown: std::collections::HashSet<String> = shown.into_iter().collect();
+        tonearm_core::recommend::pick(&self.client, &songs, &shown).iter().map(pages::item).collect()
     }
 
     /// Takes a song row out of one of the user's playlists, as the
@@ -1162,14 +1171,8 @@ impl Tonearm {
             }
             *asked = last.video_id.clone();
         }
-        // A video's radio is videos: seed it with the song instead.
-        let seed = model::Item {
-            video_id: Some(last.video_id.clone()),
-            title: last.title.clone(),
-            ..model::Item::default()
-        };
-        let seed = self.client.song_for(&seed).and_then(|s| s.video_id).unwrap_or(last.video_id.clone());
-        let Ok((items, _)) = self.client.queue(Some(&seed), None) else { return };
+        // The radio YouTube Music gives for the song or video itself.
+        let Ok((items, _)) = self.client.queue(Some(&last.video_id), None) else { return };
         let mut queue = self.queue.lock().unwrap();
         // Only onto the same queue, still ending with that song.
         if queue.items().last().map(|s| &s.video_id) != Some(&last.video_id) {
@@ -1414,26 +1417,14 @@ impl Tonearm {
     /// radio, less what the queue has already.
     fn mix_in_suggestions(&self) {
         let Some(playing) = self.current_song() else { return };
-        // A video's radio is videos. Seed it with the song instead.
-        let seed = model::Item {
-            video_id: Some(playing.video_id.clone()),
-            title: playing.title.clone(),
-            ..model::Item::default()
-        };
-        let seed = self.client.song_for(&seed).and_then(|s| s.video_id).unwrap_or(playing.video_id.clone());
-        let Ok((items, _)) = self.client.queue(Some(&seed), None) else { return };
+        // The radio YouTube Music gives for the song or video itself.
+        let Ok((items, _)) = self.client.queue(Some(&playing.video_id), None) else { return };
         let mut queue = self.queue.lock().unwrap();
         // Only into the same queue, still on that song, still smart.
         if !queue.smart() || queue.current().map(|s| &s.video_id) != Some(&playing.video_id) {
             return;
         }
-        let known: std::collections::HashSet<String> = queue.items().iter().map(|s| s.video_id.clone()).collect();
-        let picks: Vec<Song> = items
-            .iter()
-            .filter_map(song)
-            .filter(|s| !known.contains(&s.video_id))
-            .take(tonearm_core::queue::SMART_MOST)
-            .collect();
+        let picks = queue.smart_picks(items.iter().filter_map(song), |a, b| a.video_id == b.video_id);
         if picks.is_empty() {
             return;
         }
@@ -1502,6 +1493,33 @@ pub fn backdrop(rgba: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
     let n = tonearm_core::backdrop::BASE;
     tonearm_core::backdrop::wave(&base, n, n, t)
+}
+
+/// How many times the next part of a long page is tried before Try again
+/// shows, as on the desktop.
+#[uniffi::export]
+pub fn more_retries() -> u32 {
+    tonearm_core::innertube::MORE_RETRIES
+}
+
+/// How long to wait before trying the next part of a page again after
+/// `failures` failed tries: None once Try again should show instead.
+#[uniffi::export]
+pub fn more_retry_after_ms(failures: u32) -> Option<u64> {
+    tonearm_core::innertube::more_retry_after(failures).map(|d| d.as_millis() as u64)
+}
+
+/// A place or length in a song as "m:ss", as the desktop shows it.
+#[uniffi::export]
+pub fn clock_text(ms: i64) -> String {
+    tonearm_core::words::clock(ms)
+}
+
+/// "just now", "5 minutes ago", from a time in milliseconds since 1970, as
+/// the desktop words it.
+#[uniffi::export]
+pub fn ago_text(millis: i64) -> String {
+    tonearm_core::words::ago(millis)
 }
 
 /// A page of the library, whose artists are followed, by its browse id.

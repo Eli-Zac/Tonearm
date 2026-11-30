@@ -23,6 +23,17 @@ const IOS_VERSION: &str = "20.10.4";
 pub const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
+/// How many times the next part of a long page (a playlist's next songs,
+/// more results) is tried before the app offers Try again.
+pub const MORE_RETRIES: u32 = 3;
+
+/// How long to wait before trying the next part of a page again after
+/// `failures` failed tries in a row: a moment longer each time. None once
+/// it is time to stop and offer Try again. The same on both apps.
+pub fn more_retry_after(failures: u32) -> Option<Duration> {
+    (failures < MORE_RETRIES).then(|| Duration::from_millis(1500 * failures as u64))
+}
+
 /// Google's image hosts resize on request. Asking for the size we draw
 /// saves both download and decode work.
 pub fn sized(url: &str, px: u32) -> String {

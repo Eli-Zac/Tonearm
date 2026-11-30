@@ -120,9 +120,9 @@ impl Tonearm {
         // keeps the length the engine measured, for the progress line.
         let status = &self.audio.status;
         let measured = (status.generation.load(Ordering::SeqCst) == self.generation.load(Ordering::SeqCst))
-            .then(|| status.duration_ms.load(Ordering::SeqCst) / 1000)
-            .filter(|s| *s > 0)
-            .map(|s| format!("{}:{:02}", s / 60, s % 60));
+            .then(|| status.duration_ms.load(Ordering::SeqCst))
+            .filter(|ms| *ms >= 1000)
+            .map(|ms| tonearm_core::words::clock(ms as i64));
         {
             let queue = self.queue.lock().unwrap();
             if queue.items().is_empty() {
@@ -225,13 +225,7 @@ impl Tonearm {
         *self.resume_at.lock().unwrap() = Some((id.clone(), 0));
         self.changed();
         // Its radio after it, as a song card tapped plays.
-        let seed = Item {
-            kind: Kind::Song,
-            video_id: Some(id.clone()),
-            ..Item::default()
-        };
-        let seed = self.client.song_for(&seed).and_then(|s| s.video_id).unwrap_or(id.clone());
-        let Ok((items, _)) = self.client.queue(Some(&seed), None) else { return };
+        let Ok((items, _)) = self.client.queue(Some(&id), None) else { return };
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| s.video_id != id).collect();
         let mut queue = self.queue.lock().unwrap();
         if queue.items().len() == 1 && queue.current().is_some_and(|s| s.video_id == id) {

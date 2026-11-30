@@ -623,10 +623,8 @@ private fun ModeButton(glyph: String, on: Boolean, faint: Boolean = false, onCli
     }
 }
 
-fun clock(ms: Long): String {
-    val s = ms.coerceAtLeast(0) / 1000
-    return "%d:%02d".format(s / 60, s % 60)
-}
+/** "m:ss", worded by the shared core as the desktop words it. */
+fun clock(ms: Long): String = uniffi.tonearm_android.clockText(ms)
 
 private fun Modifier.onSizeChangedWidth(set: (Int) -> Unit) =
     this.onSizeChanged { set(it.width.coerceAtLeast(1)) }

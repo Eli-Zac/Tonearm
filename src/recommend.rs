@@ -1,18 +1,15 @@
 //! "Recommended" under a playlist of the user's own: songs like the ones in
 //! it, each with a button that adds it. Refresh shows ten more.
 
+//! The picking is the core's (`tonearm_core::recommend`), shared with the
+//! phone; this draws the section.
+
 use crate::innertube::model::{Item, PageKind};
 use crate::{on_ui, App, Place, RowData, Target};
 use slint::Model;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
-
-/// How many songs show at a time.
-const SHOWN: usize = 10;
-/// How many songs of the playlist the suggestions are drawn from. Each one
-/// is a radio fetched, so a few, picked afresh each refresh.
-const SEEDS: usize = 3;
 
 /// The section on the open page.
 #[derive(Default)]
@@ -70,8 +67,8 @@ impl App {
     /// Fetches songs for the section, other than those in the playlist or
     /// shown before.
     pub fn refresh_recommended(self: &Rc<Self>) {
-        let songs: Vec<Item> = self.page_songs().into_iter().map(|(_, s)| s).collect();
-        let (generation, token, mut skip) = {
+        let songs: Vec<String> = self.page_songs().into_iter().filter_map(|(_, s)| s.video_id).collect();
+        let (generation, token, shown) = {
             let mut page = self.page.borrow_mut();
             let generation = page.generation;
             let Some(rec) = page.recommend.as_mut() else {
@@ -80,36 +77,10 @@ impl App {
             rec.token += 1;
             (generation, rec.token, rec.shown.clone())
         };
-        skip.extend(songs.iter().filter_map(|s| s.video_id.clone()));
         self.show_recommended(Vec::new(), true);
-        let seeds: Vec<String> = crate::shuffled(songs)
-            .into_iter()
-            .filter_map(|s| s.video_id)
-            .take(SEEDS)
-            .collect();
         let client = self.client.clone();
         self.api.run(move || {
-            // Each seed's radio, taken in turns so no one song leads.
-            let radios: Vec<Vec<Item>> = seeds
-                .iter()
-                .filter_map(|id| client.queue(Some(id), None).ok())
-                .map(|(items, _)| items)
-                .collect();
-            let mut picks = Vec::new();
-            let mut seen = skip;
-            let longest = radios.iter().map(Vec::len).max().unwrap_or(0);
-            'all: for i in 0..longest {
-                for radio in &radios {
-                    let Some(item) = radio.get(i) else { continue };
-                    let Some(id) = item.video_id.clone() else { continue };
-                    if seen.insert(id) {
-                        picks.push(item.clone());
-                        if picks.len() == SHOWN {
-                            break 'all;
-                        }
-                    }
-                }
-            }
+            let picks = tonearm_core::recommend::pick(&client, &songs, &shown);
             on_ui(move |app| {
                 let current = {
                     let page = app.page.borrow();

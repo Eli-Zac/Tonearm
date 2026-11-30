@@ -161,8 +161,8 @@ impl App {
             QUEUE_ITEM | PLAYING => {
                 let (item, playing) = {
                     let player = self.player.borrow();
-                    let index = if source == PLAYING { player.index } else { id };
-                    (player.queue.get(index).cloned(), index == player.index)
+                    let index = if source == PLAYING { player.queue.index() } else { id };
+                    (player.queue.items().get(index).cloned(), index == player.queue.index())
                 };
                 if let Some(item) = item {
                     self.item_lines(&mut lines, &item, playing);
@@ -689,38 +689,19 @@ impl App {
         if self.party_guest_add(&item, true) || self.connect_add(&item, true) {
             return;
         }
-        if self.player.borrow().queue.is_empty() {
+        if self.player.borrow().queue.items().is_empty() {
             self.set_queue(vec![item], 0);
             return;
         }
         let title = item.title.clone();
-        {
-            let mut player = self.player.borrow_mut();
-            let current = player.index;
-            let same = |i: &Item| i.video_id.as_deref() == Some(video_id.as_str());
-            if player.queue.get(current).is_some_and(same) {
-                drop(player);
-                self.toast("That is playing now");
-                return;
-            }
-            // Already next: moving it would rebuild the queue for nothing.
-            if player.queue.get(current + 1).is_some_and(same) {
-                // Now as one queued by hand.
-                player.queued.insert(video_id.clone());
-                drop(player);
-                self.toast(format!("{title} already plays next"));
-                return;
-            }
-            if let Some(at) = player.queue.iter().position(same) {
-                player.queue.remove(at);
-                if at < current {
-                    player.index -= 1;
-                }
-            }
-            let at = (player.index + 1).min(player.queue.len());
-            player.queue.insert(at, item);
-            // First of the songs queued by hand.
-            player.queued.insert(video_id);
+        // First of the songs queued by hand; a copy further on moves up.
+        let added = self.player.borrow_mut().queue.play_next(item, |i| crate::same_song(i, &video_id));
+        match added {
+            tonearm_core::queue::Added::Playing => return self.toast("That is playing now"),
+            // Already next (now as one queued by hand): moving it would
+            // rebuild the queue for nothing.
+            tonearm_core::queue::Added::AlreadyNext => return self.toast(format!("{title} already plays next")),
+            _ => {}
         }
         self.rebuild_queue_model();
         self.prefetch_next();
@@ -737,7 +718,7 @@ impl App {
         if self.party_guest_add(&item, false) || self.connect_add(&item, false) {
             return;
         }
-        if self.player.borrow().queue.is_empty() {
+        if self.player.borrow().queue.items().is_empty() {
             self.set_queue(vec![item], 0);
             return;
         }
@@ -761,7 +742,7 @@ impl App {
             // never clear this, so let the next one start.
             player.extending = false;
             player.model = Rc::new(VecModel::default());
-            (player.queue.clone(), player.queue_generation, player.index)
+            (player.queue.items().to_vec(), player.queue_generation, player.queue.index())
         };
         let model = self.player.borrow().model.clone();
         for (i, item) in items.iter().enumerate() {

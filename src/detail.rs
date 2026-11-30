@@ -358,7 +358,7 @@ impl App {
             }
         }
         let player = self.player.borrow();
-        for (index, item) in player.queue.iter().enumerate() {
+        for (index, item) in player.queue.items().iter().enumerate() {
             mark(&player.model, index, item);
         }
         drop(player);

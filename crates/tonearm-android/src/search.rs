@@ -98,8 +98,8 @@ impl Tonearm {
         Ok(pages::page(&page))
     }
 
-    /// One tab of the results, as the desktop's: 0 all, 1 songs, 2 albums,
-    /// 3 artists, 4 playlists, 5 podcasts.
+    /// One tab of the results, as the desktop's: 0 all, 1 songs, 2 videos,
+    /// 3 albums, 4 artists, 5 playlists, 6 podcasts.
     pub fn search_tab(&self, query: String, tab: u32) -> Result<pages::Page, TonearmError> {
         if tab == 0 {
             return self.search_page(query);

@@ -110,6 +110,12 @@ interface Actions {
     fun follow(channelId: String, follow: Boolean, name: String) {}
     /** Tells the user something, in a toast. */
     fun notify(text: String) {}
+    /** "Recommended" under a playlist of the user's own, as the desktop's:
+     *  songs like `songs` (video ids), none of them nor `shown`. Blocks. */
+    fun recommended(songs: List<String>, shown: List<String>): List<Item> = emptyList()
+    /** Adds a song to one of the user's playlists. Blocks; throws when it
+     *  doesn't go in. */
+    fun addToPlaylistNow(playlistId: String, videoId: String) {}
     /** Saves songs on the phone, to play offline. */
     fun download(items: List<Item>) {}
     /** Saves every song of an album or playlist, fetched first. */
@@ -1175,6 +1181,26 @@ private fun PageViewBody(
                     delay(750)
                 }
             }
+            // "Recommended" under a playlist of the user's own, as on the
+            // desktop: once the whole playlist is in, songs like it, each
+            // with Add, and Refresh for others. Null while they load.
+            val canRecommend = canRemove && shown.continuation == null && songIds.isNotEmpty()
+            var recommended by remember(key) { mutableStateOf<List<Item>?>(null) }
+            var recommendedBefore by remember(key) { mutableStateOf(emptySet<String>()) }
+            var recommendRefresh by remember(key) { mutableIntStateOf(0) }
+            LaunchedEffect(canRecommend, recommendRefresh) {
+                if (!canRecommend) return@LaunchedEffect
+                recommended = null
+                val found = try {
+                    withContext(Dispatchers.IO) { actions.recommended(songIds, recommendedBefore.toList()) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                recommendedBefore = recommendedBefore + found.mapNotNull { it.videoId }
+                recommended = found
+            }
             // A Spotify playlist's rows become playable as they match.
             val spotifyId = pageId?.takeIf { it.startsWith("spotify:") }
             LaunchedEffect(key, spotifyId) {
@@ -1235,8 +1261,8 @@ private fun PageViewBody(
                         // A slow or dropped connection: keep the way on, and
                         // try again in a moment.
                         moreFailures++
-                        if (moreFailures < MORE_RETRIES) {
-                            delay(1500L * moreFailures)
+                        uniffi.tonearm_android.moreRetryAfterMs(moreFailures.toUInt())?.let { wait ->
+                            delay(wait.toLong())
                             moreAttempt++
                         }
                     } finally {
@@ -1289,6 +1315,57 @@ private fun PageViewBody(
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.
                 if (loadingMore) items(3) { RowSkeleton(it + 5) }
+                if (canRecommend && playlistId != null) {
+                    item(contentType = "title") {
+                        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 10.dp)) {
+                            Title("Recommended", size = 20.sp, weight = FontWeight.Bold)
+                            Dim("Based on what’s in this playlist")
+                        }
+                    }
+                    val picks = recommended
+                    when {
+                        picks == null -> items(3) { RowSkeleton(it + 2) }
+                        picks.isEmpty() -> item(contentType = "note") {
+                            Dim("No suggestions right now. Try Refresh.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                        }
+                        else -> items(picks, key = { "rec:" + (it.videoId ?: it.title) }, contentType = { "recommended" }) { item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) {
+                                    ItemRow(
+                                        item,
+                                        playing = item.videoId != null && item.videoId == actions.playing,
+                                        onClick = { actions.playList(listOf(item), 0) },
+                                        onPlay = { actions.menu(item) },
+                                    )
+                                }
+                                // Into the playlist, and out of the section at
+                                // once, so it can't go in twice.
+                                PillButton("Add", modifier = Modifier.padding(end = 12.dp)) {
+                                    val id = item.videoId ?: return@PillButton
+                                    recommended = recommended?.filter { it !== item }
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) { actions.addToPlaylistNow(playlistId, id) }
+                                            actions.notify("Added ${item.title} to this playlist")
+                                        } catch (e: kotlinx.coroutines.CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            actions.notify(e.message ?: "Couldn't add that")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item(contentType = "refresh") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                            // Waits while the songs load, as the desktop's.
+                            PillButton(if (picks == null) "Finding songs…" else "Refresh") {
+                                if (recommended != null) recommendRefresh++
+                            }
+                        }
+                    }
+                }
                 // The rest would not load: says so, rather than the list
                 // just ending as if that were all of it.
                 if (moreStuck && shown.continuation != null && !loadingMore) {
@@ -1350,8 +1427,9 @@ fun LoadFailed(message: String, offline: Boolean, onDownloads: () -> Unit, onRet
     LoadFailedView(message, offline, onDownloads, onRetry)
 }
 
-/** How many times the next shelves are tried before Try again shows. */
-private const val MORE_RETRIES = 3
+/** How many times the next shelves are tried before Try again shows: the
+ *  shared core's rule, as the desktop's. */
+private val MORE_RETRIES = uniffi.tonearm_android.moreRetries().toInt()
 
 /**
  * The shelves loaded so far with the next ones after them. A list that

@@ -29,9 +29,9 @@ use tonearm_core::party_sync::Governor;
 /// This computer's own queue, put aside while another device's songs show
 /// (a Party's host's, or the device Tonearm Connect controls).
 pub(crate) struct Own {
-    queue: Vec<Item>,
-    index: usize,
-    unshuffled: Option<Vec<Item>>,
+    /// The whole queue as it was: songs, place, shuffle's old order and
+    /// the songs queued by hand.
+    queue: tonearm_core::queue::Queue<Item>,
     /// Where in its song, in seconds.
     position: f32,
     playing_from: String,
@@ -492,33 +492,28 @@ impl App {
         let party = self.party.borrow();
         let adders = party.as_ref().map(|h| &h.adders);
         let queued = |item: &Item| {
-            let mut value = party::song_json(item);
-            if let Some(name) = item.video_id.as_ref().and_then(|id| adders?.get(id)) {
-                value["added_by"] = json!(name);
-            }
-            value
+            let added_by = item.video_id.as_ref().and_then(|id| adders?.get(id));
+            party::with_adder(party::song_json(item), added_by.map(String::as_str))
         };
         let player = self.player.borrow();
-        let song = player.queue.get(player.index).map(queued);
-        let next: Vec<Value> = player.queue.iter().skip(player.index + 1).take(30).map(queued).collect();
+        let song = player.queue.current().map(queued);
+        let next = player.queue.items().iter().skip(player.queue.index() + 1).take(party::STATE_NEXT).map(queued).collect();
         let status = &self.audio.status;
         let playing = status.state.load(Ordering::SeqCst) == audio::PLAYING;
         // The engine's place belongs to the song shown only once it has
         // opened it; until then it is the top.
         let ours = status.generation.load(Ordering::SeqCst) == player.generation;
-        // To the millisecond: the copy read here can be 50 ms old.
-        let position = if ours { status.position_now_ms() } else { 0 };
-        json!({
-            "song": song,
-            "playing": playing && ours,
-            "position_ms": position,
-            "duration_ms": (player.duration * 1000.0) as u64,
-            "at": party::now_ms(),
-            // How late this computer's sound is past its own speakers. Not
-            // known on the desktop (rodio can't tell a Bluetooth output's delay).
-            "out_ms": OUT_MS,
-            "next": next,
-        })
+        party::HostState {
+            song,
+            next,
+            playing: playing && ours,
+            position_ms: if ours { status.position_now_ms() } else { 0 },
+            duration_ms: (player.duration * 1000.0) as u64,
+            // Not known on the desktop (rodio can't tell a Bluetooth
+            // output's delay).
+            out_ms: OUT_MS,
+        }
+        .to_json()
     }
 
     fn party_tick(self: &Rc<Self>) {
@@ -637,16 +632,15 @@ impl App {
             let player = self.player.borrow();
             let id = |i: &Item| i.video_id.clone();
             (
-                showing && player.queue.first().map(id) == items.first().map(id),
-                showing && player.queue.iter().map(id).eq(items.iter().map(id)),
+                showing && player.queue.items().first().map(id) == items.first().map(id),
+                showing && player.queue.items().iter().map(id).eq(items.iter().map(id)),
             )
         };
         if !same_list {
             {
                 let mut player = self.player.borrow_mut();
-                player.queue = items;
-                player.index = 0;
-                player.unshuffled = None;
+                // The host's queue in the host's order.
+                player.queue.replace(items, 0);
                 player.resume_at = None;
             }
             self.rebuild_queue_model();
@@ -678,7 +672,7 @@ impl App {
         let own = {
             let player = self.player.borrow();
             let status = &self.audio.status;
-            let current = player.queue.get(player.index).and_then(|i| i.video_id.clone());
+            let current = player.queue.current().and_then(|i| i.video_id.clone());
             let position = match &player.resume_at {
                 Some((at, seconds)) if current.as_ref() == Some(at) => *seconds,
                 _ if status.generation.load(Ordering::SeqCst) == player.generation => {
@@ -688,8 +682,6 @@ impl App {
             };
             Own {
                 queue: player.queue.clone(),
-                index: player.index,
-                unshuffled: player.unshuffled.clone(),
                 position,
                 playing_from: self.playing_from.borrow().clone(),
             }
@@ -707,14 +699,10 @@ impl App {
     /// The guest's own queue and song again, paused where they were.
     pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
         *self.playing_from.borrow_mut() = own.playing_from;
-        {
-            let mut player = self.player.borrow_mut();
-            player.queue = own.queue;
-            player.index = own.index;
-            player.unshuffled = own.unshuffled;
-        }
+        let index = own.queue.index();
+        self.player.borrow_mut().queue = own.queue;
         self.rebuild_queue_model();
-        if self.player.borrow().queue.is_empty() {
+        if self.player.borrow().queue.items().is_empty() {
             // Nothing of its own: the player as a fresh start shows it.
             let ui = &self.ui;
             ui.set_has_track(false);
@@ -730,7 +718,7 @@ impl App {
             ui.set_playing(false);
             return;
         }
-        if let Some((item, _, _)) = self.show_track(own.index) {
+        if let Some((item, _, _)) = self.show_track(index) {
             if let Some(id) = item.video_id {
                 self.show_resume_point(id, own.position);
             }
@@ -788,7 +776,7 @@ impl App {
             let party = self.party.borrow();
             let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
             let player = self.player.borrow();
-            let song = here.own.as_ref().and_then(|_| player.queue.first().cloned());
+            let song = here.own.as_ref().and_then(|_| player.queue.items().first().cloned());
             match (song, here.clock.clone()) {
                 (Some(item), Some(clock)) => (item, clock, here.muted, here.opening.clone()),
                 _ => {
@@ -973,7 +961,7 @@ impl App {
         }
         here.opening = None;
         // The guest may have left, turned this off, or the host moved on.
-        let current = self.player.borrow().queue.first().and_then(|i| i.video_id.clone());
+        let current = self.player.borrow().queue.items().first().and_then(|i| i.video_id.clone());
         let Some(clock) = here.clock.clone().filter(|_| here.local && current.as_deref() == Some(id)) else { return };
         let now = Instant::now();
         let mut loaded =
@@ -1112,7 +1100,7 @@ impl App {
         if !self.party_showing() {
             return false;
         }
-        let item = self.player.borrow().queue.get(index).cloned();
+        let item = self.player.borrow().queue.items().get(index).cloned();
         if let Some(item) = item.filter(|_| index > 0) {
             self.party_remote("play_item", json!({ "item": party::song_json(&item), "index": index - 1 }));
         }
@@ -1124,7 +1112,7 @@ impl App {
         if !self.party_showing() {
             return false;
         }
-        let id = self.player.borrow().queue.get(from).and_then(|i| i.video_id.clone());
+        let id = self.player.borrow().queue.items().get(from).and_then(|i| i.video_id.clone());
         if let Some(id) = id.filter(|_| from > 0 && to > 0) {
             self.party_remote("move", json!({ "from": from - 1, "to": to - 1, "video_id": id }));
         }
@@ -1172,7 +1160,7 @@ impl App {
                 // already queued, which Add to queue leaves as it is.
                 let next = args["next"].as_bool().unwrap_or(false);
                 if let Some(id) = item.video_id.clone() {
-                    let queued = self.player.borrow().queue.iter().any(|i| i.video_id.as_deref() == Some(id.as_str()));
+                    let queued = self.player.borrow().queue.items().iter().any(|i| i.video_id.as_deref() == Some(id.as_str()));
                     if next || !queued {
                         if let Some(here) = self.party.borrow_mut().as_mut() {
                             here.adders.insert(id, from_name.to_string());
@@ -1201,17 +1189,13 @@ impl App {
             // A guest's drag: places among the next songs, checked against
             // the song they saw there.
             "move" => {
-                let (Some(from), Some(to)) = (args["from"].as_u64(), args["to"].as_u64()) else { return };
-                let id = args["video_id"].as_str().unwrap_or_default();
-                let (from, to, fits) = {
+                let places = {
                     let player = self.player.borrow();
-                    let start = player.index + 1;
-                    let (from, to) = (start + from as usize, start + to as usize);
-                    let fits = to < player.queue.len()
-                        && player.queue.get(from).is_some_and(|i| i.video_id.as_deref() == Some(id));
-                    (from, to, fits)
+                    party::move_places(args, player.queue.index(), player.queue.items().len(), |at, id| {
+                        player.queue.items().get(at).is_some_and(|i| i.video_id.as_deref() == Some(id))
+                    })
                 };
-                if fits {
+                if let Some((from, to)) = places {
                     self.move_queued(from, to);
                 }
             }
@@ -1230,7 +1214,7 @@ impl App {
         let Some(id) = item.video_id.clone() else { return };
         let (empty, known) = {
             let player = self.player.borrow();
-            (player.queue.is_empty(), player.queue.iter().any(|i| i.video_id.as_deref() == Some(id.as_str())))
+            (player.queue.items().is_empty(), player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id.as_str())))
         };
         if empty {
             self.set_queue(vec![item], 0);

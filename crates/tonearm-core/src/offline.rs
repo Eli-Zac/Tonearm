@@ -208,8 +208,7 @@ pub fn downloads() -> Vec<Item> {
                 }
             }
             if item.duration.is_empty() && s.seconds > 0.0 {
-                let total = s.seconds as u32;
-                item.duration = format!("{}:{:02}", total / 60, total % 60);
+                item.duration = crate::words::clock_seconds(s.seconds as f32);
             }
             item
         })

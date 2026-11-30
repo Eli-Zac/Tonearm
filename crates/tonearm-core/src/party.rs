@@ -126,6 +126,62 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// How many of the songs after the playing one a host's state carries.
+pub const STATE_NEXT: usize = 30;
+
+/// A song in a host's state (as [`song_json`] makes it), with the name of
+/// the guest who added it, if one did.
+pub fn with_adder(mut song: Value, added_by: Option<&str>) -> Value {
+    if let Some(name) = added_by {
+        song["added_by"] = json!(name);
+    }
+    song
+}
+
+/// What a host sends: the song, playing or not, where in it and when that
+/// was measured, and the next songs with who added each. Both apps fill it
+/// from their own player; [`HostState::to_json`] is the message.
+pub struct HostState {
+    /// The playing song, from [`song_json`] and [`with_adder`].
+    pub song: Option<Value>,
+    /// Up to [`STATE_NEXT`] songs after it, the same way.
+    pub next: Vec<Value>,
+    pub playing: bool,
+    /// To the millisecond: the copy a player reads can be 50 ms old.
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    /// How late the host's sound is past its own speakers (Bluetooth), so a
+    /// guest listening along can be as late. 0 where it can't be measured.
+    pub out_ms: u64,
+}
+
+impl HostState {
+    pub fn to_json(self) -> Value {
+        json!({
+            "song": self.song,
+            "playing": self.playing,
+            "position_ms": self.position_ms,
+            "duration_ms": self.duration_ms,
+            "at": now_ms(),
+            "out_ms": self.out_ms,
+            "next": self.next,
+        })
+    }
+}
+
+/// A guest's drag in the host's queue (`move`: `from`, `to`, `video_id`).
+/// `from` and `to` count places among the next songs, so 0 is the song
+/// after the playing one. Gives the two places in the whole queue, or None
+/// when they no longer fit: `to` past the end, or the song at `from` no
+/// longer the one the guest saw there. `is_at(place, video_id)` says
+/// whether that song is at that place in the host's queue.
+pub fn move_places(args: &Value, index: usize, len: usize, is_at: impl Fn(usize, &str) -> bool) -> Option<(usize, usize)> {
+    let (from, to) = (args["from"].as_u64()? as usize, args["to"].as_u64()? as usize);
+    let id = args["video_id"].as_str().unwrap_or_default();
+    let (from, to) = (index + 1 + from, index + 1 + to);
+    (to < len && from < len && is_at(from, id)).then_some((from, to))
+}
+
 /// How often a host sends its state while nothing changes, so a guest who
 /// missed a message catches up.
 pub const STATE_EVERY: Duration = Duration::from_secs(15);
@@ -488,6 +544,28 @@ fn party_event(incoming: Incoming) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_drag_lands_only_where_it_still_fits() {
+        let queue = ["a", "b", "c", "d", "e"];
+        let is_at = |place: usize, id: &str| queue.get(place) == Some(&id);
+        let drag = |from: u64, to: u64, id: &str| json!({ "from": from, "to": to, "video_id": id });
+        // Playing "b" (1): the next songs start at "c" (2).
+        assert_eq!(move_places(&drag(0, 2, "c"), 1, queue.len(), is_at), Some((2, 4)));
+        // The guest saw another song there.
+        assert_eq!(move_places(&drag(0, 2, "d"), 1, queue.len(), is_at), None);
+        // Past the end.
+        assert_eq!(move_places(&drag(0, 3, "c"), 1, queue.len(), is_at), None);
+        // Missing numbers.
+        assert_eq!(move_places(&json!({ "video_id": "c" }), 1, queue.len(), is_at), None);
+    }
+
+    #[test]
+    fn a_song_names_its_adder_only_when_a_guest_added_it() {
+        let song = json!({ "video_id": "a" });
+        assert_eq!(with_adder(song.clone(), Some("Sam"))["added_by"], "Sam");
+        assert!(with_adder(song, None).get("added_by").is_none());
+    }
 
     #[test]
     fn a_link_and_its_code_go_both_ways() {

@@ -35,6 +35,7 @@ pub mod party_sync;
 pub mod pool;
 pub mod queue;
 pub mod quick_access;
+pub mod recommend;
 pub mod releases;
 pub mod resolver;
 #[cfg(target_os = "android")]
@@ -53,3 +54,4 @@ pub mod suggest;
 pub mod sync;
 pub mod syncing;
 pub mod transition;
+pub mod words;
