@@ -1739,6 +1739,82 @@ component Dropdown inherits Rectangle {
     }
 }
 
+// The one choice picker, drawn over the window by AppWindow. A
+// ChoiceSetting row fills it in when clicked, and takes the pick back up.
+global Choice {
+    in-out property <bool> open;
+    // The row that opened it (its title), and a count bumped on each pick,
+    // which that row watches.
+    in-out property <string> owner;
+    in-out property <int> picks;
+    in-out property <int> picked;
+    in-out property <string> title;
+    in-out property <string> about;
+    in-out property <[string]> options;
+    in-out property <int> selected;
+}
+
+// A setting with a few choices, as YouTube Music has them: its title, the
+// choice it has now on the line under it, and an arrow at the end. A click
+// anywhere on it opens the picker over the window, with `about` (what the
+// setting does) at its top.
+component ChoiceSetting inherits Rectangle {
+    in property <string> title;
+    in property <string> about;
+    in property <[string]> options;
+    in-out property <int> selected;
+    callback changed(int);
+    // Room round it inside its card. Its hover shows across all of it.
+    in property <length> inset: 20px;
+    property <int> picks: Choice.picks;
+    changed picks => {
+        if Choice.owner == root.title {
+            root.selected = Choice.picked;
+            root.changed(Choice.picked);
+        }
+    }
+    border-radius: 12px;
+    background: (touch.has-hover && !Scroll.active) ? #ffffff0a : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding: root.inset;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.options[root.selected];
+                color: Theme.dim;
+                font-size: 14px;
+            }
+        }
+        Icon {
+            width: 18px;
+            text: Icons.right;
+            color: Theme.dim;
+            font-size: 16px;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Choice.owner = root.title;
+            Choice.title = root.title;
+            Choice.about = root.about;
+            Choice.options = root.options;
+            Choice.selected = root.selected;
+            Choice.open = true;
+        }
+    }
+}
+
 // A setting: a title and a line under it on the left, its control on the right.
 component SettingRow inherits HorizontalLayout {
     in property <string> title;
@@ -6762,17 +6838,12 @@ export component AppWindow inherits Window {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SettingRow {
-                                title: "Closing the window";
-                                subtitle: "Keep playing hides Tonearm in the tray by the clock. Click the icon to bring it back, or right click it to quit.";
-                                Dropdown {
-                                    options: ["Keep playing", "Quit"];
-                                    selected <=> root.close-choice;
-                                    changed(i) => { root.close-choice-changed(i); }
-                                }
-                            }
+                        ChoiceSetting {
+                            title: "Closing the window";
+                            about: "Keep playing hides Tonearm in the tray by the clock. Click the icon to bring it back, or right click it to quit.";
+                            options: ["Keep playing", "Quit"];
+                            selected <=> root.close-choice;
+                            changed(i) => { root.close-choice-changed(i); }
                         }
                     }
                     Rectangle {
@@ -7059,34 +7130,26 @@ export component AppWindow inherits Window {
                         border-radius: 12px;
                         background: #ffffff0a;
                         VerticalLayout {
-                            padding: 20px;
-                            spacing: 12px;
-                            SettingRow {
+                            ChoiceSetting {
                                 title: "Now playing cover";
-                                subtitle: "What the Now playing panel shows for the cover. Spotify Canvas needs Spotify linked in Connections. Without a clip, the still cover shows.";
-                                Dropdown {
-                                    options: ["Spotify Canvas", "Animated cover", "Static cover"];
-                                    selected <=> root.panel-cover;
-                                    changed(i) => { root.panel-cover-changed(i); }
-                                }
+                                about: "What the Now playing panel shows for the cover. Spotify Canvas needs Spotify linked in Connections. Without a clip, the still cover shows.";
+                                options: ["Spotify Canvas", "Animated cover", "Static cover"];
+                                selected <=> root.panel-cover;
+                                changed(i) => { root.panel-cover-changed(i); }
                             }
-                            SettingRow {
+                            ChoiceSetting {
                                 title: "Full screen cover";
-                                subtitle: "What expanded Now playing shows for the cover. Animated cover is the album's moving cover from Apple Music, when it has one.";
-                                Dropdown {
-                                    options: ["Animated cover", "Static cover"];
-                                    selected <=> root.wide-cover;
-                                    changed(i) => { root.wide-cover-changed(i); }
-                                }
+                                about: "What expanded Now playing shows for the cover. Animated cover is the album's moving cover from Apple Music, when it has one.";
+                                options: ["Animated cover", "Static cover"];
+                                selected <=> root.wide-cover;
+                                changed(i) => { root.wide-cover-changed(i); }
                             }
-                            SettingRow {
+                            ChoiceSetting {
                                 title: "Music videos";
-                                subtitle: "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on a metered connection, such as a phone's hotspot.";
-                                Dropdown {
-                                    options: ["Off", "Wi-Fi only", "Always"];
-                                    selected <=> root.videos-choice;
-                                    changed(i) => { root.videos-choice-changed(i); }
-                                }
+                                about: "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on a metered connection, such as a phone's hotspot.";
+                                options: ["Off", "Wi-Fi only", "Always"];
+                                selected <=> root.videos-choice;
+                                changed(i) => { root.videos-choice-changed(i); }
                             }
                         }
                     }
@@ -7094,17 +7157,12 @@ export component AppWindow inherits Window {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SettingRow {
-                                title: "Translate lyrics";
-                                subtitle: "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.";
-                                Dropdown {
-                                    options: ["Off", "English", "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Indonesian"];
-                                    selected <=> root.translate-choice;
-                                    changed(i) => { root.translate-choice-changed(i); }
-                                }
-                            }
+                        ChoiceSetting {
+                            title: "Translate lyrics";
+                            about: "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.";
+                            options: ["Off", "English", "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Indonesian"];
+                            selected <=> root.translate-choice;
+                            changed(i) => { root.translate-choice-changed(i); }
                         }
                     }
                     VerticalLayout {
@@ -7209,17 +7267,12 @@ export component AppWindow inherits Window {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SettingRow {
-                                title: "Crossfade mode";
-                                subtitle: "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.";
-                                Dropdown {
-                                    options: ["Basic", "Automix"];
-                                    selected <=> root.crossfade-mode-choice;
-                                    changed(i) => { root.crossfade-mode-choice-changed(i); }
-                                }
-                            }
+                        ChoiceSetting {
+                            title: "Crossfade mode";
+                            about: "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.";
+                            options: ["Basic", "Automix"];
+                            selected <=> root.crossfade-mode-choice;
+                            changed(i) => { root.crossfade-mode-choice-changed(i); }
                         }
                     }
                     Rectangle {
@@ -7244,17 +7297,12 @@ export component AppWindow inherits Window {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SettingRow {
-                                title: "Volume levelling";
-                                subtitle: "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.";
-                                Dropdown {
-                                    options: ["Off", "Quiet", "Normal", "Loud"];
-                                    selected <=> root.levelling-choice;
-                                    changed(i) => { root.levelling-choice-changed(i); }
-                                }
-                            }
+                        ChoiceSetting {
+                            title: "Volume levelling";
+                            about: "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.";
+                            options: ["Off", "Quiet", "Normal", "Loud"];
+                            selected <=> root.levelling-choice;
+                            changed(i) => { root.levelling-choice-changed(i); }
                         }
                     }
                 }
@@ -7882,14 +7930,13 @@ export component AppWindow inherits Window {
                             duration: root.has-track ? root.duration-text : "3:04";
                             status: root.discord-status;
                         }
-                        SettingRow {
+                        ChoiceSetting {
                             title: "Member list status";
-                            subtitle: "What shows after \"Listening to\" next to your name";
-                            Dropdown {
-                                options: ["Artist", "Song", "App name"];
-                                selected <=> root.discord-status;
-                                changed(i) => { root.discord-status-changed(i); }
-                            }
+                            about: "What shows after \"Listening to\" next to your name";
+                            options: ["Artist", "Song", "App name"];
+                            selected <=> root.discord-status;
+                            inset: 0px;
+                            changed(i) => { root.discord-status-changed(i); }
                         }
                         if !root.discord-builtin && !root.discord-on: Field {
                             placeholder: "Discord application ID";
@@ -10822,6 +10869,132 @@ export component AppWindow inherits Window {
                             root.menu-picked(i);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // The choices of a setting, over the window, as a ChoiceSetting row
+    // opened it: its name, what it does, and a radio button for each
+    // choice. A click picks one and closes it; Cancel or a click outside
+    // leaves it as it was.
+    if Choice.open: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000099;
+        TouchArea {
+            clicked => { Choice.open = false; }
+        }
+        picker := Rectangle {
+            width: min(440px, parent.width - 48px);
+            height: cancel-row.y + cancel-row.height + 10px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            // Clicks on the card stay on it.
+            TouchArea { }
+            // Placed one under another rather than in a layout, as a
+            // layout under-counts the lines of wrapped text, and the card
+            // came out short.
+            title-text := Text {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                text: Choice.title;
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            about-text := Text {
+                x: 24px;
+                y: title-text.y + title-text.height + 8px;
+                width: parent.width - 48px;
+                height: Choice.about == "" ? 0px : self.preferred-height;
+                text: Choice.about;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            list-flick := Flickable {
+                x: 0;
+                y: about-text.y + about-text.height + 12px;
+                width: parent.width;
+                // Every choice when they fit, else as many as leave room
+                // round the card, and it scrolls.
+                height: min(Choice.options.length * 44px, root.height - 340px);
+                content-height: Choice.options.length * 44px;
+                VerticalLayout {
+                    for option[i] in Choice.options: Rectangle {
+                        height: 44px;
+                        background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                        // A radio button: a ring, filled in the middle when picked.
+                        Rectangle {
+                            x: 24px;
+                            y: 12px;
+                            width: 20px;
+                            height: 20px;
+                            border-radius: 10px;
+                            border-width: 2px;
+                            border-color: i == Choice.selected ? Theme.accent : Theme.dim;
+                            Rectangle {
+                                x: 5px;
+                                y: 5px;
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: Theme.accent;
+                                visible: i == Choice.selected;
+                            }
+                        }
+                        Text {
+                            x: 60px;
+                            width: parent.width - 84px;
+                            height: parent.height;
+                            text: option;
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: i == Choice.selected ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        row := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Choice.selected = i;
+                                Choice.picked = i;
+                                Choice.open = false;
+                                Choice.picks += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            cancel-row := Rectangle {
+                width: cancel-text.preferred-width + 28px;
+                height: 36px;
+                x: parent.width - self.width - 12px;
+                y: list-flick.y + list-flick.height + 6px;
+                border-radius: 18px;
+                background: (cancel-touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                cancel-text := Text {
+                    text: "Cancel";
+                    color: Theme.accent;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                cancel-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Choice.open = false; }
                 }
             }
         }

@@ -424,15 +424,14 @@ private fun PlaybackPage(core: Core) {
         }
     }
     Card {
-        SettingRow(
+        ChoiceSetting(
             "Crossfade mode",
             "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.",
+            remember(Prefs.version) { core.crossfadeModeChoices() },
             Modifier.padding(20.dp),
         ) {
-            Dropdown(remember(Prefs.version) { core.crossfadeModeChoices() }, "Crossfade mode") {
-                core.setCrossfadeMode(it.toUInt())
-                Prefs.syncSoon(core)
-            }
+            core.setCrossfadeMode(it.toUInt())
+            Prefs.syncSoon(core)
         }
     }
     Card {
@@ -444,15 +443,14 @@ private fun PlaybackPage(core: Core) {
         }
     }
     Card {
-        SettingRow(
+        ChoiceSetting(
             "Volume levelling",
             "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
+            remember(Prefs.version) { core.levellingChoices() },
             Modifier.padding(20.dp),
         ) {
-            Dropdown(remember(Prefs.version) { core.levellingChoices() }, "Volume levelling") {
-                core.setLevelling(it.toUInt())
-                Prefs.syncSoon(core)
-            }
+            core.setLevelling(it.toUInt())
+            Prefs.syncSoon(core)
         }
     }
 }
@@ -460,42 +458,39 @@ private fun PlaybackPage(core: Core) {
 @Composable
 private fun CustomizationPage(core: Core) {
     Card {
-        SettingRow(
+        ChoiceSetting(
             "Now playing cover",
             "What Now playing shows for the cover. Animated cover is the album's moving cover from Apple Music, when it has one. Without a clip, the still cover shows.",
+            remember(Prefs.version) { core.coverChoices() },
             Modifier.padding(20.dp),
         ) {
-            Dropdown(remember(Prefs.version) { core.coverChoices() }, "Now playing cover") {
-                core.setCover(it.toUInt())
-                Prefs.changed()
-                Prefs.syncSoon(core)
-            }
+            core.setCover(it.toUInt())
+            Prefs.changed()
+            Prefs.syncSoon(core)
         }
     }
     Card {
-        SettingRow(
+        ChoiceSetting(
             "Music videos",
             "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
+            remember(Prefs.version) { core.musicVideosChoices() },
             Modifier.padding(20.dp),
         ) {
-            Dropdown(remember(Prefs.version) { core.musicVideosChoices() }, "Music videos") {
-                core.setMusicVideos(it.toUInt())
-                Prefs.changed()
-                Prefs.syncSoon(core)
-            }
+            core.setMusicVideos(it.toUInt())
+            Prefs.changed()
+            Prefs.syncSoon(core)
         }
     }
     Card {
-        SettingRow(
+        ChoiceSetting(
             "Translate lyrics",
             "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.",
+            remember(Prefs.version) { core.translateChoices() },
             Modifier.padding(20.dp),
         ) {
-            Dropdown(remember(Prefs.version) { core.translateChoices() }, "Translate lyrics") {
-                core.setTranslate(it.toUInt())
-                Prefs.changed()
-                Prefs.syncSoon(core)
-            }
+            core.setTranslate(it.toUInt())
+            Prefs.changed()
+            Prefs.syncSoon(core)
         }
     }
     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -700,14 +695,14 @@ private fun DiscordPage(core: Core) {
                 shown = core.connections()
             },
         )
-        SettingRow(
+        ChoiceSetting(
             "Listening to",
             "What Discord repeats after Listening to in the member list.",
+            listOf("Artist", "Song", "Tonearm"),
+            c.discordStatus.toInt(),
         ) {
-            ChoiceDropdown("Listening to", listOf("Artist", "Song", "Tonearm"), c.discordStatus.toInt()) {
-                core.setDiscordStatus(it.toUInt())
-                shown = core.connections()
-            }
+            core.setDiscordStatus(it.toUInt())
+            shown = core.connections()
         }
     }
 }
@@ -1092,13 +1087,8 @@ private fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Mo
     }
 }
 
-/** The desktop's dropdown: the choice and a chevron on a pill; a tap opens
- *  the list under it, the picked one bold with a dot beside it. */
-@Composable
-private fun Dropdown(choices: Choices, title: String, onPick: (Int) -> Unit) {
-    ChoiceDropdown(title, choices.names, choices.selected.toInt(), onPick)
-}
-
+/** A pill with the choice and a chevron, for the mix editor; a tap opens
+ *  [ChoicePicker]. */
 @Composable
 internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex: Int, onPick: (Int) -> Unit) {
     var selected by remember(title, options) { mutableIntStateOf(selectedIndex) }
@@ -1128,43 +1118,126 @@ internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex:
             Spacer(Modifier.width(10.dp))
             Icon(Icons.down, size = 14.sp, color = Tonearm.dim)
         }
-        // On a phone the choices open in a dialog over the page, the
-        // setting's name on top, rather than a list dropping from the pill.
         if (open) {
-            Dialog(onDismissRequest = { open = false }) {
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                        .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
-                        .padding(vertical = 12.dp),
-                ) {
-                    Title(title, size = 18.sp, weight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 8.dp))
-                    Column(
-                        Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+            ChoicePicker(title, null, options, selected, onDismiss = { open = false }) {
+                selected = it
+                open = false
+                onPick(it)
+            }
+        }
+    }
+}
+
+/**
+ * A setting with a few choices, as YouTube Music has them: its title, the
+ * choice it has now on the line under it, and an arrow at the end. A tap
+ * anywhere on the row opens [ChoicePicker], with [about] (what the setting
+ * does) at its top.
+ */
+@Composable
+private fun ChoiceSetting(
+    title: String,
+    about: String,
+    choices: Choices,
+    modifier: Modifier = Modifier,
+    onPick: (Int) -> Unit,
+) = ChoiceSetting(title, about, choices.names, choices.selected.toInt(), modifier, onPick)
+
+@Composable
+private fun ChoiceSetting(
+    title: String,
+    about: String,
+    options: List<String>,
+    selectedIndex: Int,
+    modifier: Modifier = Modifier,
+    onPick: (Int) -> Unit,
+) {
+    var selected by remember(title, options) { mutableIntStateOf(selectedIndex) }
+    LaunchedEffect(selectedIndex) { selected = selectedIndex }
+    var open by remember { mutableStateOf(false) }
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    Row(
+        Modifier.fillMaxWidth()
+            .background(if (pressed || open) Color(0x0DFFFFFF) else Color.Transparent)
+            .clickable(interactionSource = press, indication = null) { open = true }
+            .then(modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Title(title, size = 16.sp, lines = 2)
+            Text(
+                options.getOrElse(selected) { "" },
+                color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
+            )
+        }
+        Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+    }
+    if (open) {
+        ChoicePicker(title, about, options, selected, onDismiss = { open = false }) {
+            selected = it
+            open = false
+            onPick(it)
+        }
+    }
+}
+
+/**
+ * The choices of a setting in a dialog over the page: its name, what it
+ * does (when given), and a radio button for each choice. A tap picks one
+ * and closes it; Cancel or a tap outside leaves it as it was.
+ */
+@Composable
+internal fun ChoicePicker(
+    title: String,
+    about: String?,
+    options: List<String>,
+    selected: Int,
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+                .padding(top = 20.dp, bottom = 8.dp),
+        ) {
+            Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 24.dp))
+            if (!about.isNullOrEmpty()) {
+                Text(
+                    about, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                options.forEachIndexed { i, name ->
+                    val on = i == selected
+                    Row(
+                        Modifier.fillMaxWidth().height(52.dp).clickable { onPick(i) }.padding(horizontal = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        options.forEachIndexed { i, name ->
-                            val on = i == selected
-                            Row(
-                                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        selected = i
-                                        open = false
-                                        onPick(i)
-                                    }
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    name, color = if (on) Tonearm.text else Tonearm.dim, fontFamily = Tonearm.font,
-                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (on) Box(Modifier.size(8.dp).clip(CircleShape).background(Tonearm.accent))
-                            }
+                        // A radio button: a ring, filled in the middle when picked.
+                        Box(
+                            Modifier.size(20.dp).border(2.dp, if (on) Tonearm.accent else Tonearm.dim, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (on) Box(Modifier.size(10.dp).clip(CircleShape).background(Tonearm.accent))
                         }
+                        Text(
+                            name, color = Tonearm.text, fontFamily = Tonearm.font,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp,
+                            modifier = Modifier.padding(start = 18.dp),
+                        )
                     }
                 }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
+                Text(
+                    "Cancel", color = Tonearm.accent, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
             }
         }
     }
