@@ -12,6 +12,15 @@ import { DurableObject } from "cloudflare:workers";
 const MAX_MESSAGE = 64 * 1024;
 const MESSAGES_PER_10S = 50;
 const TRANSFER_MS = 10_000; // each step of a move gets this long
+// Devices ping every 10 s. A phone put away can freeze or lose the network
+// without closing its socket, which then looks open for a long time; a
+// socket silent this long is taken as gone.
+const SILENT_MS = 35_000;
+// How often, while any device is connected, the hub looks for silent ones.
+const SWEEP_MS = 30_000;
+// A device this quiet (a ping missed, and more) isn't waited on to hand a
+// move off: the move takes over from its last state at once.
+const QUIET_MS = 20_000;
 
 const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add"]);
 
@@ -26,6 +35,10 @@ interface Info {
   model: string;
   version: string;
   can_play: boolean;
+  /** When the hub last heard from the socket, other than a ping. */
+  seen?: number;
+  /** Dropped by the hub for being silent; no longer counts as online. */
+  dropped?: boolean;
 }
 
 interface Transfer {
@@ -68,18 +81,53 @@ export class ConnectHub extends DurableObject {
     } catch {}
   }
 
+  /** The account's sockets (or one device's), leaving out those dropped for silence. */
+  private sockets(id?: string): any[] {
+    const all: any[] = id === undefined ? this.ctx.getWebSockets() : this.ctx.getWebSockets(id);
+    return all.filter((ws) => !(ws.deserializeAttachment() as Info | null)?.dropped);
+  }
+
   private broadcast(message: unknown, except?: any) {
-    for (const ws of this.ctx.getWebSockets()) if (ws !== except) this.send(ws, message);
+    for (const ws of this.sockets()) if (ws !== except) this.send(ws, message);
   }
 
   private toDevice(id: string, message: unknown) {
-    for (const ws of this.ctx.getWebSockets(id)) this.send(ws, message);
+    for (const ws of this.sockets(id)) this.send(ws, message);
+  }
+
+  /** When the hub last heard anything from a socket: a message, or a ping it answered for itself. */
+  private lastHeard(ws: any): number {
+    const info: Info | null = ws.deserializeAttachment();
+    let pinged = 0;
+    try {
+      pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
+    } catch {}
+    return Math.max(pinged, info?.seen ?? 0);
+  }
+
+  /** How long since the hub last heard from device `id`, by its liveliest socket. */
+  private quietFor(id: string, now: number): number {
+    const heard = this.sockets(id).map((ws) => this.lastHeard(ws));
+    return heard.length ? now - Math.max(...heard) : Infinity;
+  }
+
+  /** Sets the alarm for the next move deadline or sweep, whichever is sooner, unless one is already due by then. */
+  private async armAlarm() {
+    const storage = this.ctx.storage;
+    const transfer: Transfer | undefined = await storage.get("transfer");
+    const times: number[] = [];
+    if (transfer) times.push(transfer.deadline);
+    if (this.sockets().length) times.push(Date.now() + SWEEP_MS);
+    if (!times.length) return;
+    const next = Math.min(...times);
+    const set: number | null = await storage.getAlarm();
+    if (set === null || set > next || set <= Date.now()) await storage.setAlarm(next);
   }
 
   /** The online devices, once each (the newest socket of a device wins), by name. `skip` leaves sockets out. */
   private devices(skip?: (ws: any) => boolean): Info[] {
     const byId = new Map<string, Info>();
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.sockets()) {
       if (skip?.(ws)) continue;
       const info: Info | null = ws.deserializeAttachment();
       if (info) byId.set(info.id, info);
@@ -101,14 +149,56 @@ export class ConnectHub extends DurableObject {
 
   private broadcastDevices(skip?: (ws: any) => boolean) {
     const message = { type: "devices", devices: this.devices(skip) };
-    for (const ws of this.ctx.getWebSockets()) if (!skip?.(ws)) this.send(ws, message);
+    for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, message);
   }
 
   /** A device is gone: forget what it played, and tell the others. */
   private async forget(id: string, skip?: (ws: any) => boolean) {
     await this.ctx.storage.delete(`state:${id}`);
     const message = { type: "state", from: id, state: null, state_at: Date.now() };
-    for (const ws of this.ctx.getWebSockets()) if (!skip?.(ws)) this.send(ws, message);
+    for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, message);
+  }
+
+  /**
+   * A move from a device that has gone quiet: the device moved to takes over
+   * from what the quiet one last said it played (the song, the songs after
+   * it and the place), as it can't hand off its queue itself. False when it
+   * left no state to go on.
+   */
+  private async takeOverFromState(transfer: Transfer, now: number): Promise<boolean> {
+    const storage = this.ctx.storage;
+    const kept: Kept | undefined = await storage.get(`state:${transfer.from}`);
+    const state: any = kept?.state;
+    if (!state || typeof state !== "object" || !state.song) return false;
+    if (!this.isOnline(transfer.to)) return false;
+    transfer.stage = "taking";
+    transfer.deadline = now + TRANSFER_MS;
+    await storage.put("transfer", transfer);
+    const fromName = this.devices().find((d) => d.id === transfer.from)?.name ?? "";
+    this.toDevice(transfer.to, {
+      type: "take_over",
+      from: transfer.from,
+      from_name: fromName,
+      session: null,
+      state,
+      playing: state.playing === true,
+      position_ms: typeof state.position_ms === "number" ? state.position_ms : 0,
+      at_srv: typeof state.at_srv === "number" ? state.at_srv : null,
+    });
+    return true;
+  }
+
+  /** Drops a device the hub can no longer hear: closes its sockets, forgets what it played, and tells the others. */
+  private async dropSilent(id: string) {
+    for (const ws of this.sockets(id)) {
+      const info: Info | null = ws.deserializeAttachment();
+      if (info) ws.serializeAttachment({ ...info, dropped: true });
+      try {
+        ws.close(4002, "silent");
+      } catch {}
+    }
+    await this.forget(id);
+    this.broadcastDevices();
   }
 
   /** Gives up a move: the device that was giving up carries on, and whoever asked is told why. */
@@ -116,7 +206,6 @@ export class ConnectHub extends DurableObject {
     const transfer: Transfer | undefined = await this.ctx.storage.get("transfer");
     if (!transfer) return;
     await this.ctx.storage.delete("transfer");
-    await this.ctx.storage.deleteAlarm();
     this.toDevice(transfer.from, { type: "carry_on" });
     this.toDevice(transfer.by, { type: "error", error: reason });
     if (transfer.stage === "taking") this.toDevice(transfer.to, { type: "take_over_cancelled" });
@@ -167,9 +256,10 @@ export class ConnectHub extends DurableObject {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as any[];
       this.ctx.acceptWebSocket(server, [id]);
-      server.serializeAttachment(info);
+      server.serializeAttachment({ ...info, seen: Date.now() });
       this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states() });
       this.broadcastDevices();
+      await this.armAlarm();
       return new Response(null, { status: 101, webSocket: client } as any);
     }
 
@@ -189,6 +279,10 @@ export class ConnectHub extends DurableObject {
     }
     times.push(now);
     this.sent.set(ws, times);
+    // Heard from: noted now and then, as pings already show it's there.
+    const heard: Info | null = ws.deserializeAttachment();
+    if (heard?.dropped) return;
+    if (heard && now - (heard.seen ?? 0) > 5_000) ws.serializeAttachment({ ...heard, seen: now });
 
     let message: any;
     try {
@@ -230,7 +324,6 @@ export class ConnectHub extends DurableObject {
         const transfer: Transfer | undefined = await storage.get("transfer");
         if (transfer && transfer.stage === "taking" && me.id === transfer.to && state !== null) {
           await storage.delete("transfer");
-          await storage.deleteAlarm();
           this.toDevice(transfer.from, { type: "released", to: me.id });
         }
         return;
@@ -288,7 +381,14 @@ export class ConnectHub extends DurableObject {
         }
         const transfer: Transfer = { from, to, by: me.id, stage: "giving", started: now, deadline: now + TRANSFER_MS };
         await storage.put("transfer", transfer);
-        await storage.setAlarm(transfer.deadline);
+        // Gone quiet, as a phone put away does: it can't hand off, so the
+        // move takes over from what it last played.
+        if (this.quietFor(from, now) > QUIET_MS && (await this.takeOverFromState(transfer, now))) {
+          await this.dropSilent(from);
+          await this.armAlarm();
+          return;
+        }
+        await this.armAlarm();
         this.toDevice(from, { type: "give_up", to, to_name: target.name });
         return;
       }
@@ -302,7 +402,7 @@ export class ConnectHub extends DurableObject {
         transfer.stage = "taking";
         transfer.deadline = now + TRANSFER_MS;
         await storage.put("transfer", transfer);
-        await storage.setAlarm(transfer.deadline);
+        await this.armAlarm();
         this.toDevice(transfer.to, {
           type: "take_over",
           from: transfer.from,
@@ -321,12 +421,17 @@ export class ConnectHub extends DurableObject {
   async webSocketClose(ws: any) {
     this.sent.delete(ws);
     const info: Info | null = ws.deserializeAttachment();
-    if (!info) return;
+    // Already dropped for silence, and forgotten then.
+    if (!info || info.dropped) return;
     const left = (s: any) => s === ws;
     // A device with another socket open is still online.
     if (!this.isOnline(info.id, left)) {
       const transfer: Transfer | undefined = await this.ctx.storage.get("transfer");
-      if (transfer && (transfer.from === info.id || transfer.to === info.id)) await this.failTransfer(OFFLINE);
+      // Left while a move from it waited for its hand-off: the move takes
+      // over from what it last played.
+      const taken =
+        transfer?.from === info.id && transfer.stage === "giving" && (await this.takeOverFromState(transfer, Date.now()));
+      if (!taken && transfer && (transfer.from === info.id || transfer.to === info.id)) await this.failTransfer(OFFLINE);
       await this.forget(info.id, left);
     }
     this.broadcastDevices(left);
@@ -337,9 +442,25 @@ export class ConnectHub extends DurableObject {
   }
 
   async alarm() {
+    const now = Date.now();
     const transfer: Transfer | undefined = await this.ctx.storage.get("transfer");
-    if (!transfer) return;
-    if (Date.now() >= transfer.deadline) await this.failTransfer(TIMEOUT);
-    else await this.ctx.storage.setAlarm(transfer.deadline);
+    if (transfer && now >= transfer.deadline) {
+      // The device moved from never handed off: take over from what it
+      // last played, and drop it, as it isn't answering.
+      if (transfer.stage === "giving" && (await this.takeOverFromState(transfer, now))) await this.dropSilent(transfer.from);
+      else await this.failTransfer(TIMEOUT);
+    }
+    // Devices whose every socket went silent without closing.
+    const silent = new Set<string>();
+    for (const ws of this.sockets()) {
+      const info: Info | null = ws.deserializeAttachment();
+      if (info && this.quietFor(info.id, now) > SILENT_MS) silent.add(info.id);
+    }
+    for (const id of silent) {
+      const moving: Transfer | undefined = await this.ctx.storage.get("transfer");
+      if (moving && (moving.from === id || moving.to === id)) await this.failTransfer(OFFLINE);
+      await this.dropSilent(id);
+    }
+    await this.armAlarm();
   }
 }

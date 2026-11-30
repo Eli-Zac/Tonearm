@@ -155,7 +155,9 @@ fn event(v: &Value) -> Option<Event> {
         "take_over" => Event::TakeOver(HandOff {
             from: text(v, "from"),
             from_name: text(v, "from_name"),
-            session: Session::parse(&v["session"].to_string())?,
+            // From a device that went quiet, the hub sends its last state
+            // in place of a session it could not hand off.
+            session: Session::parse(&v["session"].to_string()).or_else(|| session_from_state(&v["state"]))?,
             playing: v["playing"].as_bool().unwrap_or(false),
             position_ms: v["position_ms"].as_u64().unwrap_or(0),
             at_srv: v["at_srv"].as_u64(),
@@ -166,6 +168,24 @@ fn event(v: &Value) -> Option<Event> {
         "error" => Event::Refused(text(v, "error")),
         "removed" => Event::SignedOut,
         _ => return None,
+    })
+}
+
+/// A session from a device's last state, for a move from a device the hub
+/// could no longer hear: the song it played first, then the songs after it.
+/// None when the state has no song.
+fn session_from_state(state: &Value) -> Option<Session> {
+    let queue: Vec<_> = crate::party::state_songs(state).into_iter().map(|(item, _)| item).collect();
+    if queue.is_empty() {
+        return None;
+    }
+    Some(Session {
+        queue,
+        index: 0,
+        position: 0.0,
+        volume: state["volume"].as_f64().map_or(1.0, |v| v.clamp(0.0, 1.0) as f32),
+        shuffle: state["shuffle"].as_bool().unwrap_or(false),
+        repeat: crate::session::Repeat::from_number(state["repeat"].as_i64().unwrap_or(0)),
     })
 }
 
@@ -352,5 +372,25 @@ mod tests {
 
         // A session that can't be read isn't a move.
         assert!(event(&json!({"type": "take_over", "session": {"queue": []}})).is_none());
+    }
+
+    #[test]
+    fn a_move_from_a_quiet_device_takes_over_from_its_last_state() {
+        let song = |id: &str| json!({"video_id": id, "title": format!("Song {id}"), "artists": ["Wisp"]});
+        let message = json!({
+            "type": "take_over", "from": "phone", "from_name": "Phone", "session": null,
+            "state": {"song": song("a"), "next": [song("b"), song("c")], "playing": false,
+                      "position_ms": 42_000, "repeat": 1, "shuffle": true, "volume": 0.4},
+            "playing": false, "position_ms": 42_000, "at_srv": 100_000
+        });
+        let Some(Event::TakeOver(hand)) = event(&message) else { panic!() };
+        let ids: Vec<_> = hand.session.queue.iter().filter_map(|i| i.video_id.clone()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(hand.session.index, 0);
+        assert!(hand.session.shuffle);
+        assert_eq!(hand.session.repeat, crate::session::Repeat::All);
+        assert_eq!(hand.start_ms(Some(500_000)), 42_000);
+        // A state with no song is nothing to take over.
+        assert!(event(&json!({"type": "take_over", "session": null, "state": {"playing": false}})).is_none());
     }
 }
