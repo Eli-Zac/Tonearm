@@ -204,7 +204,7 @@ impl Tonearm {
         ));
         let plan = next_song::hand_plan(duration, seconds);
         let index = self.queue.lock().unwrap().index();
-        self.mix_into(token, index, plan);
+        self.mix_into(token, index, plan, self.mixing().is_mix());
         self.loading.store(false, Ordering::SeqCst);
         Faded::Done
     }
@@ -309,10 +309,10 @@ impl Tonearm {
                     }
                 }
             }
-            next_song::Action::Start { plan, .. } => {
+            next_song::Action::Start { plan, show_mix } => {
                 if let (Some((index, _)), Some((token, _))) = (target, opened) {
                     self.fade.lock().unwrap().take();
-                    self.mix_into(token, index, plan);
+                    self.mix_into(token, index, plan, show_mix);
                 }
             }
         }
@@ -364,13 +364,15 @@ impl Tonearm {
         self.audio.adopt(generation);
     }
 
-    /// Moves on to the song at `index`, mixing into it with `plan`, and
-    /// notes when the mix started and how long it runs, for Now Playing's
-    /// mix animation.
-    fn mix_into(&self, token: u64, index: usize, plan: tonearm_core::mix::Transition) {
+    /// Moves on to the song at `index`, mixing into it with `plan`. For a
+    /// mix (`show_mix`, mix mode or a preview) it notes when the mix started
+    /// and how long it runs, for Now Playing's mix animation; a plain
+    /// crossfade just fades.
+    fn mix_into(&self, token: u64, index: usize, plan: tonearm_core::mix::Transition, show_mix: bool) {
         let generation = self.move_on(index);
         let length_ms = (plan.length * 1000.0).max(0.0) as u64;
-        *self.mixing.lock().unwrap() = Some(crate::MixShown { generation, started: std::time::Instant::now(), length_ms });
+        *self.mixing.lock().unwrap() =
+            show_mix.then(|| crate::MixShown { generation, started: std::time::Instant::now(), length_ms });
         self.audio.crossfade(token, generation, plan);
     }
 

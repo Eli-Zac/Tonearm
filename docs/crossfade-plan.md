@@ -1,4 +1,4 @@
-# One crossfade scheduler for both apps (plan, not built)
+# One crossfade scheduler for both apps (built 2026-12-01)
 
 The desktop (`src/main.rs`, around `crossfade_check`) and the phone
 (`crates/tonearm-android/src/playing.rs`) each decide when to get the next
@@ -83,7 +83,7 @@ Each app's tick works out which song follows, whether it is opened or armed,
 and the plan from its cache, then carries out the action `decide` returns.
 Positions are the mixer's own, never the Cast-adjusted time.
 
-## Steps (both apps keep working after each one)
+## Steps (both apps keep working after each one; all done 2026-12-01)
 1. **Add the core module and its unit tests, with no callers yet.** It copies the desktop's behaviour.
 2. **The desktop calls it.** This should change nothing. By ear:
    - a gapless live album;

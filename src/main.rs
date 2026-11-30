@@ -318,8 +318,6 @@ const SYNC_CHECK: Duration = Duration::from_secs(60);
 /// How long after a change made in Tonearm its pair syncs.
 const SYNC_SOON: Duration = Duration::from_secs(2);
 
-/// How long mixes last in a playlist's mix mode when crossfade is off.
-const MIX_MODE_SECONDS: f32 = tonearm_core::transition::MIX_MODE_SECONDS as f32;
 
 struct Cover {
     generation: u64,
@@ -2906,7 +2904,7 @@ impl App {
             .as_ref()
             .filter(|n| n.token == token)
             .map_or(0.0, |n| n.duration);
-        self.crossfade_into(index, token, plan, next_duration, self.mix_mode());
+        self.crossfade_into(index, token, plan, next_duration, self.mixing().is_mix());
         true
     }
 
@@ -3644,10 +3642,12 @@ impl App {
         self.mixed_playlists.borrow().contains(self.playing_from.borrow().as_str())
     }
 
-    /// How the playing song runs into the next one: gapless, a crossfade,
-    /// or a mix in mix mode, which mixes even with crossfade off.
+    /// How the playing song runs into the next one: gapless, a Basic or
+    /// Automix crossfade, or a mix in mix mode or an editor preview, which
+    /// mix even with crossfade off.
     fn mixing(&self) -> next_song::Mixing {
-        next_song::mixing(self.crossfade.get(), self.crossfade_automix.get(), self.mix_mode())
+        let mix = self.mix_mode() || self.in_preview();
+        next_song::mixing(self.crossfade.get(), self.crossfade_automix.get(), mix)
     }
 
     /// The transition from `from` into `to`: one being previewed from the
@@ -3682,7 +3682,8 @@ impl App {
                 .as_ref()
                 .filter(|(from, to, _)| from == &playing && to == next_id)
                 .map(|(_, _, settings)| *settings);
-            let saved = if preview.is_none() { library::transition(&playing, next_id) } else { None };
+            // Saved transitions are for mixes only.
+            let saved = if preview.is_none() && m.is_mix() { library::transition(&playing, next_id) } else { None };
             let pair = next_song::Pair { out: out.as_deref(), inn: inn.as_deref(), saved, preview };
             next_song::plan_next(m, &pair, duration)
         })
@@ -4823,7 +4824,7 @@ impl App {
             // Only for mixes: a plain crossfade leaves the timeline alone.
             let fade_from = self
                 .mix_start(duration)
-                .filter(|_| self.mix_mode())
+                .filter(|_| self.mixing().is_mix())
                 .map_or(1.0, |at| (at / duration).clamp(0.0, 1.0));
             ui.set_fade_from(fade_from);
             ui.set_position_text(clock_text(seconds));

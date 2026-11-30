@@ -587,7 +587,7 @@ impl App {
 
     /// Whether a preview of the transition being edited plays: one of its
     /// two songs is the song playing.
-    fn in_preview(&self) -> bool {
+    pub(crate) fn in_preview(&self) -> bool {
         let track = self.preview_track.borrow();
         let Some(track) = track.as_ref() else {
             return false;
@@ -663,10 +663,7 @@ impl App {
 
     /// About how long mixes last, in seconds.
     fn mix_length(&self) -> f64 {
-        match self.crossfade.get() {
-            0 => crate::MIX_MODE_SECONDS as f64,
-            c => c as f64,
-        }
+        tonearm_core::next_song::mix_length(self.crossfade.get())
     }
 
     /// A preset chip in the editor.

@@ -197,10 +197,7 @@ fn editor_data(
     inn: Option<&Analysis>,
 ) -> MixEditorData {
     let out_length = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
-    let mix_length = match tonearm_core::settings::crossfade() {
-        0 => transition::MIX_MODE_SECONDS,
-        seconds => seconds as f64,
-    };
+    let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
     let step = tonearm_core::mix_editor::drag_step(&settings, out, out_length, inn, mix_length, false);
     let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step);
     MixEditorData {
@@ -474,10 +471,7 @@ impl Tonearm {
         let out = analysis(&from);
         let inn = analysis(&to);
         let out_length = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
-        let mix_length = match tonearm_core::settings::crossfade() {
-            0 => transition::MIX_MODE_SECONDS,
-            seconds => seconds as f64,
-        };
+        let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
         Ok(tonearm_core::mix_editor::drag(
             Settings::try_from(&settings)?,
             side as usize,
@@ -529,10 +523,7 @@ impl Tonearm {
         let out = analysis(&from);
         let inn = analysis(&to);
         let duration = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
-        let mix_length = match tonearm_core::settings::crossfade() {
-            0 => transition::MIX_MODE_SECONDS,
-            seconds => seconds as f64,
-        };
+        let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
         let plan = transition::plan(current, out.as_ref(), duration, inn.as_ref(), mix_length);
         let start = (plan.out_at.unwrap_or(duration - plan.length) - 5.0).max(0.0);
         let picture = tonearm_core::mix_editor::picture_data(

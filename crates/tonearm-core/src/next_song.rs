@@ -100,14 +100,16 @@ pub struct Pair<'a> {
 
 /// The transition from the playing song, `duration` seconds long, into the
 /// next one. None when the next song starts gaplessly. Settings being
-/// previewed come first, then the pair's saved transition, then Auto's
-/// pick for the two songs. The Basic crossfade leaves the analysis out.
+/// previewed come first, then the pair's saved transition, which only mixes
+/// use, then Auto's pick for the two songs. The Basic crossfade leaves the
+/// analysis out.
 pub fn plan_next(m: Mixing, pair: &Pair, duration: f32) -> Option<(Settings, Transition)> {
     if m == Mixing::Gapless {
         return None;
     }
     let (out, inn) = if m.uses_analysis() { (pair.out, pair.inn) } else { (None, None) };
-    let settings = pair.preview.or(pair.saved).unwrap_or_else(|| Settings::auto(out, inn, m.is_mix()));
+    let saved = if m.is_mix() { pair.saved } else { None };
+    let settings = pair.preview.or(saved).unwrap_or_else(|| Settings::auto(out, inn, m.is_mix()));
     let plan = transition::plan(settings, out, duration as f64, inn, m.seconds() as f64);
     Some((settings, plan))
 }
@@ -497,6 +499,9 @@ mod tests {
         assert_eq!(plan_next(Mixing::Mix(8.0), &pair, 200.0).unwrap().0.preset, Preset::Cut);
         let pair = Pair { preview: None, ..pair };
         assert_eq!(plan_next(Mixing::Mix(8.0), &pair, 200.0).unwrap().0.preset, Preset::Rise);
+        // Outside mix mode a saved transition is left out: the plain fade.
+        assert_eq!(plan_next(Mixing::Crossfade(6.0), &pair, 200.0).unwrap().0.preset, Preset::Auto);
+        assert_eq!(plan_next(Mixing::Automix(6.0), &pair, 200.0).unwrap().0.preset, Preset::Auto);
     }
 
     #[test]
