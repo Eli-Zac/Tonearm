@@ -324,10 +324,10 @@ impl Tonearm {
         let current = self.playlist_origin.lock().unwrap().as_deref() == Some(playlist_id.as_str());
         if current {
             self.mix_mode.store(on, Ordering::SeqCst);
-            tonearm_core::analysis::set_enabled(on);
+            self.analyze_when_needed();
             self.forget_fade();
         } else if !on {
-            tonearm_core::analysis::set_enabled(self.mix_mode.load(Ordering::SeqCst));
+            self.analyze_when_needed();
         }
     }
 

@@ -188,6 +188,8 @@ pub struct Tonearm {
     crossfade: AtomicU32,
     /// Songs changed by hand crossfade too, not only where one ends.
     crossfade_manual: AtomicBool,
+    /// The crossfade mode is Automix: plain crossfades use the analysis.
+    crossfade_automix: AtomicBool,
     /// The current queue came from a playlist with mix mode on.
     mix_mode: AtomicBool,
     /// Settings and timing for an editor preview queue.
@@ -272,7 +274,8 @@ impl Tonearm {
     #[uniffi::constructor]
     pub fn new(home: String) -> Result<Arc<Self>, TonearmError> {
         store::set_home(home.into());
-        // Analysis is enabled only while a mixed playlist is in use.
+        // Analysis is enabled only while something uses it: see
+        // `analyze_when_needed`.
         tonearm_core::analysis::set_enabled(false);
         let service_settings = services::Settings::load();
         let resolver = resolver::default().ok_or_else(|| "no way to find song links".to_string())?;
@@ -298,6 +301,7 @@ impl Tonearm {
             translated: Mutex::new(HashMap::new()),
             crossfade: AtomicU32::new(tonearm_core::settings::crossfade()),
             crossfade_manual: AtomicBool::new(tonearm_core::settings::crossfade_manual()),
+            crossfade_automix: AtomicBool::new(tonearm_core::settings::crossfade_automix()),
             mix_mode: AtomicBool::new(false),
             preview_mix: Mutex::new(None),
             plans: Mutex::new(Default::default()),
@@ -340,6 +344,8 @@ impl Tonearm {
         }
         // What played last, back in the player, paused.
         tonearm.restore();
+        // On from the start when the crossfade mode is Automix.
+        tonearm.analyze_when_needed();
         resume::check_elsewhere(Arc::downgrade(&tonearm));
         // Tonearm Connect, when signed in to a Tonearm account.
         connect::remember(Arc::downgrade(&tonearm));
@@ -620,7 +626,7 @@ impl Tonearm {
             .is_some_and(|id| tonearm_core::library::mixed_playlists().contains(id));
         self.mix_mode.store(mixed, Ordering::SeqCst);
         *self.playlist_origin.lock().unwrap() = playlist_id;
-        tonearm_core::analysis::set_enabled(mixed);
+        self.analyze_when_needed();
         // Loading before the queue moves, so the new song is never shown at
         // the last one's place (see `step`).
         self.loading.store(true, Ordering::SeqCst);

@@ -134,6 +134,13 @@ impl Tonearm {
                 "crossfade" => {
                     self.crossfade.store(tonearm_core::settings::crossfade(), std::sync::atomic::Ordering::SeqCst);
                     self.forget_fade();
+                    self.analyze_when_needed();
+                }
+                "crossfade-mode" => {
+                    self.crossfade_automix
+                        .store(tonearm_core::settings::crossfade_automix(), std::sync::atomic::Ordering::SeqCst);
+                    self.forget_fade();
+                    self.analyze_when_needed();
                 }
                 "crossfade-manual" => {
                     self.crossfade_manual

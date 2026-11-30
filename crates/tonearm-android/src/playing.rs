@@ -17,9 +17,6 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// How long before the fade the next song starts opening. Its link and
-/// first bytes can take a while to come.
-const PREPARE_AHEAD: f32 = 30.0;
 /// A fade shorter than this, left after a late start, is not worth it.
 const SHORTEST_FADE: f32 = 0.5;
 
@@ -126,9 +123,9 @@ impl Tonearm {
     // ------------------------------------------------------------ crossfade
 
     /// Opens the next song ahead of the end, and once the playing song
-    /// reaches the fade, mixes into it, as the desktop's `crossfade_check`
-    /// does without beat matching. With crossfade off the next song is
-    /// handed to the engine to start the moment this one ends.
+    /// reaches the fade or mix, moves on into it, as core's
+    /// `next_song::decide` says. With crossfade off the next song is handed
+    /// to the engine to start the moment this one ends.
     fn crossfade_check(self: &Arc<Self>, generation: u64, duration: f32) {
         // The sleep timer stops after this song, so nothing follows it,
         // and a song armed to follow is called off.
@@ -138,61 +135,21 @@ impl Tonearm {
             }
             return;
         }
-        if self.mix_mode.load(Ordering::SeqCst) || self.preview_mix.lock().unwrap().is_some() {
-            self.mixed_crossfade_check(generation, duration);
-            return;
-        }
-        if duration <= 0.0 {
-            return;
-        }
-        let target = {
-            let queue = self.queue.lock().unwrap();
-            queue.follows().and_then(|i| queue.items().get(i).map(|s| (i, s.video_id.clone())))
-        };
-        let Some((index, video_id)) = target else {
-            // Nothing should follow any more, as under repeat one.
-            if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
-                self.audio.unfollow();
-            }
-            return;
-        };
-        let status = &self.audio.status;
-        let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - position;
-        let seconds = self.crossfade.load(Ordering::SeqCst) as f32;
-        let opened = self
-            .fade
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|n| n.generation == generation && n.index == index && n.video_id == video_id)
-            .map(|n| (n.token, n.armed));
-        let Some((token, armed)) = opened else {
-            if left <= seconds + PREPARE_AHEAD {
-                self.prepare_next(generation, index, video_id);
-            }
-            return;
-        };
-        let ready = status.prepared.load(Ordering::SeqCst) == token;
-        if seconds <= 0.0 {
-            // Gapless: the engine starts it to the frame.
-            if !armed && ready {
-                self.audio.follow(token, self.gain_for(&video_id));
-                if let Some(next) = self.fade.lock().unwrap().as_mut() {
-                    next.armed = true;
-                }
-            }
-            return;
-        }
-        if left > seconds || !ready || left < SHORTEST_FADE.min(seconds) {
-            return;
-        }
-        // Reached late, it mixes over what is left rather than cutting the
-        // old song short.
-        let settings = transition::Settings::auto(None, None, false);
-        let plan = transition::plan(settings, None, duration as f64, None, left.min(seconds) as f64);
-        self.fade.lock().unwrap().take();
-        self.mix_into(token, index, plan);
+        self.scheduled_check(generation, duration);
+    }
+
+    /// How the playing song runs into the next one: gapless, a Basic or
+    /// Automix crossfade, or a mix in mix mode or a preview.
+    fn mixing(&self) -> next_song::Mixing {
+        let mix = self.mix_mode.load(Ordering::SeqCst) || self.preview_mix.lock().unwrap().is_some();
+        next_song::mixing(self.crossfade.load(Ordering::SeqCst), self.crossfade_automix.load(Ordering::SeqCst), mix)
+    }
+
+    /// Runs the analyzer only while something uses it: mix mode, a preview
+    /// or an Automix crossfade. It is off otherwise, to spare the battery.
+    /// The mix editor turns it on for itself while open.
+    pub(crate) fn analyze_when_needed(&self) {
+        tonearm_core::analysis::set_enabled(self.mixing().uses_analysis());
     }
 
     /// How long a song started by hand crossfades from the one playing, in
@@ -261,24 +218,24 @@ impl Tonearm {
         Faded::Done
     }
 
-    /// Plays the saved or automatic transition for a mixed playlist, as
-    /// core's `next_song::decide` says, with the plan for each pair worked
-    /// out once and kept.
-    fn mixed_crossfade_check(self: &Arc<Self>, generation: u64, duration: f32) {
+    /// Plays the crossfade, or the saved or automatic transition of a mixed
+    /// playlist, as core's `next_song::decide` says, with the plan for each
+    /// pair worked out once and kept.
+    fn scheduled_check(self: &Arc<Self>, generation: u64, duration: f32) {
         let target = {
             let queue = self.queue.lock().unwrap();
             queue.follows().and_then(|i| queue.items().get(i).map(|s| (i, s.video_id.clone())))
         };
-        let m = next_song::mixing(self.crossfade.load(Ordering::SeqCst), true);
+        let m = self.mixing();
         let mut planned = None;
         if let (Some((_, video_id)), true) = (&target, duration > 0.0) {
             let Some(playing) = self.current_song().map(|song| song.video_id) else {
                 return;
             };
-            if offline::saved_file(&playing).is_some() {
+            if m.uses_analysis() && offline::saved_file(&playing).is_some() {
                 tonearm_core::analysis::request_at(&playing, tonearm_core::analysis::Priority::Playing);
             }
-            if offline::saved_file(video_id).is_some() {
+            if m.uses_analysis() && offline::saved_file(video_id).is_some() {
                 tonearm_core::analysis::request_at(video_id, tonearm_core::analysis::Priority::Next);
             }
             // Read before the cache is locked: the editor locks them the
@@ -293,7 +250,12 @@ impl Tonearm {
             planned = self.plans.lock().unwrap().plan(&playing, video_id, m, || {
                 let out = tonearm_core::library::analysis(&playing);
                 let inn = tonearm_core::library::analysis(video_id);
-                let saved = if preview.is_none() { tonearm_core::library::transition(&playing, video_id) } else { None };
+                // Saved transitions are for mixes only.
+                let saved = if preview.is_none() && m.is_mix() {
+                    tonearm_core::library::transition(&playing, video_id)
+                } else {
+                    None
+                };
                 let pair = next_song::Pair { out: out.as_ref(), inn: inn.as_ref(), saved, preview };
                 next_song::plan_next(m, &pair, duration)
             });
@@ -340,7 +302,7 @@ impl Tonearm {
                 };
                 if !in_preview && self.preview_mix.lock().unwrap().take().is_some() {
                     self.mix_mode.store(false, Ordering::SeqCst);
-                    tonearm_core::analysis::set_enabled(false);
+                    self.analyze_when_needed();
                 }
             }
             next_song::Action::Prepare => {

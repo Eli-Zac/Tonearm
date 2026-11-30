@@ -34,8 +34,13 @@ pub const HAND_FADE_WAIT: Duration = Duration::from_secs(8);
 pub enum Mixing {
     /// The next song starts the moment this one ends.
     Gapless,
-    /// A crossfade of about this many seconds.
+    /// A crossfade of about this many seconds, the same every time: the
+    /// Basic crossfade mode.
     Crossfade(f32),
+    /// A crossfade of about this many seconds that uses the songs'
+    /// analysis: the Automix crossfade mode. It skips a silent intro and
+    /// starts early before a quiet ending.
+    Automix(f32),
     /// A mix, in a playlist with mix mode on or a preview, of about this
     /// many seconds.
     Mix(f32),
@@ -46,21 +51,29 @@ impl Mixing {
     pub fn seconds(self) -> f32 {
         match self {
             Mixing::Gapless => 0.0,
-            Mixing::Crossfade(s) | Mixing::Mix(s) => s,
+            Mixing::Crossfade(s) | Mixing::Automix(s) | Mixing::Mix(s) => s,
         }
     }
 
     pub fn is_mix(self) -> bool {
         matches!(self, Mixing::Mix(_))
     }
+
+    /// Whether the plan uses the songs' analysis, so the analyzer should
+    /// run.
+    pub fn uses_analysis(self) -> bool {
+        matches!(self, Mixing::Automix(_) | Mixing::Mix(_))
+    }
 }
 
 /// How songs run into each other with the crossfade setting at
-/// `crossfade_s`, and `mix` when the playlist has mix mode on or a
-/// transition is being previewed. Mix mode mixes even with crossfade off.
-pub fn mixing(crossfade_s: u32, mix: bool) -> Mixing {
+/// `crossfade_s`, `automix` when the crossfade mode is Automix, and `mix`
+/// when the playlist has mix mode on or a transition is being previewed.
+/// Mix mode mixes even with crossfade off.
+pub fn mixing(crossfade_s: u32, automix: bool, mix: bool) -> Mixing {
     match (crossfade_s, mix) {
         (0, false) => Mixing::Gapless,
+        (s, false) if automix => Mixing::Automix(s as f32),
         (s, false) => Mixing::Crossfade(s as f32),
         (0, true) => Mixing::Mix(transition::MIX_MODE_SECONDS as f32),
         (s, true) => Mixing::Mix(s as f32),
@@ -70,7 +83,7 @@ pub fn mixing(crossfade_s: u32, mix: bool) -> Mixing {
 /// About how long mixes last, in seconds, for the mix editor: as in mix
 /// mode, where a crossfade of 0 still mixes.
 pub fn mix_length(crossfade_s: u32) -> f64 {
-    mixing(crossfade_s, true).seconds() as f64
+    mixing(crossfade_s, false, true).seconds() as f64
 }
 
 /// What is known of the two songs a transition joins.
@@ -88,17 +101,14 @@ pub struct Pair<'a> {
 /// The transition from the playing song, `duration` seconds long, into the
 /// next one. None when the next song starts gaplessly. Settings being
 /// previewed come first, then the pair's saved transition, then Auto's
-/// pick for the two songs.
+/// pick for the two songs. The Basic crossfade leaves the analysis out.
 pub fn plan_next(m: Mixing, pair: &Pair, duration: f32) -> Option<(Settings, Transition)> {
-    let seconds = match m {
-        Mixing::Gapless => return None,
-        Mixing::Crossfade(s) | Mixing::Mix(s) => s,
-    };
-    let settings = pair
-        .preview
-        .or(pair.saved)
-        .unwrap_or_else(|| Settings::auto(pair.out, pair.inn, m.is_mix()));
-    let plan = transition::plan(settings, pair.out, duration as f64, pair.inn, seconds as f64);
+    if m == Mixing::Gapless {
+        return None;
+    }
+    let (out, inn) = if m.uses_analysis() { (pair.out, pair.inn) } else { (None, None) };
+    let settings = pair.preview.or(pair.saved).unwrap_or_else(|| Settings::auto(out, inn, m.is_mix()));
+    let plan = transition::plan(settings, out, duration as f64, inn, m.seconds() as f64);
     Some((settings, plan))
 }
 
@@ -375,10 +385,12 @@ mod tests {
 
     #[test]
     fn crossfade_zero_is_gapless_except_in_mix_mode() {
-        assert_eq!(mixing(0, false), Mixing::Gapless);
-        assert_eq!(mixing(6, false), Mixing::Crossfade(6.0));
-        assert_eq!(mixing(0, true), Mixing::Mix(8.0));
-        assert_eq!(mixing(6, true), Mixing::Mix(6.0));
+        assert_eq!(mixing(0, false, false), Mixing::Gapless);
+        assert_eq!(mixing(0, true, false), Mixing::Gapless);
+        assert_eq!(mixing(6, false, false), Mixing::Crossfade(6.0));
+        assert_eq!(mixing(6, true, false), Mixing::Automix(6.0));
+        assert_eq!(mixing(0, true, true), Mixing::Mix(8.0));
+        assert_eq!(mixing(6, false, true), Mixing::Mix(6.0));
         assert_eq!(mix_length(0), 8.0);
         assert_eq!(mix_length(12), 12.0);
     }
@@ -488,14 +500,32 @@ mod tests {
     }
 
     #[test]
-    fn a_crossfade_with_the_analysis_skips_silence_and_quiet_tails() {
+    fn automix_skips_silence_and_quiet_tails() {
+        let out = shaped(200.0, 0.0, 20.0);
+        let inn = shaped(180.0, 5.0, 0.0);
+        let pair = Pair { out: Some(&out), inn: Some(&inn), ..Pair::default() };
+        let (_, plan) = plan_next(Mixing::Automix(6.0), &pair, 200.0).unwrap();
+        assert!(plan.in_from >= 4.5, "starts at {}", plan.in_from);
+        let at = plan.out_at.expect("starts before the quiet tail");
+        assert!(at < 194.0 - 1.0, "starts at {at}");
+        assert_eq!(plan.length, 6.0);
+        // Automix is a crossfade, not a mix: no animation.
+        let planned = (Settings::auto(None, None, false), plan);
+        match decide(&tick(at as f32, Mixing::Automix(6.0), Some(&planned), Next::Ready)) {
+            Action::Start { show_mix, .. } => assert!(!show_mix),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_basic_crossfade_ignores_the_analysis() {
         let out = shaped(200.0, 0.0, 20.0);
         let inn = shaped(180.0, 5.0, 0.0);
         let pair = Pair { out: Some(&out), inn: Some(&inn), ..Pair::default() };
         let (_, plan) = plan_next(Mixing::Crossfade(6.0), &pair, 200.0).unwrap();
-        assert!(plan.in_from >= 4.5, "starts at {}", plan.in_from);
-        let at = plan.out_at.expect("starts before the quiet tail");
-        assert!(at < 194.0 - 1.0, "starts at {at}");
+        assert_eq!(plan.in_from, 0.0);
+        assert!(plan.out_at.is_none());
+        assert_eq!(plan.length, 6.0);
     }
 
     #[test]

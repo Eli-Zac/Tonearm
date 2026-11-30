@@ -63,6 +63,21 @@ pub fn set_crossfade_manual(on: bool) {
     let _ = store::save("crossfade-manual", if on { "1" } else { "0" });
 }
 
+/// The crossfade modes in Settings. Basic fades the same way every time;
+/// Automix uses each song's analysis, skipping a silent intro and starting
+/// the fade early before a quiet ending. Mix mode playlists always do.
+pub const CROSSFADE_MODE_NAMES: [&str; 2] = ["Basic", "Automix"];
+
+/// Whether the crossfade mode is Automix. Basic when not saved.
+pub fn crossfade_automix() -> bool {
+    store::load("crossfade-mode").is_some_and(|text| text.trim() == "1")
+}
+
+/// Saves the crossfade mode: Automix when `on`, else Basic.
+pub fn set_crossfade_automix(on: bool) {
+    let _ = store::save("crossfade-mode", if on { "1" } else { "0" });
+}
+
 /// Whether this device takes part in Tonearm Connect while signed in to a
 /// Tonearm account. On until turned off. This device's alone: it doesn't
 /// sync, so two devices can be used separately.

@@ -424,6 +424,18 @@ private fun PlaybackPage(core: Core) {
         }
     }
     Card {
+        SettingRow(
+            "Crossfade mode",
+            "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.",
+            Modifier.padding(20.dp),
+        ) {
+            Dropdown(remember(Prefs.version) { core.crossfadeModeChoices() }, "Crossfade mode") {
+                core.setCrossfadeMode(it.toUInt())
+                Prefs.syncSoon(core)
+            }
+        }
+    }
+    Card {
         var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
         SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
             on = it

@@ -5768,6 +5768,9 @@ export component AppWindow inherits Window {
     // 0 off, 1 on: songs changed by hand crossfade with that length too.
     in-out property <int> crossfade-manual-choice: 0;
     callback crossfade-manual-choice-changed(int);
+    // Crossfade mode: 0 Basic, 1 Automix (plain crossfades use the analysis).
+    in-out property <int> crossfade-mode-choice: 0;
+    callback crossfade-mode-choice-changed(int);
     // 0 off, 1 on: what the TV shows when casting. Lyrics, album cover,
     // song titles and up next. The callback has which one (0 to 3).
     in-out property <int> cast-lyrics: 1;
@@ -7199,6 +7202,23 @@ export component AppWindow inherits Window {
                                 last <=> root.crossfade-last;
                                 selected <=> root.crossfade-choice;
                                 changed(i) => { root.crossfade-choice-changed(i); }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        HorizontalLayout {
+                            padding: 20px;
+                            SettingRow {
+                                title: "Crossfade mode";
+                                subtitle: "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.";
+                                Dropdown {
+                                    options: ["Basic", "Automix"];
+                                    selected <=> root.crossfade-mode-choice;
+                                    changed(i) => { root.crossfade-mode-choice-changed(i); }
+                                }
                             }
                         }
                     }

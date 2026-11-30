@@ -113,6 +113,20 @@ impl Tonearm {
         let seconds = core::set_crossfade_choice(choice as i32);
         self.crossfade.store(seconds, Ordering::SeqCst);
         self.forget_fade();
+        self.analyze_when_needed();
+    }
+
+    /// Basic or Automix: whether plain crossfades use each song's analysis.
+    pub fn crossfade_mode_choices(&self) -> Choices {
+        choices(&core::CROSSFADE_MODE_NAMES, usize::from(self.crossfade_automix.load(Ordering::SeqCst)))
+    }
+
+    pub fn set_crossfade_mode(&self, choice: u32) {
+        let on = choice == 1;
+        core::set_crossfade_automix(on);
+        self.crossfade_automix.store(on, Ordering::SeqCst);
+        self.forget_fade();
+        self.analyze_when_needed();
     }
 
     /// Whether a song changed by hand (skip, previous, another picked to

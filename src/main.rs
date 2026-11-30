@@ -441,6 +441,8 @@ struct App {
     crossfade: Cell<u32>,
     /// Songs changed by hand crossfade too, not only where one ends.
     crossfade_manual: Cell<bool>,
+    /// The crossfade mode is Automix: plain crossfades use the analysis.
+    crossfade_automix: Cell<bool>,
     /// The song chosen by hand that is being opened to crossfade into.
     hand_fade: RefCell<Option<HandFade>>,
     /// Songs' analyses read from the library, by video id.
@@ -3537,6 +3539,15 @@ impl App {
         self.sync_settings_soon();
     }
 
+    fn set_crossfade_mode_choice(&self, choice: i32) {
+        let on = choice == 1;
+        self.crossfade_automix.set(on);
+        self.disk.run(move || {
+            tonearm_core::settings::set_crossfade_automix(on);
+        });
+        self.sync_settings_soon();
+    }
+
     /// A setting changed, so the mix into the next song is worked out again.
     fn forget_plan(&self) {
         self.planned.borrow_mut().forget();
@@ -3646,7 +3657,7 @@ impl App {
     /// How the playing song runs into the next one: gapless, a crossfade,
     /// or a mix in mix mode, which mixes even with crossfade off.
     fn mixing(&self) -> next_song::Mixing {
-        next_song::mixing(self.crossfade.get(), self.mix_mode())
+        next_song::mixing(self.crossfade.get(), self.crossfade_automix.get(), self.mix_mode())
     }
 
     /// The transition from `from` into `to`: one being previewed from the
@@ -6492,6 +6503,7 @@ fn main() -> Result<(), slint::PlatformError> {
         play_hold: audio::PlayHold::default(),
         crossfade: Cell::new(load_crossfade()),
         crossfade_manual: Cell::new(tonearm_core::settings::crossfade_manual()),
+        crossfade_automix: Cell::new(tonearm_core::settings::crossfade_automix()),
         hand_fade: RefCell::new(None),
         analyses: RefCell::new(HashMap::new()),
         unanalyzed: RefCell::new(HashSet::new()),
@@ -6691,6 +6703,7 @@ translate: Cell::new(load_translate()),
     on!(on_clear_cache, |app| app.clear_cache());
     on!(on_crossfade_choice_changed, |app, choice| app.set_crossfade_choice(choice));
     on!(on_crossfade_manual_choice_changed, |app, choice| app.set_crossfade_manual_choice(choice));
+    on!(on_crossfade_mode_choice_changed, |app, choice| app.set_crossfade_mode_choice(choice));
     on!(on_cast_part_changed, |app, part, choice| app.set_cast_part(part, choice));
     on!(on_panel_cover_changed, |app, choice| {
         let wide = app.cover_choices.get().1;
@@ -6744,6 +6757,7 @@ translate: Cell::new(load_translate()),
     );
     app.ui.set_crossfade_last(tonearm_core::settings::crossfade_last_choice() as i32);
     app.ui.set_crossfade_manual_choice(i32::from(app.crossfade_manual.get()));
+    app.ui.set_crossfade_mode_choice(i32::from(app.crossfade_automix.get()));
     app.ui.set_translate_choice(app.translate.get() as i32);
     app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());
