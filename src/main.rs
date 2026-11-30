@@ -23,6 +23,7 @@ mod taskbar;
 mod tonearm_account;
 mod tonearm_connect;
 mod motion;
+mod music_video;
 mod update;
 mod wheel;
 
@@ -47,7 +48,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use canvas::unix_now;
@@ -438,6 +439,10 @@ struct App {
     wide: RefCell<Option<Motion>>,
     /// Counts clips, for `Motion::id`.
     clips: Cell<u64>,
+    /// While a Party guest or a Tonearm Connect remote: the other device's
+    /// time into the song, whether it plays, and when that was read, for a
+    /// music video to keep to. Set each tick; None otherwise.
+    remote_time: Arc<Mutex<Option<(u64, bool, Instant)>>>,
     /// An album page's moving cover, playing over its hero art.
     page_motion: RefCell<Option<canvas::Clip>>,
     /// The cover choices in Settings: the panel's and the expanded view's.
@@ -2287,15 +2292,9 @@ impl App {
             // taste. Songs are counted when they play.
             self.remember(&item, 0.5);
         }
-        if innertube::is_video(&item) {
-            // Songs over videos: play the album track the video is of, so
-            // its radio is songs too. The video plays when there is none.
-            let client = self.client.clone();
-            self.api.run(move || {
-                let song = client.song_for(&item).unwrap_or(item);
-                on_ui(move |app| app.set_queue(vec![song], 0));
-            });
-        } else if item.video_id.is_some() {
+        // A video plays as the video, a song as the song: as YouTube Music
+        // lists them, never swapped for a match of our own guessing.
+        if item.video_id.is_some() {
             self.set_queue(vec![item], 0);
         } else if let Some(browse_id) = item.browse_id {
             self.open(
@@ -4044,6 +4043,33 @@ impl App {
     /// or the still cover. Each view falls back to the still cover when its
     /// clip cannot be had. A clip both views show plays once for both.
     fn load_canvas(self: &Rc<Self>, title: &str, artist: &str, generation: u64) {
+        // A music video, as Settings > Music videos allow on this
+        // connection, plays in place of everything else. A song plays its
+        // Canvas or moving cover as before.
+        let video = {
+            let player = self.player.borrow();
+            player.queue.current().filter(|i| innertube::is_video(i)).and_then(|i| i.video_id.clone())
+        };
+        let videos = tonearm_core::settings::videos();
+        if let (Some(video_id), Some(resolver)) = (video, self.resolver.clone()) {
+            if videos != tonearm_core::settings::VIDEOS_OFF {
+                self.api.run(move || {
+                    let allowed = tonearm_core::settings::videos_now(videos, music_video::metered());
+                    let stream = if allowed { Some(resolver.resolve_video(&video_id, false)) } else { None };
+                    on_ui(move |app| {
+                        if app.player.borrow().generation != generation {
+                            return;
+                        }
+                        match stream {
+                            Some(Ok(stream)) => app.start_video(stream, generation),
+                            Some(Err(message)) => eprintln!("music video: {message}"),
+                            None => {}
+                        }
+                    });
+                });
+                return;
+            }
+        }
         let (panel, wide) = self.cover_choices.get();
         let keys = canvas_keys(&self.settings.borrow());
         // Set by show_track just before.
@@ -4162,6 +4188,12 @@ impl App {
             tonearm_core::settings::save_cover_choices(choices);
         });
         self.sync_settings_soon();
+        self.restart_canvas();
+    }
+
+    /// Stops what plays in the cover's place and starts the playing song's
+    /// again, as Settings now say.
+    fn restart_canvas(self: &Rc<Self>) {
         self.stop_canvas();
         let (title, artist, generation) = {
             let player = self.player.borrow();
@@ -4171,6 +4203,66 @@ impl App {
         self.load_canvas(&title, &artist, generation);
     }
 
+    /// Settings > Music videos: off, Wi-Fi only or always.
+    fn set_videos_choice(self: &Rc<Self>, choice: i32) {
+        let choice = tonearm_core::settings::set_videos(choice);
+        self.ui.set_videos_choice(choice);
+        self.sync_settings_soon();
+        self.restart_canvas();
+    }
+
+    /// Plays a music video in the cover's place in both views, in step
+    /// with the song of `generation`, and gives the cover the video's shape
+    /// once its first frame is in.
+    fn start_video(self: &Rc<Self>, stream: resolver::Stream, generation: u64) {
+        let id = self.clips.get() + 1;
+        self.clips.set(id);
+        let status = self.audio.status.clone();
+        let remote_time = self.remote_time.clone();
+        // What is heard: the mixer's place, less a Cast's delay. While a
+        // Party guest or a Tonearm Connect remote, the other device's place,
+        // run on from the last tick (a stale one, over 2 s, counts as none).
+        let clock: music_video::Clock = Box::new(move || {
+            if let Some((ms, playing, at)) = *remote_time.lock().unwrap() {
+                let since = at.elapsed().as_millis() as u64;
+                return (since < 2000).then(|| (if playing { ms + since } else { ms }, playing));
+            }
+            (status.generation.load(Ordering::SeqCst) == generation).then(|| {
+                let heard = status.position_now_ms().saturating_sub(status.lag_ms.load(Ordering::SeqCst));
+                (heard, status.state.load(Ordering::SeqCst) == audio::PLAYING)
+            })
+        });
+        let clip = music_video::play(
+            stream.url,
+            stream.headers,
+            640,
+            clock,
+            move |pixels, _blur| {
+                on_ui(move |app| {
+                    if !app.canvas.borrow().as_ref().is_some_and(|m| m.id == id) {
+                        return;
+                    }
+                    let image = Image::from_rgba8(pixels);
+                    app.ui.set_track_motion(image.clone());
+                    app.ui.set_track_motion_on(true);
+                    app.ui.set_wide_motion(image);
+                    app.ui.set_wide_motion_on(true);
+                    app.ui.set_track_video(true);
+                })
+            },
+            move |message| {
+                eprintln!("music video: {message}");
+                on_ui(move |app| {
+                    if app.canvas.borrow().as_ref().is_some_and(|m| m.id == id) {
+                        app.stop_canvas();
+                    }
+                });
+            },
+        );
+        self.wide.borrow_mut().take();
+        *self.canvas.borrow_mut() = Some(Motion { id, clip, panel: true, wide: true });
+    }
+
     /// Stops the Canvas and fades back to the still cover underneath.
     fn stop_canvas(&self) {
         // Dropping the clips stops their threads.
@@ -4178,6 +4270,7 @@ impl App {
         self.wide.borrow_mut().take();
         self.ui.set_track_motion_on(false);
         self.ui.set_wide_motion_on(false);
+        self.ui.set_track_video(false);
         let still = self.ui.get_track_art();
         self.backdrop_of(&still);
     }
@@ -4713,6 +4806,7 @@ impl App {
         // A Party host's or the active device's song plays elsewhere, and
         // its lyrics move here as smoothly as one playing on this computer.
         let mut remote_playing = false;
+        let mut remote = false;
         if status.generation.load(Ordering::SeqCst) == generation {
             // A saved file states its own length, which beats the guess
             // from the subtitle when the lookup gave no length.
@@ -4809,7 +4903,9 @@ impl App {
             // Connect remote's on the device it controls.
             time = at;
             remote_playing = self.ui.get_playing();
+            remote = true;
         }
+        *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
 
         let lyrics_live = seen && matches!(ui.get_panel(), 2 | 3) && self.lyrics.borrow().synced;
         if lyrics_live {
@@ -5749,6 +5845,100 @@ fn probe(args: &[String]) {
             }],
             ..Page::default()
         }),
+        // A music video's picture: --probe video <videoId>. Finds the stream,
+        // checks the link opens, and decodes a few frames of it.
+        "video" => {
+            let Some(resolver) = resolver::default() else {
+                return println!("error: no resolver");
+            };
+            let started = Instant::now();
+            // `--probe video <id> plain`: the single-file MP4 Windows opens.
+            let stream = match resolver.resolve_video(arg(1), arg(2) == "plain") {
+                Ok(stream) => stream,
+                Err(message) => return println!("error: {message}"),
+            };
+            let itag = stream.url.split("itag=").nth(1).and_then(|s| s.split('&').next()).unwrap_or("?");
+            println!("resolved in {:?}: itag {itag}, {:.0} s", started.elapsed(), stream.duration);
+            let http = innertube::agent(Duration::from_secs(15));
+            for (label, with) in [("without the client's headers", false), ("with them", true)] {
+                let mut request = http.get(&stream.url).set("Range", "bytes=0-1023");
+                if with {
+                    for (key, value) in &stream.headers {
+                        request = request.set(key, value);
+                    }
+                }
+                match request.call() {
+                    Ok(r) => println!("link {label}: HTTP {}", r.status()),
+                    Err(e) => println!("link {label}: {e}"),
+                }
+            }
+            // `--probe video <id> file`: the first 8 MB saved, and decoded
+            // from the file instead of the link.
+            let source = if arg(2) == "file" {
+                let path = std::env::temp_dir().join("tonearm-probe-video.mp4");
+                let mut body = Vec::new();
+                let read = http
+                    .get(&stream.url)
+                    .set("Range", "bytes=0-8388607")
+                    .call()
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| std::io::Read::read_to_end(&mut r.into_reader(), &mut body).map_err(|e| e.to_string()));
+                if let Err(e) = read.and_then(|_| std::fs::write(&path, &body).map_err(|e| e.to_string())) {
+                    return println!("download: {e}");
+                }
+                println!("saved {} bytes to {}", body.len(), path.display());
+                path
+            } else {
+                std::path::PathBuf::from(&stream.url)
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let failed = tx.clone();
+            let started = Instant::now();
+            let _clip = if arg(2).is_empty() {
+                // As a song would play it, 30 s in: a clock running from there.
+                let clock: music_video::Clock =
+                    Box::new(move || Some((30_000 + started.elapsed().as_millis() as u64, true)));
+                music_video::play(
+                    stream.url.clone(),
+                    stream.headers.clone(),
+                    640,
+                    clock,
+                    move |pixels, _| {
+                        // The fifth frame, to look at.
+                        static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                        if SEEN.fetch_add(1, Ordering::SeqCst) == 4 {
+                            let path = std::env::temp_dir().join("tonearm-probe-frame.png");
+                            let saved = image::RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())
+                                .map(|img| img.save(&path));
+                            println!("frame saved to {}: {:?}", path.display(), saved.map(|r| r.is_ok()));
+                        }
+                        let _ = tx.send(Ok((pixels.width(), pixels.height())));
+                    },
+                    move |message| {
+                        let _ = failed.send(Err(message));
+                    },
+                )
+            } else {
+                canvas::Clip::play_at(
+                    source,
+                    640,
+                    move |pixels, _| {
+                        let _ = tx.send(Ok((pixels.width(), pixels.height())));
+                    },
+                    move |message| {
+                        let _ = failed.send(Err(message));
+                    },
+                )
+            };
+            for n in 0..5 {
+                match rx.recv_timeout(Duration::from_secs(20)) {
+                    Ok(Ok((w, h))) => println!("frame {n}: {w}x{h} at {:?}", started.elapsed()),
+                    Ok(Err(message)) => return println!("decode failed: {message}"),
+                    Err(_) => return println!("no frame within 20 s"),
+                }
+            }
+            return;
+        }
         "play" => {
             let Some(resolver) = resolver::default() else {
                 return println!("error: no resolver");
@@ -6360,6 +6550,7 @@ fn main() -> Result<(), slint::PlatformError> {
         canvas: RefCell::new(None),
         wide: RefCell::new(None),
         clips: Cell::new(0),
+        remote_time: Arc::new(Mutex::new(None)),
         page_motion: RefCell::new(None),
         cover_choices: Cell::new(load_cover_choices()),
         outgoing: RefCell::new(None),
@@ -6494,6 +6685,7 @@ translate: Cell::new(load_translate()),
     }
     on!(on_sleep_chosen, |app, choice| app.set_sleep(choice));
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
+    on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
     on!(on_close_choice_changed, |app, choice| app.set_close_to_tray(choice == 0));
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
@@ -6622,6 +6814,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_translate_choice(app.translate.get() as i32);
     app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());
+    app.ui.set_videos_choice(tonearm_core::settings::videos());
     let (panel_cover, wide_cover) = app.cover_choices.get();
     app.ui.set_panel_cover(panel_cover);
     app.ui.set_wide_cover(wide_cover);

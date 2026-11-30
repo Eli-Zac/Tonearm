@@ -395,7 +395,6 @@ pub(crate) fn sapisid(cookie: &str) -> Option<&str> {
     cookie_value(cookie, "__Secure-3PAPISID").or_else(|| cookie_value(cookie, "SAPISID"))
 }
 
-/// Accepts what people paste: the raw value or a whole `Cookie: ...` line.
 /// A music video rather than a song: search labels it, and its subtitle
 /// counts views where a song names its album or plays.
 pub fn is_video(item: &Item) -> bool {
@@ -406,29 +405,7 @@ pub fn is_video(item: &Item) -> bool {
             .any(|p| p == "Video" || p.ends_with(" views"))
 }
 
-/// A title with what marks it as a video taken off, lowercased:
-/// "Wisp - If not winter (Official Lyric Video)" becomes "if not winter".
-fn bare_title(title: &str, artist: &str) -> String {
-    let mut out = String::new();
-    let mut depth = 0;
-    for c in title.chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = (depth - 1).max(0),
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    let mut out = out.trim().to_lowercase();
-    let artist = artist.to_lowercase();
-    for sep in [" - ", " – ", " — "] {
-        if let Some(rest) = out.strip_prefix(&format!("{artist}{sep}")) {
-            out = rest.to_string();
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
+/// Accepts what people paste: the raw value or a whole `Cookie: ...` line.
 pub fn normalize_cookie(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|l| l.contains("SAPISID"))?;
     let line = line
@@ -708,52 +685,24 @@ impl Client {
         ))
     }
 
-    /// The song a music video is the video of, so a video started from a
-    /// search or a radio plays the album track, and its radio is songs.
-    /// None when the item is no video, or no song clearly matches.
-    pub fn song_for(&self, item: &Item) -> Option<Item> {
-        if !is_video(item) {
-            return None;
-        }
-        let artist = item
-            .artists
-            .first()
-            .map(|(name, _)| name.clone())
-            .or_else(|| item.subtitle.split(" • ").find(|p| *p != "Video").map(str::to_string))?;
-        let title = bare_title(&item.title, &artist);
-        if title.is_empty() {
-            return None;
-        }
-        let page = self.search(&format!("{title} {artist}")).ok()?;
-        page.shelves
-            .into_iter()
-            .flat_map(|s| s.items)
-            .filter(|i| i.kind == Kind::Song && i.video_id.is_some() && !is_video(i))
-            .find(|i| {
-                bare_title(&i.title, &artist) == title
-                    && i.artists.iter().any(|(n, _)| n.eq_ignore_ascii_case(&artist))
-            })
-    }
-
     pub fn search(&self, query: &str) -> Result<Page, String> {
         let mut page = parse::page(&self.post("search", json!({"query": query}))?);
         page.title = format!("Results for \u{201c}{query}\u{201d}");
         Ok(page)
     }
 
-    /// Search results of one kind, for the tabs on the results page: 1
-    /// songs, 2 albums, 3 artists, 4 playlists, 5 podcasts. 0 is all.
+    /// Search results of one kind, for the tabs on the results page, in
+    /// YouTube Music's order: 1 songs, 2 videos, 3 albums, 4 artists,
+    /// 5 playlists, 6 podcasts. 0 is all.
     pub fn search_in(&self, query: &str, tab: usize) -> Result<Page, String> {
         // YouTube Music's filter codes, as its own search page sends them.
         let filter = match tab {
             1 => "II",
-            2 => "IY",
-            3 => "Ig",
-            4 => "Io",
-            5 => "JQ",
-            // Videos: no tab of ours, but matching a Spotify song falls
-            // back to them for songs only uploaded as a video.
-            6 => "IQ",
+            2 => "IQ",
+            3 => "IY",
+            4 => "Ig",
+            5 => "Io",
+            6 => "JQ",
             _ => return self.search(query),
         };
         let params = format!("EgWKAQ{filter}AWoMEA4QChADEAQQCRAF");
@@ -1118,13 +1067,6 @@ mod tests {
         // Signing out stops it.
         client.set_cookie(None);
         assert!(!client.session.claim_rotation(Want::Now));
-    }
-
-    #[test]
-    fn bare_titles_drop_video_marks() {
-        assert_eq!(bare_title("If not winter (Official Lyric Video)", "Wisp"), "if not winter");
-        assert_eq!(bare_title("Wisp - Your face [Official Video]", "Wisp"), "your face");
-        assert_eq!(bare_title("Your face", "Wisp"), "your face");
     }
 
     #[test]

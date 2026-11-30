@@ -144,6 +144,22 @@ fn order(signed_in: bool) -> Vec<Kind> {
 
 // ----------------------------------------------------------------- resolve
 
+/// Which stream to find.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Want {
+    /// M4A audio, for the audio engine.
+    Audio,
+    /// The picture of a music video alone, as H.264 in an MP4 (which both
+    /// Windows and Android decode on the graphics chip), no taller than
+    /// this many lines. These come as fragmented MP4, which Android plays
+    /// and Windows' own MP4 reader does not.
+    Video { max_height: u32 },
+    /// A music video as one plain (not fragmented) MP4 with its sound in,
+    /// as YouTube still serves at 360 lines (itag 18): what Windows' own
+    /// MP4 reader can open.
+    Plain,
+}
+
 /// Resolves a video id to an M4A audio stream. `cookie` is the raw
 /// `Cookie:` header when signed in.
 pub fn resolve(
@@ -151,24 +167,34 @@ pub fn resolve(
     cookie: Option<&str>,
     video_id: &str,
 ) -> Result<Stream, Miss> {
+    resolve_for(http, cookie, video_id, Want::Audio)
+}
+
+/// Resolves a video id to the stream `want` asks for.
+pub fn resolve_for(
+    http: &ureq::Agent,
+    cookie: Option<&str>,
+    video_id: &str,
+    want: Want,
+) -> Result<Stream, Miss> {
     let cookie = cookie.filter(|c| super::sapisid(c).is_some());
     let had_visitor = visitor().is_some();
-    let result = resolve_once(http, cookie, video_id);
+    let result = resolve_once(http, cookie, video_id, want);
     // The first resolve of a run goes out with no visitor id, and a
     // signed out one is then mostly refused. The replies have handed one
     // over by now, so ask again with it.
     match result {
-        Err(_) if !had_visitor && visitor().is_some() => resolve_once(http, cookie, video_id),
+        Err(_) if !had_visitor && visitor().is_some() => resolve_once(http, cookie, video_id, want),
         result => result,
     }
 }
 
-fn resolve_once(http: &ureq::Agent, cookie: Option<&str>, video_id: &str) -> Result<Stream, Miss> {
+fn resolve_once(http: &ureq::Agent, cookie: Option<&str>, video_id: &str, want: Want) -> Result<Stream, Miss> {
     let mut unsupported = Vec::new();
     let mut failed = Vec::new();
     let mut network = false;
     for kind in order(cookie.is_some()) {
-        match attempt(http, kind, cookie, video_id) {
+        match attempt(http, kind, cookie, video_id, want) {
             Ok(stream) => return Ok(stream),
             Err(Miss::Unsupported(why)) => unsupported.push(format!("{}: {why}", kind.label())),
             Err(Miss::Failed(why)) => failed.push(format!("{}: {why}", kind.label())),
@@ -192,6 +218,7 @@ fn attempt(
     kind: Kind,
     cookie: Option<&str>,
     video_id: &str,
+    want: Want,
 ) -> Result<Stream, Miss> {
     let player = if kind.needs_player_js() {
         Some(challenge::current_player(http).map_err(|e| Miss::Failed(format!("player script: {e}")))?)
@@ -200,7 +227,7 @@ fn attempt(
     };
     let response = ask(http, kind, cookie, video_id, player.as_ref())?;
     let mut player = player;
-    let (url, duration) = build(&response, &mut |sig, n| {
+    let (url, duration) = build(&response, want, &mut |sig, n| {
         // Ciphers in a reply from a client we sent no timestamp to are
         // rare, but they need a player all the same.
         if player.is_none() {
@@ -326,9 +353,10 @@ struct Pick {
 /// what they become.
 fn build(
     response: &Value,
+    want: Want,
     solve: &mut dyn FnMut(&[String], &[String]) -> Result<Solved, String>,
 ) -> Result<(String, f32), Miss> {
-    let pick = pick(response)?;
+    let pick = pick(response, want)?;
     let mut url = pick.url;
     let sigs: Vec<String> = pick.cipher.iter().map(|(_, s)| s.clone()).collect();
     let ns: Vec<String> = query_get(&url, "n").into_iter().collect();
@@ -353,9 +381,10 @@ fn build(
     Ok((url, pick.seconds))
 }
 
-/// M4A only, as the audio engine decodes AAC and not Opus: itag 140, then
-/// the best other AAC in an MP4.
-fn pick(response: &Value) -> Result<Pick, Miss> {
+/// For audio, M4A only, as the audio engine decodes AAC and not Opus:
+/// itag 140, then the best other AAC in an MP4. For video, the tallest
+/// H.264 MP4 picture within the height asked for, else the shortest.
+fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
     let status = &response["playabilityStatus"];
     match status["status"].as_str() {
         Some("OK") => {}
@@ -369,6 +398,13 @@ fn pick(response: &Value) -> Result<Pick, Miss> {
     if data.is_null() {
         return Err(Miss::Unsupported("no streaming data".into()));
     }
+    // A song's own upload is its cover held still over the audio: no music
+    // video to show. Not every client says which it is.
+    if want != Want::Audio
+        && response["videoDetails"]["musicVideoType"].as_str() == Some("MUSIC_VIDEO_TYPE_ATV")
+    {
+        return Err(Miss::Unsupported("a song, not a music video".into()));
+    }
     let formats: Vec<&Value> = ["adaptiveFormats", "formats"]
         .iter()
         .filter_map(|k| data[*k].as_array())
@@ -378,25 +414,42 @@ fn pick(response: &Value) -> Result<Pick, Miss> {
         let mime = f["mimeType"].as_str().unwrap_or("");
         mime.starts_with("audio/mp4") && mime.contains("mp4a")
     };
+    let h264 = |f: &&Value| {
+        let mime = f["mimeType"].as_str().unwrap_or("");
+        mime.starts_with("video/mp4") && mime.contains("avc1") && !mime.contains("mp4a")
+    };
     let openable = |f: &&Value| f["url"].is_string() || f["signatureCipher"].is_string();
-    let candidates: Vec<&Value> = formats.iter().copied().filter(aac).collect();
-    let chosen = candidates
-        .iter()
-        .copied()
-        .filter(openable)
-        .find(|f| f["itag"].as_u64() == Some(140))
-        .or_else(|| {
-            candidates
-                .iter()
-                .copied()
-                .filter(openable)
-                .max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0))
-        });
+    let height = |f: &Value| f["height"].as_u64().unwrap_or(0);
+    let plain = |f: &&Value| {
+        let mime = f["mimeType"].as_str().unwrap_or("");
+        mime.starts_with("video/mp4") && mime.contains("avc1") && mime.contains("mp4a")
+    };
+    let candidates: Vec<&Value> = match want {
+        Want::Audio => formats.iter().copied().filter(aac).collect(),
+        Want::Video { .. } => formats.iter().copied().filter(h264).collect(),
+        // Only the old single-file formats, not the adaptive ones.
+        Want::Plain => data["formats"].as_array().into_iter().flatten().filter(plain).collect(),
+    };
+    let openable_ones = || candidates.iter().copied().filter(openable);
+    let chosen = match want {
+        Want::Audio => openable_ones()
+            .find(|f| f["itag"].as_u64() == Some(140))
+            .or_else(|| openable_ones().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0))),
+        Want::Video { max_height } => openable_ones()
+            .filter(|f| height(f) <= max_height as u64)
+            .max_by_key(|f| (height(f), f["bitrate"].as_u64().unwrap_or(0)))
+            .or_else(|| openable_ones().min_by_key(|f| height(f))),
+        Want::Plain => openable_ones().max_by_key(|f| height(f)),
+    };
     let Some(format) = chosen else {
         return Err(Miss::Unsupported(if !candidates.is_empty() || data["serverAbrStreamingUrl"].is_string() {
             "formats come as SABR only".into()
-        } else {
+        } else if want == Want::Audio {
             "no M4A audio format".into()
+        } else if want == Want::Plain {
+            "no plain MP4 format".into()
+        } else {
+            "no H.264 video format".into()
         }));
     };
     let seconds = format["approxDurationMs"]
@@ -528,15 +581,44 @@ mod tests {
 
     #[test]
     fn plain_url_takes_itag_140() {
-        let (url, seconds) = build(&fixture("plain_url.json"), &mut never).unwrap();
+        let (url, seconds) = build(&fixture("plain_url.json"), Want::Audio, &mut never).unwrap();
         assert!(url.contains("itag=140"), "{url}");
         assert!((seconds - 213.089).abs() < 0.01, "{seconds}");
     }
 
     #[test]
+    fn video_takes_the_tallest_h264_within_the_height() {
+        let format = |itag: u32, mime: &str, height: u32| {
+            serde_json::json!({
+                "itag": itag,
+                "mimeType": mime,
+                "height": height,
+                "bitrate": height * 1000,
+                "url": format!("https://example.invalid/?itag={itag}"),
+            })
+        };
+        let response = serde_json::json!({
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {"adaptiveFormats": [
+                format(140, "audio/mp4; codecs=\"mp4a.40.2\"", 0),
+                format(137, "video/mp4; codecs=\"avc1.640028\"", 1080),
+                format(136, "video/mp4; codecs=\"avc1.4d401f\"", 720),
+                format(135, "video/mp4; codecs=\"avc1.4d401e\"", 480),
+                format(247, "video/webm; codecs=\"vp9\"", 720),
+            ]},
+        });
+        let pick = |max_height| pick(&response, Want::Video { max_height }).unwrap().url;
+        assert!(pick(720).contains("itag=136"));
+        assert!(pick(600).contains("itag=135"));
+        // Nothing short enough: the shortest there is.
+        assert!(pick(240).contains("itag=135"));
+        assert!(super::pick(&response, Want::Audio).unwrap().url.contains("itag=140"));
+    }
+
+    #[test]
     fn cipher_is_solved_into_the_link() {
         let mut asked = 0;
-        let (url, _) = build(&fixture("signature_cipher.json"), &mut |sig, n| {
+        let (url, _) = build(&fixture("signature_cipher.json"), Want::Audio, &mut |sig, n| {
             asked += 1;
             assert_eq!(sig, ["SCRAMBLED_SIG=="]);
             assert_eq!(n, ["NVALUE_SCRAMBLED"]);
@@ -557,20 +639,20 @@ mod tests {
 
     #[test]
     fn unsolved_n_is_a_failure() {
-        let result = build(&fixture("signature_cipher.json"), &mut |_, _| {
+        let result = build(&fixture("signature_cipher.json"), Want::Audio, &mut |_, _| {
             Ok(Solved {
                 sig: HashMap::from([("SCRAMBLED_SIG==".to_string(), "x".to_string())]),
                 n: HashMap::new(),
             })
         });
         assert!(matches!(result, Err(Miss::Failed(_))), "{result:?}");
-        let result = build(&fixture("signature_cipher.json"), &mut |_, _| Err("no player".into()));
+        let result = build(&fixture("signature_cipher.json"), Want::Audio, &mut |_, _| Err("no player".into()));
         assert!(matches!(result, Err(Miss::Failed(_))), "{result:?}");
     }
 
     #[test]
     fn login_required_is_unsupported() {
-        let result = build(&fixture("login_required.json"), &mut never);
+        let result = build(&fixture("login_required.json"), Want::Audio, &mut never);
         match result {
             Err(Miss::Unsupported(why)) => assert!(why.contains("LOGIN_REQUIRED"), "{why}"),
             other => panic!("{other:?}"),
@@ -579,7 +661,7 @@ mod tests {
 
     #[test]
     fn sabr_only_is_unsupported() {
-        let result = build(&fixture("sabr_only.json"), &mut never);
+        let result = build(&fixture("sabr_only.json"), Want::Audio, &mut never);
         match result {
             Err(Miss::Unsupported(why)) => assert!(why.contains("SABR"), "{why}"),
             other => panic!("{other:?}"),

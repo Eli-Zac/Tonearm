@@ -72,6 +72,10 @@ fun CoverCarousel(
     core: Core,
     controller: MediaController,
     modifier: Modifier = Modifier,
+    /** The playing song's music video, to show in its cover's place. */
+    video: uniffi.tonearm_android.VideoStream? = null,
+    onVideoFailed: () -> Unit = {},
+    onVideoShown: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val gap = with(LocalDensity.current) { 32.dp.toPx() }
@@ -285,6 +289,10 @@ fun CoverCarousel(
                 CoverFace(
                     s, core, moving,
                     Modifier.matchParentSize().graphicsLayer { translationX = x + place * span },
+                    // The music video belongs to the song playing alone.
+                    video = video?.takeIf { moving && s.id == song?.id },
+                    onVideoFailed = onVideoFailed,
+                    onVideoShown = onVideoShown,
                 )
             }
         }
@@ -501,7 +509,15 @@ private fun placeOf(core: Core, id: String?, queue: List<uniffi.tonearm_android.
 /** One cover: the still image, with the album's moving cover over it once
  *  found, for the song playing and the one sliding away. */
 @Composable
-private fun CoverFace(song: CoverSong, core: Core, moving: Boolean, modifier: Modifier) {
+private fun CoverFace(
+    song: CoverSong,
+    core: Core,
+    moving: Boolean,
+    modifier: Modifier,
+    video: uniffi.tonearm_android.VideoStream? = null,
+    onVideoFailed: () -> Unit = {},
+    onVideoShown: () -> Unit = {},
+) {
     Box(modifier.clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.raised)) {
         AsyncImage(
             model = song.cover,
@@ -517,7 +533,12 @@ private fun CoverFace(song: CoverSong, core: Core, moving: Boolean, modifier: Mo
                     else runCatching { core.animatedCover(song.id) }.getOrNull()
                 }
             }
-            clip?.let { MotionCover(it, Modifier.fillMaxSize()) }
+            // A music video, found by Now playing, over everything else.
+            if (video != null) {
+                VideoCover(video, core, Modifier.fillMaxSize(), onVideoFailed, onVideoShown)
+            } else {
+                clip?.let { MotionCover(it, Modifier.fillMaxSize()) }
+            }
         }
     }
 }

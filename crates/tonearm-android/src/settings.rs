@@ -16,6 +16,14 @@ pub struct Choices {
     pub selected: u32,
 }
 
+/// A music video's picture to play: the link, and the user agent it must be
+/// fetched with.
+#[derive(uniffi::Record)]
+pub struct VideoStream {
+    pub url: String,
+    pub user_agent: String,
+}
+
 fn choices(names: &[&str], selected: usize) -> Choices {
     Choices {
         names: names.iter().map(|n| n.to_string()).collect(),
@@ -127,6 +135,39 @@ impl Tonearm {
         self.levelling.store(choice, Ordering::SeqCst);
         // The song playing takes the new level at once.
         self.gained.store(0, Ordering::SeqCst);
+    }
+
+    /// Music videos in the cover's place: Off, Wi-Fi only, Always. Shared
+    /// with the computer through settings sync.
+    pub fn music_videos_choices(&self) -> Choices {
+        choices(&core::VIDEOS_NAMES, core::videos() as usize)
+    }
+
+    pub fn set_music_videos(&self, choice: u32) {
+        core::set_videos(choice as i32);
+    }
+
+    /// Whether the playing song's music video should show now, on a
+    /// connection that is `metered` (mobile data) or not.
+    pub fn music_videos_now(&self, metered: bool) -> bool {
+        core::videos_now(core::videos(), metered)
+    }
+
+    /// A music video's picture alone (no sound), to show in step with the
+    /// song: its link and the user agent to fetch it with. None for a song
+    /// with no music video, or none to be had. Blocks on the network.
+    pub fn music_video(&self, video_id: String) -> Option<VideoStream> {
+        // Only a music video's own entry: a song's video is its cover,
+        // still, in the video's shape.
+        self.now_playing().filter(|s| s.video_id == video_id && s.is_video)?;
+        let stream = self.resolver.resolve_video(&video_id, false).ok()?;
+        let user_agent = stream
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        Some(VideoStream { url: stream.url, user_agent })
     }
 
     // ---------------------------------------------------------- cast screen

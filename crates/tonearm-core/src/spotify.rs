@@ -1184,7 +1184,7 @@ enum Source {
 /// as well, the one played most wins: the original over a re-upload. An
 /// error when the search itself did not go through.
 fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Result<Option<(f32, Item)>, ()> {
-    let tab = if source == Source::Videos { 6 } else { 1 };
+    let tab = if source == Source::Videos { 2 } else { 1 };
     let page = client.search_in(query, tab).map_err(|_| ())?;
     let rank = |(s, i): &(f32, Item)| *s as f64 + 0.1 * (1.0 + plays_in(&i.subtitle)).log10();
     Ok(page

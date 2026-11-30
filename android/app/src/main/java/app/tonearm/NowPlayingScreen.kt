@@ -219,31 +219,66 @@ fun NowPlayingScreen(
                 // The cover and the lyrics under it, centred in the room
                 // left. The cover is as wide as everything else, and only
                 // gives up size on a screen too short to fit it.
-                Column(
+                // The playing song's music video, as Settings > Music videos
+                // allow on this connection. None for a song.
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var videoFailed by remember(now.id) { mutableStateOf(false) }
+                var videoShown by remember(now.id) { mutableStateOf(false) }
+                val video by produceState<uniffi.tonearm_android.VideoStream?>(null, now.id, Prefs.version) {
+                    value = null
+                    val id = now.id ?: return@produceState
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        if (!core.musicVideosNow(isMetered(context))) null
+                        else runCatching { core.musicVideo(id) }.getOrNull()
+                    }
+                }
+                val showVideo = video?.takeIf { !videoFailed }
+                val wideT by animateFloatAsState(
+                    if (showVideo != null && videoShown) 1f else 0f,
+                    tween(450, easing = FastOutSlowInEasing),
+                    label = "video shape",
+                )
+                BoxWithConstraints(
                     Modifier.fillMaxSize().graphicsLayer { alpha = coverT; translationY = (1f - coverT) * rise },
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Slides as songs change, swipes to skip, and plays the
-                    // album's moving cover when it has one.
-                    CoverCarousel(
-                        now.id?.let { CoverSong(it, cover) },
-                        now.index,
-                        now.queueVersion,
-                        core,
-                        controller,
-                        Modifier.weight(1f, fill = false).aspectRatio(1f),
-                    )
-                    // A few lines from where the song is, under the cover,
-                    // as on the desktop. Tap them for the lyrics.
-                    // The room is kept from the start, with bars standing
-                    // in while they load, so the cover never shifts.
-                    Spacer(Modifier.height(20.dp))
-                    when (val state = lyrics) {
-                        is LyricsState.Found ->
-                            LyricsPreview(state.lyrics, time, height = 60.dp, onOpen = { onPanel(Panel.Lyrics) })
-                        LyricsState.Loading -> LyricsSkeleton(60.dp)
-                        else -> Spacer(Modifier.height(60.dp))
+                    // The cover's square: as wide as everything else, and
+                    // smaller only on a screen too short to fit it with the
+                    // lyrics under it.
+                    val side = minOf(maxWidth, maxHeight - 80.dp).coerceAtLeast(0.dp)
+                    // A music video keeps its own shape (16:9): the cover gives
+                    // up height from the bottom, its top and width where they
+                    // were, and the lyrics under it take the room.
+                    val coverHeight = side - side * (7f / 16f) * wideT
+                    val lyricsHeight = 60.dp + (side - coverHeight)
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // Slides as songs change, swipes to skip, and plays the
+                        // album's moving cover, or the music video, when it has one.
+                        CoverCarousel(
+                            now.id?.let { CoverSong(it, cover) },
+                            now.index,
+                            now.queueVersion,
+                            core,
+                            controller,
+                            Modifier.width(side).height(coverHeight),
+                            video = showVideo,
+                            onVideoFailed = { videoFailed = true },
+                            onVideoShown = { videoShown = true },
+                        )
+                        // A few lines from where the song is, under the cover,
+                        // as on the desktop. Tap them for the lyrics.
+                        // The room is kept from the start, with bars standing
+                        // in while they load, so the cover never shifts.
+                        Spacer(Modifier.height(20.dp))
+                        when (val state = lyrics) {
+                            is LyricsState.Found ->
+                                LyricsPreview(state.lyrics, time, height = lyricsHeight, onOpen = { onPanel(Panel.Lyrics) })
+                            LyricsState.Loading -> LyricsSkeleton(lyricsHeight)
+                            else -> Spacer(Modifier.height(lyricsHeight))
+                        }
                     }
                 }
             // Over the hidden cover: taking every touch, so a swipe

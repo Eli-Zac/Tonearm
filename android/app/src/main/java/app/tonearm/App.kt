@@ -1000,7 +1000,7 @@ fun SearchScreen(core: Core, actions: Actions) {
 }
 
 /** The desktop's search tabs, in its order. */
-private val SEARCH_TABS = listOf("All", "Songs", "Albums", "Artists", "Playlists", "Podcasts")
+private val SEARCH_TABS = listOf("All", "Songs", "Videos", "Albums", "Artists", "Playlists", "Podcasts")
 
 /** The results' tabs, as chips like Home's: the one showing lit. */
 @Composable

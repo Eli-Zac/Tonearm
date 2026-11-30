@@ -21,8 +21,20 @@ pub struct Stream {
     pub headers: Vec<(String, String)>,
 }
 
+/// The tallest music video picture asked for: plenty for the cover's place,
+/// and light on data.
+pub const VIDEO_HEIGHT: u32 = 720;
+
 pub trait Resolver: Send + Sync {
     fn resolve(&self, video_id: &str) -> Result<Stream, String>;
+
+    /// A music video's picture, to show in step with its audio: the
+    /// picture alone up to [`VIDEO_HEIGHT`] as fragmented MP4 (for
+    /// Android), or with `plain` the old single-file MP4 at 360 lines that
+    /// Windows' own MP4 reader opens. Blocks.
+    fn resolve_video(&self, _video_id: &str, _plain: bool) -> Result<Stream, String> {
+        Err("No video here".into())
+    }
 
     /// Gets a track ready ahead of time. Blocks, so run it on a worker.
     fn prefetch(&self, _video_id: &str) {}
@@ -107,29 +119,36 @@ impl Native {
         }
     }
 
-    fn attempt(&self, video_id: &str) -> Result<Stream, crate::innertube::player::Miss> {
+    fn attempt(&self, video_id: &str, want: Want) -> Result<Stream, crate::innertube::player::Miss> {
         let cookie = self.cookie.lock().unwrap().clone();
         let http = self.http.read().unwrap().clone();
-        match crate::innertube::player::resolve(&http, cookie.as_deref(), video_id) {
+        match crate::innertube::player::resolve_for(&http, cookie.as_deref(), video_id, want) {
             // Network trouble may be the network having changed under a kept
             // connection: once more on a fresh one. Only then: a client that
             // refused would refuse again, and asking twice doubles the wait.
             Err(crate::innertube::player::Miss::Network(_)) => {
                 let fresh = crate::innertube::agent(Duration::from_secs(15));
                 *self.http.write().unwrap() = fresh.clone();
-                crate::innertube::player::resolve(&fresh, cookie.as_deref(), video_id)
+                crate::innertube::player::resolve_for(&fresh, cookie.as_deref(), video_id, want)
             }
             result => result,
         }
     }
 }
 
+use crate::innertube::player::Want;
+
 impl Resolver for Native {
     fn resolve(&self, video_id: &str) -> Result<Stream, String> {
-        match self.attempt(video_id) {
+        match self.attempt(video_id, Want::Audio) {
             Ok(stream) => Ok(stream),
             Err(miss) => Err(format!("Cannot play this track: {miss}")),
         }
+    }
+
+    fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
+        let want = if plain { Want::Plain } else { Want::Video { max_height: VIDEO_HEIGHT } };
+        self.attempt(video_id, want).map_err(|miss| format!("No video for this track: {miss}"))
     }
 
     fn set_cookie(&self, cookie: Option<String>) {
@@ -186,28 +205,32 @@ impl Cached {
     }
 
     fn fetch(&self, video_id: &str) -> Result<Stream, String> {
+        self.fetch_as(video_id, video_id, |id| self.inner.resolve(id))
+    }
+
+    /// As `fetch`, kept under `key` and found by `find`: a video's picture
+    /// is kept apart from its audio.
+    fn fetch_as(&self, key: &str, video_id: &str, find: impl Fn(&str) -> Result<Stream, String>) -> Result<Stream, String> {
         let mut state = self.state.lock().unwrap();
         loop {
             state.ready.retain(|_, (_, at)| at.elapsed() < FRESH);
-            if let Some((stream, _)) = state.ready.get(video_id) {
+            if let Some((stream, _)) = state.ready.get(key) {
                 return Ok(stream.clone());
             }
-            if !state.pending.contains(video_id) {
+            if !state.pending.contains(key) {
                 break;
             }
             state = self.done.wait(state).unwrap();
         }
-        state.pending.insert(video_id.to_string());
+        state.pending.insert(key.to_string());
         let generation = state.generation;
         drop(state);
-        let result = self.inner.resolve(video_id);
+        let result = find(video_id);
         let mut state = self.state.lock().unwrap();
-        state.pending.remove(video_id);
+        state.pending.remove(key);
         if let Ok(stream) = &result {
             if state.generation == generation {
-                state
-                    .ready
-                    .insert(video_id.to_string(), (stream.clone(), Instant::now()));
+                state.ready.insert(key.to_string(), (stream.clone(), Instant::now()));
             }
         }
         self.done.notify_all();
@@ -233,6 +256,11 @@ impl Resolver for Cached {
         let _ = self.fetch(video_id);
     }
 
+    fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
+        let key = format!("{}:{video_id}", if plain { "plain" } else { "video" });
+        self.fetch_as(&key, video_id, |id| self.inner.resolve_video(id, plain))
+    }
+
     fn set_cookie(&self, cookie: Option<String>) {
         let print = cookie.as_deref().map(fingerprint);
         let mut state = self.state.lock().unwrap();
@@ -247,7 +275,10 @@ impl Resolver for Cached {
     }
 
     fn forget(&self, video_id: &str) {
-        self.state.lock().unwrap().ready.remove(video_id);
+        let mut state = self.state.lock().unwrap();
+        state.ready.remove(video_id);
+        state.ready.remove(&format!("video:{video_id}"));
+        state.ready.remove(&format!("plain:{video_id}"));
     }
 }
 

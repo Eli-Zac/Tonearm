@@ -17,12 +17,13 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "crossfade",
     "crossfade-manual",
     "levelling",
     "translate",
     "cover-choices",
+    "music-videos",
     "cast-lyrics",
     "cast-cover",
     "cast-titles",

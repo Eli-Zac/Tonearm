@@ -221,6 +221,10 @@ impl App {
                     self.show_cast_parts();
                     self.cast_parts_changed();
                 }
+                "music-videos" => {
+                    self.ui.set_videos_choice(settings::videos());
+                    self.restart_canvas();
+                }
                 "cover-choices" => {
                     let choices = settings::cover_choices();
                     if choices != self.cover_choices.get() {

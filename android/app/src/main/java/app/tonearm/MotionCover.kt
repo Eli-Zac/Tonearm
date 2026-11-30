@@ -106,6 +106,105 @@ fun MotionCover(path: String, modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * A music video in the cover's place, in step with the song: the picture
+ * alone, from YouTube, in its own silent player as [MotionCover]'s, kept to
+ * the song's place. The music's own player goes on as before; this only
+ * follows it, pausing with it and seeking when the two drift apart.
+ * `failed` runs when the video won't play, to fall back to the cover.
+ */
+@Composable
+fun VideoCover(
+    stream: uniffi.tonearm_android.VideoStream,
+    core: uniffi.tonearm_android.Tonearm,
+    modifier: Modifier = Modifier,
+    failed: () -> Unit = {},
+    /** Its first frame is drawn: the cover can take the video's shape. */
+    onShown: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    var attempt by remember(stream.url) { mutableStateOf(0) }
+    val player = remember(stream.url, attempt) {
+        val renderers = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(WorkingDecoders)
+        // The link only opens for the client that asked for it.
+        val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setUserAgent(stream.userAgent.ifEmpty { null })
+        val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(http)
+        ExoPlayer.Builder(context, renderers).setMediaSourceFactory(source).build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .build()
+            volume = 0f
+            setMediaItem(MediaItem.fromUri(stream.url))
+            prepare()
+        }
+    }
+    var shown by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                shown = true
+                onShown()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                var cause: Throwable? = error
+                while (cause != null && cause !is MediaCodecDecoderException) cause = cause.cause
+                val name = (cause as? MediaCodecDecoderException)?.codecInfo?.name
+                if (name != null && WorkingDecoders.broken.add(name)) attempt++ else failed()
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    // Kept to the song: playing while it plays, and back at its place when
+    // the two drift more than a few frames apart (a seek, a stall, a
+    // buffering video).
+    LaunchedEffect(player) {
+        while (true) {
+            val playback = runCatching { core.playback() }.getOrNull()
+            if (playback != null) {
+                val playing = playback.state == uniffi.tonearm_android.PlayState.PLAYING
+                if (player.playWhenReady != playing) player.playWhenReady = playing
+                val song = playback.positionMs.toLong()
+                if (kotlin.math.abs(player.currentPosition - song) > 350) player.seekTo(song)
+            }
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) player.pause()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val alpha by animateFloatAsState(
+        if (shown) 1f else 0f,
+        tween(450, easing = FastOutSlowInEasing),
+        label = "video",
+    )
+    PlayerSurface(
+        player,
+        modifier = modifier.graphicsLayer { this.alpha = alpha },
+        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+    )
+}
+
+/** Whether the phone is on a connection paid by the amount: mobile data,
+ *  or a Wi-Fi marked as metered. */
+fun isMetered(context: android.content.Context): Boolean {
+    val manager = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
+    return manager.isActiveNetworkMetered
+}
+
 /** The device's decoders, less any that have failed on a clip before. */
 private object WorkingDecoders : MediaCodecSelector {
     val broken: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())

@@ -320,6 +320,16 @@ impl Drop for Clip {
 }
 
 impl Clip {
+    /// Runs `run` on a thread of its own as a clip: dropping the Clip sets
+    /// the first flag it is given (stop), and `paused` is the second.
+    pub fn spawn(name: &str, run: impl FnOnce(&AtomicBool, &AtomicBool) + Send + 'static) -> Clip {
+        let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let (s, p) = (stop.clone(), paused.clone());
+        std::thread::Builder::new().name(name.into()).spawn(move || run(&s, &p)).ok();
+        Clip { stop, paused }
+    }
+
     /// Starts looping the clip at `path`, handing each frame to `show`
     /// with a heavy blur of it for a background. The clip loops from its
     /// start; the blur goes back and forth, so a clip that does not loop

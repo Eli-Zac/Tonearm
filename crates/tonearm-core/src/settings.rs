@@ -184,9 +184,46 @@ pub fn save_cover_choices(choices: (i32, i32)) {
     let _ = store::save("cover-choices", &format!("{},{}", choices.0, choices.1));
 }
 
+/// Music videos in the cover's place, in Settings: off, only on Wi-Fi (on
+/// the computer: a connection that isn't metered, such as a phone's
+/// hotspot), or always.
+pub const VIDEOS_OFF: i32 = 0;
+pub const VIDEOS_WIFI: i32 = 1;
+pub const VIDEOS_ALWAYS: i32 = 2;
+pub const VIDEOS_NAMES: [&str; 3] = ["Off", "Wi-Fi only", "Always"];
+
+/// The music videos choice. Wi-Fi only when none is saved.
+pub fn videos() -> i32 {
+    store::load("music-videos")
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|choice: &i32| (VIDEOS_OFF..=VIDEOS_ALWAYS).contains(choice))
+        .unwrap_or(VIDEOS_WIFI)
+}
+
+/// Saves the music videos choice, giving it back in range.
+pub fn set_videos(choice: i32) -> i32 {
+    let choice = choice.clamp(VIDEOS_OFF, VIDEOS_ALWAYS);
+    let _ = store::save("music-videos", &choice.to_string());
+    choice
+}
+
+/// Whether to show a music video now, under `choice`, on a connection that
+/// is (`metered`) or isn't paid by the amount.
+pub fn videos_now(choice: i32, metered: bool) -> bool {
+    choice == VIDEOS_ALWAYS || (choice == VIDEOS_WIFI && !metered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_follow_the_connection() {
+        assert!(!videos_now(VIDEOS_OFF, false));
+        assert!(videos_now(VIDEOS_WIFI, false));
+        assert!(!videos_now(VIDEOS_WIFI, true));
+        assert!(videos_now(VIDEOS_ALWAYS, true));
+    }
 
     #[test]
     fn names_match_choices() {

@@ -462,6 +462,19 @@ private fun CustomizationPage(core: Core) {
     }
     Card {
         SettingRow(
+            "Music videos",
+            "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
+            Modifier.padding(20.dp),
+        ) {
+            Dropdown(remember(Prefs.version) { core.musicVideosChoices() }, "Music videos") {
+                core.setMusicVideos(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+        }
+    }
+    Card {
+        SettingRow(
             "Translate lyrics",
             "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.",
             Modifier.padding(20.dp),

@@ -254,7 +254,8 @@ pub(crate) fn to_saved(song: &Song) -> Item {
     Item {
         kind: Kind::Song,
         title: song.title.clone(),
-        subtitle: song.artist.clone(),
+        // "Video" marks a music video, so it is one again read back.
+        subtitle: if song.is_video { format!("{} • Video", song.artist) } else { song.artist.clone() },
         thumb: song.cover.clone(),
         duration: song.duration.clone(),
         video_id: Some(song.video_id.clone()),

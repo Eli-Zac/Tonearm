@@ -5450,6 +5450,12 @@ export component AppWindow inherits Window {
     // the expanded view is open. Its background.
     in property <image> track-backdrop;
     in property <bool> track-motion-on;
+    // A music video plays in the cover's place. It keeps its own shape
+    // (16:9): the cover gives up height from the bottom, its top and width
+    // where they were, and what sits under it moves up.
+    in property <bool> track-video;
+    property <float> video-t: track-video ? 1 : 0;
+    animate video-t { duration: 450ms; easing: ease-in-out; }
     // The song going out during a crossfade. Its cover and name stay on
     // show and fade out over the crossfade, as its sound does, while the new
     // song's fade in.
@@ -5779,6 +5785,9 @@ export component AppWindow inherits Window {
     in-out property <int> translate-choice: 0;
     callback translate-choice-changed(int);
     // Volume levelling: off, quiet, normal or loud.
+    // Music videos in the cover's place: 0 off, 1 Wi-Fi only, 2 always.
+    in-out property <int> videos-choice: 1;
+    callback videos-choice-changed(int);
     in-out property <int> levelling-choice: 2;
     callback levelling-choice-changed(int);
     // Closing the window: 0 keeps playing in the tray, 1 quits.
@@ -6043,7 +6052,9 @@ export component AppWindow inherits Window {
     property <length> wide-art-y: top-bar + 64px + round((body-height - 64px - root.wide-art - 84px) / 2 / 1px) * 1px;
     // The panel's cover in the window.
     property <length> np-art-y: top-bar + root.np-scroll;
-    property <length> np-art-h: panel-width * 1.2;
+    property <length> np-art-h: panel-width * (1.2 - (1.2 - 9 / 16) * root.video-t);
+    // The expanded cover's height: square, or a music video's 16:9.
+    property <length> wide-art-h: root.wide-art * (1 - 7 / 16 * root.video-t);
     // How wide the lyrics will be once the view settles. Rust breaks lines
     // to fit it, and again whenever it changes.
     out property <length> lyrics-width: np-expanded && panel == 3
@@ -6307,7 +6318,7 @@ export component AppWindow inherits Window {
                     padding-bottom: 8px;
                     spacing: 8px;
                     alignment: start;
-                    for tab[i] in ["All", "Songs", "Albums", "Artists", "Playlists", "Podcasts"]: Rectangle {
+                    for tab[i] in ["All", "Songs", "Videos", "Albums", "Artists", "Playlists", "Podcasts"]: Rectangle {
                         width: tab-label.preferred-width + 28px;
                         height: 32px;
                         border-radius: 16px;
@@ -7063,6 +7074,15 @@ export component AppWindow inherits Window {
                                     options: ["Animated cover", "Static cover"];
                                     selected <=> root.wide-cover;
                                     changed(i) => { root.wide-cover-changed(i); }
+                                }
+                            }
+                            SettingRow {
+                                title: "Music videos";
+                                subtitle: "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on a metered connection, such as a phone's hotspot.";
+                                Dropdown {
+                                    options: ["Off", "Wi-Fi only", "Always"];
+                                    selected <=> root.videos-choice;
+                                    changed(i) => { root.videos-choice-changed(i); }
                                 }
                             }
                         }
@@ -8851,8 +8871,9 @@ export component AppWindow inherits Window {
                 spacing: 16px;
                 alignment: start;
                 Rectangle {
-                    // Taller than wide, as the cover is cropped to fill.
-                    height: root.panel-width * 1.2;
+                    // Taller than wide, as the cover is cropped to fill; a
+                    // music video's own 16:9, losing height from the bottom.
+                    height: root.np-art-h;
                     // Only while there is no cover, so it never shows round
                     // the cover's edge at the corners.
                     background: root.track-has-art || root.motion-t > 0 ? transparent : root.panel-color;
@@ -9461,12 +9482,12 @@ export component AppWindow inherits Window {
         property <float> t: root.expand-t;
         // Where the panel puts the title: on the cover, near its bottom.
         property <length> np-title-y: root.np-art-y + root.np-art-h - 72px;
-        property <length> wide-title-y: root.wide-art-y + root.wide-art + 24px;
+        property <length> wide-title-y: root.wide-art-y + root.wide-art-h + 24px;
         Rectangle {
             x: root.panel-x + (root.wide-art-x - root.panel-x) * parent.t;
             y: root.np-art-y + (root.wide-art-y - root.np-art-y) * parent.t;
             width: panel-width + (root.wide-art - panel-width) * parent.t;
-            height: root.np-art-h + (root.wide-art - root.np-art-h) * parent.t;
+            height: root.np-art-h + (root.wide-art-h - root.np-art-h) * parent.t;
             border-radius: 12px;
             clip: true;
             // Only seen while there is no cover. It fades as the cover grows.

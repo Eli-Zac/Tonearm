@@ -64,6 +64,10 @@ pub struct Song {
     /// Each credited artist and their page, for its menu.
     pub artists: Vec<Link>,
     pub album_id: Option<String>,
+    /// A music video rather than a song: it plays its video in the cover's
+    /// place, as Settings > Music videos allow. A song keeps its cover.
+    #[uniffi(default = false)]
+    pub is_video: bool,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Debug)]
@@ -1586,6 +1590,7 @@ fn song(item: &innertube::model::Item) -> Option<Song> {
         duration: item.duration.clone(),
         artists: pages::links(&item.artists),
         album_id: item.album.as_ref().map(|(_, id)| id.clone()),
+        is_video: innertube::is_video(item),
     })
 }
 

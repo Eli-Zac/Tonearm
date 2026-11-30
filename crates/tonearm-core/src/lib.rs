@@ -17,6 +17,7 @@ pub mod connect;
 pub mod connect_link;
 pub mod decode;
 pub mod explore;
+pub mod fmp4;
 pub mod history;
 pub mod home;
 pub mod hook;
