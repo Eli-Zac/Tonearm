@@ -204,6 +204,8 @@ private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -
                     val video = item.videoId ?: return@Entry
                     host.run {
                         core.addToPlaylist(id, video)
+                        // Its page, if open lately, shows the song next time.
+                        PageCache.forgetPlaylist(id)
                         "Added ${item.title} to ${playlist.name}"
                     }
                 }

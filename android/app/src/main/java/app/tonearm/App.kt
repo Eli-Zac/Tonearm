@@ -326,7 +326,9 @@ fun App(core: Core, controller: MediaController?) {
             libraryCall { core.follow(channelId, follow, name) }
         override fun notify(text: String) { toast = text }
         override fun recommended(songs: List<String>, shown: List<String>) = core.recommended(songs, shown)
-        override fun addToPlaylistNow(playlistId: String, videoId: String) = core.addToPlaylist(playlistId, videoId)
+        // A playlist changed here: its kept page loads again when next opened.
+        override fun addToPlaylistNow(playlistId: String, videoId: String) =
+            core.addToPlaylist(playlistId, videoId).also { PageCache.forgetPlaylist(playlistId) }
         override fun addToQueue(item: Item) {
             scope.launch {
                 try {
@@ -337,7 +339,7 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         override fun removeFromPlaylist(playlistId: String, item: Item): String =
-            core.removeFromPlaylist(playlistId, item)
+            core.removeFromPlaylist(playlistId, item).also { PageCache.forgetPlaylist(playlistId) }
         override fun opened(item: Item) {
             scope.launch(Dispatchers.IO) { runCatching { core.rememberOpen(item) } }
         }

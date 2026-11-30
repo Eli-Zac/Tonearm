@@ -1043,6 +1043,19 @@ object PageCache {
         val old = entries[key] ?: return
         entries[key] = Entry(old.page, old.at, index, offset)
     }
+
+    /** A song went into playlist [playlistId] (with or without its "VL"):
+     *  its kept page is out of date, so it loads again when next opened.
+     *  Safe from any thread. */
+    fun forgetPlaylist(playlistId: String) {
+        val bare = playlistId.removePrefix("VL")
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            entries.keys.removeAll { key ->
+                val route = (key as? Pair<*, *>)?.first ?: key
+                route is Route && route.id.removePrefix("VL") == bare
+            }
+        }
+    }
 }
 
 /** The songs listed down a page, for its play button. */
