@@ -192,6 +192,8 @@ pub struct Tonearm {
     mix_mode: AtomicBool,
     /// Settings and timing for an editor preview queue.
     preview_mix: Mutex<Option<PreviewMix>>,
+    /// The transition into the next song, worked out once per pair.
+    plans: Mutex<tonearm_core::next_song::PlanCache>,
     /// The playlist the current queue came from, if any.
     playlist_origin: Mutex<Option<String>>,
     levelling: AtomicI32,
@@ -298,6 +300,7 @@ impl Tonearm {
             crossfade_manual: AtomicBool::new(tonearm_core::settings::crossfade_manual()),
             mix_mode: AtomicBool::new(false),
             preview_mix: Mutex::new(None),
+            plans: Mutex::new(Default::default()),
             playlist_origin: Mutex::new(None),
             levelling: AtomicI32::new(tonearm_core::settings::levelling()),
             loudness: Mutex::new(HashMap::new()),
@@ -610,6 +613,7 @@ impl Tonearm {
             }
         }
         self.preview_mix.lock().unwrap().take();
+        self.plans.lock().unwrap().forget();
         self.stop_spotify_filling();
         let mixed = playlist_id
             .as_ref()

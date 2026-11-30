@@ -7,7 +7,7 @@ use crate::{song_item, Tonearm};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tonearm_core::listen::Moment;
-use tonearm_core::{audio, history, offline, services, transition};
+use tonearm_core::{audio, history, next_song, offline, services, transition};
 
 /// Now, in Unix seconds, as Discord's timer counts.
 fn unix_now() -> u64 {
@@ -20,10 +20,6 @@ fn unix_now() -> u64 {
 /// How long before the fade the next song starts opening. Its link and
 /// first bytes can take a while to come.
 const PREPARE_AHEAD: f32 = 30.0;
-/// Mixed playlists can start well before the end when the songs beat match.
-const PREPARE_AHEAD_MIXING: f32 = 75.0;
-/// Give the queue thread a moment to hand off a beat-matched transition.
-const MIX_LEAD: f32 = 0.5;
 /// A fade shorter than this, left after a late start, is not worth it.
 const SHORTEST_FADE: f32 = 0.5;
 
@@ -265,135 +261,108 @@ impl Tonearm {
         Faded::Done
     }
 
-    /// Plays the saved or automatic transition for a mixed playlist.
+    /// Plays the saved or automatic transition for a mixed playlist, as
+    /// core's `next_song::decide` says, with the plan for each pair worked
+    /// out once and kept.
     fn mixed_crossfade_check(self: &Arc<Self>, generation: u64, duration: f32) {
-        if duration <= 0.0 {
-            return;
-        }
         let target = {
             let queue = self.queue.lock().unwrap();
             queue.follows().and_then(|i| queue.items().get(i).map(|s| (i, s.video_id.clone())))
         };
-        let Some((index, video_id)) = target else {
-            if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
-                self.audio.unfollow();
-            }
-            // Nothing follows the last song of a preview, which is the one
-            // mixed into. The preview goes on while either of its songs
-            // plays, so the editor keeps its playhead and stop button
-            // through the mix and past it.
-            let in_preview = {
-                let preview = self.preview_mix.lock().unwrap();
-                let song = self.current_song();
-                preview
-                    .as_ref()
-                    .zip(song)
-                    .is_some_and(|(p, s)| s.video_id == p.from || s.video_id == p.to)
+        let m = next_song::mixing(self.crossfade.load(Ordering::SeqCst), true);
+        let mut planned = None;
+        if let (Some((_, video_id)), true) = (&target, duration > 0.0) {
+            let Some(playing) = self.current_song().map(|song| song.video_id) else {
+                return;
             };
-            if !in_preview && self.preview_mix.lock().unwrap().take().is_some() {
-                self.mix_mode.store(false, Ordering::SeqCst);
-                tonearm_core::analysis::set_enabled(false);
+            if offline::saved_file(&playing).is_some() {
+                tonearm_core::analysis::request_at(&playing, tonearm_core::analysis::Priority::Playing);
             }
-            return;
-        };
-        let Some(playing) = self.current_song().map(|song| song.video_id) else {
-            return;
-        };
-        let seconds = self.crossfade.load(Ordering::SeqCst) as f64;
-        let seconds = if seconds == 0.0 {
-            tonearm_core::transition::MIX_MODE_SECONDS
-        } else {
-            seconds
-        };
-        if offline::saved_file(&playing).is_some() {
-            tonearm_core::analysis::request_at(&playing, tonearm_core::analysis::Priority::Playing);
+            if offline::saved_file(video_id).is_some() {
+                tonearm_core::analysis::request_at(video_id, tonearm_core::analysis::Priority::Next);
+            }
+            // Read before the cache is locked: the editor locks them the
+            // other way round.
+            let preview = self
+                .preview_mix
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|mix| mix.from == playing && &mix.to == video_id)
+                .map(|mix| mix.settings);
+            planned = self.plans.lock().unwrap().plan(&playing, video_id, m, || {
+                let out = tonearm_core::library::analysis(&playing);
+                let inn = tonearm_core::library::analysis(video_id);
+                let saved = if preview.is_none() { tonearm_core::library::transition(&playing, video_id) } else { None };
+                let pair = next_song::Pair { out: out.as_ref(), inn: inn.as_ref(), saved, preview };
+                next_song::plan_next(m, &pair, duration)
+            });
         }
-        if offline::saved_file(&video_id).is_some() {
-            tonearm_core::analysis::request_at(&video_id, tonearm_core::analysis::Priority::Next);
-        }
-        let out = tonearm_core::library::analysis(&playing);
-        let inn = tonearm_core::library::analysis(&video_id);
-        let preview = self.preview_mix.lock().unwrap();
-        let selected = preview
-            .as_ref()
-            .filter(|mix| mix.from == playing && mix.to == video_id)
-            .map(|mix| mix.settings);
-        let (settings, plan) = if let Some(settings) = selected {
-            let plan = transition::plan(settings, out.as_ref(), duration as f64, inn.as_ref(), seconds);
-            (settings, plan)
-        } else {
-            transition::plan_between(
-                &playing,
-                &video_id,
-                true,
-                out.as_ref(),
-                duration as f64,
-                inn.as_ref(),
-                seconds,
-                None,
-            )
-        };
-        drop(preview);
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - position;
-        let opened = self
-            .fade
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|n| n.generation == generation && n.index == index && n.video_id == video_id)
-            .map(|n| (n.token, n.armed));
-        let Some((token, armed)) = opened else {
-            let ahead = match plan.out_at {
-                Some(at) => duration - at as f32 + PREPARE_AHEAD,
-                None => plan.length as f32 + PREPARE_AHEAD_MIXING,
-            };
-            if left <= ahead {
-                self.prepare_next(generation, index, video_id);
-            }
-            return;
+        let opened = target.as_ref().and_then(|(index, video_id)| {
+            self.fade
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|n| n.generation == generation && n.index == *index && &n.video_id == video_id)
+                .map(|n| (n.token, n.armed))
+        });
+        let next = match opened {
+            Some((token, armed)) => next_song::Next::of(true, status.prepared.load(Ordering::SeqCst) == token, armed),
+            None => next_song::Next::Closed,
         };
-        let ready = status.prepared.load(Ordering::SeqCst) == token;
-        if let Some(at) = plan.out_at {
-            let at = at as f32;
-            if position < at - MIX_LEAD {
-                return;
-            }
-            if ready && position <= at {
-                self.fade.lock().unwrap().take();
-                self.mix_into(token, index, plan);
-                return;
-            }
-        }
-        if settings.volume == transition::Volume::Cut {
-            if !armed && ready {
-                self.audio.follow(token, self.gain_for(&video_id));
-                if let Some(next) = self.fade.lock().unwrap().as_mut() {
-                    next.armed = true;
+        let tick = next_song::Tick {
+            position,
+            duration,
+            mixing: m,
+            follows: target.is_some(),
+            plan: planned.as_ref(),
+            next,
+        };
+        match next_song::decide(&tick) {
+            next_song::Action::Wait => {}
+            next_song::Action::Drop => {
+                if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
+                    self.audio.unfollow();
+                }
+                // Nothing follows the last song of a preview, which is the
+                // one mixed into. The preview goes on while either of its
+                // songs plays, so the editor keeps its playhead and stop
+                // button through the mix and past it.
+                let in_preview = {
+                    let preview = self.preview_mix.lock().unwrap();
+                    let song = self.current_song();
+                    preview
+                        .as_ref()
+                        .zip(song)
+                        .is_some_and(|(p, s)| s.video_id == p.from || s.video_id == p.to)
+                };
+                if !in_preview && self.preview_mix.lock().unwrap().take().is_some() {
+                    self.mix_mode.store(false, Ordering::SeqCst);
+                    tonearm_core::analysis::set_enabled(false);
                 }
             }
-            return;
+            next_song::Action::Prepare => {
+                if let Some((index, video_id)) = target {
+                    self.prepare_next(generation, index, video_id);
+                }
+            }
+            next_song::Action::Follow => {
+                if let (Some((_, video_id)), Some((token, _))) = (target, opened) {
+                    self.audio.follow(token, self.gain_for(&video_id));
+                    if let Some(next) = self.fade.lock().unwrap().as_mut() {
+                        next.armed = true;
+                    }
+                }
+            }
+            next_song::Action::Start { plan, .. } => {
+                if let (Some((index, _)), Some((token, _))) = (target, opened) {
+                    self.fade.lock().unwrap().take();
+                    self.mix_into(token, index, plan);
+                }
+            }
         }
-        let length = plan.length as f32;
-        if left > length || !ready || left < SHORTEST_FADE.min(length) {
-            return;
-        }
-        let mut unmatched = settings;
-        unmatched.beatmatch = false;
-        unmatched.bars = 0;
-        let (_, plan) = transition::plan_between(
-            &playing,
-            &video_id,
-            true,
-            None,
-            duration as f64,
-            None,
-            left.min(length) as f64,
-            Some(unmatched),
-        );
-        self.fade.lock().unwrap().take();
-        self.mix_into(token, index, plan);
     }
 
     /// Opens the song at `index` in the engine, ready to fade in.
@@ -467,6 +436,7 @@ impl Tonearm {
         if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
             self.audio.unfollow();
         }
+        self.plans.lock().unwrap().forget();
     }
 
     // ------------------------------------------------------------ listening

@@ -562,6 +562,8 @@ impl Tonearm {
             left: picture.left,
             right: picture.right,
         });
+        // The old plan for the pair was for other settings.
+        self.plans.lock().unwrap().forget();
         self.mix_mode.store(true, Ordering::SeqCst);
         tonearm_core::analysis::set_enabled(true);
         Ok(())
