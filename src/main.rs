@@ -34,7 +34,7 @@ use tonearm_core::settings::{
     WIDE_ANIMATED,
 };
 use tonearm_core::{
-    analysis, animated_art, audio, cast, decode, history, home, innertube, library, lyrics, mix,
+    analysis, animated_art, audio, cast, decode, history, home, innertube, library, lyrics, mix, next_song,
     offline, pool, quick_access, releases, resolver, services, session, spotify, spotify_token,
     store, suggest, syncing, transition,
 };
@@ -293,31 +293,13 @@ struct HandFade {
     since: Instant,
 }
 
-/// The mix from one song into the next, and the settings it came from.
-struct Planned {
-    from: String,
-    into: String,
-    settings: transition::Settings,
-    plan: mix::Transition,
-}
-
 /// Whether closing the window keeps Tonearm playing in the tray.
 fn load_close_to_tray() -> bool {
     store::load("close-to-tray").map_or(true, |text| text.trim() != "0")
 }
 
-/// How long before the fade the next song starts opening. Its link and
-/// first bytes can take a while to come.
-const PREPARE_AHEAD: f32 = 30.0;
 /// A fade shorter than this, left after a late start, is not worth it.
-const SHORTEST_FADE: f32 = 0.5;
-/// How long before a beat matched mix the player hands it to the engine,
-/// which then starts it to the frame. Covers the slow tick and the audio
-/// thread's position reports.
-const MIX_LEAD: f32 = 0.5;
-/// Opening the next song this far ahead leaves time to fetch and analyze
-/// it before a beat matched mix, which can start well before the end.
-const PREPARE_AHEAD_MIXING: f32 = 75.0;
+const SHORTEST_FADE: f32 = next_song::SHORTEST_FADE;
 /// Which service a playlist is on, for its badge: 1 YouTube Music, 2
 /// Spotify, 0 when it is not a playlist, or is one of Tonearm's own pages.
 fn service_of(browse_id: Option<&str>, playlist: bool) -> i32 {
@@ -467,7 +449,7 @@ struct App {
     /// not look again. Cleared for a song when its analysis comes in.
     unanalyzed: RefCell<HashSet<String>>,
     /// The mix into the next song, once worked out.
-    planned: RefCell<Option<Planned>>,
+    planned: RefCell<next_song::PlanCache>,
     /// Playlists with mix mode on, by page key.
     mixed_playlists: RefCell<HashSet<String>>,
     /// The transition open in the editor.
@@ -2932,7 +2914,7 @@ impl App {
             .as_ref()
             .filter(|n| n.token == token)
             .map_or(0.0, |n| n.duration);
-        self.crossfade_into(index, token, plan, next_duration);
+        self.crossfade_into(index, token, plan, next_duration, self.mix_mode());
         true
     }
 
@@ -3557,7 +3539,7 @@ impl App {
 
     /// A setting changed, so the mix into the next song is worked out again.
     fn forget_plan(&self) {
-        self.planned.borrow_mut().take();
+        self.planned.borrow_mut().forget();
     }
 
     // ------------------------------------------------------------- analysis
@@ -3601,11 +3583,7 @@ impl App {
     fn analysis_ready(&self, video_id: &str) {
         self.unanalyzed.borrow_mut().remove(video_id);
         // The mix may now be beat matched.
-        let involved = self
-            .planned
-            .borrow()
-            .as_ref()
-            .is_some_and(|p| p.from == video_id || p.into == video_id);
+        let involved = self.planned.borrow().involves(video_id);
         if involved {
             self.forget_plan();
         }
@@ -3665,13 +3643,10 @@ impl App {
         self.mixed_playlists.borrow().contains(self.playing_from.borrow().as_str())
     }
 
-    /// About how long mixes into the next song last, in seconds. Zero when
-    /// songs do not mix: gapless. Mix mode mixes even with crossfade off.
-    fn mix_seconds(&self) -> f32 {
-        match self.crossfade.get() {
-            0 if self.mix_mode() => MIX_MODE_SECONDS,
-            seconds => seconds as f32,
-        }
+    /// How the playing song runs into the next one: gapless, a crossfade,
+    /// or a mix in mix mode, which mixes even with crossfade off.
+    fn mixing(&self) -> next_song::Mixing {
+        next_song::mixing(self.crossfade.get(), self.mix_mode())
     }
 
     /// The transition from `from` into `to`: one being previewed from the
@@ -3692,41 +3667,24 @@ impl App {
     /// both songs are analyzed, usually soon after the song starts, as the
     /// next one is fetched ahead. Kept until the songs or a setting change.
     fn mix_plan(&self, next_id: &str, duration: f32) -> Option<(transition::Settings, mix::Transition)> {
-        let seconds = self.mix_seconds();
-        if seconds <= 0.0 {
+        let m = self.mixing();
+        if m == next_song::Mixing::Gapless {
             return None;
         }
         let playing = self.playing_id()?;
-        if let Some(p) = self.planned.borrow().as_ref() {
-            if p.from == playing && p.into == next_id {
-                return Some((p.settings, p.plan.clone()));
-            }
-        }
-        let out = self.analysis_of(&playing);
-        let inn = self.analysis_of(next_id);
-        let preview = self
-            .previewing
-            .borrow()
-            .as_ref()
-            .filter(|(from, to, _)| from == &playing && to == next_id)
-            .map(|(_, _, settings)| *settings);
-        let (settings, plan) = transition::plan_between(
-            &playing,
-            next_id,
-            self.mix_mode(),
-            out.as_deref(),
-            duration as f64,
-            inn.as_deref(),
-            seconds as f64,
-            preview,
-        );
-        *self.planned.borrow_mut() = Some(Planned {
-            from: playing,
-            into: next_id.to_string(),
-            settings,
-            plan: plan.clone(),
-        });
-        Some((settings, plan))
+        self.planned.borrow_mut().plan(&playing, next_id, m, || {
+            let out = self.analysis_of(&playing);
+            let inn = self.analysis_of(next_id);
+            let preview = self
+                .previewing
+                .borrow()
+                .as_ref()
+                .filter(|(from, to, _)| from == &playing && to == next_id)
+                .map(|(_, _, settings)| *settings);
+            let saved = if preview.is_none() { library::transition(&playing, next_id) } else { None };
+            let pair = next_song::Pair { out: out.as_deref(), inn: inn.as_deref(), saved, preview };
+            next_song::plan_next(m, &pair, duration)
+        })
     }
 
     /// Where the mix into the next song starts, in seconds of the playing
@@ -3734,105 +3692,80 @@ impl App {
     fn mix_start(&self, duration: f32) -> Option<f32> {
         let (_, next_id) = self.crossfade_target()?;
         let (_, plan) = self.mix_plan(&next_id, duration)?;
-        let start = plan.out_at.map_or(duration - plan.length as f32, |at| at as f32);
-        (start > duration * 0.25).then_some(start)
+        next_song::mix_start(duration, &plan)
     }
 
     /// Called each tick while a song plays. Opens the next song ahead of
-    /// the mix, and once the playing song reaches it, mixes into it.
-    /// Returns whether it moved on to the next song.
+    /// the mix, and once the playing song reaches it, mixes into it, as
+    /// core's `next_song::decide` says. Returns whether it moved on to the
+    /// next song.
     ///
     /// If the next song is not open in time, nothing happens here: the
     /// song ends and the next one starts the usual way.
     fn crossfade_check(self: &Rc<Self>, generation: u64, duration: f32) -> bool {
-        if duration <= 0.0 {
-            return false;
-        }
-        let Some((index, video_id)) = self.crossfade_target() else {
-            // Nothing should follow any more, as under repeat one.
-            if self.fade_next.borrow_mut().take().is_some_and(|n| n.armed) {
-                self.audio.unfollow();
-            }
-            return false;
-        };
+        let target = self.crossfade_target();
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        let left = duration - position;
-        let planned = self.mix_plan(&video_id, duration);
-        let opened = self
-            .fade_next
-            .borrow()
-            .as_ref()
-            .filter(|n| n.generation == generation && n.index == index && n.video_id == video_id)
-            .map(|n| (n.token, n.duration, n.armed));
-        let Some((token, next_duration, armed)) = opened else {
-            // Also opens it again when the queue changed underneath. A beat
-            // matched mix may start well before the end, and one not yet
-            // planned needs time to fetch and analyze the next song.
-            let ahead = match planned.as_ref().map(|(_, p)| (p.out_at, p.length)) {
-                Some((Some(at), _)) => duration - at as f32 + PREPARE_AHEAD,
-                Some((None, length)) if self.mix_mode() => {
-                    length as f32 + PREPARE_AHEAD_MIXING
-                }
-                Some((None, length)) => length as f32 + PREPARE_AHEAD,
-                None => PREPARE_AHEAD,
-            };
-            if left <= ahead {
-                self.prepare_next(generation, index, video_id);
-            }
-            return false;
+        let planned = match (&target, duration > 0.0) {
+            (Some((_, video_id)), true) => self.mix_plan(video_id, duration),
+            _ => None,
         };
-        // Mixing off: gapless. The engine starts the next song the moment
-        // this one ends, and `tick` catches up when it has.
-        let Some((settings, plan)) = planned else {
-            if !armed && status.prepared.load(Ordering::SeqCst) == token {
-                self.look_up_loudness(&video_id);
-                self.audio.follow(token, self.gain_for(&video_id));
-                if let Some(next) = self.fade_next.borrow_mut().as_mut() {
-                    next.armed = true;
-                }
+        let opened = target.as_ref().and_then(|(index, video_id)| {
+            self.fade_next
+                .borrow()
+                .as_ref()
+                .filter(|n| n.generation == generation && n.index == *index && &n.video_id == video_id)
+                .map(|n| (n.token, n.duration, n.armed))
+        });
+        let next = match opened {
+            Some((token, _, armed)) => {
+                next_song::Next::of(true, status.prepared.load(Ordering::SeqCst) == token, armed)
             }
-            return false;
+            None => next_song::Next::Closed,
         };
-        let ready = status.prepared.load(Ordering::SeqCst) == token;
-        // Beat matched: handed over just before its downbeat, and the
-        // engine starts it to the frame.
-        if let Some(at) = plan.out_at {
-            let at = at as f32;
-            if position < at - MIX_LEAD {
-                return false;
-            }
-            if ready && position <= at {
-                self.crossfade_into(index, token, plan, next_duration);
-                return true;
-            }
-            // Reached too late, as after a seek: the same style, unmatched.
-        }
-        // A cut not on the beat comes at the very end of the song, which is
-        // a gapless start. The engine makes that to the frame. A tick could
-        // not, and missed it, so the next song loaded afresh after a gap.
-        if settings.volume == transition::Volume::Cut {
-            if !armed && ready {
-                self.look_up_loudness(&video_id);
-                self.audio.follow(token, self.gain_for(&video_id));
-                if let Some(next) = self.fade_next.borrow_mut().as_mut() {
-                    next.armed = true;
+        let tick = next_song::Tick {
+            position,
+            duration,
+            mixing: self.mixing(),
+            follows: target.is_some(),
+            plan: planned.as_ref(),
+            next,
+        };
+        match next_song::decide(&tick) {
+            next_song::Action::Wait => false,
+            // Nothing should follow any more, as under repeat one.
+            next_song::Action::Drop => {
+                if self.fade_next.borrow_mut().take().is_some_and(|n| n.armed) {
+                    self.audio.unfollow();
                 }
+                false
             }
-            return false;
+            next_song::Action::Prepare => {
+                if let Some((index, video_id)) = target {
+                    self.prepare_next(generation, index, video_id);
+                }
+                false
+            }
+            // The engine starts the next song the moment this one ends, and
+            // `tick` catches up when it has.
+            next_song::Action::Follow => {
+                if let (Some((_, video_id)), Some((token, _, _))) = (target, opened) {
+                    self.look_up_loudness(&video_id);
+                    self.audio.follow(token, self.gain_for(&video_id));
+                    if let Some(next) = self.fade_next.borrow_mut().as_mut() {
+                        next.armed = true;
+                    }
+                }
+                false
+            }
+            next_song::Action::Start { plan, show_mix } => {
+                let (Some((index, _)), Some((token, next_duration, _))) = (target, opened) else {
+                    return false;
+                };
+                self.crossfade_into(index, token, plan, next_duration, show_mix);
+                true
+            }
         }
-        let length = plan.length as f32;
-        if left > length || !ready || left < SHORTEST_FADE.min(length) {
-            return false;
-        }
-        // Reached late, it mixes over what is left rather than cutting the
-        // old song short.
-        let mut unmatched = settings;
-        unmatched.beatmatch = false;
-        unmatched.bars = 0;
-        let plan = transition::plan(unmatched, None, duration as f64, None, left.min(length) as f64);
-        self.crossfade_into(index, token, plan, next_duration);
-        true
     }
 
     /// Opens the song at `index` in the audio engine, ready to fade in.
@@ -3886,7 +3819,7 @@ impl App {
     /// Mixes into the prepared song at `index` by `plan`. The player, Now
     /// playing, lyrics and media keys switch to it as the mix starts, the
     /// same way as when a song starts.
-    fn crossfade_into(self: &Rc<Self>, index: usize, token: u64, plan: mix::Transition, duration: f32) {
+    fn crossfade_into(self: &Rc<Self>, index: usize, token: u64, plan: mix::Transition, duration: f32, show_mix: bool) {
         // The song going out stays on show and fades as its sound does,
         // its Canvas or moving cover still playing.
         let ui = &self.ui;
@@ -3919,7 +3852,7 @@ impl App {
         });
         self.ui.set_fade_motion_on(motion_on);
         // The mix animation is for mixes. A plain crossfade just fades.
-        if self.mix_mode() {
+        if show_mix {
             self.ui.invoke_begin_crossfade(seconds);
         }
     }
@@ -6562,7 +6495,7 @@ fn main() -> Result<(), slint::PlatformError> {
         hand_fade: RefCell::new(None),
         analyses: RefCell::new(HashMap::new()),
         unanalyzed: RefCell::new(HashSet::new()),
-        planned: RefCell::new(None),
+        planned: RefCell::new(next_song::PlanCache::default()),
         mixed_playlists: RefCell::new(library::mixed_playlists()),
         editing: RefCell::new(None),
         previewing: RefCell::new(None),
