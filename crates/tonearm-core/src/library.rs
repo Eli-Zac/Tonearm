@@ -186,6 +186,8 @@ pub fn save_analysis(video_id: &str, a: &Analysis) {
     if let Err(e) = saved {
         eprintln!("library: {e}");
     }
+    // A planned mix may now be beat matched.
+    crate::next_song::replan();
 }
 
 /// A song's tempo and key, for a track list. No waveform or beats.
@@ -266,6 +268,8 @@ pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
     if let Err(e) = done {
         eprintln!("library: {e}");
     }
+    // The pair's planned transition is stale.
+    crate::next_song::replan();
 }
 
 /// The playlists with mix mode on.

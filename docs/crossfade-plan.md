@@ -54,6 +54,19 @@ Line numbers are from 2026-11-30.
   intros are skipped, and a quiet ending starts the fade early. This is the
   change you'll hear on the phone (step 4).
 
+## Decided (2026-12-01)
+- **Crossfade mode: Basic / Automix**, a new synced setting on both apps,
+  Basic by default. It replaces "plain crossfade uses the analysis on both
+  apps" above:
+  - Basic is the fixed crossfade, with no analysis (the phone's way today).
+  - Automix uses the analysis: silent intros skipped, a quiet ending starts
+    the fade early. On the phone it also runs the analyzer outside mix mode
+    while crossfade is on, which it otherwise keeps off to spare the battery.
+  - Mix mode and previews always use the analysis, whatever this says.
+  - The desktop used the analysis everywhere, so with Basic as the default
+    its plain crossfades change until Automix is picked.
+  - Added in step 4, on both apps.
+
 ## Core API (sketch)
 ```rust
 pub enum Mixing { Gapless, Crossfade(f32), Mix(f32) }
