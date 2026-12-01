@@ -453,7 +453,13 @@ async function partyRoute(req: Request, env: Env, path: string): Promise<Respons
   if (method === "OPTIONS") {
     return new Response(null, {
       status: 204,
-      headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET", "access-control-max-age": "86400" },
+      // GET to look, POST (with a JSON body) to join from the Party page.
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, POST",
+        "access-control-allow-headers": "content-type",
+        "access-control-max-age": "86400",
+      },
     });
   }
   // Guessing: lookups and joins of codes that don't exist are limited.
@@ -466,7 +472,7 @@ async function partyRoute(req: Request, env: Env, path: string): Promise<Respons
   if (op === "" && method === "GET") return shared(await partyMiss(env, await ask(env, code, "/summary", req)));
   if (op === "/join" && method === "POST") {
     const input = await body(req);
-    return partyMiss(env, await ask(env, code, "/join", req, { name: input.name }));
+    return shared(await partyMiss(env, await ask(env, code, "/join", req, { name: input.name })));
   }
   if (op === "/live" && method === "GET") return ask(env, code, "/live", req);
   if (op === "" && method === "DELETE") return ask(env, code, "/end", req);
@@ -518,7 +524,11 @@ export default {
     try {
       return await route(req, env);
     } catch (e) {
-      if (e instanceof Fail) return json({ error: e.message }, e.status);
+      if (e instanceof Fail) {
+        const failed = json({ error: e.message }, e.status);
+        // The Party page joins from the browser: it reads why it couldn't.
+        return new URL(req.url).pathname.startsWith("/v1/party/") ? shared(failed) : failed;
+      }
       console.error("unhandled:", e);
       return json({ error: "something went wrong" }, 500);
     }

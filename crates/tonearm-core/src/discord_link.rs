@@ -93,6 +93,7 @@ pub(crate) fn presence_json(p: &crate::services::Presence) -> Value {
         "start": p.start,
         "end": p.end,
         "display": p.display,
+        "party": p.party,
     })
 }
 

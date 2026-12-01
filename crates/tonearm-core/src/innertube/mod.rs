@@ -341,6 +341,15 @@ pub struct Client {
     session: Arc<Session>,
 }
 
+/// A copy for another thread: the same sign-in (the session is shared, so
+/// a sign-in or sign-out reaches both), and the same connections for now.
+impl Clone for Client {
+    fn clone(&self) -> Self {
+        let agent = self.agent.read().map(|a| a.clone()).unwrap_or_else(|e| e.into_inner().clone());
+        Client { agent: RwLock::new(agent), session: self.session.clone() }
+    }
+}
+
 pub fn agent(read_timeout: Duration) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new();
     // The computer's own TLS. Android has rustls built in, with Mozilla's

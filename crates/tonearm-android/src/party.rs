@@ -869,6 +869,8 @@ impl Tonearm {
                     self.move_in_queue(from as u32, to as u32);
                 }
             }
+            // A guest in a browser searching for something to add.
+            "search" => live.answer_search(&self.client, from, args),
             _ => {
                 if let Some(command) = tonearm_core::connect_link::Command::parse(command, args) {
                     self.carry_out_command(command);

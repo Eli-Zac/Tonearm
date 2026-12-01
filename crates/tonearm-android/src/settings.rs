@@ -64,6 +64,8 @@ pub struct Connections {
     pub discord_builtin: bool,
     /// What Discord shows after "Listening to": 0 the artist, 1 the song, 2 Tonearm.
     pub discord_status: u32,
+    /// A Listen along button on the status while this phone hosts a Party.
+    pub discord_party_button: bool,
     /// The Tonearm account has Discord linked: the status shows from any
     /// device, without the Discord app (as last heard; see `discord_link_refresh`).
     pub discord_account_linked: bool,
@@ -299,6 +301,7 @@ impl Tonearm {
                 "app" => 2,
                 _ => 0,
             },
+            discord_party_button: s.discord_party_button == "1",
         }
     }
 
@@ -371,6 +374,12 @@ impl Tonearm {
             _ => "artist",
         }
         .to_string();
+        self.apply_services();
+    }
+
+    /// Turns the Listen along button for a hosted Party on or off.
+    pub fn set_discord_party_button(&self, on: bool) {
+        self.service_settings.lock().unwrap().discord_party_button = if on { "1" } else { "" }.to_string();
         self.apply_services();
     }
 

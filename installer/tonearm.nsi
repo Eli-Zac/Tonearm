@@ -190,6 +190,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Tonearm.lnk"
   Delete "$DESKTOP\Tonearm.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ; The tonearm:// links the app registered for itself.
+  DeleteRegKey HKCU "Software\Classes\tonearm"
   ; Settings, sign in, history and downloads stay, in case Tonearm comes
   ; back. They live in the user's AppData, not here.
 SectionEnd

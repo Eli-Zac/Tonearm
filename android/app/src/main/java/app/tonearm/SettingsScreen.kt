@@ -609,9 +609,13 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
                 shown = core.connections()
             },
         )
-        // The desktop copies the sp_dc cookie by hand; a phone has a web
-        // view to sign in with.
+    }
+    // The Spotify sign in, in a card of its own: the desktop copies the
+    // sp_dc cookie by hand; a phone has a web view to sign in with.
+    if (spotify) Card {
+        Column(Modifier.padding(20.dp)) {
         AccountRow(
+            divider = false,
             linked = c.canvasLinked,
             title = if (c.canvasLinked) "Spotify sign in connected" else "Spotify sign in not connected",
             subtitle = if (c.canvasLinked) {
@@ -626,6 +630,7 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
                 shown = core.connections()
             },
         )
+        }
     }
     if (!spotify) Section(
         title = "Last.fm",
@@ -698,10 +703,36 @@ private fun DiscordPage(core: Core) {
         brand = brandDiscord,
         about = "Shows what you are listening to on your Discord profile." +
             if (c.discordBuiltin) "" else " This build has no Discord application of its own. Enter an application ID from discord.com/developers, with the Social SDK enabled.",
-    ) {
-        // Through the Tonearm account: any device, no Discord app.
-        if (c.discordBuiltin && c.tonearmSignedIn) {
+    ) {}
+    // Each setting in a card of its own, as on Playback.
+    Card {
+        ChoiceSetting(
+            "Listening to",
+            "What Discord repeats after Listening to in the member list.",
+            listOf("Artist", "Song", "Tonearm"),
+            c.discordStatus.toInt(),
+            Modifier.padding(20.dp),
+        ) {
+            core.setDiscordStatus(it.toUInt())
+            shown = core.connections()
+        }
+    }
+    Card {
+        SwitchSetting(
+            "Listen along button",
+            c.discordPartyButton,
+            Modifier.padding(20.dp),
+            subtitle = "While you host a Party, your status shows a Listen along button that opens its join link. Anyone who can see your status can join. Shows through your Tonearm account's link or a computer's Discord app.",
+        ) {
+            core.setDiscordPartyButton(it)
+            shown = core.connections()
+        }
+    }
+    // Through the Tonearm account: any device, no Discord app.
+    if (c.discordBuiltin && c.tonearmSignedIn) Card {
+        Column(Modifier.padding(20.dp)) {
             AccountRow(
+                divider = false,
                 linked = c.discordAccountLinked,
                 title = when {
                     c.discordAccountLinked -> "Linked as ${c.discordAccountName}"
@@ -749,17 +780,22 @@ private fun DiscordPage(core: Core) {
                     }
                 },
             )
-        } else if (c.discordBuiltin) {
-            Text(
-                "Sign in to your Tonearm account to show your status from any device, even without the Discord app.",
-                color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 20.sp,
-            )
         }
+    } else if (c.discordBuiltin) Card {
+        Text(
+            "Sign in to your Tonearm account to show your status from any device, even without the Discord app.",
+            color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 20.sp,
+            modifier = Modifier.padding(20.dp),
+        )
+    }
+    // Through the Discord app on this phone, without the account.
+    if (!c.discordAccountLinked) Card {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!c.discordBuiltin && !c.discordOn) {
             Field(appId, { appId = it }, "Discord application ID")
         }
-        // Through the Discord app on this phone, without the account.
-        if (!c.discordAccountLinked) AccountRow(
+        AccountRow(
+            divider = !c.discordBuiltin && !c.discordOn,
             linked = c.discordOn,
             title = if (c.discordOn) "On for this phone" else "Only this phone",
             subtitle = when {
@@ -783,14 +819,6 @@ private fun DiscordPage(core: Core) {
                 shown = core.connections()
             },
         )
-        ChoiceSetting(
-            "Listening to",
-            "What Discord repeats after Listening to in the member list.",
-            listOf("Artist", "Song", "Tonearm"),
-            c.discordStatus.toInt(),
-        ) {
-            core.setDiscordStatus(it.toUInt())
-            shown = core.connections()
         }
     }
 }
@@ -938,11 +966,14 @@ private fun AccountRow(
     subtitle: String = "",
     linkText: String = "Connect",
     unlinkText: String = "Unlink account",
+    // The line above it, parting it from the card's other rows. Off in a
+    // card of its own.
+    divider: Boolean = true,
     onLink: () -> Unit,
     onUnlink: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        if (divider) Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

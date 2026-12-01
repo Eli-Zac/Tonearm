@@ -34,9 +34,16 @@ fn names() -> (Vec<u16>, Vec<u16>) {
     )
 }
 
+/// Where a later copy leaves the link it was started with (a `tonearm://`
+/// Party link, say) for the running copy to open.
+fn handoff_path() -> std::path::PathBuf {
+    crate::store::data_dir().unwrap_or_else(std::env::temp_dir).join("open-link.txt")
+}
+
 /// Claims this copy as the one that runs. None when another copy already
-/// does: it has been asked to show itself, and this one should quit.
-pub fn claim() -> Option<Instance> {
+/// does: it has been asked to show itself (and to open `link`, when this
+/// copy was started with one), and this one should quit.
+pub fn claim(link: Option<&str>) -> Option<Instance> {
     let (mutex_name, event_name) = names();
     // SAFETY: plain Win32 calls with valid, nul terminated names. Handles
     // are closed in Drop, or here when this copy gives way.
@@ -48,6 +55,9 @@ pub fn claim() -> Option<Instance> {
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(mutex);
+            if let Some(link) = link {
+                let _ = std::fs::write(handoff_path(), link);
+            }
             let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
             if !event.is_null() {
                 SetEvent(event);
@@ -62,8 +72,9 @@ pub fn claim() -> Option<Instance> {
 }
 
 impl Instance {
-    /// Calls `show` on a thread of its own each time another copy starts.
-    pub fn listen(&self, show: impl Fn() + Send + 'static) {
+    /// Calls `show` on a thread of its own each time another copy starts,
+    /// with the link that copy was started with, if any.
+    pub fn listen(&self, show: impl Fn(Option<String>) + Send + 'static) {
         if self.event.is_null() {
             return;
         }
@@ -78,7 +89,11 @@ impl Instance {
                 if woke != WAIT_OBJECT_0 {
                     return;
                 }
-                show();
+                // Taken once: read, then gone.
+                let path = handoff_path();
+                let link = std::fs::read_to_string(&path).ok().filter(|l| !l.trim().is_empty());
+                let _ = std::fs::remove_file(&path);
+                show(link);
             });
     }
 }

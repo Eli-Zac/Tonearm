@@ -345,6 +345,19 @@ export class PartyRoom extends DurableObject {
         case "end":
           await this.end("ended by the host");
           return;
+        case "results": {
+          // The songs for one guest's search, for that guest alone.
+          const who = members.find((m) => m.id === message.to && !m.host);
+          if (who) {
+            this.toMember(who.id, {
+              type: "results",
+              id: message.id ?? null,
+              items: Array.isArray(message.items) ? message.items : [],
+              error: typeof message.error === "string" ? message.error : undefined,
+            });
+          }
+          return;
+        }
       }
       this.send(ws, { type: "error", error: `unknown message ${type}` });
       return;
@@ -359,8 +372,10 @@ export class PartyRoom extends DurableObject {
       this.broadcast({ type: "members", members: await this.memberList(ws) }, ws);
       return;
     }
-    if (type === "add" || GUEST_COMMANDS.has(type)) {
-      if (type !== "add" && !party.others_control) {
+    // A search goes to the host, whose app searches YouTube Music and
+    // answers with `results`; adding is always allowed, so searching is too.
+    if (type === "add" || type === "search" || GUEST_COMMANDS.has(type)) {
+      if (type !== "add" && type !== "search" && !party.others_control) {
         this.send(ws, { type: "error", error: "the host only lets others add songs" });
         return;
       }

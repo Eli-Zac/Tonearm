@@ -1642,6 +1642,21 @@ component Section inherits Rectangle {
     }
 }
 
+// A setting's own card on a settings page, as Playback's rows: the same
+// corners and shade as a Section, with no header. `inset` 0 for a row that
+// pads itself (a ChoiceSetting).
+component SettingCard inherits Rectangle {
+    in property <length> inset: 20px;
+    max-width: 880px;
+    border-radius: 12px;
+    background: #ffffff0a;
+    VerticalLayout {
+        padding: root.inset;
+        spacing: 10px;
+        @children
+    }
+}
+
 // The last row of a service card: whether an account is linked, and the
 // button that links or unlinks it.
 component AccountRow inherits VerticalLayout {
@@ -1650,10 +1665,13 @@ component AccountRow inherits VerticalLayout {
     in property <string> subtitle;
     in property <string> link-text: "Connect";
     in property <string> unlink-text: "Unlink account";
+    // The line above it, parting it from the card's other rows. Off in a
+    // card of its own.
+    in property <bool> divider: true;
     callback link();
     callback unlink();
     spacing: 12px;
-    Rectangle {
+    if root.divider: Rectangle {
         height: 1px;
         background: Theme.line;
     }
@@ -6593,6 +6611,9 @@ export component AppWindow inherits Window {
     // What the Discord member list shows: 0 artist, 1 song, 2 app name.
     in-out property <int> discord-status;
     callback discord-status-changed(int);
+    // A Listen along button on the status while this computer hosts a Party.
+    in-out property <bool> discord-party-button;
+    callback discord-party-button-changed(bool);
     // Which settings page shows. 0 is the main one; under it 3 is
     // Customization, 4 Playback, 5 Storage and 7 Accounts. Under Accounts
     // 6 is Tonearm, 2 YouTube Music, 8 Spotify, 9 Last.fm and 10 Discord.
@@ -8605,13 +8626,17 @@ export component AppWindow inherits Window {
                             link => { root.save-services(); }
                             unlink => { root.spotify-unlink(); }
                         }
-                        // Your library, sync and Canvas come from a Spotify
-                        // web sign in, not the keys above: its sp_dc cookie,
-                        // which these steps show how to copy.
+                    }
+                    // Your library, sync and Canvas come from a Spotify web
+                    // sign in, not the keys above: its sp_dc cookie, which
+                    // these steps show how to copy. A card of its own.
+                    Section {
+                        title: "Spotify sign in";
+                        about: "Your Spotify library, playlist sync and Canvas need your Spotify sign in.";
                         if !root.canvas-linked: VerticalLayout {
                             spacing: 6px;
                             Text {
-                                text: "Your Spotify library, playlist sync and Canvas need your Spotify sign in. To connect it:";
+                                text: "To connect it:";
                                 color: Theme.text;
                                 font-size: 14px;
                                 wrap: word-wrap;
@@ -8773,16 +8798,35 @@ export component AppWindow inherits Window {
                             duration: root.has-track ? root.duration-text : "3:04";
                             status: root.discord-status;
                         }
+                    }
+                    // Each setting in a card of its own, as on Playback.
+                    SettingCard {
+                        inset: 0px;
                         ChoiceSetting {
                             title: "Member list status";
                             about: "What shows after \"Listening to\" next to your name";
                             options: ["Artist", "Song", "App name"];
                             selected <=> root.discord-status;
-                            inset: 0px;
                             changed(i) => { root.discord-status-changed(i); }
                         }
-                        // Through the Tonearm account: any device, no Discord app.
-                        if root.discord-builtin && root.tonearm-email != "": AccountRow {
+                    }
+                    SettingCard {
+                        SettingRow {
+                            title: "Listen along button";
+                            subtitle: "While you host a Party, your status shows a Listen along button that opens its join link. Anyone who can see your status can join.";
+                            Switch {
+                                on: root.discord-party-button;
+                                toggled(on) => {
+                                    root.discord-party-button = on;
+                                    root.discord-party-button-changed(on);
+                                }
+                            }
+                        }
+                    }
+                    // Through the Tonearm account: any device, no Discord app.
+                    if root.discord-builtin && root.tonearm-email != "": SettingCard {
+                        AccountRow {
+                            divider: false;
                             linked: root.discord-account-linked;
                             title: root.discord-account-linked ? "Linked as " + root.discord-account-name
                                 : root.discord-account-waiting ? "Waiting for Discord" : "Show it from any device";
@@ -8796,18 +8840,23 @@ export component AppWindow inherits Window {
                             link => { root.discord-account-link(); }
                             unlink => { root.discord-account-unlink(); }
                         }
-                        if root.discord-builtin && root.tonearm-email == "": Text {
+                    }
+                    if root.discord-builtin && root.tonearm-email == "": SettingCard {
+                        Text {
                             text: "Sign in to your Tonearm account to show your status from any device, even with Discord closed.";
                             color: Theme.dim;
                             font-size: 14px;
                             wrap: word-wrap;
                         }
+                    }
+                    // Through the Discord app on this computer, without the account.
+                    if !root.discord-account-linked: SettingCard {
                         if !root.discord-builtin && !root.discord-on: Field {
                             placeholder: "Discord application ID";
                             text <=> root.svc-discord;
                         }
-                        // Through the Discord app on this computer, without the account.
-                        if !root.discord-account-linked: AccountRow {
+                        AccountRow {
+                            divider: !root.discord-builtin && !root.discord-on;
                             linked: root.discord-on;
                             title: root.discord-on ? "On for this computer" : "Only this computer";
                             subtitle: root.discord-on ? "Your status shows whenever Discord is open on this computer." : "Through the Discord app on this computer. Discord asks for no password: it trusts apps on the same computer.";
@@ -12470,7 +12519,7 @@ export component AppWindow inherits Window {
                     // Never less than a few lines, even in a short window.
                     height: min(notes.preferred-height, max(100px, min(340px, root.height - 420px)));
                     notes-flick := Flickable {
-                        viewport-height: notes.preferred-height;
+                        content-height: notes.preferred-height;
                         notes := ReleaseNotes {
                             width: notes-flick.width;
                             lines: root.update-notes;
@@ -12480,7 +12529,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         y: parent.height - self.height;
                         height: 36px;
-                        visible: notes-flick.viewport-y > notes-flick.height - notes-flick.viewport-height + 1px;
+                        visible: notes-flick.content-y > notes-flick.height - notes-flick.content-height + 1px;
                         background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
                     }
                 }

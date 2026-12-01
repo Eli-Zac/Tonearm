@@ -36,7 +36,39 @@ pub fn ensure_shortcut() {
     }
     std::thread::spawn(|| {
         let _ = ensure();
+        if let Ok(exe) = std::env::current_exe() {
+            register_links(&exe);
+        }
     });
+}
+
+/// Makes Windows open `tonearm://` links (a Party's Open in Tonearm, say)
+/// with this exe, for this user. Written each start, as the shortcut is,
+/// so it follows the exe after an update or a move.
+fn register_links(exe: &Path) {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let set = |key: &str, name: Option<&str>, value: &str| {
+        let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+        let key = HSTRING::from(key);
+        let name = name.map(HSTRING::from);
+        // SAFETY: nul-terminated UTF-16 strings that outlive the call; the
+        // length is in bytes, the terminator included.
+        unsafe {
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &key,
+                name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr())),
+                REG_SZ.0,
+                Some(data.as_ptr().cast()),
+                (data.len() * 2) as u32,
+            );
+        }
+    };
+    let exe = exe.display();
+    set(r"Software\Classes\tonearm", None, "URL:Tonearm");
+    set(r"Software\Classes\tonearm", Some("URL Protocol"), "");
+    set(r"Software\Classes\tonearm\DefaultIcon", None, &format!("\"{exe}\",0"));
+    set(r"Software\Classes\tonearm\shell\open\command", None, &format!("\"{exe}\" \"%1\""));
 }
 
 fn ensure() -> Option<()> {

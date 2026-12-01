@@ -78,6 +78,7 @@ fn main() {
     });
     let mut members = Vec::new();
     let mut last_state = serde_json::Value::Null;
+    let client = tonearm_core::innertube::Client::new();
     loop {
         if let Some(event) = live.next_event(Duration::from_millis(200)) {
             match &event {
@@ -95,6 +96,11 @@ fn main() {
                 Event::Command { from, command, .. } if command == "add" && ticket.host => {
                     // As the app will: the song is queued, then counted.
                     live.send(json!({ "type": "added", "member": from }));
+                }
+                // A guest in a browser searching: answered as the apps do,
+                // from YouTube Music (signed out here).
+                Event::Command { from, command, args, .. } if command == "search" && ticket.host => {
+                    live.answer_search(&client, from, args);
                 }
                 Event::Removed | Event::Ended(_) => {
                     std::thread::sleep(Duration::from_millis(300));

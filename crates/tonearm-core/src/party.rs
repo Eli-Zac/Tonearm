@@ -372,7 +372,23 @@ fn ticket(v: &Value, host: bool) -> Result<Ticket, String> {
 pub fn start(host_name: &str) -> Result<Ticket, String> {
     let token = account::token().ok_or("Sign in to your Tonearm account to start a Party")?;
     let answer = account::call("POST", "/v1/party", Some(&token), Some(json!({ "host_name": host_name })))?;
-    ticket(&answer, true)
+    let ticket = ticket(&answer, true)?;
+    *HOSTING.lock().unwrap_or_else(|e| e.into_inner()) = Some(link(&ticket.code));
+    Ok(ticket)
+}
+
+/// The most songs a guest's search sends back.
+const SEARCH_RESULTS: usize = 20;
+/// The longest search a guest may send, in characters.
+const SEARCH_QUERY_MAX: usize = 100;
+
+/// The link of the Party this device hosts, while it does.
+static HOSTING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The join link of the Party this device hosts, or None. Discord's status
+/// can carry it as a Listen along button.
+pub fn hosting_link() -> Option<String> {
+    HOSTING.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// What a Party is, from its code, without joining.
@@ -398,6 +414,7 @@ pub fn join(code: &str, name: &str) -> Result<Ticket, String> {
 
 /// Ends a Party for everyone. Host only.
 pub fn end(ticket: &Ticket) -> Result<(), String> {
+    *HOSTING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     call("DELETE", &format!("/v1/party/{}", ticket.code), Some(&ticket.token), None).map(|_| ())
 }
 
@@ -473,9 +490,34 @@ fn event(v: &Value) -> Option<Event> {
 /// latest `state`, which is sent again on reconnecting.
 pub struct Live {
     socket: Socket,
+    /// The Party's link, to stop offering it once the Party is over.
+    link: String,
+}
+
+/// The Party is over (ended, or this device left it): its link no longer
+/// counts as hosted here.
+fn forget_hosting(party: &str) {
+    let mut hosting = HOSTING.lock().unwrap_or_else(|e| e.into_inner());
+    if hosting.as_deref() == Some(party) {
+        *hosting = None;
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        forget_hosting(&self.link);
+    }
 }
 
 impl Live {
+    /// Notes an event that ends the Party.
+    fn seen(&self, event: Option<Event>) -> Option<Event> {
+        if matches!(event, Some(Event::Ended(_)) | Some(Event::Removed)) {
+            forget_hosting(&self.link);
+        }
+        event
+    }
+
     pub fn connect(ticket: &Ticket) -> Live {
         let socket = Socket::open(Options {
             path: format!("/v1/party/{}/live", ticket.code),
@@ -485,7 +527,7 @@ impl Live {
             resend: &["state"],
             ends: &["removed", "ended"],
         });
-        Live { socket }
+        Live { socket, link: link(&ticket.code) }
     }
 
     /// The room server's time now in milliseconds, as best this device
@@ -493,6 +535,35 @@ impl Live {
     /// good with a server that doesn't know them).
     pub fn server_now(&self) -> Option<u64> {
         self.socket.server_now()
+    }
+
+    /// Answers a guest's search, as host, on a thread of its own: YouTube
+    /// Music's songs for `args.query`, from the host's own sign-in, sent
+    /// back to that guest alone with the search's `args.id`. A guest in a
+    /// browser has no YouTube Music of its own to ask.
+    pub fn answer_search(&self, client: &crate::innertube::Client, from: &str, args: &Value) {
+        let query: String = text(args, "query").trim().chars().take(SEARCH_QUERY_MAX).collect();
+        if query.is_empty() {
+            return;
+        }
+        let (out, client, to, id) = (self.socket.sender(), client.clone(), from.to_string(), args["id"].clone());
+        std::thread::spawn(move || {
+            let answer = match client.search_in(&query, 1) {
+                Ok(page) => {
+                    let items: Vec<Value> = page
+                        .shelves
+                        .iter()
+                        .flat_map(|shelf| shelf.items.iter())
+                        .filter(|item| item.video_id.is_some())
+                        .take(SEARCH_RESULTS)
+                        .map(song_json)
+                        .collect();
+                    json!({ "type": "results", "to": to, "id": id, "items": items })
+                }
+                Err(_) => json!({ "type": "results", "to": to, "id": id, "items": [], "error": "The host couldn't search right now" }),
+            };
+            let _ = out.send(answer);
+        });
     }
 
     /// Sends one message to the room: `{"type": "add", ...}` and so on.
@@ -511,7 +582,7 @@ impl Live {
 
     /// Events since the last call.
     pub fn events(&self) -> Vec<Event> {
-        self.socket.incoming().into_iter().filter_map(party_event).collect()
+        self.socket.incoming().into_iter().filter_map(|i| self.seen(party_event(i))).collect()
     }
 
     /// Waits up to `wait` for the next event.
@@ -520,7 +591,7 @@ impl Live {
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let incoming = self.socket.next(left)?;
-            if let Some(event) = party_event(incoming) {
+            if let Some(event) = self.seen(party_event(incoming)) {
                 return Some(event);
             }
             if left.is_zero() {

@@ -37,6 +37,9 @@ pub struct Settings {
     /// What Discord shows after "Listening to" in the member list:
     /// "artist" (also when empty), "song" or "app".
     pub discord_status: String,
+    /// "1" to show a Listen along button on the status while this device
+    /// hosts a Party, opening the Party's join link.
+    pub discord_party_button: String,
     pub lastfm_key: String,
     pub lastfm_secret: String,
     pub lastfm_session: String,
@@ -47,10 +50,11 @@ pub struct Settings {
     pub spotify_cookie: String,
 }
 
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 11] = [
     "discord_on",
     "discord_app",
     "discord_status",
+    "discord_party_button",
     "lastfm_key",
     "lastfm_secret",
     "lastfm_session",
@@ -82,11 +86,12 @@ impl Settings {
         }
     }
 
-    fn slots(&mut self) -> [&mut String; 10] {
+    fn slots(&mut self) -> [&mut String; 11] {
         [
             &mut self.discord_on,
             &mut self.discord_app,
             &mut self.discord_status,
+            &mut self.discord_party_button,
             &mut self.lastfm_key,
             &mut self.lastfm_secret,
             &mut self.lastfm_session,
@@ -162,6 +167,14 @@ pub enum Event {
 const ACCOUNT_KEEP_ALIVE: Duration = Duration::from_secs(5 * 60);
 /// How long to wait before sending again after the server didn't take it.
 const ACCOUNT_RETRY: Duration = Duration::from_secs(30);
+/// A change waits this long before it goes to the server, so skipping
+/// through songs sends only the one landed on.
+const ACCOUNT_SETTLE: Duration = Duration::from_secs(1);
+/// The least time between two sends. Discord takes about five status
+/// changes in 20 seconds; past that it drops them, at times answering as
+/// if it took them, and the last song of a quick run of skips never
+/// showed until the next pause or play.
+const ACCOUNT_GAP: Duration = Duration::from_secs(4);
 
 /// The names we report. From Spotify when we found a match.
 #[derive(Clone)]
@@ -197,12 +210,19 @@ impl Services {
                     via_account: false,
                     account_sent: None,
                     account_retry: None,
+                    account_due: None,
+                    account_tried: None,
+                    party_shown: None,
                 };
                 // The Discord SDK on Android runs its callbacks when asked,
                 // and a status shown through the account is kept alive.
                 let tick = if cfg!(target_os = "android") { Duration::from_millis(250) } else { Duration::from_secs(1) };
                 loop {
-                    match rx.recv_timeout(tick) {
+                    // Woken in time for a status waiting to go out.
+                    let wait = worker
+                        .account_due
+                        .map_or(tick, |due| due.saturating_duration_since(Instant::now()).min(tick));
+                    match rx.recv_timeout(wait) {
                         Ok(event) => worker.handle(event),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -246,6 +266,14 @@ struct Worker {
     account_sent: Option<Instant>,
     /// When to try the server again after it didn't take the status.
     account_retry: Option<Instant>,
+    /// When the status waiting to go to the server is sent (the newest,
+    /// built then), or None when nothing waits.
+    account_due: Option<Instant>,
+    /// When a status last went to the server, taken or not.
+    account_tried: Option<Instant>,
+    /// The Listen along link the status last carried, to send it again
+    /// when a Party starts or ends.
+    party_shown: Option<String>,
 }
 
 fn unix_now() -> u64 {
@@ -260,7 +288,8 @@ impl Worker {
         match event {
             Event::Configure(settings) => {
                 let discord_changed = settings.discord_id() != self.settings.discord_id();
-                let status_changed = settings.discord_status != self.settings.discord_status;
+                let status_changed = settings.discord_status != self.settings.discord_status
+                    || settings.discord_party_button != self.settings.discord_party_button;
                 if discord_changed {
                     // Closing the pipe also clears the status on Discord.
                     self.discord = None;
@@ -307,6 +336,11 @@ impl Worker {
             }
             Event::DiscordLinkChanged => self.presence(self.showing),
             Event::Flush(done) => {
+                // Quitting: what waits goes now (clearing the status), not
+                // after the gap.
+                if self.via_account && self.account_due.is_some() {
+                    self.send_to_account();
+                }
                 let _ = done.send(());
             }
         }
@@ -407,35 +441,26 @@ impl Worker {
     /// the status when `start` is None.
     fn presence(&mut self, start: Option<u64>) {
         self.showing = start.filter(|_| self.current.is_some());
-        // Which line Discord repeats in the member list: 0 is the
-        // application name, 1 is the state line, 2 is the details line.
-        let display = match self.settings.discord_status.as_str() {
-            "app" => 0,
-            "song" => 2,
-            _ => 1,
-        };
-        let presence = self.current.as_ref().zip(self.showing).map(|(m, start)| Presence {
-            title: pad(&m.title),
-            artist: pad(&m.artist),
-            album: if m.album.is_empty() { String::new() } else { pad(&m.album) },
-            art: if m.art.starts_with("https://") { m.art.clone() } else { String::new() },
-            start,
-            end: (m.seconds > 0.0).then(|| start + m.seconds as u64),
-            display,
-        });
+        self.party_shown = self.party_button();
         // Linked through the account: the server sets it, from whichever
         // device plays. A Discord app here as well would show it twice.
+        // It goes a moment later, and not sooner than ACCOUNT_GAP after
+        // the last, as whatever is current then.
         if crate::discord_link::linked() {
             self.discord = None;
             self.via_account = true;
-            self.send_to_account(presence.as_ref());
+            let now = Instant::now();
+            let soonest = self.account_tried.map_or(now, |tried| tried + ACCOUNT_GAP);
+            self.account_due = Some((now + ACCOUNT_SETTLE).max(soonest));
             return;
         }
         if self.via_account {
             self.via_account = false;
             self.account_sent = None;
             self.account_retry = None;
+            self.account_due = None;
         }
+        let presence = self.shown();
         let app = self.settings.discord_id();
         if app.is_empty() {
             return;
@@ -451,10 +476,46 @@ impl Worker {
         }
     }
 
-    /// Sends the status to the account server, which shows it on Discord.
-    fn send_to_account(&mut self, presence: Option<&Presence>) {
+    /// What Discord should show now: the current track from when it
+    /// started, or None while nothing shows.
+    fn shown(&self) -> Option<Presence> {
+        // Which line Discord repeats in the member list: 0 is the
+        // application name, 1 is the state line, 2 is the details line.
+        let display = match self.settings.discord_status.as_str() {
+            "app" => 0,
+            "song" => 2,
+            _ => 1,
+        };
+        let party = self.party_button();
+        self.current.as_ref().zip(self.showing).map(|(m, start)| Presence {
+            title: pad(&m.title),
+            artist: pad(&m.artist),
+            album: if m.album.is_empty() { String::new() } else { pad(&m.album) },
+            art: if m.art.starts_with("https://") { m.art.clone() } else { String::new() },
+            start,
+            end: (m.seconds > 0.0).then(|| start + m.seconds as u64),
+            display,
+            party,
+        })
+    }
+
+    /// The Party join link for the Listen along button: while this device
+    /// hosts a Party, with the setting on.
+    fn party_button(&self) -> Option<String> {
+        if self.settings.discord_party_button != "1" {
+            return None;
+        }
+        crate::party::hosting_link()
+    }
+
+    /// Sends the current status to the account server, which shows it on
+    /// Discord.
+    fn send_to_account(&mut self) {
         use crate::discord_link::Sent;
-        match crate::discord_link::send(presence) {
+        self.account_due = None;
+        self.account_tried = Some(Instant::now());
+        let presence = self.shown();
+        match crate::discord_link::send(presence.as_ref()) {
             Sent::Shown => {
                 self.account_sent = Some(Instant::now());
                 self.account_retry = None;
@@ -478,15 +539,23 @@ impl Worker {
         if let Some(discord) = &self.discord {
             discord.run_callbacks();
         }
+        // A Party started or ended while a song shows: the Listen along
+        // button comes or goes.
+        if self.showing.is_some() && self.party_button() != self.party_shown {
+            self.presence(self.showing);
+        }
         if !self.via_account {
             return;
         }
-        let due = match self.account_retry {
-            Some(at) => Instant::now() >= at,
-            None => self.showing.is_some() && self.account_sent.is_some_and(|t| t.elapsed() >= ACCOUNT_KEEP_ALIVE),
+        let now = Instant::now();
+        let due = match (self.account_due, self.account_retry) {
+            // A change waiting goes first; a retry waits for it.
+            (Some(at), _) => now >= at,
+            (None, Some(at)) => now >= at,
+            (None, None) => self.showing.is_some() && self.account_sent.is_some_and(|t| t.elapsed() >= ACCOUNT_KEEP_ALIVE),
         };
         if due {
-            self.presence(self.showing);
+            self.send_to_account();
         }
     }
 }
@@ -505,7 +574,12 @@ pub(crate) struct Presence {
     /// 0 repeats the application name in the member list, 1 the state
     /// line (the artist), 2 the details line (the song).
     pub display: u8,
+    /// A Party join link, shown as a Listen along button, or None.
+    pub party: Option<String>,
 }
+
+/// The Listen along button's label.
+pub(crate) const PARTY_BUTTON: &str = "Listen along";
 
 /// Discord rejects text shorter than two characters.
 fn pad(s: &str) -> String {
@@ -784,6 +858,9 @@ impl Discord {
                 if !p.album.is_empty() {
                     activity["assets"]["large_text"] = json!(p.album);
                 }
+            }
+            if let Some(link) = &p.party {
+                activity["buttons"] = json!([{"label": PARTY_BUTTON, "url": link}]);
             }
             activity
         });

@@ -117,6 +117,11 @@ impl Socket {
         let _ = self.out.send(message);
     }
 
+    /// A way to send from another thread, as `send` does.
+    pub fn sender(&self) -> Sender<Value> {
+        self.out.clone()
+    }
+
     /// What came in since the last call.
     pub fn incoming(&self) -> Vec<Incoming> {
         self.incoming.lock().map(|e| e.try_iter().collect()).unwrap_or_default()

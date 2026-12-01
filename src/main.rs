@@ -5274,6 +5274,7 @@ impl App {
             "app" => 2,
             _ => 0,
         });
+        self.ui.set_discord_party_button(s.discord_party_button == "1");
         self.ui
             .set_discord_builtin(!services::DISCORD_APP.is_empty());
         self.ui.set_lastfm_builtin(
@@ -5433,6 +5434,12 @@ impl App {
             _ => "artist",
         }
         .to_string();
+        self.apply_services("");
+    }
+
+    /// Turns the Listen along button for a hosted Party on or off.
+    fn discord_party_button(self: &Rc<Self>, on: bool) {
+        self.settings.borrow_mut().discord_party_button = if on { "1" } else { "" }.to_string();
         self.apply_services("");
     }
 
@@ -6651,9 +6658,12 @@ fn main() -> Result<(), slint::PlatformError> {
         probe(&args[1..]);
         return Ok(());
     }
-    // Already running, perhaps in the tray: that copy comes forward instead.
+    // Already running, perhaps in the tray: that copy comes forward instead,
+    // and opens the Party link this one was started with.
     #[cfg(windows)]
-    let Some(instance) = single::claim() else {
+    let Some(instance) = single::claim(
+        args.iter().map(String::as_str).find(|a| tonearm_core::party::code_from(a).is_some()),
+    ) else {
         return Ok(());
     };
 
@@ -6975,6 +6985,7 @@ translate: Cell::new(load_translate()),
     on!(on_discord_account_link, |app| app.discord_account_link());
     on!(on_discord_account_unlink, |app| app.discord_account_unlink());
     on!(on_discord_status_changed, |app, choice| app.discord_status(choice));
+    on!(on_discord_party_button_changed, |app, on| app.discord_party_button(on));
     on!(on_check_update, |app| app.check_update(false, false));
     on!(on_show_update, |app| {
         app.ui.set_update_error("".into());
@@ -7091,8 +7102,18 @@ translate: Cell::new(load_translate()),
         app.party_join(link.clone());
     }
     // Not `run`, which quits as soon as the window hides in the tray.
+    // Another start brings this copy forward, and joins the Party in the
+    // link it was started with (a click on Open in Tonearm while Tonearm
+    // is already open).
     #[cfg(windows)]
-    instance.listen(|| on_ui(|app| app.show_window()));
+    instance.listen(|link| {
+        on_ui(move |app| {
+            app.show_window();
+            if let Some(link) = link.filter(|l| tonearm_core::party::code_from(l).is_some()) {
+                app.party_join(link.trim().to_string());
+            }
+        })
+    });
     app.ui.show()?;
     let result = slint::run_event_loop_until_quit();
     let _ = app.ui.hide();

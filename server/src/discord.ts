@@ -25,6 +25,8 @@ export interface DiscordEnv {
   DISCORD_TOKEN_KEY?: string;
   /** Testing only (.dev.vars): the callback address of a local copy. */
   DISCORD_REDIRECT?: string;
+  /** Where Party links point: a Listen along button may open only these. */
+  PARTY_LINK: string;
 }
 
 /** Linking needs both the application and the key. */
@@ -407,12 +409,26 @@ export async function setPresence(s: DiscordSession, env: DiscordEnv, input: any
   }
 
   const device = await env.DB.prepare("SELECT kind FROM devices WHERE id = ?").bind(s.device_id).first();
-  const shown = activity(p, env.DISCORD_APP, device?.kind ?? "computer");
-  if (!shown) return json({ error: "say what plays" }, 400);
+  const plain = activity(p, env.DISCORD_APP, device?.kind ?? "computer");
+  if (!plain) return json({ error: "say what plays" }, 400);
+  // A Listen along button for the Party this device hosts. Only a Party
+  // link may go on it. Discord's own apps take buttons in two forms; a
+  // status Discord refuses with a button goes again without it, so the
+  // song still shows.
+  const party = String(p.party ?? "");
+  const partyCode = party.startsWith(env.PARTY_LINK) ? party.slice(env.PARTY_LINK.length) : "";
+  const forms: unknown[] = /^[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(partyCode)
+    ? [
+        { ...(plain as object), buttons: [{ label: "Listen along", url: party }] },
+        { ...(plain as object), buttons: ["Listen along"], metadata: { button_urls: [party] } },
+        plain,
+      ]
+    : [plain];
 
   let token = await accessToken(env, link);
   if (!token) return json({ linked: false });
   const reuse = link.session_token && now - (link.session_at ?? 0) < SESSION_REUSE_MS ? link.session_token : null;
+  let shown = forms[0];
   const send = (t: string, session: string | null) =>
     discordCall("POST", "/users/@me/headless-sessions", t, { activities: [shown], ...(session ? { token: session } : {}) });
 
@@ -420,6 +436,14 @@ export async function setPresence(s: DiscordSession, env: DiscordEnv, input: any
   if (answer.status === 401) {
     token = await accessToken(env, link, true);
     if (!token) return json({ linked: false });
+    answer = await send(token, reuse);
+  }
+  // Refused with a button: the next form of it, and last without, in the
+  // same session (a new one would leave the old status up as a second).
+  for (const form of forms.slice(1)) {
+    if (!(answer.status === 400 || answer.status === 422)) break;
+    console.error("discord refused the Listen along button:", answer.status, JSON.stringify(answer.body));
+    shown = form;
     answer = await send(token, reuse);
   }
   // The session went (Discord dropped it, or it was deleted): start a new one.

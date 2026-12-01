@@ -1177,6 +1177,12 @@ impl App {
                 }
                 self.toast(format!("{from_name} added {title}"));
             }
+            // A guest in a browser searching for something to add.
+            "search" => {
+                if let Some(here) = self.party.borrow().as_ref() {
+                    here.live.answer_search(&self.client, from, args);
+                }
+            }
             _ => self.carry_out(command, args),
         }
     }
