@@ -8,7 +8,12 @@ left to right, then a rest) into the files beside this script:
 - logo-sweep.gif   animated, for anywhere that only takes a GIF (hard edges
                    round the disc, as GIF has no partial transparency).
 
-Run it after changing the logo or the timing: `python assets/render_sweep.py`.
+and each again as logo-sweep-square.*: the bars on a full red square, as
+assets/logo-square.svg, for places that crop icons themselves. The square's
+GIF has no hard edges, as it has no transparent corners to cut.
+
+Run it after changing the logo or the timing:
+`python assets/animated/render_sweep.py`.
 Needs Pillow. The timing is the constants below; an app drawing it as a
 loader itself (Slint, Compose) can use `heights(t)` as it is.
 """
@@ -19,6 +24,7 @@ from PIL import Image, ImageDraw
 HERE = Path(__file__).resolve().parent
 TOP, BOTTOM = (0xFF, 0x4A, 0x4A), (0xD9, 0x1E, 0x2B)
 # The logo, in its 64 units (assets/logo.svg): five bars 6 wide, round ends.
+# The square one (assets/logo-square.svg) has the same bars.
 BARS_X = [10.6, 19.8, 29.0, 38.2, 47.4]
 HEIGHTS = [14, 26, 38, 26, 14]
 BAR_W = 6.0
@@ -54,8 +60,9 @@ def heights(t: float) -> list[float]:
 
 # ------------------------------------------------------------------ raster
 
-def disc(size: int) -> Image.Image:
-    """The red disc with its diagonal gradient, on transparent."""
+def disc(size: int, square: bool = False) -> Image.Image:
+    """The red disc with its diagonal gradient, on transparent; `square`,
+    the gradient filling the whole square instead."""
     k = size / 64
     # Corner to corner: the colour depends on x + y.
     grad = Image.new("RGBA", (size, size))
@@ -64,6 +71,8 @@ def disc(size: int) -> Image.Image:
     for y in range(size):
         for x in range(size):
             px[x, y] = row[x + y] + (255,)
+    if square:
+        return grad
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).ellipse([2 * k, 2 * k, 62 * k, 62 * k], fill=255)
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
@@ -71,11 +80,11 @@ def disc(size: int) -> Image.Image:
     return out
 
 
-def frames(px: int, fps: int) -> list[Image.Image]:
+def frames(px: int, fps: int, square: bool = False) -> list[Image.Image]:
     ss = 4
     size = px * ss
     k = size / 64
-    base = disc(size)
+    base = disc(size, square)
     out = []
     count = round(PERIOD * fps)
     for n in range(count):
@@ -109,22 +118,24 @@ def save_gif(images: list[Image.Image], fps: int, path: Path) -> None:
 
 # --------------------------------------------------------------------- svg
 
-def svg(samples: int = 96) -> str:
+def svg(samples: int = 96, square: bool = False) -> str:
     """The animation as SVG: each bar's y and height sampled through the
     loop, played straight through (linear between samples), so it moves as
-    the formula does without needing any script."""
+    the formula does without needing any script. `square` puts the bars on
+    a full red square instead of the disc."""
     times = [i / samples for i in range(samples + 1)]
     lines = [
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">',
-        "  <!-- Tonearm logo, Sweep: drawn by assets/render_sweep.py. Loops every",
-        f"       {PERIOD:g} s. Edit the script, not this file. -->",
+        f"  <!-- Tonearm logo{', square' if square else ''}, Sweep: drawn by assets/animated/render_sweep.py.",
+        f"       Loops every {PERIOD:g} s. Edit the script, not this file. -->",
         "  <defs>",
         '    <linearGradient id="red" x1="0" y1="0" x2="1" y2="1">',
         '      <stop offset="0" stop-color="#ff4a4a"/>',
         '      <stop offset="1" stop-color="#d91e2b"/>',
         "    </linearGradient>",
         "  </defs>",
-        '  <circle cx="32" cy="32" r="30" fill="url(#red)"/>',
+        '  <rect width="64" height="64" fill="url(#red)"/>' if square
+        else '  <circle cx="32" cy="32" r="30" fill="url(#red)"/>',
         '  <g fill="#ffffff">',
     ]
     key_times = ";".join(f"{t:.4f}".rstrip("0").rstrip(".") or "0" for t in times)
@@ -146,10 +157,11 @@ def svg(samples: int = 96) -> str:
 
 
 if __name__ == "__main__":
-    (HERE / "logo-sweep.svg").write_text(svg(), encoding="utf-8")
     fps = 50
-    images = frames(256, fps)
-    save_webp(images, fps, HERE / "logo-sweep.webp")
-    save_gif(images, fps, HERE / "logo-sweep.gif")
-    for name in ("logo-sweep.svg", "logo-sweep.webp", "logo-sweep.gif"):
-        print(name, (HERE / name).stat().st_size // 1024, "KB")
+    for name, square in (("logo-sweep", False), ("logo-sweep-square", True)):
+        (HERE / f"{name}.svg").write_text(svg(square=square), encoding="utf-8")
+        images = frames(256, fps, square)
+        save_webp(images, fps, HERE / f"{name}.webp")
+        save_gif(images, fps, HERE / f"{name}.gif")
+        for ext in ("svg", "webp", "gif"):
+            print(f"{name}.{ext}", (HERE / f"{name}.{ext}").stat().st_size // 1024, "KB")

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
-  <!-- Tonearm logo, Sweep: drawn by assets/render_sweep.py. Loops every
-       2.4 s. Edit the script, not this file. -->
+  <!-- Tonearm logo, Sweep: drawn by assets/animated/render_sweep.py.
+       Loops every 2.4 s. Edit the script, not this file. -->
   <defs>
     <linearGradient id="red" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#ff4a4a"/>
