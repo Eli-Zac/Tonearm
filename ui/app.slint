@@ -7308,7 +7308,9 @@ export component AppWindow inherits Window {
     }
 
     function switch-panel(which: int) {
-        root.panel = root.panel == which ? 0 : which;
+        // A panel's button again goes back to Now playing; only Now
+        // playing's own closes the panel.
+        root.panel = root.panel != which ? which : which == 3 ? 0 : 3;
         if root.panel != 0 {
             root.shown-panel = root.panel;
         }
