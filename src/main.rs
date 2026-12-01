@@ -7,6 +7,7 @@ mod casting;
 mod collab;
 mod detail;
 mod downloading;
+mod friends;
 mod images;
 #[cfg(windows)]
 mod media_keys;
@@ -27,6 +28,8 @@ mod tonearm_account;
 mod tonearm_connect;
 mod motion;
 mod music_video;
+#[cfg(windows)]
+mod notify;
 mod update;
 mod wheel;
 
@@ -110,6 +113,8 @@ enum Target {
     Invite,
     /// An artist on the Mix panel.
     MixArtist { generation: u64, index: usize },
+    /// A picture or song cover in Friends: the panel is drawn again.
+    Friends { generation: u64 },
 }
 
 /// The entries Quick access shows in the side menu.
@@ -537,6 +542,9 @@ struct App {
     /// its tick (src/tonearm_connect.rs).
     connect: RefCell<Option<tonearm_connect::Linked>>,
     connect_timer: Timer,
+    /// Friends (src/friends.rs), and its fetch while nothing comes live.
+    friends: RefCell<friends::Friends>,
+    friends_timer: Timer,
     /// What the toast's button does, while it shows one.
     toast_action: RefCell<Option<Box<dyn Fn(&Rc<App>)>>>,
     release: RefCell<Option<update::Release>>,
@@ -782,6 +790,11 @@ impl App {
                 let Some(pixels) = pixels else { return };
                 app.cache.borrow_mut().put(key, pixels.clone());
                 for target in targets {
+                    // Friends draws itself again, from the cache.
+                    if let Target::Friends { generation } = target {
+                        app.draw_friends(generation);
+                        continue;
+                    }
                     app.place_thumb(target, Image::from_rgba8(pixels.clone()));
                 }
             });
@@ -6647,6 +6660,27 @@ fn probe(args: &[String]) {
     }
 }
 
+/// A link Tonearm opens: a Party's, a friend's, or a `tonearm://` one (a
+/// notification's button).
+fn is_app_link(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("tonearm://")
+        || tonearm_core::party::code_from(text).is_some()
+        || text.starts_with(tonearm_core::friends::LINK_BASE)
+}
+
+impl App {
+    /// Opens a link Tonearm was started with, or handed by a second start.
+    fn open_link(self: &Rc<Self>, link: &str) {
+        if self.friends_link(link) {
+            return;
+        }
+        if tonearm_core::party::code_from(link).is_some() {
+            self.party_join(link.trim().to_string());
+        }
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     {
@@ -6661,9 +6695,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Already running, perhaps in the tray: that copy comes forward instead,
     // and opens the Party link this one was started with.
     #[cfg(windows)]
-    let Some(instance) = single::claim(
-        args.iter().map(String::as_str).find(|a| tonearm_core::party::code_from(a).is_some()),
-    ) else {
+    let Some(instance) = single::claim(args.iter().map(String::as_str).find(|a| is_app_link(a))) else {
         return Ok(());
     };
 
@@ -6795,6 +6827,8 @@ translate: Cell::new(load_translate()),
         party_timer: Timer::default(),
         connect: RefCell::new(None),
         connect_timer: Timer::default(),
+        friends: RefCell::default(),
+        friends_timer: Timer::default(),
         toast_action: RefCell::default(),
         release: RefCell::new(None),
         suggest: RefCell::default(),
@@ -6947,7 +6981,23 @@ translate: Cell::new(load_translate()),
         if panel == 2 || panel == 3 {
             app.load_lyrics();
         }
+        if panel == 6 {
+            app.friends_opened();
+        }
     });
+    on!(on_friends_create, |app, username, name| app.friends_create(username.to_string(), name.to_string()));
+    on!(on_friends_search, |app, text| app.friends_search(text.to_string()));
+    on!(on_friends_add, |app, username| app.friends_add(username.to_string()));
+    on!(on_friends_remove, |app, id| app.friends_remove(id.to_string()));
+    on!(on_friends_play, |app, id| app.friends_play(&id));
+    on!(on_friends_ask, |app, id| app.friends_ask(id.to_string()));
+    on!(on_friends_invite, |app, id| app.friends_invite(id.to_string()));
+    on!(on_friends_copy_link, |app| app.friends_copy_link());
+    on!(on_friends_popup_answer, |app, id, yes| app.friend_popup_answer(&id, yes));
+    on!(on_friends_save_profile, |app, name, username| app.friends_save_profile(name.to_string(), username.to_string()));
+    on!(on_friends_set_sharing, |app, on| app.friends_set_sharing(on));
+    on!(on_friends_set_private, |app, on| app.friends_set_private(on));
+    on!(on_friends_set_picture, |app, use_ytm| app.friends_set_picture(use_ytm));
     on!(on_lyrics_seek, |app, ms| app.seek_to(ms as f32 / 1000.0));
     on!(on_save_cookie, |app, text| app.save_cookie(&text));
     on!(on_open_sign_in, |app| app.open_sign_in());
@@ -7092,25 +7142,30 @@ translate: Cell::new(load_translate()),
     app.restore_session();
     app.ui.set_connect_choice(i32::from(!tonearm_core::settings::connect_on()));
     app.connect_begin();
+    app.friends_begin();
     app.repair_downloads();
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
     app.schedule_syncs();
     app.start_cast_search();
-    // Opened with a Party's link (tonearm://party/K7Q-M4P or its web link):
-    // join it.
-    if let Some(link) = args.iter().find(|a| tonearm_core::party::code_from(a).is_some()) {
-        app.party_join(link.clone());
+    // Opened with a link (tonearm://party/K7Q-M4P, a friend's, or their web
+    // links): open it.
+    if let Some(link) = args.iter().find(|a| is_app_link(a)) {
+        app.open_link(link);
     }
     // Not `run`, which quits as soon as the window hides in the tray.
-    // Another start brings this copy forward, and joins the Party in the
-    // link it was started with (a click on Open in Tonearm while Tonearm
-    // is already open).
+    // Another start brings this copy forward, and opens the link it was
+    // started with (Open in Tonearm, or a notification's button, while
+    // Tonearm is already open).
     #[cfg(windows)]
     instance.listen(|link| {
         on_ui(move |app| {
-            app.show_window();
-            if let Some(link) = link.filter(|l| tonearm_core::party::code_from(l).is_some()) {
-                app.party_join(link.trim().to_string());
+            // A notification's Accept or Decline needs no window.
+            let answer = link.as_deref().is_some_and(|l| l.starts_with("tonearm://friends/yes/") || l.starts_with("tonearm://friends/no/"));
+            if !answer {
+                app.show_window();
+            }
+            if let Some(link) = link {
+                app.open_link(&link);
             }
         })
     });

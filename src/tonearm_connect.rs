@@ -190,9 +190,9 @@ impl App {
             Todo::SignedOut => {
                 self.connect_end();
                 self.show_tonearm_account();
+                self.friends_clear();
             }
-            // Friends on the computer come in phase 2 (docs/friends.md).
-            Todo::Friends(_) => {}
+            Todo::Friends(update) => self.friends_update(update),
         }
     }
 

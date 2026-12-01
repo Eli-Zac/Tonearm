@@ -296,6 +296,8 @@ impl App {
         self.ui.set_party_listening(false);
         self.show_party_tv();
         self.cast_parts_changed();
+        // Friends can be invited now.
+        self.friends_party_changed();
         let weak = Rc::downgrade(self);
         self.party_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             if let Some(app) = weak.upgrade() {
@@ -327,6 +329,7 @@ impl App {
         self.ui.set_party_members_open(false);
         // The adders' avatars go with the Party.
         self.sync_up_next();
+        self.friends_party_changed();
         if !note.is_empty() {
             self.toast(note);
         }

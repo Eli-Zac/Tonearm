@@ -478,6 +478,145 @@ pub fn answer(ask: &Ask, let_in: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Something for the app to show the person: a popup for a request, an
+/// invite or an ask, the host's answer, a popup to take down, or a reason to
+/// fetch the list again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    Request(Profile),
+    Ask(Ask),
+    Answered { let_in: bool, from: Profile, party: Option<Party> },
+    /// An ask answered on another device, or sent again: its popup goes.
+    Gone(String),
+    /// Fetch [`list`] again and hand it to [`Book::set_list`].
+    Refetch,
+}
+
+/// What an app keeps of Friends, shared by the computer and the phone: the
+/// profile, the list, and which requests and asks it has already shown, so
+/// a fetch and a live update never pop the same one up twice.
+#[derive(Debug, Default)]
+pub struct Book {
+    /// None until fetched, or while the account has no username.
+    pub me: Option<Me>,
+    /// None until the first fetch.
+    pub list: Option<List>,
+    shown: std::collections::HashSet<String>,
+}
+
+/// Playing first, then the most recent, then by name, as the server sorts.
+fn sort(friends: &mut [Friend]) {
+    friends.sort_by(|x, y| {
+        let playing = |f: &Friend| f.activity.as_ref().is_some_and(|a| a.playing);
+        let at = |f: &Friend| f.activity.as_ref().map_or(0, |a| a.at);
+        playing(y)
+            .cmp(&playing(x))
+            .then(at(y).cmp(&at(x)))
+            .then_with(|| x.profile.display_name.to_lowercase().cmp(&y.profile.display_name.to_lowercase()))
+    });
+}
+
+impl Book {
+    /// A list just fetched: kept, with a notice for each request or ask not shown yet.
+    pub fn set_list(&mut self, list: List) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        for profile in &list.incoming {
+            if self.shown.insert(format!("r:{}", profile.account_id)) {
+                notices.push(Notice::Request(profile.clone()));
+            }
+        }
+        for ask in &list.asks {
+            if self.shown.insert(format!("a:{}", ask.id)) {
+                notices.push(Notice::Ask(ask.clone()));
+            }
+        }
+        self.list = Some(list);
+        notices
+    }
+
+    /// An update from the hub, applied to the list.
+    pub fn apply(&mut self, update: Update) -> Vec<Notice> {
+        let list = self.list.get_or_insert_with(List::default);
+        match update {
+            Update::Friend(friend) => {
+                match list.friends.iter_mut().find(|f| f.profile.account_id == friend.profile.account_id) {
+                    Some(known) => *known = friend,
+                    // Someone not on the list yet: it changed, so fetch it.
+                    None => return vec![Notice::Refetch],
+                }
+                sort(&mut list.friends);
+                Vec::new()
+            }
+            Update::Request(profile) => {
+                if !list.incoming.iter().any(|p| p.account_id == profile.account_id) {
+                    list.incoming.push(profile.clone());
+                }
+                if self.shown.insert(format!("r:{}", profile.account_id)) {
+                    vec![Notice::Request(profile)]
+                } else {
+                    Vec::new()
+                }
+            }
+            Update::Changed => vec![Notice::Refetch],
+            Update::Invite(ask) | Update::JoinAsk(ask) => {
+                list.asks.retain(|a| a.id != ask.id);
+                list.asks.push(ask.clone());
+                if self.shown.insert(format!("a:{}", ask.id)) {
+                    vec![Notice::Ask(ask)]
+                } else {
+                    Vec::new()
+                }
+            }
+            Update::Answered { let_in, from, party, .. } => vec![Notice::Answered { let_in, from, party }],
+            Update::AskGone(id) => {
+                list.asks.retain(|a| a.id != id);
+                vec![Notice::Gone(id)]
+            }
+        }
+    }
+
+    /// A request answered or an ask answered here: off the list at once.
+    pub fn forget_request(&mut self, account_id: &str) {
+        if let Some(list) = &mut self.list {
+            list.incoming.retain(|p| p.account_id != account_id);
+        }
+    }
+
+    pub fn forget_ask(&mut self, id: &str) {
+        if let Some(list) = &mut self.list {
+            list.asks.retain(|a| a.id != id);
+        }
+    }
+
+    /// The friend with this account id.
+    pub fn friend(&self, account_id: &str) -> Option<&Friend> {
+        self.list.as_ref()?.friends.iter().find(|f| f.profile.account_id == account_id)
+    }
+
+    /// The waiting ask with this id.
+    pub fn ask(&self, id: &str) -> Option<&Ask> {
+        self.list.as_ref()?.asks.iter().find(|a| a.id == id)
+    }
+
+    /// Signed out: everything goes.
+    pub fn clear(&mut self) {
+        *self = Book::default();
+    }
+}
+
+/// The end of today, local time, for a private session "for the rest of the
+/// day" (ms since 1970). `offset_s` is the local zone's offset from UTC.
+pub fn end_of_day(now_ms: u64, offset_s: i64) -> u64 {
+    let day = 86_400_000i64;
+    let local = now_ms as i64 + offset_s * 1000;
+    (local - local.rem_euclid(day) + day - offset_s * 1000).max(0) as u64
+}
+
+/// The first letter of a name, for a picture's stand-in.
+pub fn letter(name: &str) -> String {
+    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
+}
+
 /// "Listening now", or how long ago a friend's song was: "3 min", "2 hr", "4 d".
 pub fn ago(activity: &Activity, now_ms: u64) -> String {
     if activity.playing {
@@ -578,6 +717,48 @@ mod tests {
         assert!(!me.shown(999));
         assert!(me.shown(1000));
         assert!(!Me { sharing: false, private_until: None, ..me }.shown(0));
+    }
+
+    #[test]
+    fn the_book_shows_each_request_and_ask_once() {
+        let mut book = Book::default();
+        let list = list_from(&json!({
+            "friends": [], "incoming": [eli()], "outgoing": [],
+            "asks": [{ "id": "q1", "kind": "invite", "from": eli(), "party": { "code": "K7Q-M4P", "name": "P", "link": "l" }, "created": 1 }]
+        }));
+        assert_eq!(book.set_list(list.clone()).len(), 2);
+        // Fetched again, or pushed again: nothing new to show.
+        assert!(book.set_list(list).is_empty());
+        assert!(book.apply(Update::Request(profile(&eli()).unwrap())).is_empty());
+        assert_eq!(book.apply(Update::AskGone("q1".into())), vec![Notice::Gone("q1".into())]);
+        assert!(book.list.as_ref().unwrap().asks.is_empty());
+        assert_eq!(book.apply(Update::Changed), vec![Notice::Refetch]);
+    }
+
+    #[test]
+    fn a_friends_song_moves_them_up() {
+        let mut book = Book::default();
+        let friend = |id: &str, name: &str, playing: bool, at: u64| {
+            json!({ "account_id": id, "username": name, "display_name": name,
+                "activity": { "song": { "video_id": "v", "title": "T" }, "playing": playing, "at": at } })
+        };
+        book.set_list(list_from(&json!({ "friends": [friend("a", "ann", false, 9), friend("b", "bea", false, 5)] })));
+        let update = update_from(&json!({ "type": "friend", "friend": friend("b", "bea", true, 10) })).unwrap();
+        assert!(book.apply(update).is_empty());
+        assert_eq!(book.list.as_ref().unwrap().friends[0].profile.account_id, "b");
+        // Someone the list doesn't have yet: fetch it again.
+        let stranger = update_from(&json!({ "type": "friend", "friend": friend("c", "cy", true, 11) })).unwrap();
+        assert_eq!(book.apply(stranger), vec![Notice::Refetch]);
+    }
+
+    #[test]
+    fn the_day_ends_at_local_midnight() {
+        // 2026-12-02 10:00 UTC; Sydney (+11 h) is at 21:00, so its day ends 3 h on.
+        let now = 1_796_205_600_000;
+        assert_eq!(end_of_day(now, 11 * 3600), now + 3 * 3_600_000);
+        assert_eq!(end_of_day(now, 0), now + 14 * 3_600_000);
+        assert_eq!(letter("  eli"), "E");
+        assert_eq!(letter("—"), "?");
     }
 
     #[test]

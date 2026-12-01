@@ -147,6 +147,7 @@ impl App {
                         app.tonearm_refresh_devices();
                         app.sync_settings_soon();
                         app.connect_begin();
+                        app.friends_begin();
                     }
                     Err(message) => app.ui.set_tonearm_note(message.into()),
                 }
@@ -324,6 +325,7 @@ impl App {
                 app.ui.set_tonearm_note("".into());
                 app.show_tonearm_account();
                 app.connect_end();
+                app.friends_clear();
             });
         });
     }

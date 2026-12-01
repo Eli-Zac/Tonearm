@@ -168,9 +168,25 @@ search, requests, accepting, declining and the week's block, renaming,
 pictures, live activity (playing, stopped), private session, a Party showing
 and going, invites, asks, Let in, and removing a friend.
 
-Notes for phase 2: live updates ride Tonearm Connect's connection, so an app
-must keep it open for Friends even with Tonearm Connect's own setting off.
-Pictures are JPEG or WebP up to 64 KB; the apps shrink them first.
+Phase 2 (desktop) is built: `src/friends.rs` and `src/notify.rs`, with the
+core's `friends::Book` (shared with the phone) keeping the list and which
+requests and asks were already shown. Friend activity is side panel 6,
+opened from the people button beside Settings (a red dot while a request
+waits), laid out after Spotify's Listening activity: a Start a Party card,
+then each friend's name, time, "Song • Artist", and a line for a Party (Ask
+to join, or Invite while this computer hosts). Add friend searches
+usernames or a pasted link and shows this account's link and QR. The
+profile (name, username, YouTube Music picture, sharing, private session
+until midnight) is in Settings > Accounts > Tonearm, and the Party's Invite
+card lists friends to invite. Popups sit above the player's right end; a
+Windows notification carries the same buttons as `tonearm://friends/yes|no/<id>`
+links while the window isn't in front. Without Tonearm Connect's link
+(off, or connecting) the list is fetched every 30 s instead, so popups still
+come, later; and only with it on does this computer's own listening reach
+friends. Tried with a test copy and two command-line accounts against
+`wrangler dev`: setup, a live request and its popup, Accept, live songs,
+Ask to join and Let in both ways, Invite, Start a Party from the card,
+search, the link card and Settings.
 
 ## Decided
 

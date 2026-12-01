@@ -275,6 +275,59 @@ export struct PartyAdder {
     color: color,
 }
 
+// A friend in Friend activity (docs/friends.md): who, and what they play or
+// last played ("Listening now", or how long ago in `when`), and the Party
+// they host. `asked` once this account asked to join it, `invited` once it
+// invited them to its own.
+export struct FriendRow {
+    id: string,
+    name: string,
+    username: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    song: string,
+    artist: string,
+    art: image,
+    has-art: bool,
+    when: string,
+    playing: bool,
+    party: string,
+    asked: bool,
+    invited: bool,
+}
+
+// Someone in Friends' search or requests. standing: 0 none, 1 friends,
+// 2 asked by this account, 3 asking this account, 4 this account.
+export struct FriendUser {
+    id: string,
+    name: string,
+    username: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    standing: int,
+}
+
+// A popup waiting for an answer: a friend request, a Party invite or an
+// ask to join, with its two buttons.
+export struct FriendPopup {
+    id: string,
+    title: string,
+    line: string,
+    letter: string,
+    picture: image,
+    has-picture: bool,
+    yes: string,
+    no: string,
+}
+
+// Friends' button: two people, as a filled path in a 24 unit box. The icon
+// font has no such glyph.
+global FriendsIcon {
+    out property <string> shape: "M 12.6 8 A 3.6 3.6 0 1 1 5.4 8 A 3.6 3.6 0 1 1 12.6 8 Z M 2 20 C 2 15.6 5.1 13.5 9 13.5 C 12.9 13.5 16 15.6 16 20 Z M 19.6 7.5 A 3 3 0 1 1 13.6 7.5 A 3 3 0 1 1 19.6 7.5 Z M 17.5 20 C 17.5 16.8 16.4 14.6 14.6 13.4 C 15.3 13.1 16 13 16.6 13 C 19.8 13 22 15 22 20 Z";
+}
+
 // The cast button's icon: a screen with the corner waves, as a filled
 // path in a 24 unit box. The icon font has no cast glyph.
 global CastIcon {
@@ -2669,6 +2722,33 @@ component Art inherits Rectangle {
         height: 100%;
         image-fit: cover;
         opacity: root.motion-t;
+    }
+}
+
+// A person's picture in Friends, or the first letter of their name on a
+// plain circle until there is one.
+component Face inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> letter;
+    width: 40px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: #ffffff1c;
+    clip: true;
+    if !root.has-picture: Text {
+        text: root.letter;
+        color: Theme.text;
+        font-size: root.width * 0.42;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.has-picture: Image {
+        source: root.picture;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
     }
 }
 
@@ -5999,6 +6079,230 @@ component CastLine inherits Rectangle {
     }
 }
 
+// Someone in Friends' search or requests, with the button their standing
+// calls for (see FriendUser).
+component FriendUserLine inherits Rectangle {
+    in property <FriendUser> user;
+    callback add();
+    callback remove();
+    height: 56px;
+    Face {
+        x: 0;
+        y: 8px;
+        picture: root.user.picture;
+        has-picture: root.user.has-picture;
+        letter: root.user.letter;
+    }
+    VerticalLayout {
+        x: 52px;
+        width: parent.width - 52px - buttons.width - 8px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.user.name;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: "@" + root.user.username;
+            color: Theme.dim;
+            font-size: 13px;
+            overflow: elide;
+        }
+    }
+    buttons := HorizontalLayout {
+        x: parent.width - self.width;
+        width: self.preferred-width;
+        height: parent.height;
+        spacing: 6px;
+        if root.user.standing == 0: VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: "Add";
+                primary: true;
+                clicked => { root.add(); }
+            }
+        }
+        if root.user.standing == 2: VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: "Cancel request";
+                clicked => { root.remove(); }
+            }
+        }
+        if root.user.standing == 3: VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: "Accept";
+                primary: true;
+                clicked => { root.add(); }
+            }
+        }
+        if root.user.standing == 3: VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: "Decline";
+                clicked => { root.remove(); }
+            }
+        }
+        if root.user.standing == 1 || root.user.standing == 4: VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.user.standing == 1 ? "Friends" : "You";
+                color: Theme.dim;
+                font-size: 14px;
+            }
+        }
+    }
+}
+
+// A friend in Friend activity: their picture (with a dot while they
+// listen), name, and the song, which plays here when clicked. A friend
+// hosting a Party has Ask to join under it; while this computer hosts one,
+// friends have Invite.
+component FriendActivityLine inherits Rectangle {
+    in property <FriendRow> friend;
+    in property <bool> hosting;
+    callback play();
+    callback ask();
+    callback invite();
+    callback remove();
+    // A third line for a Party: theirs to ask to join, or this computer's
+    // to invite them to.
+    property <bool> party-line: root.friend.party != "" || root.hosting;
+    height: party-line ? 96px : 70px;
+    border-radius: 10px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    // Everything sits in the touch area, so it stays hovered over the buttons too.
+    touch := TouchArea {
+        mouse-cursor: root.friend.song != "" ? pointer : default;
+        clicked => {
+            if root.friend.song != "" {
+                root.play();
+            }
+        }
+        Face {
+            x: 10px;
+            y: 12px;
+            picture: root.friend.picture;
+            has-picture: root.friend.has-picture;
+            letter: root.friend.letter;
+        }
+        Text {
+            x: 62px;
+            y: 12px;
+            width: parent.width - 62px - 84px;
+            text: root.friend.name;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        // On the right: bars while they listen, else how long ago. The
+        // menu takes their place under the mouse.
+        if !touch.has-hover && root.friend.playing: Bars {
+            x: parent.width - self.width - 14px;
+            y: 15px;
+            height: 12px;
+            running: false;
+        }
+        if !touch.has-hover && !root.friend.playing: Text {
+            x: parent.width - 84px - 12px;
+            y: 13px;
+            width: 84px;
+            text: root.friend.when;
+            color: Theme.dim;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: right;
+        }
+        if touch.has-hover: MoreButton {
+            x: parent.width - self.width - 4px;
+            y: 2px;
+            bare: true;
+            tip: "More";
+            clicked(x, y) => { friend-menu.show(); }
+        }
+        Text {
+            x: 62px;
+            y: 34px;
+            width: parent.width - 62px - 12px;
+            text: root.friend.song == "" ? "Nothing played lately"
+                : root.friend.artist == "" ? root.friend.song
+                : root.friend.song + " • " + root.friend.artist;
+            color: Theme.dim;
+            font-size: 13px;
+            overflow: elide;
+        }
+        if root.party-line: Text {
+            x: 62px;
+            y: 54px;
+            height: 28px;
+            width: parent.width - 62px - party-button.width - 20px;
+            text: root.friend.party != "" ? "Hosting " + root.friend.party : "Not in your Party";
+            color: Theme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        party-button := Rectangle {
+            visible: root.party-line;
+            x: parent.width - self.width - 10px;
+            y: 54px;
+            height: 28px;
+            width: party-label.preferred-width + 24px;
+            border-radius: 14px;
+            property <bool> done: root.friend.party != "" ? root.friend.asked : root.friend.invited;
+            background: self.done ? #ffffff14
+                : (party-touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
+            party-label := Text {
+                text: root.friend.party != ""
+                    ? (root.friend.asked ? "Asked" : "Ask to join")
+                    : (root.friend.invited ? "Invited" : "Invite");
+                color: parent.done ? Theme.text : #08080a;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            party-touch := TouchArea {
+                mouse-cursor: parent.done ? default : pointer;
+                clicked => {
+                    if root.friend.party != "" {
+                        root.ask();
+                    } else {
+                        root.invite();
+                    }
+                }
+            }
+        }
+    }
+    friend-menu := PopupWindow {
+        x: parent.width - self.width - 4px;
+        y: 40px;
+        width: 180px;
+        height: 34px + 10px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            border-radius: 12px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 5px;
+                PartyMenuLine {
+                    text: "Remove friend";
+                    danger: true;
+                    clicked => { root.remove(); friend-menu.close(); }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Tonearm";
     // Takes the keys whenever no text box has the cursor. The app gives
@@ -6550,7 +6854,7 @@ export component AppWindow inherits Window {
     // An Overlay (or Mix's page) is open: it holds the focus for its
     // Escape, so the app leaves it there rather than handing it back to
     // the shortcuts.
-    out property <bool> overlay-open: root.prompt-open || root.party-ask-open || root.discard-open
+    out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open
         || root.new-open || root.collab-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open;
     out property <bool> hotkeys-focused: hotkeys.has-focus;
@@ -6774,6 +7078,77 @@ export component AppWindow inherits Window {
     in property <bool> party-listening;
     callback party-listen(bool);
 
+    // Friends (docs/friends.md): Friend activity is side panel 6.
+    // friends-state: 0 signed out, 1 loading, 2 no username yet, 3 ready.
+    in property <int> friends-state;
+    in-out property <bool> friends-loaded;
+    in property <[FriendRow]> friends-rows;
+    in property <[FriendUser]> friends-requests;
+    in property <[FriendUser]> friends-outgoing;
+    in property <[FriendUser]> friends-results;
+    // Friend requests waiting, for the dot on the button.
+    in property <int> friends-badge;
+    // This computer hosts a Party: friends can be invited.
+    in property <bool> friends-hosting;
+    in-out property <string> friends-note;
+    in property <bool> friends-busy;
+    // The panel shows Add friend: the search and this account's link.
+    in-out property <bool> friends-adding;
+    // The Start a Party card at the top was closed.
+    in-out property <bool> friends-card-closed;
+    in-out property <string> friends-query;
+    // What the first username and name start as: from YouTube Music.
+    in-out property <string> friends-suggest-username;
+    in-out property <string> friends-suggest-name;
+    in property <[FriendPopup]> friends-popups;
+    // This account's profile; me-username is empty until it has one.
+    in property <string> me-name;
+    in property <string> me-username;
+    in property <string> me-letter;
+    in property <image> me-picture;
+    in property <bool> me-has-picture;
+    in property <string> me-link;
+    in property <image> me-qr;
+    in-out property <bool> me-sharing: true;
+    in-out property <bool> me-private;
+    callback friends-create(string, string);
+    callback friends-search(string);
+    callback friends-add(string);
+    // Declines a request, takes one back or ends a friendship, by account id.
+    callback friends-remove(string);
+    callback friends-play(string);
+    callback friends-ask(string);
+    callback friends-invite(string);
+    callback friends-copy-link();
+    // A popup's button: its id, and the first button (true) or the second.
+    callback friends-popup-answer(string, bool);
+    // Edit profile: the name and username being typed, why saving failed,
+    // and when the username may change ("You can change it once a week.").
+    in-out property <bool> profile-edit-open;
+    in-out property <string> profile-edit-name;
+    in-out property <string> profile-edit-username;
+    in-out property <string> profile-edit-error;
+    in property <bool> profile-edit-busy;
+    in property <string> me-username-note;
+    // Saves both at once; Rust closes the dialog once the server took them.
+    callback friends-save-profile(string, string);
+    function open-profile-edit() {
+        root.profile-edit-name = root.me-name;
+        root.profile-edit-username = root.me-username;
+        root.profile-edit-error = "";
+        root.profile-edit-open = true;
+    }
+    callback friends-set-sharing(bool);
+    callback friends-set-private(bool);
+    // The YouTube Music picture (true), or none.
+    callback friends-set-picture(bool);
+    // Opens a side panel from Rust, unless it shows already.
+    public function show-side-panel(which: int) {
+        if root.panel != which {
+            root.show-panel(which);
+        }
+    }
+
     callback tonearm-open();
     callback tonearm-request-code(string);
     callback tonearm-sign-in(string, string);
@@ -6838,7 +7213,8 @@ export component AppWindow inherits Window {
     property <float> np-t: shown-panel == 3 ? 1 : 0;
     property <float> mix-t: shown-panel == 4 ? 1 : 0;
     property <float> cast-t: shown-panel == 5 ? 1 : 0;
-    animate queue-t, lyrics-t, np-t, mix-t, cast-t { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <float> friends-t: shown-panel == 6 ? 1 : 0;
+    animate queue-t, lyrics-t, np-t, mix-t, cast-t, friends-t { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // How far Now playing's content sits to the right while it fades in or
     // out. It is the panel's own view, and slides with the panel.
     pure function panel-slide(t: float) -> length {
@@ -8396,6 +8772,79 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    // Friends (docs/friends.md): what friends see of this account.
+                    // Only once the server said there's no username yet, not
+                    // while it can't be reached.
+                    if root.tonearm-email != "" && root.friends-state == 2: Section {
+                        title: "Friends";
+                        about: "Pick a username to add friends, see what they're listening to, and join each other's Parties.";
+                        HorizontalLayout {
+                            alignment: start;
+                            PillButton {
+                                text: "Set up";
+                                primary: true;
+                                clicked => { root.show-side-panel(6); }
+                            }
+                        }
+                    }
+                    if root.tonearm-email != "" && root.me-username != "": Section {
+                        title: "Friends";
+                        about: "What your friends see of you.";
+                        // Who friends see, with Edit profile on the right; the
+                        // name, username and picture are changed in its dialog.
+                        HorizontalLayout {
+                            spacing: 14px;
+                            Face {
+                                width: 56px;
+                                picture: root.me-picture;
+                                has-picture: root.me-has-picture;
+                                letter: root.me-letter;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: root.me-name;
+                                    color: Theme.text;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "@" + root.me-username;
+                                    color: Theme.dim;
+                                    font-size: 14px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    text: "Edit profile";
+                                    clicked => { root.open-profile-edit(); }
+                                }
+                            }
+                        }
+                        SettingRow {
+                            title: "Share what I listen to";
+                            subtitle: root.connect-choice == 0
+                                ? "Friends see what you play, and the Party you host."
+                                : "Friends see what you play, and the Party you host, while Tonearm Connect is on.";
+                            Switch {
+                                on: root.me-sharing;
+                                toggled(on) => { root.friends-set-sharing(on); }
+                            }
+                        }
+                        SettingRow {
+                            title: "Private session";
+                            subtitle: "Hides what you play from friends until the end of today.";
+                            Switch {
+                                on: root.me-private;
+                                toggled(on) => { root.friends-set-private(on); }
+                            }
+                        }
+                    }
                     if root.tonearm-email != "": Section {
                         title: "Pair a device";
                         about: root.tonearm-pair-code == ""
@@ -9239,6 +9688,48 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // Friends to invite straight to the Party (docs/friends.md).
+            if root.party-on && root.party-host && root.party-invite-open && root.friends-rows.length > 0: VerticalLayout {
+                spacing: 0px;
+                Text {
+                    text: "Invite friends";
+                    color: Theme.dim;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                for friend in root.friends-rows: Rectangle {
+                    height: 48px;
+                    Face {
+                        x: 0;
+                        y: 6px;
+                        width: 36px;
+                        picture: friend.picture;
+                        has-picture: friend.has-picture;
+                        letter: friend.letter;
+                    }
+                    Text {
+                        x: 48px;
+                        width: parent.width - 48px - invite-button.width - 8px;
+                        text: friend.name;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    invite-button := PillButton {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        text: friend.invited ? "Invited" : "Invite";
+                        primary: !friend.invited;
+                        clicked => {
+                            if !friend.invited {
+                                root.friends-invite(friend.id);
+                            }
+                        }
+                    }
+                }
+            }
             if root.party-on && root.party-host: SlimToggle {
                 title: "Let others change what's playing";
                 on: root.party-others;
@@ -9391,6 +9882,319 @@ export component AppWindow inherits Window {
                 item: root.up-next[root.drag-from];
                 adder: root.up-next-adders[root.drag-from];
                 raised: true;
+            }
+        }
+
+        // Friend activity (docs/friends.md): what friends play, requests,
+        // and Add friend with the search and this account's link.
+        if root.friends-t > 0: Rectangle {
+            width: root.panel-width;
+            height: parent.height;
+            opacity: root.friends-t;
+            Text {
+                x: 20px;
+                y: 14px + root.panel-rise(root.friends-t);
+                height: 32px;
+                text: root.friends-adding ? "Add friends" : "Friend activity";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            if root.friends-state == 3 && !root.friends-adding: PillButton {
+                x: parent.width - self.width - 14px - 36px - 8px;
+                y: 12px + root.panel-rise(root.friends-t);
+                text: "Add friend";
+                clicked => { root.friends-adding = true; }
+            }
+            CloseButton {
+                x: parent.width - self.width - 14px;
+                y: 12px + root.panel-rise(root.friends-t);
+                tip: root.friends-adding ? "Back" : "Close";
+                clicked => {
+                    if root.friends-adding {
+                        root.friends-adding = false;
+                    } else {
+                        root.show-panel(3);
+                    }
+                }
+            }
+            friends-flick := Flickable {
+                y: 56px + root.panel-rise(root.friends-t);
+                width: parent.width;
+                height: parent.height - 56px;
+                content-height: friends-list.preferred-height;
+                friends-list := VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 24px;
+                    spacing: 6px;
+                    alignment: start;
+                    if root.friends-state == 0: VerticalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        Text {
+                            text: "Sign in to a Tonearm account to add friends, see what they're listening to, and join each other's Parties.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            PillButton {
+                                text: "Tonearm account";
+                                clicked => { root.open-tonearm-account(); }
+                            }
+                        }
+                    }
+                    if root.friends-state == 1: HorizontalLayout {
+                        padding-left: 8px;
+                        Text {
+                            text: "Loading…";
+                            color: Theme.dim;
+                            font-size: 14px;
+                        }
+                    }
+                    // The first time: a username, and the name friends see.
+                    if root.friends-state == 2: VerticalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text {
+                            text: "Pick a username";
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Friends find you by your username and see what you listen to. Your name and picture start as your YouTube Music ones; change them any time in Settings.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        setup-username := Field {
+                            placeholder: "Username: letters, numbers, _ and .";
+                            text: root.friends-suggest-username;
+                        }
+                        setup-name := Field {
+                            placeholder: "Your name";
+                            text: root.friends-suggest-name;
+                            accepted(text) => { root.friends-create(setup-username.text, text); }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            PillButton {
+                                text: root.friends-busy ? "Saving…" : "Save";
+                                primary: true;
+                                clicked => {
+                                    if !root.friends-busy {
+                                        root.friends-create(setup-username.text, setup-name.text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Add friend: search by username (or a pasted friend
+                    // link), requests sent, and this account's link and QR.
+                    if root.friends-state == 3 && root.friends-adding: VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-bottom: 6px;
+                            Field {
+                                icon: Icons.search;
+                                placeholder: "Search usernames, or paste a friend link";
+                                text <=> root.friends-query;
+                                edited(text) => { root.friends-search(text); }
+                                accepted(text) => { root.friends-search(text); }
+                            }
+                        }
+                        for user in root.friends-results: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            FriendUserLine {
+                                user: user;
+                                add => { root.friends-add(user.username); }
+                                remove => { root.friends-remove(user.id); }
+                            }
+                        }
+                        if root.friends-query != "" && root.friends-results.length == 0: HorizontalLayout {
+                            padding-left: 8px;
+                            Text {
+                                text: "No one with that username yet.";
+                                color: Theme.dim;
+                                font-size: 14px;
+                            }
+                        }
+                        if root.friends-outgoing.length > 0: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-top: 10px;
+                            SectionLabel { text: "Requests sent"; }
+                        }
+                        for user in root.friends-outgoing: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            FriendUserLine {
+                                user: user;
+                                remove => { root.friends-remove(user.id); }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-top: 14px;
+                            SectionLabel { text: "Your friend link"; }
+                        }
+                        Rectangle {
+                            height: 160px;
+                            border-radius: 14px;
+                            background: #ffffff0d;
+                            Text {
+                                x: 16px;
+                                y: 16px;
+                                width: parent.width - 128px - 48px;
+                                text: "@" + root.me-username;
+                                color: Theme.text;
+                                font-size: 16px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                x: 16px;
+                                y: 42px;
+                                width: parent.width - 128px - 48px;
+                                text: "Share your link, or have a friend scan the code with their phone's camera.";
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            PillButton {
+                                x: 16px;
+                                y: parent.height - self.height - 16px;
+                                text: "Copy link";
+                                primary: true;
+                                clicked => { root.friends-copy-link(); }
+                            }
+                            Rectangle {
+                                x: parent.width - 128px - 16px;
+                                y: 16px;
+                                width: 128px;
+                                height: 128px;
+                                border-radius: 10px;
+                                background: #ffffff;
+                                clip: true;
+                                Image {
+                                    width: 128px;
+                                    height: 128px;
+                                    source: root.me-qr;
+                                    image-rendering: pixelated;
+                                }
+                            }
+                        }
+                    }
+                    if root.friends-state == 3 && !root.friends-adding: VerticalLayout {
+                        spacing: 2px;
+                        // As Spotify asks you to start a Jam: start a Party,
+                        // then invite friends from their rows.
+                        if !root.party-on && !root.friends-card-closed: Rectangle {
+                            height: 104px;
+                            border-radius: 12px;
+                            background: #ffffff12;
+                            Text {
+                                x: 16px;
+                                y: 14px;
+                                width: parent.width - 16px - 52px;
+                                text: "Invite friends to a Party, and listen together from anywhere.";
+                                color: Theme.dim;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            CloseButton {
+                                x: parent.width - self.width - 8px;
+                                y: 8px;
+                                clicked => { root.friends-card-closed = true; }
+                            }
+                            PillButton {
+                                x: 16px;
+                                y: parent.height - self.height - 14px;
+                                text: root.party-busy ? "Starting…" : "Start a Party";
+                                primary: true;
+                                clicked => {
+                                    if !root.party-busy {
+                                        root.party-start();
+                                    }
+                                }
+                            }
+                        }
+                        if !root.party-on && !root.friends-card-closed: Rectangle { height: 8px; }
+                        if root.friends-requests.length > 0: HorizontalLayout {
+                            padding-left: 8px;
+                            SectionLabel { text: "Friend requests"; }
+                        }
+                        for user in root.friends-requests: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            FriendUserLine {
+                                user: user;
+                                add => { root.friends-add(user.username); }
+                                remove => { root.friends-remove(user.id); }
+                            }
+                        }
+                        if root.friends-requests.length > 0 && root.friends-rows.length > 0: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-top: 10px;
+                            SectionLabel { text: "Friends"; }
+                        }
+                        for friend in root.friends-rows: FriendActivityLine {
+                            friend: friend;
+                            hosting: root.friends-hosting;
+                            play => { root.friends-play(friend.id); }
+                            ask => {
+                                if !friend.asked {
+                                    root.friends-ask(friend.id);
+                                }
+                            }
+                            invite => {
+                                if !friend.invited {
+                                    root.friends-invite(friend.id);
+                                }
+                            }
+                            remove => { root.friends-remove(friend.id); }
+                        }
+                        if root.friends-rows.length == 0 && root.friends-requests.length == 0: VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 12px;
+                            Text {
+                                text: "Add friends to see what they're listening to, and to bring them into your Parties.";
+                                color: Theme.dim;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                PillButton {
+                                    text: "Add friend";
+                                    primary: true;
+                                    clicked => { root.friends-adding = true; }
+                                }
+                            }
+                        }
+                    }
+                    // Below what it is about, so nothing above it moves.
+                    if root.friends-note != "": HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        Text {
+                            text: root.friends-note;
+                            color: #ff8095;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
             }
         }
 
@@ -11220,6 +12024,69 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Friends' popups (docs/friends.md): a friend request, a Party invite or
+    // an ask to join, each with its two buttons, stacked over the bottom
+    // right corner above the player, the newest at the bottom.
+    if root.friends-popups.length > 0: VerticalLayout {
+        x: root.width - gap - self.width;
+        y: root.height - player-height - gap - self.height - 12px;
+        width: 380px;
+        height: self.preferred-height;
+        spacing: 8px;
+        for popup in root.friends-popups: Rectangle {
+            height: 116px;
+            border-radius: 16px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            Face {
+                x: 16px;
+                y: 16px;
+                width: 44px;
+                picture: popup.picture;
+                has-picture: popup.has-picture;
+                letter: popup.letter;
+            }
+            Text {
+                x: 72px;
+                y: 16px;
+                width: parent.width - 72px - 48px;
+                text: popup.title;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                x: 72px;
+                y: 38px;
+                width: parent.width - 72px - 48px;
+                text: popup.line;
+                color: Theme.dim;
+                font-size: 13px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                x: 72px;
+                y: parent.height - 36px - 14px;
+                height: 36px;
+                spacing: 8px;
+                alignment: start;
+                PillButton {
+                    text: popup.yes;
+                    primary: true;
+                    clicked => { root.friends-popup-answer(popup.id, true); }
+                }
+                PillButton {
+                    text: popup.no;
+                    clicked => { root.friends-popup-answer(popup.id, false); }
+                }
+            }
+        }
+    }
+
     if root.toast != "": Rectangle {
         x: (root.width - self.width) / 2;
         y: root.height - player-height - gap - self.height - 12px;
@@ -11270,6 +12137,96 @@ export component AppWindow inherits Window {
     }
 
     // The name prompt. The dimmed window behind it closes it on a click.
+    // Edit profile (docs/friends.md): what friends see. The picture changes
+    // at once; the name and username together, with Save.
+    if root.profile-edit-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Edit profile";
+        card-width: 420px;
+        inset: 24px;
+        spacing: 18px;
+        closed => { root.profile-edit-open = false; }
+        HorizontalLayout {
+            spacing: 16px;
+            Face {
+                width: 64px;
+                picture: root.me-picture;
+                has-picture: root.me-has-picture;
+                letter: root.me-letter;
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PillButton {
+                        text: "Use my YouTube Music picture";
+                        clicked => { root.friends-set-picture(true); }
+                    }
+                    if root.me-has-picture: PillButton {
+                        text: "Remove";
+                        danger: true;
+                        clicked => { root.friends-set-picture(false); }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "Name";
+                color: Theme.dim;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            OverlayField {
+                placeholder: "Name";
+                text <=> root.profile-edit-name;
+                accepted => { root.friends-save-profile(root.profile-edit-name, root.profile-edit-username); }
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "Username";
+                color: Theme.dim;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            OverlayField {
+                placeholder: "Username";
+                text <=> root.profile-edit-username;
+                accepted => { root.friends-save-profile(root.profile-edit-name, root.profile-edit-username); }
+            }
+            // Why saving failed takes the note's line, so the card keeps its size.
+            Text {
+                text: root.profile-edit-error != "" ? root.profile-edit-error : root.me-username-note;
+                color: root.profile-edit-error != "" ? #ff8095 : Theme.dim;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.profile-edit-open = false; }
+            }
+            PillButton {
+                text: root.profile-edit-busy ? "Saving…" : "Save";
+                primary: true;
+                clicked => {
+                    if !root.profile-edit-busy {
+                        root.friends-save-profile(root.profile-edit-name, root.profile-edit-username);
+                    }
+                }
+            }
+        }
+    }
+
     if root.prompt-open: Overlay {
         width: root.width;
         height: root.height;
@@ -11597,6 +12554,48 @@ export component AppWindow inherits Window {
                 root.np-expanded = false;
                 root.settings-page = 0;
                 root.navigate(3);
+            }
+        }
+    }
+
+    // Friend activity, beside Settings, as Spotify keeps it at the top. A
+    // red dot while a friend request waits.
+    Rectangle {
+        x: root.width - gap - 6px - 48px - 8px - 48px - 4px - self.width;
+        y: (top-bar - self.height) / 2;
+        width: 48px;
+        height: 48px;
+        border-radius: 24px;
+        background: (friends-touch.has-hover && !Scroll.active) ? #ffffff1c : #ffffff00;
+        animate background { duration: 120ms; }
+        Path {
+            x: (parent.width - 22px) / 2;
+            y: (parent.height - 22px) / 2;
+            width: 22px;
+            height: 22px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: FriendsIcon.shape;
+            fill: root.panel == 6 || (friends-touch.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
+        }
+        if root.friends-badge > 0: Rectangle {
+            x: parent.width - 16px;
+            y: 10px;
+            width: 9px;
+            height: 9px;
+            border-radius: 4.5px;
+            background: Theme.accent;
+        }
+        TipSource {
+            tip: root.panel == 6 ? "Hide friend activity" : "Friend activity";
+            hovered: (friends-touch.has-hover && !Scroll.active);
+            pressed: friends-touch.pressed;
+        }
+        friends-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.np-expanded = false;
+                root.show-panel(6);
             }
         }
     }
