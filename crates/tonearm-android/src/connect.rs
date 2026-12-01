@@ -265,6 +265,8 @@ impl Tonearm {
             }
             Todo::Refused(message) => note(message),
             Todo::SignedOut => end(),
+            // Friends on the phone come in phase 3 (docs/friends.md).
+            Todo::Friends(_) => {}
         }
     }
 

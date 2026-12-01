@@ -8,6 +8,7 @@
 // The Workers runtime module; its types aren't installed in this folder.
 // @ts-ignore
 import { DurableObject } from "cloudflare:workers";
+import { recordActivity } from "./friends";
 
 const MAX_MESSAGE = 64 * 1024;
 const MESSAGES_PER_10S = 50;
@@ -66,6 +67,7 @@ const reply = (body: unknown, status = 200) =>
 export class ConnectHub extends DurableObject {
   // Set by the runtime.
   declare ctx: any;
+  declare env: any;
   /** Messages each socket sent lately, for the rate limit. Lost on hibernation, which is fine. */
   private sent = new Map<any, number[]>();
 
@@ -157,6 +159,41 @@ export class ConnectHub extends DurableObject {
     await this.ctx.storage.delete(`state:${id}`);
     const message = { type: "state", from: id, state: null, state_at: Date.now() };
     for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, message);
+    await this.activityChanged();
+  }
+
+  /**
+   * What the account plays, for its friends (docs/friends.md): the song of
+   * the device that started playing last, as `connect::active` picks it.
+   * Written and passed on only when the song or play/pause changes.
+   */
+  private async activityChanged() {
+    const storage = this.ctx.storage;
+    const account: string | undefined = await storage.get("account");
+    if (!account) return;
+    let best: any = null;
+    for (const kept of Object.values(await this.states())) {
+      const state: any = kept.state;
+      if (!state?.song?.video_id) continue;
+      if (!best || (state.since ?? 0) >= (best.since ?? 0)) best = state;
+    }
+    const playing = best?.playing === true;
+    const key = best ? `${best.song.video_id}|${playing}` : "";
+    if (key === ((await storage.get("activity")) ?? "")) return;
+    await storage.put("activity", key);
+    const song = best
+      ? {
+          video_id: String(best.song.video_id).slice(0, 32),
+          title: String(best.song.title ?? "").slice(0, 200),
+          artists: (Array.isArray(best.song.artists) ? best.song.artists : []).slice(0, 10).map((a: unknown) => String(a).slice(0, 100)),
+          art: String(best.song.art ?? "").slice(0, 1000),
+          duration_ms: typeof best.duration_ms === "number" ? best.duration_ms : null,
+        }
+      : null;
+    const work = recordActivity(this.env, account, song ? { song, playing } : null).catch((e) =>
+      console.error("recording activity failed:", e),
+    );
+    this.ctx.waitUntil?.(work);
   }
 
   /**
@@ -214,6 +251,13 @@ export class ConnectHub extends DurableObject {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
 
+    // From friends.ts: a message for every device of this account.
+    if (url.pathname === "/push" && req.method === "POST") {
+      const message: any = await req.json();
+      if (message && typeof message === "object") this.broadcast(message);
+      return reply({ ok: true });
+    }
+
     // A device was removed or signed out: close its sockets.
     if (url.pathname === "/drop" && req.method === "POST") {
       const input: any = await req.json();
@@ -238,6 +282,9 @@ export class ConnectHub extends DurableObject {
       // Set by the Worker from the account's own device row, never by the client.
       const id = req.headers.get("x-device-id") ?? "";
       if (!id) return reply({ error: "not signed in" }, 401);
+      // The hub is named by its account; it keeps the id to tell friends what it plays.
+      const account = req.headers.get("x-account-id");
+      if (account && !(await this.ctx.storage.get("account"))) await this.ctx.storage.put("account", account);
       const text = (name: string) => {
         try {
           return decodeURIComponent(req.headers.get(name) ?? "");
@@ -320,6 +367,7 @@ export class ConnectHub extends DurableObject {
         if (state === null) await storage.delete(`state:${me.id}`);
         else await storage.put(`state:${me.id}`, { state, at: now } as Kept);
         this.broadcast({ type: "state", from: me.id, state, state_at: now }, ws);
+        await this.activityChanged();
         // The device a move was waiting for has started: the move is done.
         const transfer: Transfer | undefined = await storage.get("transfer");
         if (transfer && transfer.stage === "taking" && me.id === transfer.to && state !== null) {

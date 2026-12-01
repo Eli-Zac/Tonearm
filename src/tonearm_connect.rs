@@ -191,6 +191,8 @@ impl App {
                 self.connect_end();
                 self.show_tonearm_account();
             }
+            // Friends on the computer come in phase 2 (docs/friends.md).
+            Todo::Friends(_) => {}
         }
     }
 

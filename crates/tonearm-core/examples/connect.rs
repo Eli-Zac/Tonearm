@@ -254,6 +254,7 @@ fn main() {
                 }
                 Event::Refused(message) => println!("refused: {message}"),
                 Event::Reconnecting => println!("reconnecting"),
+                Event::Friends(update) => println!("friends: {update:?}"),
                 Event::SignedOut => {
                     println!("signed out");
                     return;

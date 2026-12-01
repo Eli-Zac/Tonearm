@@ -6,6 +6,7 @@
 // The Workers runtime module; its types aren't installed in this folder.
 // @ts-ignore
 import { DurableObject } from "cloudflare:workers";
+import { partyEnded } from "./friends";
 
 const PARTY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_MEMBERS = 50;
@@ -83,6 +84,7 @@ const GUEST_COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "mo
 export class PartyRoom extends DurableObject {
   // Set by the runtime.
   declare ctx: any;
+  declare env: any;
   /** Messages each socket sent lately, for the rate limit. Lost on hibernation, which is fine. */
   private sent = new Map<any, number[]>();
 
@@ -142,6 +144,15 @@ export class PartyRoom extends DurableObject {
 
   /** Ends the Party for everyone and forgets it. */
   private async end(reason: string) {
+    const party = await this.party();
+    // The host's friends no longer see it. Never stops the end.
+    if (party) {
+      try {
+        await partyEnded(this.env, party.code);
+      } catch (e) {
+        console.error("telling friends a Party ended failed:", e);
+      }
+    }
     for (const ws of this.ctx.getWebSockets()) {
       this.send(ws, { type: "ended", reason });
       try {

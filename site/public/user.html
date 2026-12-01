@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#08080a">
+  <title>Add a friend · Tonearm</title>
+  <link rel="icon" href="/logo.svg">
+  <style>
+    @font-face { font-family: Figtree; font-weight: 400; font-display: swap; src: url(/fonts/Figtree-Regular.ttf) format("truetype"); }
+    @font-face { font-family: Figtree; font-weight: 600; font-display: swap; src: url(/fonts/Figtree-SemiBold.ttf) format("truetype"); }
+    @font-face { font-family: Figtree; font-weight: 800; font-display: swap; src: url(/fonts/Figtree-ExtraBold.ttf) format("truetype"); }
+    :root {
+      --bg: #08080a; --island: #131316; --raised: #1c1c21; --line: #ffffff14;
+      --text: #f5f5f7; --dim: #9c9ca6; --radius: 14px;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html { background: var(--bg); }
+    body {
+      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px;
+      background: var(--bg); color: var(--text); font: 400 16px/1.5 Figtree, system-ui, sans-serif;
+    }
+    [hidden] { display: none !important; }
+    main { width: 100%; max-width: 420px; text-align: center; }
+    .logo { width: 56px; height: 56px; margin-bottom: 20px; }
+    .card { background: var(--island); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+    /* The picture keeps its size while it loads, so nothing moves. */
+    .picture {
+      width: 96px; height: 96px; border-radius: 50%; margin: 0 auto 16px; background: var(--raised);
+      display: grid; place-items: center; overflow: hidden; font-weight: 800; font-size: 40px; color: var(--dim);
+    }
+    .picture img { width: 100%; height: 100%; object-fit: cover; }
+    h1 { font-weight: 800; font-size: 28px; line-height: 1.2; margin: 0 0 2px; min-height: 34px; overflow-wrap: anywhere; }
+    .username { color: var(--dim); margin: 0 0 20px; min-height: 24px; overflow-wrap: anywhere; }
+    .skeleton { display: inline-block; height: 1em; width: 50%; border-radius: 6px; background: #ffffff10; vertical-align: middle; }
+    .btn {
+      display: block; width: 100%; padding: 14px; border-radius: 999px; border: 0;
+      font-weight: 600; text-decoration: none; text-align: center; background: var(--raised); color: var(--text); margin-top: 10px;
+    }
+    .btn.primary { background: var(--text); color: var(--bg); }
+    .note { color: var(--dim); font-size: 14px; margin: 16px 0 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <img class="logo" src="/logo.svg" alt="Tonearm">
+    <div class="card">
+      <div class="picture" id="picture"></div>
+      <h1 id="name"><span class="skeleton"></span></h1>
+      <p class="username" id="username"><span class="skeleton" style="width:30%"></span></p>
+      <div id="ways">
+        <a class="btn primary" id="open" href="#">Add friend in Tonearm</a>
+        <a class="btn" href="/">Get Tonearm</a>
+      </div>
+      <p class="note" id="note">Friends on Tonearm see what each other are listening to, and can join each other's Parties.</p>
+    </div>
+  </main>
+
+  <script>
+    // A copy of the site served on this computer (wrangler dev) talks to a
+    // local server too.
+    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+    const API = local ? "http://127.0.0.1:8787" : "https://api.tonearm.eli-zac.dev";
+    const $ = (id) => document.getElementById(id);
+
+    // The username from the address: /u/<username>.
+    const username = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] || "")
+      .replace(/^@/, "")
+      .toLowerCase();
+    $("open").href = `tonearm://friend/${encodeURIComponent(username)}`;
+
+    function gone(message) {
+      $("name").textContent = "No one here";
+      $("username").textContent = message;
+      $("open").hidden = true;
+      $("note").hidden = true;
+    }
+
+    function show(user) {
+      $("name").textContent = user.display_name;
+      $("username").textContent = `@${user.username}`;
+      document.title = `${user.display_name} · Tonearm`;
+      const picture = $("picture");
+      if (user.picture) {
+        const img = new Image();
+        img.alt = "";
+        img.src = user.picture;
+        picture.replaceChildren(img);
+      } else {
+        picture.textContent = [...user.display_name][0]?.toUpperCase() || "?";
+      }
+    }
+
+    if (!/^[a-z0-9_.]{3,20}$/.test(username)) {
+      gone("That link doesn't have a username in it.");
+    } else {
+      fetch(`${API}/v1/users/${encodeURIComponent(username)}`)
+        .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+        .then(show)
+        .catch((status) =>
+          gone(status === 404 ? `No one on Tonearm is called @${username}.` : "Couldn't reach Tonearm. Try again in a moment."),
+        );
+    }
+  </script>
+</body>
+</html>

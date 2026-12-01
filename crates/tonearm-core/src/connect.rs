@@ -82,6 +82,8 @@ pub enum Event {
     CarryOn,
     /// The hub refused something this device sent.
     Refused(String),
+    /// Friends: a friend's song, a request, an invite or ask (docs/friends.md).
+    Friends(crate::friends::Update),
     /// The connection dropped; it is being made again.
     Reconnecting,
     /// This device is signed out or was removed. The connection stops.
@@ -167,7 +169,7 @@ fn event(v: &Value) -> Option<Event> {
         "carry_on" => Event::CarryOn,
         "error" => Event::Refused(text(v, "error")),
         "removed" => Event::SignedOut,
-        _ => return None,
+        _ => Event::Friends(crate::friends::update_from(v)?),
     })
 }
 

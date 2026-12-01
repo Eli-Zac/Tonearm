@@ -40,6 +40,8 @@ pub enum Todo {
     Refused(String),
     /// Signed out or removed: the app drops the link.
     SignedOut,
+    /// For Friends (docs/friends.md): a friend's song, a request, an invite or ask.
+    Friends(crate::friends::Update),
 }
 
 /// A command between devices, read from its name and arguments.
@@ -367,6 +369,7 @@ impl Link {
                 }
                 Event::Reconnecting => self.live_now = false,
                 Event::SignedOut => todo.push(Todo::SignedOut),
+                Event::Friends(update) => todo.push(Todo::Friends(update)),
             }
         }
         todo

@@ -5,10 +5,11 @@ import { PartyRoom, partyCode, cleanPartyCode } from "./party";
 
 import { ConnectHub } from "./connect";
 import * as discord from "./discord";
+import * as friends from "./friends";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv, discord.DiscordEnv {
+interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
@@ -319,6 +320,7 @@ async function connect(s: Session, env: Env, req: Request): Promise<Response> {
   }
   // Encoded, since a header can't carry every character a name can.
   headers.set("x-device-id", s.device_id);
+  headers.set("x-account-id", s.account_id);
   headers.set("x-device-name", encodeURIComponent(row.name ?? ""));
   headers.set("x-device-kind", encodeURIComponent(row.kind ?? ""));
   headers.set("x-device-model", encodeURIComponent(row.model ?? ""));
@@ -428,6 +430,12 @@ async function startParty(s: Session, env: Env, req: Request): Promise<Response>
     );
     if (made.status === 409) continue;
     const answer: any = await made.json();
+    // Friends see it and can ask to join. Never fails the start.
+    try {
+      await friends.partyStarted(env, s.account_id, answer.code, answer.name);
+    } catch (e) {
+      console.error("telling friends about a Party failed:", e);
+    }
     return json({ ...answer, link: `${env.PARTY_LINK}${code}` });
   }
   throw new Fail(503, "couldn't find a free Party code; try again");
@@ -496,9 +504,17 @@ async function route(req: Request, env: Env): Promise<Response> {
     const answer = await partyRoute(req, env, path);
     if (answer) return answer;
   }
+  // Open, though a signed-in lookup also says how the two stand.
+  if (path.startsWith("/v1/pictures/") || path.startsWith("/v1/users/")) {
+    const s = req.headers.get("authorization") ? await session(req, env).catch(() => null) : null;
+    const answer = await friends.openRoute(req, env, path, s);
+    if (answer) return answer;
+  }
 
   if (path.startsWith("/v1/")) {
     const s = await session(req, env);
+    const answer = await friends.route(req, env, path, s);
+    if (answer) return answer;
     if (path === "/v1/me" && method === "GET") {
       return json({ account_id: s.account_id, device_id: s.device_id, email: s.email });
     }
