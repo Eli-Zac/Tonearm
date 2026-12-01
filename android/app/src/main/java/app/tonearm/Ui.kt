@@ -1313,7 +1313,8 @@ private fun PageViewBody(
             val songs = remember(shown) { shown.songs() }
             val songIds = remember(songs) { songs.mapNotNull { it.videoId } }
             val mixItems = remember(songs) { songs.mapNotNull { item -> item.videoId?.let { it to item } }.toMap() }
-            LaunchedEffect(canMix, playlistId) {
+            // Again after a sync, which can bring mix mode from another device.
+            LaunchedEffect(canMix, playlistId, MixSaves.synced) {
                 mixing = if (canMix && playlistId != null) {
                     withContext(Dispatchers.IO) { actions.playlistMixEnabled(playlistId) }
                 } else {

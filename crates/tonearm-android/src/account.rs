@@ -160,6 +160,18 @@ impl Tonearm {
                 _ => {}
             }
         }
+        // Transitions or mix mode from another device: the next mix is
+        // planned again, and the playlist playing mixes as it now says.
+        if changed.iter().any(|k| k.starts_with("transition/") || k.starts_with("mix/")) {
+            let origin = self.playlist_origin.lock().unwrap().clone();
+            if let Some(id) = origin {
+                let mixed = tonearm_core::library::mixed_playlists().contains(&id);
+                self.mix_mode.store(mixed, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.plans.lock().unwrap().forget();
+            self.forget_fade();
+            self.analyze_when_needed();
+        }
         changed
     }
 

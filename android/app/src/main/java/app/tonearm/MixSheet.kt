@@ -104,6 +104,17 @@ private class HeadClock {
 /** Counts saved transitions, so a mixed playlist's rows load again after one. */
 object MixSaves {
     var count by androidx.compose.runtime.mutableIntStateOf(0)
+    /** Bumped when a sync with the Tonearm account brought transitions or
+     *  mix mode from another device: the open playlist reads both again. */
+    var synced by androidx.compose.runtime.mutableIntStateOf(0)
+
+    /** After a sync, with the keys it changed. */
+    fun afterSync(keys: List<String>) {
+        if (keys.any { it.startsWith("transition/") || it.startsWith("mix/") }) {
+            synced++
+            count++
+        }
+    }
 }
 
 /**
@@ -254,6 +265,8 @@ fun MixSheet(
                             // The playlist's chips read again, so the saved
                             // transition's name shows on its row.
                             MixSaves.count++
+                            // To the Tonearm account, for the other devices.
+                            Prefs.syncSoon(core)
                             onClose()
                         } catch (e: Exception) {
                             onError(e.message ?: "Couldn't save the transition")

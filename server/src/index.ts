@@ -25,7 +25,8 @@ const MAX_BODY = 256 * 1024;
 const MAX_KEY = 128;
 const MAX_VALUE = 16 * 1024;
 const MAX_CHANGES = 100;
-const MAX_KEYS = 500;
+// Settings, pins, playlists in mix mode and every transition made by hand.
+const MAX_KEYS = 5000;
 
 class Fail extends Error {
   constructor(public status: number, message: string) {
@@ -343,7 +344,11 @@ async function writeSettings(s: Session, env: Env, req: Request): Promise<Respon
   if (changes.length > MAX_CHANGES) throw new Fail(413, "too many changes at once");
   const now = Date.now();
 
-  const known = await env.DB.prepare("SELECT COUNT(*) AS n FROM settings WHERE account_id = ?")
+  // Deleted keys stay as null rows (so other devices hear of the delete);
+  // only those with a value count towards the limit.
+  const known = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM settings WHERE account_id = ? AND value IS NOT NULL",
+  )
     .bind(s.account_id)
     .first();
   let room = MAX_KEYS - known.n;

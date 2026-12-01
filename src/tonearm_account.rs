@@ -259,6 +259,21 @@ impl App {
             *self.quick_access.borrow_mut() = tonearm_core::quick_access::QuickAccess::load();
             self.show_quick_access();
         }
+        // Transitions and mix mode made on another device: the playlist on
+        // screen shows them, and the next mix is planned again.
+        let mix = keys.iter().any(|k| k.starts_with("mix/"));
+        let transitions = keys.iter().any(|k| k.starts_with("transition/"));
+        if mix {
+            *self.mixed_playlists.borrow_mut() = tonearm_core::library::mixed_playlists();
+            let mut header = self.ui.get_header();
+            let playlist = header.can_mix;
+            self.show_mix_header(&mut header, playlist);
+            self.ui.set_header(header);
+        }
+        if mix || transitions {
+            self.forget_plan();
+            self.refresh_mix_rows();
+        }
     }
 
     /// Makes a pairing code for another device. It is shown until it runs out.

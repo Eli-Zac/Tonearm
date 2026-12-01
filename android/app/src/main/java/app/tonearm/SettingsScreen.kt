@@ -83,8 +83,12 @@ object Prefs {
     fun syncSoon(core: Core, wait: Long = 1500) {
         scope.launch {
             delay(wait)
-            if (runCatching { core.syncSettings() }.getOrDefault(emptyList()).isNotEmpty()) {
-                withContext(Dispatchers.Main) { changed() }
+            val keys = runCatching { core.syncSettings() }.getOrDefault(emptyList())
+            if (keys.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    changed()
+                    MixSaves.afterSync(keys)
+                }
             }
         }
     }

@@ -188,8 +188,12 @@ fun App(core: Core, controller: MediaController?) {
     // one after the other so the two never write Quick access at once.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            if (runCatching { core.syncSettings() }.getOrDefault(emptyList()).isNotEmpty()) {
-                withContext(Dispatchers.Main) { Prefs.changed() }
+            val keys = runCatching { core.syncSettings() }.getOrDefault(emptyList())
+            if (keys.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    Prefs.changed()
+                    MixSaves.afterSync(keys)
+                }
             }
             if (runCatching { core.refreshQuickAccess() }.getOrDefault(false)) {
                 QuickAccess.changed()
@@ -354,6 +358,7 @@ fun App(core: Core, controller: MediaController?) {
                 try {
                     withContext(Dispatchers.IO) { core.setPlaylistMix(playlistId, on) }
                     onComplete()
+                    Prefs.syncSoon(core)
                 } catch (e: Exception) {
                     toast = e.message ?: "Couldn't change mix mode"
                 }

@@ -9,6 +9,8 @@
 
 use crate::account;
 use crate::innertube::model::Item;
+use crate::library;
+use crate::transition::Settings;
 use crate::quick_access::{self, QuickAccess};
 use crate::store;
 use serde_json::{json, Value};
@@ -32,7 +34,14 @@ const KEYS: [&str; 11] = [
 ];
 /// A pin is the key `pin/<page id>` holding the item as JSON.
 const PIN: &str = "pin/";
+/// A transition chosen by hand is `transition/<from video id>/<to video id>`
+/// holding its settings as JSON. Back to Auto deletes it.
+const TRANSITION: &str = "transition/";
+/// A playlist with mix mode on is `mix/<playlist id>` (without "VL").
+const MIX: &str = "mix/";
 const STATE: &str = "sync-state";
+/// The most changes the server takes in one request.
+const CHANGES_PER_CALL: usize = 100;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -83,6 +92,12 @@ fn read_local() -> BTreeMap<String, String> {
             all.insert(format!("{PIN}{id}"), item.to_json().to_string());
         }
     }
+    for (from, to, settings) in library::transitions() {
+        all.insert(format!("{TRANSITION}{from}/{to}"), settings);
+    }
+    for id in library::mixed_playlists() {
+        all.insert(format!("{MIX}{}", id.strip_prefix("VL").unwrap_or(&id)), "on".into());
+    }
     all
 }
 
@@ -100,6 +115,25 @@ fn write_local(key: &str, value: Option<&str>) {
             None => list.remove(id),
         }
         QuickAccess::save(list.serialize());
+    } else if let Some((from, to)) = key.strip_prefix(TRANSITION).and_then(|pair| pair.split_once('/')) {
+        // Settings this version can't read (from a newer one) are left alone.
+        match value.map(Settings::from_json) {
+            Some(Some(settings)) => library::set_transition(from, to, Some(settings)),
+            Some(None) => {}
+            None => library::set_transition(from, to, None),
+        }
+    } else if let Some(id) = key.strip_prefix(MIX) {
+        // Both forms, as each app looks a playlist up by its own.
+        match value {
+            Some(_) => {
+                library::set_playlist_mix(id, true);
+                // Not for a page of the app's own, as the desktop's Downloads.
+                if !id.contains(':') {
+                    library::set_playlist_mix(&format!("VL{id}"), true);
+                }
+            }
+            None => library::set_playlist_mix(id, false),
+        }
     } else if KEYS.contains(&key) {
         // A sync that turns crossfade off keeps the length it had here.
         let crossfade = key == "crossfade";
@@ -200,12 +234,29 @@ pub fn sync() -> Result<Vec<String>, String> {
             sent.insert(key.clone(), here.cloned());
         }
     }
-    if !sent.is_empty() {
-        let changes: Vec<Value> = sent
+    // In batches the server takes; each one's answer is settled as it comes.
+    let batches: Vec<Vec<(&String, &Option<String>)>> =
+        sent.iter().collect::<Vec<_>>().chunks(CHANGES_PER_CALL).map(<[_]>::to_vec).collect();
+    // Changes made here that haven't reached the server: the pull leaves
+    // them be, and the next sync sends them.
+    let mut unsent: std::collections::BTreeSet<String> = sent.keys().cloned().collect();
+    for batch in batches {
+        let changes: Vec<Value> = batch
             .iter()
             .map(|(key, value)| json!({ "key": key, "value": value, "updated": now }))
             .collect();
-        let answer = account::call("PUT", "/v1/settings", Some(&token), Some(json!({ "changes": changes })))?;
+        // One refused (the account full, say) stops the pushing, not the
+        // pulling: what wasn't sent goes again next time.
+        let answer = match account::call("PUT", "/v1/settings", Some(&token), Some(json!({ "changes": changes }))) {
+            Ok(answer) => answer,
+            Err(e) => {
+                eprintln!("settings sync: {e}");
+                break;
+            }
+        };
+        for (key, _) in &batch {
+            unsent.remove(*key);
+        }
         for remote in remotes(&answer) {
             let ours = sent.get(&remote.key);
             if ours == Some(&remote.value) && remote.updated >= now {
@@ -224,7 +275,7 @@ pub fn sync() -> Result<Vec<String>, String> {
 
     // Pull what changed elsewhere.
     let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
-    apply(&mut state, remotes(&answer));
+    apply(&mut state, remotes(&answer).into_iter().filter(|r| !unsent.contains(&r.key)).collect());
     state.since = answer["now"].as_i64().unwrap_or(state.since);
 
     save_state(&state);

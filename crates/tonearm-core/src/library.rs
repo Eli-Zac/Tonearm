@@ -248,6 +248,22 @@ pub fn transition(from: &str, to: &str) -> Option<Settings> {
     Settings::from_json(&text)
 }
 
+/// Every transition chosen by hand, as (from, to, settings as JSON), for
+/// the Tonearm account to keep.
+pub fn transitions() -> Vec<(String, String, String)> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(mut query) = db.prepare("SELECT from_id, to_id, settings FROM transitions") else {
+        return Vec::new();
+    };
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
 /// Saves a transition chosen by hand, or with None goes back to Auto.
 pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
     let guard = db();
@@ -298,7 +314,14 @@ pub fn set_playlist_mix(playlist_id: &str, on: bool) {
             params![playlist_id, now()],
         )
     } else {
-        db.execute("DELETE FROM playlist_mix WHERE playlist_id = ?1", params![playlist_id])
+        // The desktop keys a playlist by its page ("VLPL…"), the phone by the
+        // playlist ("PL…"), and the account's sync writes both: off is off
+        // in either form.
+        let bare = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        db.execute(
+            "DELETE FROM playlist_mix WHERE playlist_id IN (?1, ?2)",
+            params![bare, format!("VL{bare}")],
+        )
     };
     if let Err(e) = done {
         eprintln!("library: {e}");

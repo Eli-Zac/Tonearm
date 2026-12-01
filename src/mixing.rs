@@ -112,6 +112,8 @@ impl App {
             let key = key.clone();
             self.disk.run(move || library::set_playlist_mix(&key, on));
         }
+        // To the Tonearm account, for the other devices.
+        self.sync_settings_soon();
         let mut header = self.ui.get_header();
         header.mixing = on;
         self.ui.set_header(header);
@@ -755,6 +757,7 @@ impl App {
         };
         let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
         library::set_transition(&from, &to, keep);
+        self.sync_settings_soon();
         self.previewing.borrow_mut().take();
         self.forget_plan();
         self.ui.invoke_close_mix_panel();
