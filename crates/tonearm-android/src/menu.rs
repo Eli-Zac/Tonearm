@@ -33,6 +33,8 @@ pub enum MenuAction {
     ArtistRadio { id: String },
     ArtistShuffle { id: String },
     ToggleDownload,
+    /// Saves the song as an audio file where the user picks.
+    SaveToFile,
     Like,
     /// Likes or unlikes the song playing, as Now Playing's heart does.
     LikePlaying,
@@ -91,6 +93,7 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::ArtistRadio(id) => MenuAction::ArtistRadio { id },
         core::Action::ArtistShuffle(id) => MenuAction::ArtistShuffle { id },
         core::Action::ToggleDownload => MenuAction::ToggleDownload,
+        core::Action::SaveToFile => MenuAction::SaveToFile,
         core::Action::Like => MenuAction::Like,
         core::Action::LikePlaying => MenuAction::LikePlaying,
         core::Action::AddToPlaylist => MenuAction::AddToPlaylist,

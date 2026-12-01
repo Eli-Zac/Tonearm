@@ -56,6 +56,8 @@ pub enum Action {
     ArtistShuffle(String),
     /// Downloads the song, or deletes its download.
     ToggleDownload,
+    /// Saves the song as an audio file where the user picks.
+    SaveToFile,
     /// Likes a song that isn't the one playing.
     Like,
     /// Likes or unlikes the song playing, as its heart does.
@@ -140,6 +142,7 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
             } else if !offline::is_downloading(video_id) {
                 line("Download", Icon::Download, Action::ToggleDownload);
             }
+            line("Save to file…", Icon::Download, Action::SaveToFile);
         }
         if context.signed_in {
             if context.playing {

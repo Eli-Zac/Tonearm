@@ -27,6 +27,8 @@ pub enum Action {
     /// A song's radio.
     Radio(Item),
     ToggleDownload(Item),
+    /// Asks where, then saves the song as an audio file there.
+    SaveToFile(Item),
     /// Likes a song that is not the one playing.
     Like(Item),
     /// Likes or unlikes the song that is playing.
@@ -207,6 +209,7 @@ impl App {
                 core_menu::Action::ArtistRadio(id) => Action::Artist(id, false),
                 core_menu::Action::ArtistShuffle(id) => Action::Artist(id, true),
                 core_menu::Action::ToggleDownload => Action::ToggleDownload(item.clone()),
+                core_menu::Action::SaveToFile => Action::SaveToFile(item.clone()),
                 core_menu::Action::Like => Action::Like(item.clone()),
                 core_menu::Action::LikePlaying => Action::LikePlaying,
                 core_menu::Action::AddToPlaylist => Action::AddToPlaylist(item.clone()),
@@ -412,6 +415,7 @@ impl App {
                 self.open_item(song);
             }
             Action::ToggleDownload(item) => self.toggle_download(item),
+            Action::SaveToFile(item) => self.save_to_file(item),
             Action::Like(item) => {
                 if let Some(video_id) = item.video_id {
                     let client = self.client.clone();

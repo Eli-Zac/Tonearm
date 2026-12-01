@@ -77,7 +77,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-fn hwnd_of(window: &slint::Window) -> Option<HWND> {
+pub(crate) fn hwnd_of(window: &slint::Window) -> Option<HWND> {
     let handle = window.window_handle();
     let RawWindowHandle::Win32(win32) = handle.window_handle().ok()?.as_raw() else {
         return None;

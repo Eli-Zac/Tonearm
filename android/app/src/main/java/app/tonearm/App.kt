@@ -1,6 +1,8 @@
 package app.tonearm
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -122,6 +124,40 @@ fun App(core: Core, controller: MediaController?) {
     val sleepOptions = remember(core) { core.sleepOptions() }
     var mixEdit by remember { mutableStateOf<Pair<Item, Item>?>(null) }
     val context = LocalContext.current
+    // A song's menu "Save to file…": Android's save screen, then the song,
+    // tagged, written where it says (fetched first if it isn't on the phone).
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        val item = SongSaver.picked
+        SongSaver.picked = null
+        if (uri == null || item == null) return@rememberLauncherForActivityResult
+        toast = "Saving ${item.title}…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val temp = java.io.File(context.cacheDir, "save-to-file.m4a")
+                    try {
+                        core.saveSongToFile(item, temp.path)
+                        val out = context.contentResolver.openOutputStream(uri, "wt")
+                            ?: error("Couldn't open the file")
+                        out.use { o -> temp.inputStream().use { it.copyTo(o) } }
+                    } finally {
+                        temp.delete()
+                    }
+                }.onFailure {
+                    // The empty file the save screen made goes again.
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+            }
+            toast = result.fold({ "Saved ${item.title}" }, { "Couldn't save ${item.title}: ${it.message}" })
+        }
+    }
+    val savePending = SongSaver.pending
+    LaunchedEffect(savePending) {
+        val item = savePending ?: return@LaunchedEffect
+        SongSaver.pending = null
+        SongSaver.picked = item
+        saveLauncher.launch(core.songFileName(item))
+    }
     // A Party link opened the app: look at it, and ask before joining.
     val linked = PartyLinks.pending
     LaunchedEffect(linked) {

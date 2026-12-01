@@ -55,6 +55,14 @@ data class MenuRequest(
     val edit: Header? = null,
 )
 
+/** A song's menu "Save to file…": the song waiting for Android's save
+ *  screen, which the app opens (it outlives the menu), and the one whose
+ *  save screen is open. */
+object SongSaver {
+    var pending by mutableStateOf<Item?>(null)
+    var picked: Item? = null
+}
+
 /** A song in the queue, as the item its menu works on. */
 fun Song.asItem() = Item(
     kind = ItemKind.SONG,
@@ -187,6 +195,8 @@ private fun Entries(
                 core.follow(action.channel, action.follow, item.title).also { host.libraryChanged() }
             }
             is MenuAction.ToggleDownload -> host.run { core.toggleDownload(item) }
+            // The app opens Android's save screen: the menu is closing.
+            is MenuAction.SaveToFile -> SongSaver.pending = item
             // Its songs are fetched first, which takes a moment.
             is MenuAction.DownloadAll -> host.run { core.downloadCollection(item) }
             is MenuAction.AddToPlaylist -> {}

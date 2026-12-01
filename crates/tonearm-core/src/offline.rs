@@ -479,32 +479,114 @@ fn save_cover(http: &ureq::Agent, item: &Item, video_id: &str) {
     let Some(path) = cover_file(video_id) else {
         return;
     };
+    if let Some(bytes) = fetch_cover(http, item) {
+        let _ = write_atomic(&path, &bytes);
+    }
+}
+
+/// The cover, from the web, at the size downloads keep.
+fn fetch_cover(http: &ureq::Agent, item: &Item) -> Option<Vec<u8>> {
     if item.thumb.is_empty() || item.thumb.starts_with("file:") {
-        return;
+        return None;
     }
     let url = if item.thumb.starts_with("//") {
         format!("https:{}", item.thumb)
     } else {
         crate::innertube::sized(&item.thumb, COVER_PX)
     };
-    let Ok(response) = http
+    let response = http
         .get(&url)
         .set("User-Agent", crate::innertube::USER_AGENT)
         .call()
-    else {
-        return;
-    };
+        .ok()?;
     let mut bytes = Vec::new();
     use std::io::Read;
-    if response
+    response
         .into_reader()
         .take(4 * 1024 * 1024)
         .read_to_end(&mut bytes)
-        .is_ok()
-        && !bytes.is_empty()
-    {
-        let _ = write_atomic(&path, &bytes);
+        .ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+// ------------------------------------------------------------ save to file
+
+/// The name a song is saved to a file under, "Artist - Title.m4a", with
+/// what file systems refuse taken out.
+pub fn file_name(item: &Item) -> String {
+    let artist = song_artist(item);
+    let name = if artist.is_empty() { item.title.clone() } else { format!("{artist} - {}", item.title) };
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
+        .collect();
+    // Windows refuses a name ending in a dot or space.
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = clean.trim_end_matches(['.', ' ']);
+    let clean = if clean.is_empty() { "Song" } else { clean };
+    // Room for the extension under the usual 255.
+    let clean: String = clean.chars().take(200).collect();
+    format!("{clean}.{AUDIO}")
+}
+
+/// Who a song is by, for its file: the linked artists, or the subtitle's.
+fn song_artist(item: &Item) -> String {
+    if item.artists.is_empty() {
+        crate::history::artist_of(item)
+    } else {
+        item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// Saves a song as an .m4a file at `path`, with its title, artist, album
+/// and cover written into it, so other players show them. A download or
+/// cached copy is used when there is one; otherwise the song is fetched
+/// (and kept in the cache). Blocks, so run it on a worker.
+pub fn save_to_file(
+    resolver: Option<&dyn Resolver>,
+    http: &ureq::Agent,
+    item: &Item,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let video_id = item.video_id.as_deref().ok_or("That is not a song")?;
+    let bytes = match saved_file(video_id).and_then(|p| std::fs::read(p).ok()) {
+        Some(bytes) => bytes,
+        None => {
+            let resolver = resolver.ok_or("Playback is not set up yet")?;
+            let stream = resolver.resolve(video_id)?;
+            let bytes = crate::audio::fetch_all_with(&stream.url, &stream.headers, None)?;
+            store_cache(video_id, &bytes);
+            bytes
+        }
+    };
+    std::fs::write(path, &bytes).map_err(|e| format!("Could not save the song: {e}"))?;
+    // The details are a nicety: a file that takes none still plays.
+    let cover = cover_file(video_id)
+        .filter(|_| is_downloaded(video_id))
+        .and_then(|p| std::fs::read(p).ok())
+        .or_else(|| fetch_cover(http, item));
+    if let Err(e) = tag(path, item, cover) {
+        eprintln!("save to file: no details written: {e}");
+    }
+    Ok(())
+}
+
+/// Writes a song's details into the .m4a at `path`.
+fn tag(path: &std::path::Path, item: &Item, cover: Option<Vec<u8>>) -> Result<(), String> {
+    let mut tag = mp4ameta::Tag::read_from_path(path).map_err(|e| e.to_string())?;
+    tag.set_title(item.title.clone());
+    let artist = song_artist(item);
+    if !artist.is_empty() {
+        tag.set_artist(artist.clone());
+        tag.set_album_artist(artist);
+    }
+    if let Some((album, _)) = &item.album {
+        tag.set_album(album.clone());
+    }
+    if let Some(cover) = cover {
+        tag.set_artwork(mp4ameta::Img::jpeg(cover));
+    }
+    tag.write_to_path(path).map_err(|e| e.to_string())
 }
 
 /// Downloads one song. Blocks, so run it on a worker. A cached copy is

@@ -127,6 +127,20 @@ impl Tonearm {
         Ok(self.download(songs.iter().map(pages::item).collect()))
     }
 
+    /// The name a song's menu "Save to file…" suggests: "Artist - Title.m4a".
+    pub fn song_file_name(&self, item: Item) -> String {
+        offline::file_name(&pages::core_item(&item))
+    }
+
+    /// Saves a song as a tagged .m4a at `path` (the app then copies it to
+    /// where the user picked). Blocks, on the network when the song isn't
+    /// on the phone.
+    pub fn save_song_to_file(&self, item: Item, path: String) -> Result<(), TonearmError> {
+        let http = innertube::agent(Duration::from_secs(20));
+        let resolver: &dyn tonearm_core::resolver::Resolver = self.resolver.as_ref();
+        Ok(offline::save_to_file(Some(resolver), &http, &pages::core_item(&item), std::path::Path::new(&path))?)
+    }
+
     /// A song's menu "Download" or "Remove download". Gives what to tell
     /// the user.
     pub fn toggle_download(&self, item: Item) -> String {
