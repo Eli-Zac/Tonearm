@@ -580,6 +580,22 @@ impl Walker {
         self.current = outer;
     }
 
+    /// A card about to join the shelf being read: a carousel is wide while
+    /// all its cards are (its first card decides, and any square card after
+    /// turns it back), square otherwise.
+    fn lay_out_card(&mut self, wide: bool) {
+        if let Some(shelf) = self.current.and_then(|i| self.page.shelves.get_mut(i)) {
+            if !shelf.carousel {
+                return;
+            }
+            if wide && shelf.items.is_empty() && shelf.layout == Layout::Cards {
+                shelf.layout = Layout::Wide;
+            } else if !wide && shelf.layout == Layout::Wide {
+                shelf.layout = Layout::Cards;
+            }
+        }
+    }
+
     /// Sets the layout of the shelf being read, from whether it is a
     /// carousel. None leaves it as it is.
     fn lay_out(&mut self, pick: impl Fn(bool) -> Option<Layout>) {
@@ -620,9 +636,15 @@ impl Walker {
                             self.push(list_item(child))
                         }
                         "musicTwoRowItemRenderer" => {
-                            let wide = string(child, "aspectRatio").is_some_and(|a| a.ends_with("16_9"));
-                            self.lay_out(|carousel| (carousel && wide).then_some(Layout::Wide));
-                            self.push(two_row_item(child))
+                            let item = two_row_item(child);
+                            // Only a video is drawn in a video's shape, and a
+                            // carousel takes that shape only while every card
+                            // in it is one: a single video among playlists
+                            // (as "Listen again" has) made them all wide.
+                            let wide = item.video_id.is_some()
+                                && string(child, "aspectRatio").is_some_and(|a| a.ends_with("16_9"));
+                            self.lay_out_card(wide);
+                            self.push(item)
                         }
                         "chipCloudChipRenderer" => {
                             let browse = child.get("navigationEndpoint").and_then(|e| e.get("browseEndpoint"));
@@ -937,6 +959,29 @@ mod tests {
         assert_eq!(item.browse_id.as_deref(), Some("FEmusic_moods_and_genres_category"));
         assert_eq!(item.params.as_deref(), Some("ggMPOg1uX1"));
         assert_eq!(item.color, Some(4282545907));
+    }
+
+    #[test]
+    fn only_a_carousel_of_videos_is_wide() {
+        let video = |id: &str| json!({"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": id}]},
+            "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9",
+            "navigationEndpoint": {"watchEndpoint": {"videoId": id}}
+        }});
+        // A playlist YouTube marks 16:9 all the same, as "Listen again" can.
+        let playlist = json!({"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": "Eli's Music"}]},
+            "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9",
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL1"}}
+        }});
+        let carousel = |items: Vec<serde_json::Value>| page(&json!({"contents": {"musicCarouselShelfRenderer": {
+            "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Shelf"}]}}},
+            "contents": items
+        }}}));
+        assert_eq!(carousel(vec![video("a"), video("b")]).shelves[0].layout, Layout::Wide);
+        assert_eq!(carousel(vec![video("a"), playlist.clone()]).shelves[0].layout, Layout::Cards);
+        assert_eq!(carousel(vec![playlist.clone(), video("a")]).shelves[0].layout, Layout::Cards);
+        assert_eq!(carousel(vec![playlist]).shelves[0].layout, Layout::Cards);
     }
 
     #[test]

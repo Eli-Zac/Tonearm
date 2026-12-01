@@ -153,6 +153,15 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
         .filter(|shelf| !shelf.items.is_empty())
         .collect();
 
+    // YouTube Music's "Listen again" stays a shelf of its own, as it is on
+    // its mood pages, whole: taken out before the mixes are gathered, so the
+    // mixes in it stay where it put them.
+    let listen_again = take(&mut home, "Listen again").map(|mut shelf| {
+        shelf.title = "Listen again".into();
+        shelf.carousel = true;
+        shelf
+    });
+
     // Made for you: every mix, pulled out of whichever shelf it was in.
     let mut mixes = Vec::new();
     for shelf in &mut home.shelves {
@@ -166,18 +175,16 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
         }
     }
 
-    // Jump back in: what you opened here last, then YouTube Music's
-    // "Listen again", which knows your other devices too.
+    // Jump back in: what you opened here last, less what Listen again
+    // shows already.
+    let shown: HashSet<String> = listen_again
+        .iter()
+        .flat_map(|s| &s.items)
+        .filter_map(history::key_of)
+        .collect();
     let mut jump = Vec::new();
     for item in taste.recent(false, SHELF) {
-        add(&mut jump, item);
-    }
-    if let Some(at) = home
-        .shelves
-        .iter()
-        .position(|s| s.title.eq_ignore_ascii_case("Listen again"))
-    {
-        for item in home.shelves.remove(at).items {
+        if history::key_of(&item).is_none_or(|key| !shown.contains(&key)) {
             add(&mut jump, item);
         }
     }
@@ -234,6 +241,7 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
 
     let ours = [
         shelf("Jump back in", jump),
+        listen_again.filter(|s| !s.items.is_empty()),
         shelf("Made for you", mixes),
         shelf("Recently played", recent),
         shelf(new_title, new),
