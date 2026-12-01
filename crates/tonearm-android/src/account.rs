@@ -128,6 +128,12 @@ impl Tonearm {
     /// that changed here (empty signed out, offline, or when nothing did).
     /// The ones the engine holds are taken up at once. Blocks.
     pub fn sync_settings(&self) -> Vec<String> {
+        // Discord linked or unlinked on another device: show the status the
+        // new way here too.
+        let before = tonearm_core::discord_link::linked();
+        if tonearm_core::discord_link::refresh().is_ok_and(|link| link.linked != before) {
+            self.services.send(tonearm_core::services::Event::DiscordLinkChanged);
+        }
         let changed = tonearm_core::settings_sync::sync().unwrap_or_default();
         for key in &changed {
             match key.as_str() {
@@ -160,6 +166,12 @@ impl Tonearm {
     /// Signs this phone out of the Tonearm account.
     pub fn account_sign_out(&self) {
         crate::connect::end();
+        // A status this phone set through the account would stay on Discord
+        // until it expires: clear it while still signed in.
+        if tonearm_core::discord_link::linked() {
+            self.services.stop_and_wait(std::time::Duration::from_secs(2));
+        }
         account::sign_out();
+        self.services.send(tonearm_core::services::Event::DiscordLinkChanged);
     }
 }

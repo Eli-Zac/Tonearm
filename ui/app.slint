@@ -6333,6 +6333,13 @@ export component AppWindow inherits Window {
         VerticalLayout {
             if root.nav != 3 && root.nav != 5: VerticalLayout {
                 // Room above the page, except over a detail page's hero,
+    // Discord linked to the Tonearm account: the status shows from any
+    // device, without the Discord app. Its name, and a sign-in waiting.
+    in property <bool> discord-account-linked;
+    in property <string> discord-account-name;
+    in property <bool> discord-account-waiting;
+    callback discord-account-link();
+    callback discord-account-unlink();
                 // whose art runs to the top edge.
                 padding-top: root.header.kind == 0 ? 14px : 0px;
                 // The title's capitals start 24 pixels down, as Home's chips
@@ -7070,7 +7077,7 @@ export component AppWindow inherits Window {
                             logo: @image-url("discord.svg");
                             brand: #5865f2;
                             title: "Discord";
-                            subtitle: root.discord-on ? "Showing what you play" : "Not linked";
+                            subtitle: root.discord-account-linked ? "Linked as " + root.discord-account-name : root.discord-on ? "Showing what you play" : "Not linked";
                             clicked => {
                                 root.open-page = 10;
                                 root.navigate(3);
@@ -7415,7 +7422,7 @@ export component AppWindow inherits Window {
                         logo: @image-url("discord.svg");
                         brand: #5865f2;
                         title: "Discord";
-                        subtitle: root.discord-on ? "On" : "Off";
+                        subtitle: root.discord-account-linked ? "Linked as " + root.discord-account-name : root.discord-on ? "On" : "Off";
                         clicked => { root.settings-page = 10; }
                     }
                 }
@@ -7918,7 +7925,7 @@ export component AppWindow inherits Window {
                         title: "Discord";
                         logo: @image-url("discord.svg");
                         brand: #5865f2;
-                        about: "Shows what you play on your Discord profile. Discord has to be running on this computer." + (root.discord-builtin ? "" : " This build has no Discord application of its own. Enter the application ID of an app you create at discord.com/developers.");
+                        about: "Shows what you play on your Discord profile." + (root.discord-builtin ? "" : " This build has no Discord application of its own. Enter the application ID of an app you create at discord.com/developers.");
                         DiscordPreview {
                             title: root.has-track ? root.track-title : "Song title";
                             artist: root.has-track ? root.track-artist : "Artist";
@@ -7942,10 +7949,13 @@ export component AppWindow inherits Window {
                             placeholder: "Discord application ID";
                             text <=> root.svc-discord;
                         }
-                        AccountRow {
+                        // Through the Discord app on this computer, without the account.
+                        if !root.discord-account-linked: AccountRow {
                             linked: root.discord-on;
-                            title: root.discord-on ? "Linked" : "Not linked";
-                            subtitle: root.discord-on ? "Your status shows whenever Discord is open on this computer." : "Discord asks for no password. It trusts apps on the same computer.";
+                            title: root.discord-on ? "On for this computer" : "Only this computer";
+                            subtitle: root.discord-on ? "Your status shows whenever Discord is open on this computer." : "Through the Discord app on this computer. Discord asks for no password: it trusts apps on the same computer.";
+                            link-text: "Turn on";
+                            unlink-text: "Turn off";
                             link => {
                                 if root.discord-builtin {
                                     root.discord-toggle();
@@ -8502,6 +8512,27 @@ export component AppWindow inherits Window {
                 x: 8px;
                 y: 28px;
                 width: parent.width - 16px;
+                        // Through the Tonearm account: any device, no Discord app.
+                        if root.discord-builtin && root.tonearm-email != "": AccountRow {
+                            linked: root.discord-account-linked;
+                            title: root.discord-account-linked ? "Linked as " + root.discord-account-name
+                                : root.discord-account-waiting ? "Waiting for Discord" : "Show it from any device";
+                            subtitle: root.discord-account-linked
+                                ? "Your status shows whenever any of your devices plays, even with Discord closed. Unlinking stops it on all of them."
+                                : root.discord-account-waiting
+                                ? "Approve Tonearm in the Discord page that opened. Tonearm links by itself once you do."
+                                : "Link Discord to your Tonearm account. Your status then shows from your phone and computers alike, with no Discord app needed.";
+                            link-text: root.discord-account-waiting ? "Open again" : "Link Discord";
+                            unlink-text: "Unlink";
+                            link => { root.discord-account-link(); }
+                            unlink => { root.discord-account-unlink(); }
+                        }
+                        if root.discord-builtin && root.tonearm-email == "": Text {
+                            text: "Sign in to your Tonearm account to show your status from any device, even with Discord closed.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
                 title: remote ? root.connect-remote : casting ? root.cast-name : "This computer";
                 subtitle: remote ? "Tonearm Connect" : !casting ? "" : root.cast-connecting ? "Connecting…" : "Casting from this computer";
                 kind: remote ? root.connect-remote-kind : !casting ? 3 : root.cast-active >= 0 ? root.cast-devices[root.cast-active].kind : 0;

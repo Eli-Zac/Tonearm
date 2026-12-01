@@ -4,10 +4,11 @@ import { sendMail, type MailEnv } from "./mail";
 import { PartyRoom, partyCode, cleanPartyCode } from "./party";
 
 import { ConnectHub } from "./connect";
+import * as discord from "./discord";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv {
+interface Env extends MailEnv, discord.DiscordEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
@@ -478,6 +479,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/v1/auth/code" && method === "POST") return requestCode(req, env);
   if (path === "/v1/auth/verify" && method === "POST") return verifyCode(req, env);
   if (path === "/v1/pair/claim" && method === "POST") return claimPairing(req, env);
+  // Discord sends the browser here after its sign-in; it carries no Tonearm sign-in.
+  if (path === "/v1/discord/callback" && method === "GET") return discord.finishLink(env, url);
   if (path === "/v1/party" || path.startsWith("/v1/party/")) {
     const answer = await partyRoute(req, env, path);
     if (answer) return answer;
@@ -497,6 +500,10 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path === "/v1/connect" && method === "GET") return connect(s, env, req);
     if (path === "/v1/settings" && method === "GET") return readSettings(s, env, url);
     if (path === "/v1/settings" && method === "PUT") return writeSettings(s, env, req);
+    if (path === "/v1/discord" && method === "GET") return discord.linkStatus(s, env);
+    if (path === "/v1/discord" && method === "DELETE") return discord.unlink(s, env);
+    if (path === "/v1/discord/link" && method === "POST") return discord.startLink(s, env, url);
+    if (path === "/v1/discord/presence" && method === "PUT") return discord.setPresence(s, env, await body(req));
   }
   throw new Fail(404, "not found");
 }

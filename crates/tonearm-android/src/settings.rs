@@ -64,6 +64,14 @@ pub struct Connections {
     pub discord_builtin: bool,
     /// What Discord shows after "Listening to": 0 the artist, 1 the song, 2 Tonearm.
     pub discord_status: u32,
+    /// The Tonearm account has Discord linked: the status shows from any
+    /// device, without the Discord app (as last heard; see `discord_link_refresh`).
+    pub discord_account_linked: bool,
+    /// The Discord account's name, while linked through the account.
+    pub discord_account_name: String,
+    /// This phone is signed in to the Tonearm account, so Discord can be
+    /// linked there.
+    pub tonearm_signed_in: bool,
 }
 
 /// The song cache sizes Settings offers, as the desktop's dropdown.
@@ -270,7 +278,11 @@ impl Tonearm {
             lastfm_key: s.lastfm_key.clone(),
             lastfm_secret: s.lastfm_secret.clone(),
             lastfm_waiting: !self.lastfm_token.lock().unwrap().is_empty(),
+        let link = tonearm_core::discord_link::cached();
             spotify_id: s.spotify_id.clone(),
+            discord_account_linked: link.linked,
+            discord_account_name: link.username,
+            tonearm_signed_in: tonearm_core::account::current().is_some(),
             spotify_secret: s.spotify_secret.clone(),
             spotify_linked: !s.spotify_id.is_empty() && !s.spotify_secret.is_empty(),
             canvas_linked: !s.spotify_cookie.is_empty(),
@@ -290,6 +302,30 @@ impl Tonearm {
         {
             let mut s = self.service_settings.lock().unwrap();
             if s.discord_id().is_empty() {
+    /// Starts linking Discord to the Tonearm account: the Discord page to
+    /// open in a browser. Then poll `discord_link_refresh`. Blocks.
+    pub fn discord_link_begin(&self) -> Result<String, TonearmError> {
+        Ok(tonearm_core::discord_link::begin()?)
+    }
+
+    /// Asks the account server whether Discord is linked, and switches how
+    /// the status is shown if that changed. Blocks.
+    pub fn discord_link_refresh(&self) -> Result<bool, TonearmError> {
+        let before = tonearm_core::discord_link::linked();
+        let link = tonearm_core::discord_link::refresh()?;
+        if link.linked != before {
+            self.services.send(services::Event::DiscordLinkChanged);
+        }
+        Ok(link.linked)
+    }
+
+    /// Unlinks Discord from the Tonearm account, for every device. Blocks.
+    pub fn discord_unlink(&self) -> Result<(), TonearmError> {
+        tonearm_core::discord_link::unlink()?;
+        self.services.send(services::Event::DiscordLinkChanged);
+        Ok(())
+    }
+
                 let app = app.trim().to_string();
                 if services::DISCORD_APP.is_empty() && app.parse::<u64>().is_err() {
                     return Err("Enter your Discord application ID first.".to_string().into());
@@ -306,12 +342,18 @@ impl Tonearm {
     }
 
     /// Clears what Discord shows, for when playback is being shut down: the
-    /// status would otherwise stay on the last song. Waits a moment for the
-    /// clear to reach the Discord app before the process can end.
+    /// status would otherwise stay on the last song. Waits for the clear to
+    /// reach the Discord app, or the account server when Discord is linked
+    /// there, before the process can end (at most two seconds, as this runs
+    /// on the main thread).
     pub fn end_presence(&self) {
         *self.presence.lock().unwrap() = (None, std::time::Instant::now());
-        self.services.send(services::Event::Stopped);
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        if tonearm_core::discord_link::linked() {
+            self.services.stop_and_wait(std::time::Duration::from_secs(2));
+        } else {
+            self.services.send(services::Event::Stopped);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
     }
 
     /// Picks what Discord shows after "Listening to": 0 the artist, 1 the

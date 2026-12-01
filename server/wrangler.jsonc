@@ -36,7 +36,13 @@
     "PARTY_LINK": "https://tonearm.eli-zac.dev/party/",
     // Public address of this server, and the sender of sign-in emails.
     "BASE_HOST": "api.tonearm.eli-zac.dev",
-    "MAIL_FROM": "Tonearm <no-reply@tonearm.eli-zac.dev>"
+    "MAIL_FROM": "Tonearm <no-reply@tonearm.eli-zac.dev>",
+    // Tonearm's Discord application, for showing what an account plays on
+    // Discord (src/discord.ts). Its OAuth2 redirects must list
+    // https://<BASE_HOST>/v1/discord/callback (and the wrangler dev address
+    // for testing). Tokens are encrypted with the DISCORD_TOKEN_KEY secret
+    // (32 random bytes, base64); linking stays off until it is set.
+    "DISCORD_APP": "1571794017124093992"
     // MAIL_PROVIDER: "resend" or "log". Unset = resend when the RESEND_API_KEY
     // secret exists, otherwise "log" (codes are written to the Worker log).
   }

@@ -32,6 +32,17 @@ fn qr_image(code: &str) -> Option<Image> {
     Some(Image::from_rgba8(buffer))
 }
 
+/// Asks the account whether Discord is linked; if that changed (it was
+/// linked or unlinked on another device), the status is shown the new way
+/// and the Discord page updated. Blocks: call off the event loop.
+pub(crate) fn check_discord_link(services: &services::Services) {
+    let before = tonearm_core::discord_link::linked();
+    if tonearm_core::discord_link::refresh().is_ok_and(|link| link.linked != before) {
+        services.send(services::Event::DiscordLinkChanged);
+        on_ui(|app| app.show_services());
+    }
+}
+
 impl App {
     /// Shows who the Tonearm account is signed in as, or that it isn't. Reads
     /// the store only.
@@ -150,8 +161,10 @@ impl App {
         if account::current().is_none() {
             return;
         }
-        std::thread::spawn(|| {
+        let services = self.services.clone();
+        std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
+            check_discord_link(&services);
             if let Ok(changed) = tonearm_core::settings_sync::sync() {
                 if !changed.is_empty() {
                     on_ui(move |app| app.show_synced(&changed));
@@ -166,9 +179,11 @@ impl App {
     pub(crate) fn start_settings_sync(self: &Rc<Self>) {
         let client = self.client.clone();
         let signed_in = account::current().is_some();
+        let services = self.services.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             if signed_in {
+                check_discord_link(&services);
                 if let Ok(changed) = tonearm_core::settings_sync::sync() {
                     if !changed.is_empty() {
                         on_ui(move |app| app.show_synced(&changed));
@@ -280,9 +295,17 @@ impl App {
     }
 
     pub(crate) fn tonearm_sign_out(self: &Rc<Self>) {
-        std::thread::spawn(|| {
+        let services = self.services.clone();
+        std::thread::spawn(move || {
+            // A status this computer set through the account would stay on
+            // Discord until it expires: clear it while still signed in.
+            if tonearm_core::discord_link::linked() {
+                services.stop_and_wait(Duration::from_secs(3));
+            }
             account::sign_out();
+            services.send(services::Event::DiscordLinkChanged);
             on_ui(|app| {
+                app.show_services();
                 app.ui.set_tonearm_note("".into());
                 app.show_tonearm_account();
                 app.connect_end();

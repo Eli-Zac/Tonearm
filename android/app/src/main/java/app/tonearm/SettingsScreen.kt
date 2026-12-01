@@ -264,7 +264,7 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
     ) { onOpen(SettingsPages.lastfm) }
     SubpageRow(
         title = "Discord",
-        subtitle = if (connections.discordOn) "On" else "Off",
+        subtitle = if (connections.discordAccountLinked) "Linked as ${connections.discordAccountName}" else if (connections.discordOn) "On" else "Off",
         logo = R.drawable.logo_discord,
         brand = brandDiscord,
     ) { onOpen(SettingsPages.discord) }
@@ -649,35 +649,119 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
     }
 }
 
-/** Discord Rich Presence. It needs no sign in here: the Discord app on this
- *  phone shows what Tonearm tells it. */
+/** Discord Rich Presence: through the Tonearm account (any device, no
+ *  Discord app needed), or through the Discord app on this phone. */
 @Composable
 private fun DiscordPage(core: Core) {
     val context = LocalContext.current
     var shown by remember { mutableStateOf(core.connections()) }
     val c = shown
     var appId by remember { mutableStateOf("") }
-    // Discord has to be on the phone, and signed in, for anything to show.
+    // A Discord sign-in under way in the browser: waiting for the account to say linked.
+    var waiting by remember { mutableStateOf(false) }
+    // Discord has to be on the phone, and signed in, for the app way to show.
     val installed = remember {
         runCatching { context.packageManager.getPackageInfo("com.discord", 0); true }.getOrDefault(false)
+    }
+    // Linked or unlinked on another device since this page last looked.
+    LaunchedEffect(Unit) {
+        if (c.tonearmSignedIn) {
+            withContext(Dispatchers.IO) { runCatching { core.discordLinkRefresh() } }
+            shown = core.connections()
+        }
+    }
+    // Asks the account every few seconds, for five minutes, whether the
+    // user approved Tonearm on Discord's page.
+    LaunchedEffect(waiting) {
+        if (!waiting) return@LaunchedEffect
+        val until = System.currentTimeMillis() + 300_000
+        while (System.currentTimeMillis() < until) {
+            delay(3000)
+            val linked = withContext(Dispatchers.IO) { runCatching { core.discordLinkRefresh() }.getOrDefault(false) }
+            if (linked) {
+                shown = core.connections()
+                Prefs.servicesNote = "Discord is linked as ${shown.discordAccountName}. Your status shows from any of your devices."
+                waiting = false
+                return@LaunchedEffect
+            }
+        }
+        waiting = false
+        Prefs.servicesNote = "Discord did not confirm in time. Tap Link Discord to try again."
     }
     Section(
         title = "Discord",
         logo = R.drawable.logo_discord,
         brand = brandDiscord,
-        about = "Shows what you are listening to on your Discord profile. It needs the Discord app on this phone, signed in." +
+        about = "Shows what you are listening to on your Discord profile." +
             if (c.discordBuiltin) "" else " This build has no Discord application of its own. Enter an application ID from discord.com/developers, with the Social SDK enabled.",
     ) {
+        // Through the Tonearm account: any device, no Discord app.
+        if (c.discordBuiltin && c.tonearmSignedIn) {
+            AccountRow(
+                linked = c.discordAccountLinked,
+                title = when {
+                    c.discordAccountLinked -> "Linked as ${c.discordAccountName}"
+                    waiting -> "Waiting for Discord"
+                    else -> "Show it from any device"
+                },
+                subtitle = when {
+                    c.discordAccountLinked -> "Your status shows whenever any of your devices plays, even without the Discord app. Unlinking stops it on all of them."
+                    waiting -> "Approve Tonearm on the Discord page that opened, then come back. Tonearm links by itself."
+                    else -> "Link Discord to your Tonearm account. Your status then shows from your phone and computers alike, with no Discord app needed."
+                },
+                linkText = if (waiting) "Open again" else "Link Discord",
+                unlinkText = "Unlink",
+                onLink = {
+                    Prefs.servicesNote = "Opening Discord"
+                    Prefs.scope.launch {
+                        val url = try {
+                            core.discordLinkBegin()
+                        } catch (e: Exception) {
+                            Prefs.servicesNote = e.message ?: "Couldn't reach the Tonearm server"
+                            return@launch
+                        }
+                        withContext(Dispatchers.Main) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                            Prefs.servicesNote = ""
+                            waiting = true
+                        }
+                    }
+                },
+                onUnlink = {
+                    waiting = false
+                    Prefs.scope.launch {
+                        val note = try {
+                            core.discordUnlink()
+                            "Discord is unlinked from your Tonearm account"
+                        } catch (e: Exception) {
+                            e.message ?: "Couldn't reach the Tonearm server"
+                        }
+                        withContext(Dispatchers.Main) {
+                            Prefs.servicesNote = note
+                            shown = core.connections()
+                        }
+                    }
+                },
+            )
+        } else if (c.discordBuiltin) {
+            Text(
+                "Sign in to your Tonearm account to show your status from any device, even without the Discord app.",
+                color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 20.sp,
+            )
+        }
         if (!c.discordBuiltin && !c.discordOn) {
             Field(appId, { appId = it }, "Discord application ID")
         }
-        AccountRow(
+        // Through the Discord app on this phone, without the account.
+        if (!c.discordAccountLinked) AccountRow(
             linked = c.discordOn,
-            title = if (c.discordOn) "On" else "Off",
+            title = if (c.discordOn) "On for this phone" else "Only this phone",
             subtitle = when {
-                !installed -> "The Discord app is not installed on this phone."
-                c.discordOn -> "Your status shows from the next song."
-                else -> "Turn on to show your songs on Discord."
+                !installed -> "Through the Discord app, which is not installed on this phone."
+                c.discordOn -> "Your status shows from the next song, while the Discord app is signed in."
+                else -> "Through the Discord app on this phone, signed in."
             },
             linkText = "Turn on",
             unlinkText = "Turn off",

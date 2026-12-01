@@ -522,6 +522,8 @@ struct App {
     suggest_timer: Timer,
     /// What was searched for lately, newest first.
     recent_searches: RefCell<Vec<String>>,
+    /// Counts Discord link attempts, so an old one's wait leaves a newer one.
+    discord_link_try: Cell<u32>,
     /// What each line of the open right click menu does.
     menu: RefCell<Vec<menu::Action>>,
     /// What the name prompt open now is for.
@@ -5252,6 +5254,10 @@ impl App {
             return;
         }
         let (key, secret) = {
+        let link = tonearm_core::discord_link::cached();
+        self.ui.set_discord_account_linked(link.linked);
+        self.ui.set_discord_account_name(link.username.into());
+        self.ui.set_tonearm_email(tonearm_core::account::current().map(|a| a.email).unwrap_or_default().into());
             let s = self.settings.borrow();
             let (key, secret) = s.lastfm_keys();
             (key.to_string(), secret.to_string())
@@ -5329,6 +5335,75 @@ impl App {
                         app.ui.set_account_art(image);
                         app.ui.set_account_has_art(true);
                     }
+    /// Links Discord to the Tonearm account: opens Discord's page in the
+    /// browser, then asks the account every few seconds, for five minutes,
+    /// whether the user approved there.
+    fn discord_account_link(self: &Rc<Self>) {
+        let attempt = self.discord_link_try.get() + 1;
+        self.discord_link_try.set(attempt);
+        self.ui.set_services_note("Opening Discord".into());
+        let services = self.services.clone();
+        std::thread::spawn(move || {
+            let url = match tonearm_core::discord_link::begin() {
+                Ok(url) => url,
+                Err(message) => {
+                    on_ui(move |app| app.ui.set_services_note(message.into()));
+                    return;
+                }
+            };
+            services::open_browser(&url);
+            on_ui(move |app| {
+                if app.discord_link_try.get() == attempt {
+                    app.ui.set_discord_account_waiting(true);
+                    app.ui.set_services_note("".into());
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(300);
+            let linked = loop {
+                std::thread::sleep(Duration::from_secs(3));
+                match tonearm_core::discord_link::refresh() {
+                    Ok(link) if link.linked => break Some(link),
+                    _ if Instant::now() < deadline => {}
+                    _ => break None,
+                }
+            };
+            if linked.is_some() {
+                services.send(services::Event::DiscordLinkChanged);
+            }
+            on_ui(move |app| {
+                if app.discord_link_try.get() != attempt {
+                    return; // A newer attempt took over, or the user unlinked.
+                }
+                app.ui.set_discord_account_waiting(false);
+                app.show_services();
+                app.ui.set_services_note(match linked {
+                    Some(link) => format!("Discord is linked as {}. Your status shows from any of your devices.", link.username).into(),
+                    None => "Discord did not confirm in time. Press Link Discord to try again.".into(),
+                });
+            });
+        });
+    }
+
+    /// Unlinks Discord from the Tonearm account, for every device.
+    fn discord_account_unlink(self: &Rc<Self>) {
+        self.discord_link_try.set(self.discord_link_try.get() + 1);
+        self.ui.set_discord_account_waiting(false);
+        let services = self.services.clone();
+        std::thread::spawn(move || {
+            let result = tonearm_core::discord_link::unlink();
+            if result.is_ok() {
+                services.send(services::Event::DiscordLinkChanged);
+            }
+            on_ui(move |app| {
+                app.show_services();
+                app.ui.set_services_note(match result {
+                    Ok(()) => "Discord is unlinked from your Tonearm account".into(),
+                    Err(message) => message.into(),
+                });
+            });
+        });
+    }
+
                     *app.account_photo.borrow_mut() = account.photo;
                     if app.ui.get_nav() == 5 {
                         app.show_profile_photo();
@@ -6574,6 +6649,7 @@ translate: Cell::new(load_translate()),
     on!(on_open_profile, |app| app.show_profile());
     on!(on_profile_played_picked, |app, index| app.profile_played(index.max(0) as usize));
     on!(on_profile_played_play, |app, index| app.profile_played(index.max(0) as usize));
+        discord_link_try: Cell::new(0),
     on!(on_profile_artist_picked, |app, index| app.profile_artist(index.max(0) as usize));
     on!(on_search, |app, query| {
         let query = query.trim().to_string();
@@ -6841,6 +6917,8 @@ mod tests {
             artists: vec![("Simon & Garfunkel".into(), Some("UC3".into()))],
             ..Item::default()
         };
+    on!(on_discord_account_link, |app| app.discord_account_link());
+    on!(on_discord_account_unlink, |app| app.discord_account_unlink());
         assert_eq!(lead_artist(&duo, "Simon & Garfunkel"), "Simon & Garfunkel");
         // No links: cut at the first separator.
         let plain = Item::default();
@@ -6916,3 +6994,8 @@ mod tests {
         assert_eq!(seconds, 158.0);
     }
 }
+    // A status shown through the Tonearm account stays on Discord until
+    // cleared (a Discord app here clears its own as Tonearm closes).
+    if tonearm_core::discord_link::linked() {
+        app.services.stop_and_wait(Duration::from_secs(3));
+    }

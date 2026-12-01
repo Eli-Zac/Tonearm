@@ -44,6 +44,7 @@ pub mod resolver;
 mod discord_android;
 pub mod services;
 pub mod session;
+pub mod discord_link;
 pub mod settings;
 pub mod settings_sync;
 pub mod sleep;

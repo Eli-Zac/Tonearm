@@ -150,7 +150,18 @@ pub enum Event {
         position: f32,
     },
     Stopped,
+    /// The account's Discord link was made or removed (or this device signed
+    /// in or out): show the status the new way.
+    DiscordLinkChanged,
+    /// Answers once every event before it is done (`stop_and_wait`).
+    Flush(Sender<()>),
 }
+
+/// How often a status shown through the account is sent again while it
+/// plays. Discord drops a headless session 20 minutes after it was last set.
+const ACCOUNT_KEEP_ALIVE: Duration = Duration::from_secs(5 * 60);
+/// How long to wait before sending again after the server didn't take it.
+const ACCOUNT_RETRY: Duration = Duration::from_secs(30);
 
 /// The names we report. From Spotify when we found a match.
 #[derive(Clone)]
@@ -164,6 +175,9 @@ struct Meta {
     art: String,
 }
 
+/// The services thread's inbox. Clones send to the same thread, so another
+/// thread can wait on it (`stop_and_wait`) without holding the app.
+#[derive(Clone)]
 pub struct Services(Sender<Event>);
 
 impl Services {
@@ -180,15 +194,15 @@ impl Services {
                     showing: None,
                     current: None,
                     started: 0,
+                    via_account: false,
+                    account_sent: None,
+                    account_retry: None,
                 };
-                #[cfg(not(target_os = "android"))]
-                for event in rx {
-                    worker.handle(event);
-                }
-                // The Discord SDK on Android runs its callbacks when asked.
-                #[cfg(target_os = "android")]
+                // The Discord SDK on Android runs its callbacks when asked,
+                // and a status shown through the account is kept alive.
+                let tick = if cfg!(target_os = "android") { Duration::from_millis(250) } else { Duration::from_secs(1) };
                 loop {
-                    match rx.recv_timeout(Duration::from_millis(250)) {
+                    match rx.recv_timeout(tick) {
                         Ok(event) => worker.handle(event),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -203,6 +217,16 @@ impl Services {
     pub fn send(&self, event: Event) {
         let _ = self.0.send(event);
     }
+
+    /// Clears the status and waits, up to `wait`, until that is done: for an
+    /// app shutting down. A status set through the account would otherwise
+    /// stay on Discord until it expires; a Discord app clears it itself.
+    pub fn stop_and_wait(&self, wait: Duration) {
+        let (done, finished) = channel();
+        self.send(Event::Stopped);
+        self.send(Event::Flush(done));
+        let _ = finished.recv_timeout(wait);
+    }
 }
 
 struct Worker {
@@ -215,6 +239,13 @@ struct Worker {
     showing: Option<u64>,
     current: Option<Meta>,
     started: u64,
+    /// The status goes through the account (`discord_link`), not a Discord
+    /// app on this device.
+    via_account: bool,
+    /// When the server last took this device's status.
+    account_sent: Option<Instant>,
+    /// When to try the server again after it didn't take the status.
+    account_retry: Option<Instant>,
 }
 
 fn unix_now() -> u64 {
@@ -273,6 +304,10 @@ impl Worker {
             Event::Stopped => {
                 self.current = None;
                 self.presence(None);
+            }
+            Event::DiscordLinkChanged => self.presence(self.showing),
+            Event::Flush(done) => {
+                let _ = done.send(());
             }
         }
     }
@@ -372,16 +407,6 @@ impl Worker {
     /// the status when `start` is None.
     fn presence(&mut self, start: Option<u64>) {
         self.showing = start.filter(|_| self.current.is_some());
-        let app = self.settings.discord_id();
-        if app.is_empty() {
-            return;
-        }
-        if self.discord.is_none() {
-            self.discord = Discord::connect(app);
-        }
-        let Some(discord) = self.discord.as_mut() else {
-            return;
-        };
         // Which line Discord repeats in the member list: 0 is the
         // application name, 1 is the state line, 2 is the details line.
         let display = match self.settings.discord_status.as_str() {
@@ -398,16 +423,70 @@ impl Worker {
             end: (m.seconds > 0.0).then(|| start + m.seconds as u64),
             display,
         });
+        // Linked through the account: the server sets it, from whichever
+        // device plays. A Discord app here as well would show it twice.
+        if crate::discord_link::linked() {
+            self.discord = None;
+            self.via_account = true;
+            self.send_to_account(presence.as_ref());
+            return;
+        }
+        if self.via_account {
+            self.via_account = false;
+            self.account_sent = None;
+            self.account_retry = None;
+        }
+        let app = self.settings.discord_id();
+        if app.is_empty() {
+            return;
+        }
+        if self.discord.is_none() {
+            self.discord = Discord::connect(app);
+        }
+        let Some(discord) = self.discord.as_mut() else {
+            return;
+        };
         if discord.set(presence.as_ref()).is_none() {
             self.discord = None; // Discord closed. We reconnect on the next track.
         }
     }
 
-    /// Gives the Discord SDK on Android its turn to run callbacks.
-    #[cfg(target_os = "android")]
+    /// Sends the status to the account server, which shows it on Discord.
+    fn send_to_account(&mut self, presence: Option<&Presence>) {
+        use crate::discord_link::Sent;
+        match crate::discord_link::send(presence) {
+            Sent::Shown => {
+                self.account_sent = Some(Instant::now());
+                self.account_retry = None;
+            }
+            Sent::Failed => self.account_retry = Some(Instant::now() + ACCOUNT_RETRY),
+            // The link went: show it through a Discord app here instead.
+            Sent::Unlinked => {
+                self.via_account = false;
+                self.account_sent = None;
+                self.account_retry = None;
+                self.presence(self.showing);
+            }
+        }
+    }
+
+    /// Between events: gives the Discord SDK on Android its turn to run
+    /// callbacks, and keeps a status shown through the account alive (or
+    /// tries again after a failure).
     fn idle(&mut self) {
+        #[cfg(target_os = "android")]
         if let Some(discord) = &self.discord {
             discord.run_callbacks();
+        }
+        if !self.via_account {
+            return;
+        }
+        let due = match self.account_retry {
+            Some(at) => Instant::now() >= at,
+            None => self.showing.is_some() && self.account_sent.is_some_and(|t| t.elapsed() >= ACCOUNT_KEEP_ALIVE),
+        };
+        if due {
+            self.presence(self.showing);
         }
     }
 }

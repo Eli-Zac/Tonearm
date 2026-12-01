@@ -5,6 +5,8 @@
 __pycache__/
 /tonearm-setup.exe
 .wrangler/
+# Secrets for `wrangler dev` (the local Discord token key).
+.dev.vars
 
 # Discord's Social SDK is proprietary: CI reads it from a private repo, and a
 # local build takes it from Discord's SDK download.
