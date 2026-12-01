@@ -209,7 +209,8 @@ private fun ProfileHeader(account: AccountState, core: Core, onOpenSettings: (St
             when (account) {
                 AccountState.Loading -> Bone(Modifier.width(150.dp).height(36.dp), RoundedCornerShape(18.dp))
                 is AccountState.SignedIn -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton("Account settings") { onOpenSettings(SettingsPages.youtube) }
+                    // Every account (Tonearm, YouTube Music, Spotify, ...), not only this one.
+                    PillButton("Account settings") { onOpenSettings(SettingsPages.accounts) }
                     PillButton("Sign out", danger = true) {
                         scope.launch {
                             withContext(Dispatchers.IO) { core.signOut() }

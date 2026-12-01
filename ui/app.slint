@@ -2020,6 +2020,12 @@ component ChoiceSetting inherits Rectangle {
     // fields (inset 0), and the hover reaches this far past it each side,
     // with menu rows' colour and corners and a little room above and below.
     in property <length> bleed: 0px;
+    // How far the hover reaches past the row. A row whose text sits close
+    // to its edges (a small inset, to line up with the rows around it)
+    // reaches out by itself, so the text never touches the hover's edge:
+    // left at the row's own bounds, an inset of 0 drew the hover flush
+    // against the title.
+    property <length> reach: root.bleed > 0 ? root.bleed : max(0px, 12px - root.inset);
     property <int> picks: Choice.picks;
     changed picks => {
         if Choice.owner == root.title {
@@ -2028,16 +2034,16 @@ component ChoiceSetting inherits Rectangle {
         }
     }
     Rectangle {
-        x: -root.bleed;
-        width: root.width + root.bleed * 2;
-        border-radius: root.bleed > 0 ? 8px : 12px;
-        background: !(touch.has-hover && !Scroll.active) ? transparent : root.bleed > 0 ? Theme.hover : #ffffff0a;
+        x: -root.reach;
+        width: root.width + root.reach * 2;
+        border-radius: root.reach > 0 ? 8px : 12px;
+        background: !(touch.has-hover && !Scroll.active) ? transparent : root.reach > 0 ? Theme.hover : #ffffff0a;
         animate background { duration: 120ms; }
     }
     HorizontalLayout {
         padding: root.inset;
-        padding-top: root.bleed > 0 ? 8px : root.inset;
-        padding-bottom: root.bleed > 0 ? 8px : root.inset;
+        padding-top: root.reach > 0 ? 8px : root.inset;
+        padding-bottom: root.reach > 0 ? 8px : root.inset;
         spacing: 16px;
         VerticalLayout {
             alignment: center;
@@ -2063,8 +2069,8 @@ component ChoiceSetting inherits Rectangle {
         }
     }
     touch := TouchArea {
-        x: -root.bleed;
-        width: root.width + root.bleed * 2;
+        x: -root.reach;
+        width: root.width + root.reach * 2;
         mouse-cursor: pointer;
         clicked => {
             Choice.owner = root.title;
@@ -7684,8 +7690,9 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 if root.signed-in: PillButton {
                                     text: "Account settings";
+                                    // Every account (Tonearm, YouTube Music, Spotify, ...).
                                     clicked => {
-                                        root.open-page = 2;
+                                        root.open-page = 7;
                                         root.navigate(3);
                                     }
                                 }
