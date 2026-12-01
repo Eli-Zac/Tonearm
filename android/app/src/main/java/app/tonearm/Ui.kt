@@ -1302,9 +1302,11 @@ private fun PageViewBody(
             }
             val header = shown.header
             val playlistId = header?.playlistId
-            val canMix = header?.editable == true && playlistId != null
+            // Any playlist can mix, as on the desktop: Replay Mix too, not
+            // only the user's own.
+            val canMix = header?.canMix == true && playlistId != null
             // The user's own YouTube Music playlist: songs can come out.
-            val canRemove = canMix && !(pageId?.startsWith("spotify:") ?: false)
+            val canRemove = header?.editable == true && playlistId != null && !(pageId?.startsWith("spotify:") ?: false)
             var removing by remember(key) { mutableStateOf<Item?>(null) }
             val scope = rememberCoroutineScope()
             var mixing by remember(key, playlistId) { mutableStateOf<Boolean?>(if (canMix) null else false) }

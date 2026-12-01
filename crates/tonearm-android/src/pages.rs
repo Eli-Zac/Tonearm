@@ -132,6 +132,9 @@ pub struct Header {
     pub banner: bool,
     /// Whether this is a playlist the signed-in user can edit.
     pub editable: bool,
+    /// Whether it is a playlist, which mix mode can be turned on for: any
+    /// playlist, as on the desktop, the user's own or not (Replay Mix).
+    pub can_mix: bool,
     /// What the play and shuffle buttons start, for an artist.
     pub shuffle: Option<Item>,
     pub radio: Option<Item>,
@@ -303,6 +306,7 @@ pub fn page(p: &model::Page) -> Page {
             thumb: art(&h.thumb, 1080),
             banner: h.banner,
             editable: h.editable,
+            can_mix: h.kind == model::PageKind::Playlist && h.playlist_id.is_some(),
             shuffle: h.shuffle.as_ref().map(item),
             radio: h.radio.as_ref().map(item),
             playlist_id: h.playlist_id.clone(),
