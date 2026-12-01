@@ -30,6 +30,11 @@ pub(crate) struct Linked {
     rows: Vec<Row>,
 }
 
+/// What a list sent from a remote plays "from" when it is to mix: not a
+/// page, but mix mode counts it as a playlist with mix on. Mix mode isn't
+/// synced, so the remote says so with the list.
+pub(crate) const CONNECT_MIX_KEY: &str = "connect:mix";
+
 /// A device's icon in CastLine: 3 a computer, 4 a phone or tablet.
 fn kind_of(kind: &str) -> i32 {
     if kind == "computer" {
@@ -227,7 +232,12 @@ impl App {
             }
             Command::Add { item, next: true } => self.play_next(item),
             Command::Add { item, next: false } => self.add_to_queue(item),
-            Command::PlayList { items, index } => self.set_queue(items, index),
+            // A place to start from keeps the list in order, as a
+            // transition's play button does here.
+            Command::PlayList { items, index, start_ms, mix } => {
+                let from = if mix { CONNECT_MIX_KEY.to_string() } else { String::new() };
+                self.start_queue(items, index, from, start_ms.is_none(), start_ms.map(|ms| ms as f32 / 1000.0));
+            }
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
             // (or when the queue moved meanwhile) it plays next, then now.
@@ -429,12 +439,14 @@ impl App {
         self.with_remote(|link| link.remote_play(&item, Some(index)))
     }
 
-    /// A song picked from a list while a remote: the list goes with it.
-    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize) -> bool {
+    /// A song picked from a list while a remote: the list goes with it,
+    /// with `start` seconds into the song to start at and whether it mixes.
+    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize, start: Option<f32>, mix: bool) -> bool {
         let playable = |i: &&Item| i.video_id.is_some();
         let at = items.iter().take(index).filter(playable).count();
         let songs: Vec<Item> = items.iter().filter(playable).cloned().collect();
-        self.with_remote(|link| link.remote_play_list(&songs, at))
+        let start_ms = start.map(|s| (s.max(0.0) * 1000.0) as u64);
+        self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix))
     }
 
     /// Play next or Add to queue while a remote: into the active device's queue.

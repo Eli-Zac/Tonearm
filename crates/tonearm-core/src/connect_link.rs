@@ -58,8 +58,10 @@ pub enum Command {
     /// picked from the queue.
     PlayItem { item: Item, index: Option<usize> },
     /// A song picked from a list: the list in place of the queue, playing
-    /// from `index`.
-    PlayList { items: Vec<Item>, index: usize },
+    /// from `index`. With `start_ms` the song starts that far in and the
+    /// list keeps its order (a transition's play button); with `mix` it plays
+    /// mixed, as a playlist with mix mode on.
+    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool },
     Add { item: Item, next: bool },
 }
 
@@ -101,7 +103,9 @@ fn list_from(args: &Value) -> Option<Command> {
     let picked = party::song_from(&args["item"])?;
     let items: Vec<Item> = args["list"].as_array()?.iter().filter_map(party::song_from).collect();
     let at = args["at"].as_u64()? as usize;
-    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at })
+    let start_ms = args["start_ms"].as_u64();
+    let mix = args["mix"].as_bool().unwrap_or(false);
+    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix })
 }
 
 /// The most of a list that is sent: the hub takes messages up to 64 KB.
@@ -498,14 +502,22 @@ impl Link {
     }
 
     /// A song picked from a list while a remote: the active device plays the
-    /// list from it. Every song must have a video id.
-    pub fn remote_play_list(&mut self, items: &[Item], index: usize) -> bool {
+    /// list from it, `start_ms` into the song and mixed with `mix` (see
+    /// [`Command::PlayList`]). Every song must have a video id.
+    pub fn remote_play_list(&mut self, items: &[Item], index: usize, start_ms: Option<u64>, mix: bool) -> bool {
         let Some(item) = items.get(index) else { return self.remote.is_some() };
-        if items.len() == 1 {
+        if items.len() == 1 && start_ms.is_none() && !mix {
             return self.remote_play(item, None);
         }
         let (list, at) = list_window(items, index);
-        self.remote_command("play_item", json!({ "item": party::song_json(item), "list": list, "at": at }))
+        let mut args = json!({ "item": party::song_json(item), "list": list, "at": at });
+        if let Some(ms) = start_ms {
+            args["start_ms"] = json!(ms);
+        }
+        if mix {
+            args["mix"] = json!(true);
+        }
+        self.remote_command("play_item", args)
     }
 
     /// Play next or Add to queue while a remote: what to tell the user, or
@@ -600,8 +612,14 @@ mod tests {
     #[test]
     fn only_a_device_may_send_a_list() {
         let args = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}, {"video_id": "b"}], "at": 1});
-        let Some(Command::PlayList { items, index }) = Command::from_device("play_item", &args) else { panic!() };
-        assert_eq!((items.len(), index), (2, 1));
+        let Some(Command::PlayList { items, index, start_ms, mix }) = Command::from_device("play_item", &args) else { panic!() };
+        assert_eq!((items.len(), index, start_ms, mix), (2, 1, None, false));
+        // A transition's play button: from a place in the song, mixed.
+        let mut from_place = args.clone();
+        from_place["start_ms"] = json!(184_500);
+        from_place["mix"] = json!(true);
+        let Some(Command::PlayList { start_ms, mix, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
+        assert_eq!((start_ms, mix), (Some(184_500), true));
         assert!(matches!(Command::parse("play_item", &args), Some(Command::PlayItem { .. })));
         // A list that doesn't hold the song where it says is left alone.
         let wrong = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}], "at": 0});

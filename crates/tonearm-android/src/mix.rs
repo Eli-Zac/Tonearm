@@ -541,7 +541,12 @@ impl Tonearm {
         if songs.len() != 2 {
             return Err("Both songs need a video id".to_string().into());
         }
-        *self.resume_at.lock().unwrap() = Some((from_id.clone(), (start * 1000.0) as u64));
+        let start_ms = (start * 1000.0) as u64;
+        // A remote: the active device plays it, from the same place, mixed.
+        if self.connect_play_list(&songs, 0, Some(start_ms), true) {
+            return Ok(());
+        }
+        *self.resume_at.lock().unwrap() = Some((from_id.clone(), start_ms));
         self.set_queue_from_playlist(songs, 0, None)?;
         *self.preview_mix.lock().unwrap() = Some(crate::PreviewMix {
             from: from_id,

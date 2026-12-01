@@ -329,11 +329,15 @@ impl Tonearm {
                 };
                 let _ = self.after_adding(added, String::new(), String::new());
             }
-            Command::PlayList { items, index } => {
+            Command::PlayList { items, index, start_ms, mix } => {
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
                 let at = songs.iter().position(|s| Some(&s.video_id) == picked.as_ref()).unwrap_or(0);
-                let _ = self.set_queue(songs, at as u32);
+                // A transition's play button: that far in, the list in order.
+                if let (Some(ms), Some(id)) = (start_ms, picked) {
+                    *self.resume_at.lock().unwrap() = Some((id, ms));
+                }
+                let _ = self.start_list(songs, at as u32, None, start_ms.is_some(), mix);
             }
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
@@ -417,10 +421,11 @@ impl Tonearm {
         self.with_remote(|link| item.as_ref().is_none_or(|item| link.remote_play(item, Some(index))))
     }
 
-    /// A song picked from a list while a remote: the list goes with it.
-    pub(crate) fn connect_play_list(&self, songs: &[Song], index: usize) -> bool {
+    /// A song picked from a list while a remote: the list goes with it,
+    /// with how far into the song to start and whether it mixes.
+    pub(crate) fn connect_play_list(&self, songs: &[Song], index: usize, start_ms: Option<u64>, mix: bool) -> bool {
         let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
-        self.with_remote(|link| link.remote_play_list(&items, index))
+        self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix))
     }
 
     /// Play next or Add to queue while a remote: what to tell the user.

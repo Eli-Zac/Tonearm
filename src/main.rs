@@ -2730,7 +2730,10 @@ impl App {
     ) {
         // A Party guest's pick goes to the Party; their own queue stays.
         if let Some(item) = items.get(index) {
-            if self.party_guest_play(item) || self.connect_play_list(&items, index) {
+            // A remote's list goes with where to start and whether it mixes,
+            // so a transition's play button starts there too.
+            let mix = self.mixed_playlists.borrow().contains(&from);
+            if self.party_guest_play(item) || self.connect_play_list(&items, index, at, mix) {
                 return;
             }
         }
@@ -3744,7 +3747,8 @@ impl App {
 
     /// Whether the queue was started from a playlist with mix mode on.
     fn mix_mode(&self) -> bool {
-        self.mixed_playlists.borrow().contains(self.playing_from.borrow().as_str())
+        let from = self.playing_from.borrow();
+        from.as_str() == tonearm_connect::CONNECT_MIX_KEY || self.mixed_playlists.borrow().contains(from.as_str())
     }
 
     /// How the playing song runs into the next one: gapless, a Basic or

@@ -613,26 +613,46 @@ impl Tonearm {
         index: u32,
         playlist_id: Option<String>,
     ) -> Result<(), TonearmError> {
+        let mixed = playlist_id
+            .as_ref()
+            .is_some_and(|id| tonearm_core::library::mixed_playlists().contains(id));
+        self.start_list(songs, index, playlist_id, false, mixed)
+    }
+
+    /// As `set_queue_from_playlist`, with `in_order` keeping the list's
+    /// order with shuffle on, and `mix` whether it plays mixed.
+    pub(crate) fn start_list(
+        &self,
+        songs: Vec<Song>,
+        index: u32,
+        playlist_id: Option<String>,
+        in_order: bool,
+        mix: bool,
+    ) -> Result<(), TonearmError> {
         // A guest's pick plays in the Party, or joins its queue when the
         // host only lets others add songs. Their own queue stays as it is.
         if let Some(song) = songs.get(index as usize) {
-            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize) {
+            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize, None, mix) {
                 return Ok(());
             }
         }
         self.preview_mix.lock().unwrap().take();
         self.plans.lock().unwrap().forget();
         self.stop_spotify_filling();
-        let mixed = playlist_id
-            .as_ref()
-            .is_some_and(|id| tonearm_core::library::mixed_playlists().contains(id));
-        self.mix_mode.store(mixed, Ordering::SeqCst);
+        self.mix_mode.store(mix, Ordering::SeqCst);
+        if mix {
+            tonearm_core::analysis::set_enabled(true);
+        }
         *self.playlist_origin.lock().unwrap() = playlist_id;
         self.analyze_when_needed();
         // Loading before the queue moves, so the new song is never shown at
         // the last one's place (see `step`).
         self.loading.store(true, Ordering::SeqCst);
-        self.queue.lock().unwrap().start(songs, index as usize);
+        if in_order {
+            self.queue.lock().unwrap().replace(songs, index as usize);
+        } else {
+            self.queue.lock().unwrap().start(songs, index as usize);
+        }
         self.changed();
         self.play_current()
     }
