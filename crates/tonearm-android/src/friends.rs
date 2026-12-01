@@ -1,0 +1,562 @@
+//! Friends on the phone (docs/friends.md): Friend activity, adding friends,
+//! the profile, Party invites and asks, and their popups. The calls and the
+//! list's bookkeeping are the core's `tonearm_core::friends` (its `Book` is
+//! shared with the desktop); this keeps the phone's view of it, which the app
+//! reads with `friends_view` whenever `friends_version` moves.
+//!
+//! Live updates come over Tonearm Connect's link (`Todo::Friends`, from
+//! connect.rs). While that isn't connected, a thread fetches the list every
+//! half minute, so requests and invites still come, later.
+//!
+//! The calls that answer the user block on the network: the app makes them
+//! off the main thread.
+
+use crate::account::QrMatrix;
+use crate::{Tonearm, TonearmError};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+use tonearm_core::friends::{self, Ask, AskKind, Book, Notice, Profile, Standing};
+use tonearm_core::{account, party};
+
+/// Someone in Friends: a friend, a request, a search result, a popup's sender.
+#[derive(uniffi::Record, Clone)]
+pub struct FriendPerson {
+    /// The account id.
+    pub id: String,
+    pub name: String,
+    pub username: String,
+    /// The picture's address; empty when they have none (show `letter`).
+    pub picture: String,
+    pub letter: String,
+}
+
+/// A friend in Friend activity: what they play or last played, and the
+/// Party they host.
+#[derive(uniffi::Record, Clone)]
+pub struct FriendLine {
+    pub person: FriendPerson,
+    /// The song as an item to play; None when they've played nothing lately.
+    pub song: Option<crate::pages::Item>,
+    pub title: String,
+    pub artist: String,
+    /// "Listening now", "5 min", "2 hr".
+    pub ago: String,
+    pub playing: bool,
+    /// The Party they host; empty when none.
+    pub party: String,
+    /// This phone asked to join it.
+    pub asked: bool,
+    /// This phone invited them to its own.
+    pub invited: bool,
+}
+
+/// Someone in a search or a request list. standing: 0 none, 1 friends,
+/// 2 asked by this account, 3 asking this account, 4 this account.
+#[derive(uniffi::Record, Clone)]
+pub struct FriendUser {
+    pub person: FriendPerson,
+    pub standing: u32,
+}
+
+/// A popup waiting for an answer: a friend request, a Party invite or an
+/// ask to join.
+#[derive(uniffi::Record, Clone)]
+pub struct FriendPopup {
+    pub id: String,
+    pub title: String,
+    pub line: String,
+    pub person: FriendPerson,
+    pub yes: String,
+    pub no: String,
+}
+
+/// This account's own profile.
+#[derive(uniffi::Record, Clone)]
+pub struct MyProfile {
+    pub person: FriendPerson,
+    pub link: String,
+    pub sharing: bool,
+    pub private_session: bool,
+    /// "You can change it once a week.", or when it can change again.
+    pub username_note: String,
+}
+
+/// Everything Friends shows.
+#[derive(uniffi::Record, Clone)]
+pub struct FriendsView {
+    /// 0 signed out, 1 loading, 2 no username yet, 3 ready.
+    pub state: u32,
+    pub me: Option<MyProfile>,
+    pub friends: Vec<FriendLine>,
+    pub requests: Vec<FriendUser>,
+    pub outgoing: Vec<FriendUser>,
+    pub popups: Vec<FriendPopup>,
+    /// This phone hosts a Party: friends can be invited.
+    pub hosting: bool,
+    /// Why the last fetch failed, if it did.
+    pub note: String,
+}
+
+/// What the app should do after answering a popup.
+#[derive(uniffi::Record, Clone)]
+pub struct FriendAnswer {
+    /// A Party to join (an invite's Join): the app asks where to listen.
+    pub join: Option<String>,
+    /// What to tell the user.
+    pub note: String,
+}
+
+struct Popup {
+    id: String,
+    from: Profile,
+    ask: Option<Ask>,
+    title: String,
+    yes: String,
+    no: String,
+}
+
+#[derive(Default)]
+struct State {
+    book: Book,
+    /// The server answered at least once since signing in.
+    loaded: bool,
+    note: String,
+    popups: Vec<Popup>,
+    asked: HashSet<String>,
+    invited: HashSet<String>,
+    /// Popups not yet handed to the app for a notification.
+    alerts: Vec<FriendPopup>,
+    /// A Party to join, from a host letting this account in.
+    join: Option<String>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static VERSION: AtomicU64 = AtomicU64::new(0);
+static FETCHING: AtomicBool = AtomicBool::new(false);
+static POLLING: AtomicBool = AtomicBool::new(false);
+
+fn bump() {
+    VERSION.fetch_add(1, Ordering::SeqCst);
+}
+
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    f(STATE.lock().unwrap().get_or_insert_with(State::default))
+}
+
+fn person(p: &Profile) -> FriendPerson {
+    FriendPerson {
+        id: p.account_id.clone(),
+        name: p.display_name.clone(),
+        username: p.username.clone(),
+        picture: p.picture.clone().unwrap_or_default(),
+        letter: friends::letter(&p.display_name),
+    }
+}
+
+fn standing(s: Standing) -> u32 {
+    match s {
+        Standing::None => 0,
+        Standing::Friends => 1,
+        Standing::Sent => 2,
+        Standing::Received => 3,
+    }
+}
+
+fn popup_view(p: &Popup) -> FriendPopup {
+    FriendPopup {
+        id: p.id.clone(),
+        title: p.title.clone(),
+        line: match &p.ask {
+            Some(ask) if ask.kind == AskKind::Invite => "Join to listen and add songs together".into(),
+            _ => format!("@{}", p.from.username),
+        },
+        person: person(&p.from),
+        yes: p.yes.clone(),
+        no: p.no.clone(),
+    }
+}
+
+/// Starts Friends once signed in: a fetch now, and the half-minute fetch
+/// while nothing comes live. Safe to call again.
+pub(crate) fn begin() {
+    if account::current().is_none() {
+        return;
+    }
+    refresh();
+    if POLLING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("friends-phone".into())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(30));
+            if account::current().is_none() {
+                POLLING.store(false, Ordering::SeqCst);
+                return;
+            }
+            if !crate::connect::live() {
+                refresh();
+            }
+        })
+        .ok();
+}
+
+/// Signed out: everything goes.
+pub(crate) fn clear() {
+    *STATE.lock().unwrap() = None;
+    bump();
+}
+
+/// Fetches the profile and the list again, on a thread of its own.
+pub(crate) fn refresh() {
+    if account::current().is_none() || FETCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let me = friends::me();
+        let list = match &me {
+            Ok(Some(_)) => Some(friends::list()),
+            _ => None,
+        };
+        FETCHING.store(false, Ordering::SeqCst);
+        let notices = with(|state| {
+            match &me {
+                Ok(me) => {
+                    state.book.me = me.clone();
+                    state.loaded = true;
+                    state.note.clear();
+                }
+                Err(message) => state.note = message.clone(),
+            }
+            match list {
+                Some(Ok(list)) => state.book.set_list(list),
+                Some(Err(message)) => {
+                    state.note = message;
+                    Vec::new()
+                }
+                None => Vec::new(),
+            }
+        });
+        for notice in notices {
+            notice_of(notice);
+        }
+        bump();
+    });
+}
+
+/// A live update from the account's hub (connect.rs).
+pub(crate) fn update(update: friends::Update) {
+    let notices = with(|state| state.book.apply(update));
+    for notice in notices {
+        notice_of(notice);
+    }
+    bump();
+}
+
+fn notice_of(notice: Notice) {
+    match notice {
+        Notice::Request(from) => add_popup(Popup {
+            id: format!("r:{}", from.account_id),
+            title: format!("{} wants to be friends", from.display_name),
+            yes: "Accept".into(),
+            no: "Decline".into(),
+            from,
+            ask: None,
+        }),
+        Notice::Ask(ask) => {
+            let (title, yes, no) = match ask.kind {
+                AskKind::Invite => (format!("{} invited you to {}", ask.from.display_name, ask.party.name), "Join", "Not now"),
+                AskKind::Ask => (format!("{} wants to join your Party", ask.from.display_name), "Let in", "Decline"),
+            };
+            add_popup(Popup { id: ask.id.clone(), from: ask.from.clone(), ask: Some(ask), title, yes: yes.into(), no: no.into() });
+        }
+        Notice::Answered { let_in: true, from, party: Some(party) } => {
+            crate::party::note(format!("{} let you in", from.display_name));
+            with(|state| state.join = Some(party.link));
+        }
+        Notice::Answered { from, .. } => crate::party::note(format!("{} can't let you in right now", from.display_name)),
+        Notice::Gone(id) => with(|state| state.popups.retain(|p| p.id != id)),
+        Notice::Refetch => refresh(),
+    }
+}
+
+fn add_popup(popup: Popup) {
+    with(|state| {
+        if state.popups.iter().any(|p| p.id == popup.id) {
+            return;
+        }
+        state.alerts.push(popup_view(&popup));
+        state.popups.push(popup);
+    });
+}
+
+/// The core's error as the app's.
+fn failed(message: String) -> TonearmError {
+    TonearmError::from(message)
+}
+
+#[uniffi::export]
+impl Tonearm {
+    /// Everything Friends shows. Reads memory only.
+    pub fn friends_view(&self) -> FriendsView {
+        let hosting = self.party().is_some_and(|p| p.host);
+        let signed_in = account::current().is_some();
+        with(|state| {
+            let now = party::now_ms();
+            let list = state.book.list.clone().unwrap_or_default();
+            let me = state.book.me.as_ref().map(|me| MyProfile {
+                person: person(&me.profile),
+                link: me.link.clone(),
+                sharing: me.sharing,
+                private_session: me.private_until.is_some_and(|until| until > now),
+                username_note: match me.username_change_at.filter(|&at| at > now) {
+                    Some(at) => match (at - now).div_ceil(86_400_000) {
+                        1 => "You can change your username again tomorrow.".into(),
+                        days => format!("You can change your username again in {days} days."),
+                    },
+                    None => "You can change it once a week.".into(),
+                },
+            });
+            FriendsView {
+                state: if !signed_in {
+                    0
+                } else if !state.loaded {
+                    1
+                } else if me.is_none() {
+                    2
+                } else {
+                    3
+                },
+                friends: list
+                    .friends
+                    .iter()
+                    .map(|f| {
+                        let activity = f.activity.as_ref();
+                        FriendLine {
+                            person: person(&f.profile),
+                            song: activity.map(|a| crate::pages::item(&a.song.to_item())),
+                            title: activity.map(|a| a.song.title.clone()).unwrap_or_default(),
+                            artist: activity.map(|a| a.song.artists.join(", ")).unwrap_or_default(),
+                            ago: activity.map(|a| friends::ago(a, now)).unwrap_or_default(),
+                            playing: activity.is_some_and(|a| a.playing),
+                            party: f.party.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
+                            asked: state.asked.contains(&f.profile.account_id),
+                            invited: state.invited.contains(&f.profile.account_id),
+                        }
+                    })
+                    .collect(),
+                requests: list.incoming.iter().map(|p| FriendUser { person: person(p), standing: 3 }).collect(),
+                outgoing: list.outgoing.iter().map(|p| FriendUser { person: person(p), standing: 2 }).collect(),
+                popups: state.popups.iter().map(popup_view).collect(),
+                me,
+                hosting,
+                note: state.note.clone(),
+            }
+        })
+    }
+
+    /// Changes whenever `friends_view` would show something new.
+    pub fn friends_version(&self) -> u64 {
+        VERSION.load(Ordering::SeqCst)
+    }
+
+    /// Fetches everything again (the screen opened, or pulled down).
+    pub fn friends_refresh(&self) {
+        refresh();
+    }
+
+    /// Popups not yet shown as a notification, once each: the app posts
+    /// them when it isn't on screen.
+    pub fn friends_take_alerts(&self) -> Vec<FriendPopup> {
+        with(|state| std::mem::take(&mut state.alerts))
+    }
+
+    /// A Party a host let this account into, once: the app asks where to listen.
+    pub fn friends_take_join(&self) -> Option<String> {
+        with(|state| state.join.take())
+    }
+
+    /// Picks a username and the name friends see, the first time, with the
+    /// picture (a small JPEG or WebP the app made from the YouTube Music
+    /// one) when there is one. Blocks.
+    pub fn friends_create(&self, username: String, name: String, picture: Option<Vec<u8>>) -> Result<(), TonearmError> {
+        let me = friends::create(&username, &name).map_err(failed)?;
+        let me = match picture {
+            Some(bytes) => friends::set_picture(&bytes).unwrap_or(me),
+            None => me,
+        };
+        with(|state| {
+            state.book.me = Some(me);
+            state.loaded = true;
+        });
+        bump();
+        refresh();
+        Ok(())
+    }
+
+    /// Edit profile's Save: the name and username together, whichever changed. Blocks.
+    pub fn friends_save_profile(&self, name: String, username: String) -> Result<(), TonearmError> {
+        let Some(me) = with(|state| state.book.me.clone()) else { return Ok(()) };
+        let name = name.trim().to_string();
+        let username = friends::clean_username(&username);
+        if name.is_empty() {
+            return Err(failed("Give a name".into()));
+        }
+        if let Some(problem) = friends::username_problem(&username) {
+            return Err(failed(problem.into()));
+        }
+        let mut changes = serde_json::Map::new();
+        if name != me.profile.display_name {
+            changes.insert("display_name".into(), name.into());
+        }
+        if username != me.profile.username {
+            changes.insert("username".into(), username.into());
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let me = friends::change(serde_json::Value::Object(changes)).map_err(failed)?;
+        with(|state| state.book.me = Some(me));
+        bump();
+        Ok(())
+    }
+
+    /// Share what I listen to. Blocks.
+    pub fn friends_set_sharing(&self, on: bool) -> Result<(), TonearmError> {
+        let me = friends::change(serde_json::json!({ "sharing": on })).map_err(failed)?;
+        with(|state| state.book.me = Some(me));
+        bump();
+        Ok(())
+    }
+
+    /// A private session until the end of today (`offset_s`: the phone's
+    /// zone from UTC, in seconds), or its end. Blocks.
+    pub fn friends_set_private(&self, on: bool, offset_s: i64) -> Result<(), TonearmError> {
+        let until = on.then(|| friends::end_of_day(party::now_ms(), offset_s));
+        let me = friends::change(serde_json::json!({ "private_until": until })).map_err(failed)?;
+        with(|state| state.book.me = Some(me));
+        bump();
+        Ok(())
+    }
+
+    /// The profile picture: a small JPEG or WebP, or None to take it away. Blocks.
+    pub fn friends_set_picture(&self, picture: Option<Vec<u8>>) -> Result<(), TonearmError> {
+        let me = match picture {
+            Some(bytes) => friends::set_picture(&bytes),
+            None => friends::clear_picture(),
+        }
+        .map_err(failed)?;
+        with(|state| state.book.me = Some(me));
+        bump();
+        Ok(())
+    }
+
+    /// Usernames starting with `query`, or the one in a pasted friend link. Blocks.
+    pub fn friends_search(&self, query: String) -> Result<Vec<FriendUser>, TonearmError> {
+        let users = match friends::username_from(&query).filter(|_| query.contains('/')) {
+            Some(username) => vec![friends::user(&username).map_err(failed)?],
+            None => friends::search(&query).map_err(failed)?,
+        };
+        Ok(users
+            .iter()
+            .map(|u| FriendUser { person: person(&u.profile), standing: if u.you { 4 } else { standing(u.standing) } })
+            .collect())
+    }
+
+    /// Asks someone to be friends, or accepts their request. What to tell the user. Blocks.
+    pub fn friends_add(&self, username: String) -> Result<String, TonearmError> {
+        let username = friends::clean_username(&username);
+        let now = friends::add(&username).map_err(failed)?;
+        with(|state| {
+            state.popups.retain(|p| p.from.username != username || p.ask.is_some());
+        });
+        refresh();
+        Ok(match now {
+            Standing::Friends => format!("You and @{username} are friends"),
+            _ => format!("Friend request sent to @{username}"),
+        })
+    }
+
+    /// Declines a request, takes one back, or ends a friendship. Blocks.
+    pub fn friends_remove(&self, id: String) -> Result<(), TonearmError> {
+        friends::remove(&id).map_err(failed)?;
+        with(|state| {
+            state.book.forget_request(&id);
+            state.popups.retain(|p| p.id != format!("r:{id}"));
+        });
+        bump();
+        refresh();
+        Ok(())
+    }
+
+    /// Asks to join the Party a friend hosts. What to tell the user. Blocks.
+    pub fn friends_ask(&self, id: String) -> Result<String, TonearmError> {
+        let name = with(|state| state.book.friend(&id).map(|f| f.profile.display_name.clone())).unwrap_or_default();
+        friends::ask_to_join(&id).map_err(failed)?;
+        with(|state| state.asked.insert(id));
+        bump();
+        Ok(format!("Asked {name} to let you in"))
+    }
+
+    /// Invites a friend to the Party this phone hosts. What to tell the user. Blocks.
+    pub fn friends_invite(&self, id: String) -> Result<String, TonearmError> {
+        let name = with(|state| state.book.friend(&id).map(|f| f.profile.display_name.clone())).unwrap_or_default();
+        friends::invite(&id).map_err(failed)?;
+        with(|state| state.invited.insert(id));
+        bump();
+        Ok(format!("Invited {name}"))
+    }
+
+    /// A popup's button, in the app or on a notification. Blocks.
+    pub fn friends_answer(&self, id: String, yes: bool) -> Result<FriendAnswer, TonearmError> {
+        let popup = with(|state| {
+            let at = state.popups.iter().position(|p| p.id == id);
+            at.map(|at| state.popups.remove(at))
+        });
+        bump();
+        if let Some(account_id) = id.strip_prefix("r:") {
+            let username = popup.map(|p| p.from.username).unwrap_or_default();
+            let note = if yes && !username.is_empty() {
+                self.friends_add(username)?
+            } else {
+                self.friends_remove(account_id.to_string())?;
+                String::new()
+            };
+            return Ok(FriendAnswer { join: None, note });
+        }
+        let ask = popup.and_then(|p| p.ask).or_else(|| with(|state| state.book.ask(&id).cloned()));
+        let Some(ask) = ask else { return Ok(FriendAnswer { join: None, note: String::new() }) };
+        with(|state| state.book.forget_ask(&ask.id));
+        friends::answer(&ask, yes).map_err(failed)?;
+        Ok(match (ask.kind, yes) {
+            (AskKind::Invite, true) => FriendAnswer { join: Some(ask.party.link.clone()), note: String::new() },
+            (AskKind::Ask, true) => FriendAnswer { join: None, note: format!("{} can join now", ask.from.display_name) },
+            _ => FriendAnswer { join: None, note: String::new() },
+        })
+    }
+
+    /// A popup put away without an answer (its ×): it stays in the list.
+    pub fn friends_dismiss(&self, id: String) {
+        with(|state| state.popups.retain(|p| p.id != id));
+        bump();
+    }
+
+    /// This account's friend link as a QR code.
+    pub fn friends_qr(&self, username: String) -> Option<QrMatrix> {
+        friends::qr(&username).map(|qr| QrMatrix { size: qr.size as u32, dark: qr.dark })
+    }
+
+    /// The username in a friend link (`tonearm.eli-zac.dev/u/…` or
+    /// `tonearm://friend/…`), or None if it isn't one.
+    pub fn friends_username_from(&self, text: String) -> Option<String> {
+        let text = text.trim();
+        text.contains("://").then(|| friends::username_from(text)).flatten()
+    }
+
+    /// Why a username can't be one, before asking the server, or None.
+    pub fn friends_username_problem(&self, username: String) -> Option<String> {
+        friends::username_problem(&username).map(str::to_string)
+    }
+}

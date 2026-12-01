@@ -326,6 +326,8 @@ fun PartyHeader(core: Core, ui: PartyUi, modifier: Modifier = Modifier) {
                 onCopy = { clipboard.setText(AnnotatedString(p.link)) },
                 onClose = { ui.invite = false },
             )
+            // Friends to invite straight to the Party (docs/friends.md).
+            if (p.host) InviteFriends(core)
         }
         if (p.host) {
             PartyToggle("Let others change what's playing", p.othersControl) {

@@ -68,6 +68,7 @@ impl Tonearm {
     pub fn account_sign_in(&self, email: String, code: String) -> Result<TonearmAccount, TonearmError> {
         let signed_in = of(account::sign_in(&email, &code, "")?);
         crate::connect::begin();
+        crate::friends::begin();
         Ok(signed_in)
     }
 
@@ -75,6 +76,7 @@ impl Tonearm {
     pub fn account_pair_claim(&self, code: String) -> Result<TonearmAccount, TonearmError> {
         let signed_in = of(account::pair_claim(&code, "")?);
         crate::connect::begin();
+        crate::friends::begin();
         Ok(signed_in)
     }
 
@@ -178,6 +180,7 @@ impl Tonearm {
     /// Signs this phone out of the Tonearm account.
     pub fn account_sign_out(&self) {
         crate::connect::end();
+        crate::friends::clear();
         // A status this phone set through the account would stay on Discord
         // until it expires: clear it while still signed in.
         if tonearm_core::discord_link::linked() {

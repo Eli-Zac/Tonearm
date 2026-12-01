@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
         finder = CastFinder(this, core)
+        // Friends' popups become notifications while the app is away.
+        FriendsAlerts.start(this, core)
         setContent {
             TonearmTheme {
                 App(core, controller)
@@ -109,6 +111,11 @@ class MainActivity : ComponentActivity() {
         }
         val link = intent.data?.toString() ?: return
         val core = (application as TonearmApp).core
+        // A friend link, or a Friends notification.
+        if (FriendLinks.take(core, link)) {
+            intent.data = null
+            return
+        }
         val code = core.partyCodeFrom(link) ?: return
         // Once: the same intent comes back when the screen is rebuilt.
         intent.data = null
@@ -127,6 +134,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AppVisible.on = true
         if (Build.VERSION.SDK_INT >= 37 &&
             ContextCompat.checkSelfPermission(this, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -141,6 +149,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        AppVisible.on = false
         finder?.stop()
         controller = null
         controllerFuture?.let(MediaController::releaseFuture)

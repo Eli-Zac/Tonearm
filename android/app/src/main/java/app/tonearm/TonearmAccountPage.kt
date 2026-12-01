@@ -59,7 +59,7 @@ private fun TonearmHeader() {
 
 /** A QR code, drawn white on black as a scanner likes it, with its blank border. */
 @Composable
-private fun QrView(qr: QrMatrix, modifier: Modifier = Modifier) {
+internal fun QrView(qr: QrMatrix, modifier: Modifier = Modifier) {
     val size = qr.size.toInt()
     Canvas(modifier.background(Color.White, RoundedCornerShape(12.dp))) {
         val quiet = 2
@@ -241,6 +241,9 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
             }
         }
     }
+
+    // Friends (docs/friends.md): what friends see of this account.
+    FriendsProfileCard(core, onToast) { FriendLinks.open = true }
 
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

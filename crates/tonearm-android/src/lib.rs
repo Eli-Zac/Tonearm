@@ -24,6 +24,7 @@ mod cast;
 mod collab;
 mod connect;
 mod downloads;
+mod friends;
 mod lyrics;
 mod mix;
 mod menu;
@@ -275,6 +276,14 @@ impl Tonearm {
     /// app's own files folder.
     #[uniffi::constructor]
     pub fn new(home: String) -> Result<Arc<Self>, TonearmError> {
+        // Testing against a copy of the account server (the emulator reaches
+        // the computer's at http://10.0.2.2:8787): the address in this file,
+        // which only adb on a debuggable build can put there.
+        if let Ok(server) = std::fs::read_to_string(std::path::Path::new(&home).join("test-account-server.txt")) {
+            if !server.trim().is_empty() && std::env::var_os("TONEARM_ACCOUNT_SERVER").is_none() {
+                std::env::set_var("TONEARM_ACCOUNT_SERVER", server.trim());
+            }
+        }
         store::set_home(home.into());
         // Analysis is enabled only while something uses it: see
         // `analyze_when_needed`.
@@ -352,6 +361,7 @@ impl Tonearm {
         // Tonearm Connect, when signed in to a Tonearm account.
         connect::remember(Arc::downgrade(&tonearm));
         connect::begin();
+        friends::begin();
         watch(Arc::downgrade(&tonearm));
         downloads::listen();
         Ok(tonearm)

@@ -89,6 +89,11 @@ pub(crate) fn begin() {
     bump();
 }
 
+/// Connected to the account's hub now, so Friends' updates come live.
+pub(crate) fn live() -> bool {
+    LINK.lock().unwrap().as_ref().is_some_and(Link::is_live)
+}
+
 /// Disconnects, on signing out or turning it off. A remote's own queue is
 /// back in the player, paused.
 pub(crate) fn end() {
@@ -264,9 +269,11 @@ impl Tonearm {
                 note("The move fell through, so it plays on here");
             }
             Todo::Refused(message) => note(message),
-            Todo::SignedOut => end(),
-            // Friends on the phone come in phase 3 (docs/friends.md).
-            Todo::Friends(_) => {}
+            Todo::SignedOut => {
+                end();
+                crate::friends::clear();
+            }
+            Todo::Friends(update) => crate::friends::update(update),
         }
     }
 

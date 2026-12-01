@@ -158,6 +158,16 @@ fun App(core: Core, controller: MediaController?) {
         SongSaver.picked = item
         saveLauncher.launch(core.songFileName(item))
     }
+    // A friend link or a Friends notification opened the app: Friends, on Home.
+    val friendsOpen = FriendLinks.open
+    LaunchedEffect(friendsOpen) {
+        if (!friendsOpen) return@LaunchedEffect
+        FriendLinks.open = false
+        nowPlayingOpen = false
+        tab = Tab.Home
+        val home = stacks.getValue(Tab.Home)
+        if (home.lastOrNull()?.id != FRIENDS_ROUTE) home.add(Route(FRIENDS_ROUTE, null, "Friends"))
+    }
     // A Party link opened the app: look at it, and ask before joining.
     val linked = PartyLinks.pending
     LaunchedEffect(linked) {
@@ -506,6 +516,13 @@ fun App(core: Core, controller: MediaController?) {
                         onBack = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) },
                         onToast = { toast = it },
                     )
+                } else if (top?.id == FRIENDS_ROUTE) {
+                    FriendsScreen(
+                        core, actions, partyUi,
+                        onOpenSettings = { stack.add(Route(it, null, "")) },
+                        onBack = { stack.removeAt(stack.lastIndex) },
+                        onToast = { toast = it },
+                    )
                 } else if (top?.id == PROFILE_ROUTE) {
                     ProfileScreen(
                         core, actions,
@@ -527,6 +544,7 @@ fun App(core: Core, controller: MediaController?) {
                                 core, actions,
                                 onSettings = { stack.add(Route(SettingsPages.root, null, "Settings")) },
                                 onAccount = { stack.add(Route(PROFILE_ROUTE, null, "Profile")) },
+                                onFriends = { stack.add(Route(FRIENDS_ROUTE, null, "Friends")) },
                             )
                         }
                         Tab.Explore -> ExploreScreen(core, actions)
@@ -891,6 +909,9 @@ fun App(core: Core, controller: MediaController?) {
                 MixSheet(from, to, core, onClose = { mixEdit = null }) { message -> toast = message }
             }
         }
+        // Friends' popups (docs/friends.md), above the mini-player and tabs.
+        val belowDp = with(LocalDensity.current) { below.toDp() }
+        FriendsPopups(core, partyUi, Modifier.align(Alignment.BottomCenter).padding(bottom = belowDp + 8.dp)) { toast = it }
         toast?.let { Toast(it, Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp)) }
         // Asked before joining a Party, however the code came; Not now joins nothing.
         partyUi.asking?.let { look ->
@@ -1037,8 +1058,9 @@ fun Toast(text: String, modifier: Modifier = Modifier) {
 // ------------------------------------------------------------------- tabs
 
 @Composable
-fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: () -> Unit) {
+fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: () -> Unit, onFriends: () -> Unit) {
     val account = rememberAccount(core)
+    val friends = rememberFriends(core)
     // A mood chip shows Home again, picked for that mood.
     var chip by remember { mutableStateOf<Pair<String, String?>?>(null) }
     // The chips last shown: they stay up while a chip's page loads, with
@@ -1060,6 +1082,16 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
             Column(Modifier.homeGlow(WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()).statusBarsPadding()) {
                 // Settings beside the title, as the desktop's menu has it.
                 TabHeading("Home") {
+                    // Friend activity, with a dot while a friend request waits.
+                    Box(
+                        Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(onClick = onFriends),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FriendsIcon(24.dp, Tonearm.text)
+                        if (friends?.requests?.isNotEmpty() == true) {
+                            Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp).size(9.dp).clip(CircleShape).background(Tonearm.accent))
+                        }
+                    }
                     Box(
                         Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(onClick = onSettings),
                         contentAlignment = Alignment.Center,

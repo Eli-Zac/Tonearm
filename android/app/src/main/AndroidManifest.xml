@@ -39,12 +39,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="tonearm.eli-zac.dev" android:pathPrefix="/party/" />
+                <!-- Friend links open Add friend on them (docs/friends.md). -->
+                <data android:scheme="https" android:host="tonearm.eli-zac.dev" android:pathPrefix="/u/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tonearm" android:host="party" />
+                <data android:scheme="tonearm" android:host="friend" />
+                <data android:scheme="tonearm" android:host="friends" />
             </intent-filter>
             <!-- Invites to a collaborative playlist (docs/collab-playlists.md):
                  offered for YouTube Music playlist links, and as a place to
@@ -65,6 +69,11 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- A Friends notification's Accept, Decline, Let in or Not now. -->
+        <receiver
+            android:name=".FriendsActionReceiver"
+            android:exported="false" />
 
         <!-- Android's answer to installing an update. -->
         <receiver

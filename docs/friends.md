@@ -188,6 +188,22 @@ friends. Tried with a test copy and two command-line accounts against
 Ask to join and Let in both ways, Invite, Start a Party from the card,
 search, the link card and Settings.
 
+Phase 3 (phone) is built: `crates/tonearm-android/src/friends.rs` (the view,
+calls and popups over the core's `Book`, with a half-minute fetch while
+Tonearm Connect isn't live) and `FriendsScreen.kt`: Friend activity from
+Home's people button (a red dot while a request waits), the same rows and
+Start a Party card as the computer, Add friend with search and the link
+(Copy, Share, QR), popups above the mini-player, the Friends card and Edit
+profile in Settings > Accounts > Tonearm, and friends to invite under the
+Party's invite card. While the app is away, popups become notifications
+(channel "Friends", asked for on Android 13+ once Friends is set up) with
+the two buttons: an invite's Join opens the app on the Party's join sheet,
+the others are answered by a broadcast receiver. Friend links
+(`/u/<name>`, `tonearm://friend/<name>`) open Add friend on them. Tried on
+the emulator against `wrangler dev` (pointed there by a
+`test-account-server.txt` in the app's files, which only adb can put on a
+debuggable build), with a command-line account as the friend.
+
 ## Decided
 
 - Friends are added by @username or a friend link/QR, and requests have to
