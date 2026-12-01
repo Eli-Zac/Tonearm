@@ -1,0 +1,74 @@
+name: Announce release
+
+# Posts a release to the Tonearm Discord server once it is finished: the
+# Windows installer (release.yml) and the APK (android.yml) are attached and
+# the hand-written notes are in. It checks after each of those workflows ends
+# and after each edit of a release (gh release edit), so whichever comes last
+# sends the post, and each release is posted only once.
+#
+# It needs the repository secret DISCORD_RELEASE_WEBHOOK, the URL of a
+# webhook made in the Discord channel's settings (Integrations > Webhooks).
+# Without it the workflow does nothing.
+#
+# A manual run posts a given tag; with force on it posts even when the
+# release isn't finished or was posted already.
+on:
+  workflow_run:
+    workflows: ["Release", "Android release"]
+    types: [completed]
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to post (e.g. v1.2.0)
+        required: true
+      force:
+        description: Post even if it isn't finished or was posted already
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+# One at a time, so two triggers close together can't both post.
+concurrency:
+  group: discord-announce
+  cancel-in-progress: false
+
+env:
+  # A workflow run started by a tag push has the tag as its branch.
+  TAG: ${{ inputs.tag || github.event.release.tag_name || github.event.workflow_run.head_branch }}
+
+jobs:
+  announce:
+    name: Post to Discord
+    if: ${{ startsWith(inputs.tag || github.event.release.tag_name || github.event.workflow_run.head_branch, 'v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Post the release
+        id: post
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          FORCE: ${{ inputs.force }}
+        run: python3 .github/scripts/announce_release.py
+
+      # Marks the release as posted; the script looks for this next time.
+      - name: Remember the post
+        if: ${{ steps.post.outputs.sent == 'true' }}
+        run: echo "$TAG" > announced.txt
+
+      - name: Keep the marker
+        if: ${{ steps.post.outputs.sent == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: discord-announced-${{ env.TAG }}
+          path: announced.txt
+          retention-days: 90
