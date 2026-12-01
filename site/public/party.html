@@ -239,7 +239,10 @@
       $("host").textContent = message;
       $("host").className = "host gone";
       $("playing").style.visibility = "hidden";
-      $("ways").hidden = true;
+      // Only Get Tonearm still makes sense without a Party.
+      $("open").hidden = true;
+      $("browser").hidden = true;
+      $("ways").hidden = false;
       $("ask").hidden = true;
       $("code-line").hidden = true;
     }
