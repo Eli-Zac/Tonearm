@@ -12143,7 +12143,9 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         title: "Edit profile";
-        card-width: 420px;
+        // Wide enough for the picture, both picture buttons and their gaps
+        // (64 + 16 + ~231 + 8 + ~87, plus the 24 px insets) on one line.
+        card-width: 460px;
         inset: 24px;
         spacing: 18px;
         closed => { root.profile-edit-open = false; }
