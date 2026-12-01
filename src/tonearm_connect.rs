@@ -51,7 +51,11 @@ impl App {
         if self.connect.borrow().is_some() || !settings::connect_on() || account::current().is_none() {
             return;
         }
-        let Some(link) = Link::start(crate::update::VERSION) else { return };
+        let Some(mut link) = Link::start(crate::update::VERSION) else { return };
+        // A Party joined before connecting becomes the account's.
+        if let Some(here) = self.party.borrow().as_ref() {
+            link.set_party(Some(here.ticket()));
+        }
         *self.connect.borrow_mut() = Some(Linked { link, own: None, rows: Vec::new() });
         self.ui.set_connect_live(false);
         let weak = Rc::downgrade(self);
@@ -127,7 +131,9 @@ impl App {
             }
         }
         let (mine, playing) = self.connect_state();
-        let free = self.party.borrow().is_none();
+        // A guest's player shows the host. A host's account plays the Party
+        // on whichever device plays, and the rest are its remotes.
+        let free = self.party.borrow().as_ref().is_none_or(|h| h.ticket().host);
         let role = match self.connect.borrow_mut().as_mut() {
             Some(linked) => linked.link.step(mine, playing, free),
             None => return,
@@ -193,7 +199,22 @@ impl App {
                 self.friends_clear();
             }
             Todo::Friends(update) => self.friends_update(update),
+            Todo::Party(ticket) => self.party_from_account(ticket),
         }
+    }
+
+    /// This computer started, joined or left a Party: the account's other
+    /// devices follow.
+    pub(crate) fn connect_set_party(&self, ticket: Option<&tonearm_core::party::Ticket>) {
+        if let Some(linked) = self.connect.borrow_mut().as_mut() {
+            linked.link.set_party(ticket);
+        }
+    }
+
+    /// Whether this computer does the host's part of a Party: always,
+    /// unless another of the account's devices plays it.
+    pub(crate) fn connect_holds_party(&self) -> bool {
+        self.connect.borrow().as_ref().is_none_or(|l| l.link.holds_party())
     }
 
     /// A command from another device (or a Party guest), carried out with

@@ -26,6 +26,12 @@ use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_sync::Governor;
 
+impl Here {
+    pub(crate) fn ticket(&self) -> &Ticket {
+        &self.ticket
+    }
+}
+
 /// This computer's own queue, put aside while another device's songs show
 /// (a Party's host's, or the device Tonearm Connect controls).
 pub(crate) struct Own {
@@ -178,7 +184,7 @@ impl App {
             on_ui(move |app| {
                 app.ui.set_party_busy(false);
                 match result {
-                    Ok(ticket) => app.party_enter(ticket),
+                    Ok(ticket) => app.party_enter(ticket, false),
                     Err(e) => app.ui.set_party_note(e.into()),
                 }
             });
@@ -252,7 +258,7 @@ impl App {
                 match result {
                     Ok(ticket) => {
                         app.ui.set_party_ask_open(false);
-                        app.party_enter(ticket);
+                        app.party_enter(ticket, false);
                         app.party_listen(here);
                     }
                     Err(e) => app.ui.set_party_ask_error(e.into()),
@@ -261,7 +267,12 @@ impl App {
         });
     }
 
-    fn party_enter(self: &Rc<Self>, ticket: Ticket) {
+    /// Into a Party. `from_account` when another of the account's devices
+    /// is in it already (see `party_from_account`); otherwise they follow.
+    fn party_enter(self: &Rc<Self>, ticket: Ticket, from_account: bool) {
+        if !from_account {
+            self.connect_set_party(Some(&ticket));
+        }
         let live = Live::connect(&ticket);
         self.ui.set_party_on(true);
         self.ui.set_party_joining(false);
@@ -270,8 +281,9 @@ impl App {
         self.ui.set_party_code(ticket.code.clone().into());
         self.ui.set_party_playing("".into());
         self.ui.set_party_others(true);
-        // The host sees the invite at once, as Spotify shows it.
-        self.ui.set_party_invite_open(ticket.host);
+        // The host sees the invite at once, as Spotify shows it; not when
+        // the Party was started on another device.
+        self.ui.set_party_invite_open(ticket.host && !from_account);
         self.ui.set_party_members_open(false);
         if let Some(image) = qr_image(&ticket.code) {
             self.ui.set_party_qr(image);
@@ -306,8 +318,36 @@ impl App {
         });
     }
 
-    /// Back to no Party, with `note` as a toast when there is one.
+    /// The Party the account is in, from Tonearm Connect: another device
+    /// started or joined it (or it was already when this one came online),
+    /// so this computer goes in with the account's ticket; or the account
+    /// left it, so this computer leaves too, without telling the Party.
+    pub(crate) fn party_from_account(self: &Rc<Self>, ticket: Option<Ticket>) {
+        let current = self.party.borrow().as_ref().map(|h| (h.ticket.code.clone(), h.ticket.host));
+        match (ticket, current) {
+            (Some(ticket), Some((code, _))) if ticket.code == code => {}
+            (Some(ticket), current) => {
+                if current.is_some() {
+                    self.party_leave_here("");
+                }
+                let name = ticket.name.clone();
+                self.party_enter(ticket, true);
+                self.toast(format!("You're in {name}"));
+            }
+            (None, Some((_, host))) => self.party_leave_here(if host { "The Party ended" } else { "You left the Party" }),
+            (None, None) => {}
+        }
+    }
+
+    /// Back to no Party, with `note` as a toast when there is one. The
+    /// account's other devices leave it too.
     fn party_leave(self: &Rc<Self>, note: &str) {
+        self.connect_set_party(None);
+        self.party_leave_here(note);
+    }
+
+    /// Back to no Party on this computer alone.
+    fn party_leave_here(self: &Rc<Self>, note: &str) {
         self.party_timer.stop();
         let here = self.party.borrow_mut().take();
         if here.as_ref().is_some_and(|h| h.local) {
@@ -563,7 +603,10 @@ impl App {
                     return;
                 }
                 Event::Ended(reason) => {
+                    // Ended by this account's own host, maybe on another device.
+                    let host = self.party.borrow().as_ref().is_some_and(|h| h.ticket.host);
                     let note = match reason.as_str() {
+                        "ended by the host" if host => "The Party ended".to_string(),
                         "ended by the host" => "The host ended the Party".to_string(),
                         "" => "The Party ended".to_string(),
                         other => format!("The Party ended: {other}"),
@@ -575,9 +618,10 @@ impl App {
         }
         // A guest listening here keeps the host's song going.
         self.party_follow();
-        // The host's state, when it changed or now and then.
+        // The host's state, when it changed or now and then, from the
+        // account's device that plays the Party.
         let host = self.party.borrow().as_ref().is_some_and(|h| h.ticket.host);
-        if host {
+        if host && self.connect_holds_party() {
             let state = self.party_state();
             let mut party = self.party.borrow_mut();
             if let Some(here) = party.as_mut() {
@@ -606,6 +650,15 @@ impl App {
         self.party_show_line(&state);
         let guest = self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host);
         if !guest {
+            // Another of the account's devices plays the Party: who added
+            // its songs, for the avatars, and for when it moves here.
+            if !self.connect_holds_party() {
+                let adders = party::state_songs(&state).into_iter().filter_map(|(item, by)| Some((item.video_id?, by?)));
+                if let Some(here) = self.party.borrow_mut().as_mut() {
+                    here.adders.extend(adders);
+                }
+                self.sync_up_next();
+            }
             return;
         }
         let songs = party::state_songs(&state);
@@ -1153,8 +1206,12 @@ impl App {
         self.ui.set_party_playing(line.into());
     }
 
-    /// Carries out a guest's request, as host.
+    /// Carries out a guest's request, as host. Only on the account's device
+    /// that plays the Party: the others hear the request too.
     fn party_command(self: &Rc<Self>, from: &str, from_name: &str, command: &str, args: &Value) {
+        if !self.connect_holds_party() {
+            return;
+        }
         match command {
             "add" => {
                 let Some(item) = party::song_from(&args["item"]) else { return };

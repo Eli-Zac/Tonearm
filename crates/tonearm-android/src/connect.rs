@@ -71,7 +71,11 @@ pub(crate) fn begin() {
     if LINK.lock().unwrap().is_some() || !settings::connect_on() || account::current().is_none() {
         return;
     }
-    let Some(link) = Link::start(env!("CARGO_PKG_VERSION")) else { return };
+    let Some(mut link) = Link::start(env!("CARGO_PKG_VERSION")) else { return };
+    // A Party joined before connecting becomes the account's.
+    if let Some(ticket) = crate::party::ticket() {
+        link.set_party(Some(&ticket));
+    }
     *LINK.lock().unwrap() = Some(link);
     let stop = Arc::new(AtomicBool::new(false));
     *STOP.lock().unwrap() = Some(stop.clone());
@@ -87,6 +91,19 @@ pub(crate) fn begin() {
         })
         .ok();
     bump();
+}
+
+/// This phone started, joined or left a Party: the account's other devices follow.
+pub(crate) fn set_party(ticket: Option<&tonearm_core::party::Ticket>) {
+    if let Some(link) = LINK.lock().unwrap().as_mut() {
+        link.set_party(ticket);
+    }
+}
+
+/// Whether this phone does the host's part of a Party: always, unless
+/// another of the account's devices plays it.
+pub(crate) fn holds_party() -> bool {
+    LINK.lock().unwrap().as_ref().is_none_or(Link::holds_party)
 }
 
 /// Connected to the account's hub now, so Friends' updates come live.
@@ -218,7 +235,9 @@ impl Tonearm {
         }
         // Read before taking the link: as a remote, `playback` asks it.
         let (mine, playing) = self.connect_state();
-        let free = self.party().is_none();
+        // A guest's player shows the host. A host's account plays the Party
+        // on whichever device plays, and the rest are its remotes.
+        let free = self.party().is_none_or(|p| p.host);
         let (role, rows) = {
             let mut link = LINK.lock().unwrap();
             let Some(link) = link.as_mut() else { return };
@@ -274,6 +293,7 @@ impl Tonearm {
                 crate::friends::clear();
             }
             Todo::Friends(update) => crate::friends::update(update),
+            Todo::Party(ticket) => self.clone().party_from_account(ticket),
         }
     }
 

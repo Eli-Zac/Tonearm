@@ -289,6 +289,39 @@ is done the way multiroom players such as Snapcast do it, in
   answers "unknown message time", which the client takes as "stop asking"
   and doesn't show.
 
+### A Party belongs to the account
+
+With Tonearm Connect on, a Party is the account's, not one device's, as a
+Jam is on Spotify: whichever of the account's devices starts or joins it,
+all of them are in it, and it carries on when playback moves.
+
+- **The seat.** The account's Connect hub (`server/src/connect.ts`) keeps
+  the account's seat in the Party: its code, name, member id, token,
+  whether it hosts, and the device that plays it. A device that starts,
+  joins, leaves or ends a Party sends `{"type": "party", "party": seat}`
+  (null for none); the hub keeps it and passes it to the account's other
+  devices, and its `welcome` carries it to devices that come online later,
+  including after the app restarts.
+- **Following it.** Each device joins the Party's room with the account's
+  ticket (`connect_link::Todo::Party`), so the account is one member
+  however many devices it has. When the seat goes, a device leaves without
+  telling the room: the device that left already did. Ending, being
+  removed, or finding the Party over sets it to none for all.
+- **Hosting.** One device does the host's part (sends the state, carries
+  out the guests' requests, answers their searches):
+  `connect_link::Link::holds_party`. That is the device that plays for the
+  account (Connect's active device), which claims the seat when it starts
+  playing or playback moves to it; while none plays, the one that last
+  did; while that one is offline, the online device that can play with
+  the lowest id. The others are Connect remotes for it as without a Party,
+  keep the Party header, and pick up who added each song from the room's
+  state, so the avatars move with playback.
+- **As a guest.** Every device shows the host's songs, so none sends a
+  Connect state or becomes another's remote. Listening along stays each
+  device's own choice.
+- **Without Tonearm Connect** (off, or not signed in), a Party is the
+  device's alone, as before.
+
 ### Who can join
 
 - The host needs a Tonearm account (starting a Party is a signed-in request).

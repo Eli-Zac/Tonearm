@@ -139,7 +139,7 @@ fn main() {
     loop {
         if let Some(event) = connect.next_event(Duration::from_millis(200)) {
             match event {
-                Event::Welcome { you: me, devices: list, states } => {
+                Event::Welcome { you: me, devices: list, states, .. } => {
                     you = me.clone();
                     others = states.iter().filter(|(id, _)| *id != me).cloned().collect();
                     let you = &me;
@@ -255,6 +255,7 @@ fn main() {
                 Event::Refused(message) => println!("refused: {message}"),
                 Event::Reconnecting => println!("reconnecting"),
                 Event::Friends(update) => println!("friends: {update:?}"),
+                Event::Party(seat) => println!("party: {seat}"),
                 Event::SignedOut => {
                     println!("signed out");
                     return;

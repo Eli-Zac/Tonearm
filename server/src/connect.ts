@@ -58,6 +58,32 @@ interface Kept {
   at: number;
 }
 
+/** The account's seat in a Party, as the hub keeps it. */
+interface Seat {
+  code: string;
+  name: string;
+  member_id: string;
+  token: string;
+  host: boolean;
+  /** The device that plays the Party (the host's), or the one that joined. */
+  device: string;
+}
+
+/** A seat from a device, its fields checked and cut to size. Null if it isn't one. */
+function cleanSeat(v: any): Seat | null {
+  if (!v || typeof v !== "object") return null;
+  const text = (x: unknown, max: number) => (typeof x === "string" ? x.slice(0, max) : "");
+  const seat: Seat = {
+    code: text(v.code, 16),
+    name: text(v.name, 100),
+    member_id: text(v.member_id, 64),
+    token: text(v.token, 200),
+    host: v.host === true,
+    device: text(v.device, 64),
+  };
+  return seat.code && seat.token ? seat : null;
+}
+
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -304,7 +330,8 @@ export class ConnectHub extends DurableObject {
       const [client, server] = Object.values(pair) as any[];
       this.ctx.acceptWebSocket(server, [id]);
       server.serializeAttachment({ ...info, seen: Date.now() });
-      this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states() });
+      const party = (await this.ctx.storage.get("party")) ?? null;
+      this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states(), party });
       this.broadcastDevices();
       await this.armAlarm();
       return new Response(null, { status: 101, webSocket: client } as any);
@@ -357,6 +384,22 @@ export class ConnectHub extends DurableObject {
           can_play: message.can_play !== false,
         });
         this.broadcastDevices();
+        return;
+      }
+
+      // The Party the account is in (null: none), so all its devices are in
+      // it together: which one, the account's ticket for it, and the device
+      // that plays it. Kept until a device changes it, for devices that
+      // come online later.
+      case "party": {
+        const party = cleanSeat(message.party);
+        if (message.party != null && !party) {
+          this.send(ws, { type: "error", error: "that isn't a Party" });
+          return;
+        }
+        if (party) await storage.put("party", party);
+        else await storage.delete("party");
+        this.broadcast({ type: "party", party }, ws);
         return;
       }
 

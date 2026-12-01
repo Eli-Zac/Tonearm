@@ -11,10 +11,18 @@
 //! An app owns one [`Link`] while signed in with Tonearm Connect on, and
 //! each beat (a few times a second) it calls [`Link::events`] and carries
 //! out what comes back, then [`Link::step`] with what it plays itself.
+//!
+//! A Party belongs to the account, not to one device: the hub keeps the
+//! account's seat in it (its ticket), and every device joins with that
+//! seat ([`Todo::Party`]), so the Party carries on whichever device plays.
+//! A hosted Party is played by one device at a time, the one that plays
+//! for the account (see [`Link::holds_party`]); the others are remotes for
+//! it, as without a Party. In a Party as a guest, every device shows the
+//! host's songs, so none is a remote for another.
 
 use crate::connect::{self, Connect, Device, Event, HandOff};
 use crate::innertube::model::Item;
-use crate::party::{self, Clock, Pacer};
+use crate::party::{self, Clock, Pacer, Ticket};
 use crate::session::{Repeat, Session};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -42,6 +50,62 @@ pub enum Todo {
     SignedOut,
     /// For Friends (docs/friends.md): a friend's song, a request, an invite or ask.
     Friends(crate::friends::Update),
+    /// The account is in this Party now (another device started or joined
+    /// it, or it was already when this one came online): the app joins it
+    /// with this ticket, as the account. None: the account left it, so the
+    /// app leaves too, without telling the Party (the other device did).
+    Party(Option<Ticket>),
+}
+
+/// The account's seat in a Party, as the hub keeps it.
+#[derive(Clone, Debug, PartialEq)]
+struct Seat {
+    ticket: Ticket,
+    /// The device that plays a hosted Party: the one that plays for the
+    /// account, else the one that last did.
+    device: String,
+}
+
+fn seat_json(seat: &Seat) -> Value {
+    let t = &seat.ticket;
+    json!({
+        "code": t.code, "name": t.name, "member_id": t.member_id, "token": t.token,
+        "host": t.host, "device": seat.device,
+    })
+}
+
+fn seat_from(v: &Value) -> Option<Seat> {
+    let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+    let ticket = Ticket {
+        code: text("code"),
+        name: text("name"),
+        member_id: text("member_id"),
+        token: text("token"),
+        host: v["host"].as_bool().unwrap_or(false),
+    };
+    (!ticket.code.is_empty() && !ticket.token.is_empty()).then(|| Seat { ticket, device: text("device") })
+}
+
+/// Whether device `you` plays a hosted Party that `device` last played,
+/// with `devices` online: that device, or while it is offline, the online
+/// device that can play with the lowest id, so exactly one does.
+fn holder(device: &str, you: &str, devices: &[Device]) -> bool {
+    if device == you {
+        return true;
+    }
+    if devices.iter().any(|d| d.id == device) {
+        return false;
+    }
+    devices.iter().filter(|d| d.can_play).map(|d| d.id.as_str()).min() == Some(you)
+}
+
+/// Whether two seats are the same place in the same Party.
+fn same_party(a: Option<&Seat>, b: Option<&Seat>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.ticket.code == b.ticket.code && a.ticket.token == b.ticket.token,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// A command between devices, read from its name and arguments.
@@ -283,6 +347,11 @@ pub struct Link {
     remote: Option<Remote>,
     /// A move away is under way: whether it played when asked.
     giving_up: Option<bool>,
+    /// The Party the account is in, as far as this device knows.
+    party: Option<Seat>,
+    /// This device changed the Party while the hub couldn't hear it: it is
+    /// sent once welcomed, in place of what the hub kept.
+    party_unsent: bool,
 }
 
 impl Link {
@@ -304,7 +373,55 @@ impl Link {
             idle: true,
             remote: None,
             giving_up: None,
+            party: None,
+            party_unsent: false,
         }
+    }
+
+    /// This device started, joined, left or ended a Party (or was removed,
+    /// or found it over): the account's other devices follow.
+    pub fn set_party(&mut self, ticket: Option<&Ticket>) {
+        let seat = ticket.map(|t| Seat { ticket: t.clone(), device: self.you.clone() });
+        if self.party == seat {
+            return;
+        }
+        self.party = seat;
+        if self.live_now {
+            self.send_party();
+        } else {
+            self.party_unsent = true;
+        }
+    }
+
+    fn send_party(&mut self) {
+        self.party_unsent = false;
+        self.live.send_party(self.party.as_ref().map_or(Value::Null, seat_json));
+    }
+
+    /// Whether this device does the host's part of the account's Party:
+    /// sends what plays and carries out the guests' requests. Only one
+    /// device does: the one that plays for the account (it is no remote),
+    /// or, while none does, the one that last did. True outside a hosted
+    /// Party, and before the hub has said anything.
+    pub fn holds_party(&self) -> bool {
+        if self.remote.is_some() {
+            return false;
+        }
+        match &self.party {
+            Some(seat) if seat.ticket.host && self.live_now => holder(&seat.device, &self.you, &self.devices),
+            _ => true,
+        }
+    }
+
+    /// The account's Party, from the hub: the app follows when it changed.
+    fn party_from_hub(&mut self, seat: Option<Seat>, todo: &mut Vec<Todo>) {
+        if same_party(self.party.as_ref(), seat.as_ref()) {
+            // Only which device plays it may have changed.
+            self.party = seat;
+            return;
+        }
+        todo.push(Todo::Party(seat.as_ref().map(|s| s.ticket.clone())));
+        self.party = seat;
     }
 
     /// Connected and welcomed.
@@ -327,13 +444,23 @@ impl Link {
         let mut todo = Vec::new();
         for event in self.live.events() {
             match event {
-                Event::Welcome { you, devices, states } => {
+                Event::Welcome { you, devices, states, party } => {
                     self.states = states.into_iter().filter(|(id, _)| *id != you).collect();
                     self.you = you;
                     self.devices = devices;
                     self.live_now = true;
                     self.pacer.reset();
+                    if self.party_unsent {
+                        // What this device did while away counts over what the hub kept.
+                        if let Some(seat) = self.party.as_mut() {
+                            seat.device = self.you.clone();
+                        }
+                        self.send_party();
+                    } else {
+                        self.party_from_hub(seat_from(&party), &mut todo);
+                    }
                 }
+                Event::Party(party) => self.party_from_hub(seat_from(&party), &mut todo),
                 Event::Devices(devices) => {
                     self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));
                     self.devices = devices;
@@ -384,7 +511,11 @@ impl Link {
         if !self.live_now {
             return if self.remote.is_some() { Role::Remote { changed: false } } else { Role::Own };
         }
-        let mut mine = if self.remote.is_some() { Value::Null } else { mine };
+        // A guest's devices all show the host: none plays for the account.
+        let guest = self.party.as_ref().is_some_and(|s| !s.ticket.host);
+        let may_be_remote = may_be_remote && !guest;
+        let playing = playing && !guest;
+        let mut mine = if self.remote.is_some() || guest { Value::Null } else { mine };
         if self.remote.is_none() {
             if playing && !self.was_playing {
                 self.since = Some(self.server_now());
@@ -402,10 +533,18 @@ impl Link {
         // (its `since` and its place's stamp) or on a device shown here.
         let played_elsewhere = self.states.values().any(|s| s["playing"].as_bool() == Some(true));
         self.live.clock_needed(playing || played_elsewhere);
-        let active = {
+        let top = {
             let all = self.states.iter().map(|(id, s)| (id.as_str(), s)).chain([(self.you.as_str(), &mine)]);
-            connect::active(all).filter(|id| *id != self.you && may_be_remote).map(str::to_string)
+            connect::active(all).map(str::to_string)
         };
+        // Playing for the account, this device plays its Party too.
+        if top.as_deref() == Some(self.you.as_str()) {
+            if let Some(seat) = self.party.as_mut().filter(|s| s.ticket.host && s.device != self.you) {
+                seat.device = self.you.clone();
+                self.send_party();
+            }
+        }
+        let active = top.filter(|id| *id != self.you && may_be_remote);
         let role = match active {
             Some(id) => {
                 let state = self.states.get(&id).cloned().unwrap_or(Value::Null);
@@ -640,6 +779,41 @@ mod tests {
         assert!(s["volume"].is_null());
         // A wild delay is not believed.
         assert_eq!(s["heard_ms"].as_u64(), Some(MAX_HEARD_MS));
+    }
+
+    #[test]
+    fn a_seat_goes_through_the_hub_and_back() {
+        let ticket = Ticket { code: "K7Q-M4P".into(), name: "Eli's Party".into(), member_id: "m1".into(), token: "t".into(), host: true };
+        let seat = Seat { ticket: ticket.clone(), device: "pc".into() };
+        assert_eq!(seat_from(&seat_json(&seat)), Some(seat.clone()));
+        assert_eq!(seat_from(&Value::Null), None);
+        assert_eq!(seat_from(&json!({"code": "K7Q-M4P"})), None);
+        // Another device playing it is the same Party; another seat is not.
+        let moved = Seat { device: "phone".into(), ..seat.clone() };
+        assert!(same_party(Some(&seat), Some(&moved)));
+        let other = Seat { ticket: Ticket { token: "u".into(), ..ticket }, device: "pc".into() };
+        assert!(!same_party(Some(&seat), Some(&other)));
+        assert!(!same_party(Some(&seat), None));
+    }
+
+    #[test]
+    fn one_device_plays_a_hosted_party() {
+        let device = |id: &str, can_play: bool| Device {
+            id: id.into(),
+            name: id.into(),
+            kind: "computer".into(),
+            model: String::new(),
+            version: String::new(),
+            can_play,
+        };
+        let online = [device("b", true), device("c", true), device("a", false)];
+        // The one that played it last, while it is online.
+        assert!(holder("c", "c", &online));
+        assert!(!holder("c", "b", &online));
+        // Gone: the lowest id of those that can play, and no other.
+        assert!(holder("gone", "b", &online));
+        assert!(!holder("gone", "c", &online));
+        assert!(!holder("gone", "a", &online));
     }
 
     #[test]

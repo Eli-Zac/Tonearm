@@ -56,9 +56,13 @@ impl HandOff {
 /// Something that happened, from the hub.
 #[derive(Debug)]
 pub enum Event {
-    /// Connected (again): this device's id, who is online, and what each
-    /// device that reported one plays (device id, state).
-    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)> },
+    /// Connected (again): this device's id, who is online, what each
+    /// device that reported one plays (device id, state), and the Party
+    /// the account is in (null for none; see [`Event::Party`]).
+    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value },
+    /// Another device changed the Party the account is in: its seat, as
+    /// [`Connect::send_party`] sends it, or null when it left.
+    Party(Value),
     /// Who is online changed.
     Devices(Vec<Device>),
     /// What a device (`from`) plays now. `state` is null once it plays
@@ -144,7 +148,9 @@ fn event(v: &Value) -> Option<Event> {
             you: text(v, "you"),
             devices: devices(&v["devices"]),
             states: states(&v["states"]),
+            party: v["party"].clone(),
         },
+        "party" => Event::Party(v["party"].clone()),
         "devices" => Event::Devices(devices(&v["devices"])),
         "state" => Event::State { from: text(v, "from"), state: v["state"].clone() },
         "command" => Event::Command {
@@ -255,6 +261,12 @@ impl Connect {
         self.socket.send(json!({ "type": "command", "to": to, "command": command, "args": args }));
     }
 
+    /// The Party the account is in, for all its devices (null: none). The
+    /// hub keeps it for devices that come online later.
+    pub fn send_party(&self, seat: Value) {
+        self.socket.send(json!({ "type": "party", "party": seat }));
+    }
+
     /// Moves what device `from` plays to device `to`; `from` stops once
     /// `to` plays. Either may be this device.
     pub fn transfer(&self, from: &str, to: &str) {
@@ -308,7 +320,8 @@ mod tests {
                 {"name": "no id"}
             ]
         });
-        let Some(Event::Welcome { you, devices, states }) = event(&welcome) else { panic!() };
+        let Some(Event::Welcome { you, devices, states, party }) = event(&welcome) else { panic!() };
+        assert!(party.is_null());
         assert_eq!(you, "d1");
         assert_eq!(states.len(), 1);
         assert_eq!((states[0].0.as_str(), &states[0].1["playing"]), ("d2", &json!(true)));

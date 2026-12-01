@@ -176,6 +176,11 @@ static TV: Mutex<tonearm_core::cast::TvToggles> =
 /// The Party thread for the current Party should stop.
 static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
+/// The ticket of the Party this phone is in.
+pub(crate) fn ticket() -> Option<Ticket> {
+    PARTY.lock().unwrap().as_ref().map(|h| h.ticket.clone())
+}
+
 pub(crate) fn note(text: impl Into<String>) {
     NOTES.lock().unwrap().push(text.into());
 }
@@ -244,7 +249,7 @@ impl Tonearm {
             return Ok(());
         }
         let ticket = party::start(&name)?;
-        self.party_enter(ticket);
+        self.party_enter(ticket, false);
         Ok(())
     }
 
@@ -255,7 +260,7 @@ impl Tonearm {
         }
         let code = party::code_from(&code).ok_or_else(|| "That isn't a Party code or link".to_string())?;
         let ticket = party::join(&code, &name)?;
-        self.party_enter(ticket);
+        self.party_enter(ticket, false);
         Ok(())
     }
 
@@ -312,14 +317,9 @@ impl Tonearm {
     /// The host ends the Party; a guest leaves it, and has their own queue
     /// and song back, paused where they were.
     pub fn party_end(&self) {
-        let Some(here) = PARTY.lock().unwrap().take() else { return };
-        if here.local {
-            self.party_restore_own();
-        }
-        self.changed();
-        if let Some(stop) = STOP.lock().unwrap().take() {
-            stop.store(true, Ordering::SeqCst);
-        }
+        let Some(here) = self.party_leave_here() else { return };
+        // The account's other devices leave it too.
+        crate::connect::set_party(None);
         if here.ticket.host {
             let ticket = here.ticket.clone();
             std::thread::spawn(move || {
@@ -334,9 +334,6 @@ impl Tonearm {
                 drop(live);
             });
         }
-        ADDERS.lock().unwrap().take();
-        bump();
-        self.cast_parts_changed();
     }
 
     /// The "On the TV" toggles, for the Party's ⋯ menu.
@@ -678,7 +675,55 @@ impl Tonearm {
         self.changed();
     }
 
-    fn party_enter(self: Arc<Self>, ticket: Ticket) {
+    /// The Party the account is in, from Tonearm Connect: another device
+    /// started or joined it (or it was already when this phone came
+    /// online), so this phone goes in with the account's ticket; or the
+    /// account left it, so this phone leaves too, without telling the Party.
+    pub(crate) fn party_from_account(self: Arc<Self>, ticket: Option<Ticket>) {
+        let current = PARTY.lock().unwrap().as_ref().map(|h| (h.ticket.code.clone(), h.ticket.host));
+        match (ticket, current) {
+            (Some(ticket), Some((code, _))) if ticket.code == code => {}
+            (Some(ticket), current) => {
+                if current.is_some() {
+                    self.party_leave_here();
+                }
+                // A guest's entering says so itself.
+                if ticket.host {
+                    note(format!("You're in {}", ticket.name));
+                }
+                self.party_enter(ticket, true);
+            }
+            (None, Some((_, host))) => {
+                self.party_leave_here();
+                note(if host { "The Party ended" } else { "You left the Party" });
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Out of the Party on this phone alone: a guest's own queue and song
+    /// back, the Party's thread stopped. What it was, if there was one.
+    fn party_leave_here(&self) -> Option<Here> {
+        let here = PARTY.lock().unwrap().take()?;
+        if here.local {
+            self.party_restore_own();
+        }
+        self.changed();
+        if let Some(stop) = STOP.lock().unwrap().take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        ADDERS.lock().unwrap().take();
+        bump();
+        self.cast_parts_changed();
+        Some(here)
+    }
+
+    /// Into a Party. `from_account` when another of the account's devices
+    /// is in it already (see `party_from_account`); otherwise they follow.
+    fn party_enter(self: Arc<Self>, ticket: Ticket, from_account: bool) {
+        if !from_account {
+            crate::connect::set_party(Some(&ticket));
+        }
         let live = Arc::new(Live::connect(&ticket));
         let stop = Arc::new(AtomicBool::new(false));
         *STOP.lock().unwrap() = Some(stop.clone());
@@ -735,7 +780,8 @@ impl Tonearm {
             if !ticket.host {
                 self.party_follow();
             }
-            if ticket.host {
+            // Sent by the account's device that plays the Party.
+            if ticket.host && crate::connect::holds_party() {
                 if RESEND.swap(false, Ordering::SeqCst) {
                     pacer.reset();
                 }
@@ -752,6 +798,8 @@ impl Tonearm {
         let mut over: Option<String> = None;
         // The guest's songs changed, so the player and queue read them again.
         let moved;
+        // What the host plays, while another of the account's devices may play it.
+        let mut host_state = None;
         {
             let mut party = PARTY.lock().unwrap();
             let Some(here) = party.as_mut() else { return false };
@@ -769,7 +817,12 @@ impl Tonearm {
                     }
                 }
                 Event::Members(members) => here.members = members,
-                Event::State(state) => take_state(here, state, false),
+                Event::State(state) => {
+                    if ticket.host {
+                        host_state = Some(state.clone());
+                    }
+                    take_state(here, state, false)
+                }
                 Event::Settings { others_control } => here.others_control = others_control,
                 Event::Refused(message) => {
                     // What a guest expected to happen didn't: back to the
@@ -785,6 +838,8 @@ impl Tonearm {
                 Event::Removed => over = Some("The host removed you from the Party".into()),
                 Event::Ended(reason) => {
                     over = Some(match reason.as_str() {
+                        // Ended by this account's own host, maybe on another device.
+                        "ended by the host" if ticket.host => "The Party ended".into(),
                         "ended by the host" => "The host ended the Party".into(),
                         "" => "The Party ended".into(),
                         other => format!("The Party ended: {other}"),
@@ -792,7 +847,9 @@ impl Tonearm {
                 }
                 Event::Command { from, from_name, command, args } => {
                     drop(party);
-                    if ticket.host {
+                    // Every one of the account's devices hears it; the one
+                    // that plays the Party carries it out.
+                    if ticket.host && crate::connect::holds_party() {
                         self.party_command(live, &from, &from_name, &command, &args);
                     }
                     bump();
@@ -801,20 +858,25 @@ impl Tonearm {
             }
             moved = songs_key(here) != before;
         }
+        // Another of the account's devices plays the Party: who added its
+        // songs, for the avatars, and for when it moves here.
+        if let Some(state) = host_state.filter(|_| !crate::connect::holds_party()) {
+            for (item, by) in party::state_songs(&state) {
+                if let (Some(id), Some(by)) = (item.video_id, by) {
+                    adder_set(&id, &by);
+                }
+            }
+        }
         if moved {
             self.changed();
         }
         bump();
         if let Some(message) = over {
-            if PARTY.lock().unwrap().take().is_some_and(|h| h.local) {
-                self.party_restore_own();
-            }
-            ADDERS.lock().unwrap().take();
+            // A guest's own queue and song come back. The account's other
+            // devices leave it too.
+            self.party_leave_here();
+            crate::connect::set_party(None);
             note(message);
-            // A guest's own queue and song come back.
-            self.changed();
-            bump();
-            self.cast_parts_changed();
             return false;
         }
         true
