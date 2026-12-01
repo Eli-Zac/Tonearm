@@ -61,6 +61,12 @@ class PlaybackService : MediaLibraryService() {
             .setSessionActivity(open)
             .setBitmapLoader(ArtBitmapLoader(this))
             .setMediaButtonPreferences(car.buttons(full = false))
+            // No place in the song sent every 3 seconds: Android Auto took
+            // each as a new state and scrolled its queue back to the song
+            // playing. The state carries its speed and when it was taken,
+            // so controllers run the place on themselves; seeks, skips and
+            // pauses still go out as they happen.
+            .setPeriodicPositionUpdateEnabled(false)
             // Skip keeps its place on every controller: a Galaxy Watch
             // otherwise puts the like and shuffle buttons where skip goes.
             .setSessionExtras(

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaMetadata
@@ -48,22 +49,62 @@ class CoverPlayer(player: Player, private val context: Context, private val work
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 main.post { changed() }
             }
+
+            // Playing on another device or here again: the car's artist
+            // line names the device, or stops naming it.
+            override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) {
+                main.post { changed() }
+            }
         })
     }
 
+    /** Each listener as handed on: told this player's device info, not the
+     *  wrapped player's, as the session takes it from the event. */
+    private val handedOn = HashMap<Player.Listener, Player.Listener>()
+
     override fun addListener(listener: Player.Listener) {
         listeners += listener
-        super.addListener(listener)
+        val wrapper = object : Player.Listener by listener {
+            override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) = listener.onDeviceInfoChanged(getDeviceInfo())
+        }
+        handedOn[listener] = wrapper
+        super.addListener(wrapper)
     }
 
     override fun removeListener(listener: Player.Listener) {
         listeners -= listener
-        super.removeListener(listener)
+        super.removeListener(handedOn.remove(listener) ?: listener)
+    }
+
+    /** The device the music plays on while this phone is its remote: the
+     *  Tonearm Connect device, or the Cast device. Null while it plays here. */
+    private fun elsewhere(): String? {
+        val core = (context.applicationContext as TonearmApp).core
+        val playback = core.playback()
+        if (playback.connect && playback.party.startsWith("Playing on ")) return playback.party.removePrefix("Playing on ")
+        if (core.casting()) {
+            val cast = core.castState()
+            return cast.devices.getOrNull(cast.active)?.name
+        }
+        return null
+    }
+
+    /** In the car, playback elsewhere shows as the device's name before the
+     *  artist ("On Eli's laptop • Wisp"): reported as remote, Android Auto
+     *  says only "On another device". The car's volume is its own anyway. */
+    override fun getDeviceInfo(): DeviceInfo {
+        val info = super.getDeviceInfo()
+        if (carConnected && info.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE && elsewhere() != null) return DeviceInfo.UNKNOWN
+        return info
     }
 
     override fun getMediaMetadata(): MediaMetadata {
         val meta = super.getMediaMetadata()
-        if (carConnected) return meta
+        if (carConnected) {
+            val device = elsewhere() ?: return meta
+            val artist = meta.artist?.toString().orEmpty()
+            return meta.buildUpon().setArtist(if (artist.isEmpty()) "On $device" else "On $device • $artist").build()
+        }
         val source = ArtProvider.source(meta.artworkUri) ?: return meta
         val data = bytes?.takeIf { it.first == source }?.second
             ?: ArtProvider.cached(context, source)?.let { file -> runCatching { file.readBytes() }.getOrNull() }
@@ -109,12 +150,17 @@ class CoverPlayer(player: Player, private val context: Context, private val work
         }
     }
 
-    /** Tells the session the song's details changed, so it reads them again. */
+    /** Tells the session the song's details (and where it plays) changed,
+     *  so it reads them again. */
     private fun changed() {
         val meta = mediaMetadata
-        val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
+        val device = deviceInfo
+        val events = Player.Events(
+            FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).add(Player.EVENT_DEVICE_INFO_CHANGED).build(),
+        )
         listeners.toList().forEach {
             it.onMediaMetadataChanged(meta)
+            it.onDeviceInfoChanged(device)
             it.onEvents(this, events)
         }
     }

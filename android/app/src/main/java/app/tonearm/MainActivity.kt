@@ -53,6 +53,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -206,6 +208,7 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
         fun read() {
             val playback = core.playback()
             clock.longValue = c.currentPosition
+            val place = TonearmPlayer.placeOf(c.currentMediaItem).takeIf { it >= 0 } ?: c.currentMediaItemIndex
             val next = if (c.mediaItemCount == 0) null else NowPlaying(
                 id = c.currentMediaItem?.mediaId,
                 // The item's own details, not the player's: on a skip the
@@ -219,11 +222,13 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
                 // From the core: the player keeps errors from Media3.
                 error = playback.takeIf { it.state == uniffi.tonearm_android.PlayState.FAILED }
                     ?.error?.ifEmpty { "Couldn't play this song" },
-                index = c.currentMediaItemIndex,
+                // The place in the whole queue: the player's playlist starts
+                // at the song playing (see TonearmPlayer.playlist).
+                index = place,
                 queueVersion = playback.version,
                 party = playback.party,
                 connect = playback.connect,
-                count = c.mediaItemCount,
+                count = place - c.currentMediaItemIndex + c.mediaItemCount,
                 repeat = c.repeatMode,
             )
             // A new object only when something besides the position moved:
@@ -267,6 +272,7 @@ fun MiniPlayer(
     onOpen: () -> Unit,
 ) {
     val output = rememberOutputDevice()
+    val car = rememberCar()
     val density = LocalDensity.current
     // A little space between one song and the next as they slide.
     val gap = with(density) { 24.dp.toPx() }
@@ -298,8 +304,11 @@ fun MiniPlayer(
         else -> null
     }
     val previous = if (now.index > 0 && now.index - 1 < count) now.index - 1 else null
+    // The songs either side, from the core's queue: the player's playlist
+    // leaves out the songs already played.
+    val core = (LocalContext.current.applicationContext as TonearmApp).core
     fun metaAt(index: Int?): MediaMetadata? =
-        index?.let { runCatching { controller.getMediaItemAt(it).mediaMetadata }.getOrNull() }
+        index?.let { i -> runCatching { core.queue().getOrNull(i)?.let { TonearmPlayer.mediaItem(it).mediaMetadata } }.getOrNull() }
     val hasNext by rememberUpdatedState(next != null)
     val previousIndex by rememberUpdatedState(previous)
     val spanNow by rememberUpdatedState(span)
@@ -329,7 +338,7 @@ fun MiniPlayer(
     // only as it crosses the middle, not every frame.
     val side by remember(shift) { derivedStateOf { kotlin.math.sign(pull + shift).toInt() } }
 
-    val line = miniLine(now, cast, output)
+    val line = miniLine(now, cast, output, car)
     Column(
         Modifier
             .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -366,7 +375,7 @@ fun MiniPlayer(
                                 // Straight to the song before, not a restart
                                 // of this one, as Previous gives past three
                                 // seconds.
-                                else controller.seekTo(back!!, 0)
+                                else scope.launch(Dispatchers.IO) { runCatching { core.skipTo(back!!.toUInt()) } }
                                 // The queue never moved (the end of it, say):
                                 // back it comes.
                                 delay(2500)
@@ -501,14 +510,15 @@ private fun MiniWords(meta: MediaMetadata?, joined: Boolean, modifier: Modifier 
 
 /**
  * The mini player's second line, when it has one: why the song failed, the
- * Party or Tonearm Connect device it plays on, the Cast device, or the
- * headphones the phone plays through, by name. Nothing for the phone's own
- * speaker.
+ * Party or Tonearm Connect device it plays on, the Cast device, the car on
+ * Android Auto, or the headphones the phone plays through, by name. Nothing
+ * for the phone's own speaker.
  */
 private fun miniLine(
     now: NowPlaying,
     cast: uniffi.tonearm_android.CastState?,
     output: OutputDevice?,
+    car: String?,
 
 ): (@Composable () -> Unit)? {
     val casting = cast?.devices?.getOrNull(cast.active)?.takeIf { cast.active >= 0 }
@@ -521,6 +531,19 @@ private fun miniLine(
                     CastMark(Tonearm.accent, Modifier.size(12.dp))
                     Spacer(Modifier.width(6.dp))
                     DeviceText((if (cast.connecting) "Connecting to " else "") + casting.name)
+                }
+            }
+        }
+        // On Android Auto, the car it plays in, as Spotify shows it.
+        car != null -> {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painterResource(R.drawable.ic_android_auto),
+                        null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    DeviceText(car)
                 }
             }
         }

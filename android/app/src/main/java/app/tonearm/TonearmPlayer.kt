@@ -195,7 +195,8 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                 },
             )
             .setContentPositionMs { core.playback().positionMs.toLong() }
-        if (queue.isNotEmpty()) builder.setCurrentMediaItemIndex(p.index.toInt().coerceIn(0, queue.size - 1))
+        // The playlist starts at the song playing.
+        if (queue.isNotEmpty()) builder.setCurrentMediaItemIndex(0)
         // Casting is a remote playback: Android then sends the volume keys
         // here, and shows the device's volume in its own slider.
         if (castOn) {
@@ -213,37 +214,51 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         return builder.build()
     }
 
-    /** The queue as Media3's items, built once per queue: a song change
-     *  asks for the state several times (loading, playing, its length),
-     *  and rebuilding every item each time held up the main thread just as
-     *  the mini player slides. Only the item playing, which carries the
-     *  song's length, is made again. */
+    /** The playlist Media3 shows (Android Auto's queue, the watch): the song
+     *  playing and the songs after it, as Spotify's queue shows, never the
+     *  ones already played. Each item carries its place in the whole queue
+     *  (see [PLACE]), which the app's own screens and seeks go by.
+     *
+     *  Items are kept, by place, while their song is the same: the car
+     *  draws its queue again from the top whenever the list it is given
+     *  differs, so a list built afresh with the same songs (the core's
+     *  queue read again) must come out equal. Built new, items also held up
+     *  the main thread just as the mini player slides. */
     private var items: List<MediaItemData> = emptyList()
     private var itemsOf: List<Song>? = null
     private var itemsAt = -1
     private var itemsLength = 0uL
+    /** Each place's item as last made: its song, the length it carries (0
+     *  for all but the song playing) and the item. */
+    private var made: Map<Int, Triple<Song, ULong, MediaItemData>> = emptyMap()
 
     private fun item(i: Int, song: Song, durationMs: ULong): MediaItemData {
-        val item = MediaItemData.Builder(song.videoId + "#" + i).setMediaItem(mediaItem(song))
+        val item = MediaItemData.Builder(song.videoId + "#" + i).setMediaItem(mediaItem(song, i))
         if (durationMs > 0u) item.setDurationUs(durationMs.toLong() * 1000)
         return item.build()
     }
 
+    /** Where in the whole queue the playlist starts: the song playing. */
+    private var playlistStart = 0
+
     private fun playlist(p: Playback): List<MediaItemData> {
-        val at = p.index.toInt()
+        val at = p.index.toInt().coerceIn(0, (queue.size - 1).coerceAtLeast(0))
         val length = p.durationMs
-        if (itemsOf !== queue) {
-            items = queue.mapIndexed { i, song -> item(i, song, if (i == at) length else 0u) }
-        } else if (at != itemsAt || length != itemsLength) {
-            val fresh = items.toMutableList()
-            // The song left loses its length, as a freshly built one has none.
-            if (itemsAt in queue.indices && itemsAt != at) fresh[itemsAt] = item(itemsAt, queue[itemsAt], 0u)
-            if (at in queue.indices) fresh[at] = item(at, queue[at], length)
-            items = fresh
+        if (itemsOf === queue && at == itemsAt && length == itemsLength) return items
+        val kept = made
+        val fresh = HashMap<Int, Triple<Song, ULong, MediaItemData>>()
+        items = (at until queue.size).map { i ->
+            val song = queue[i]
+            val wanted = if (i == at) length else 0u
+            val item = kept[i]?.takeIf { it.first == song && it.second == wanted }?.third ?: item(i, song, wanted)
+            fresh[i] = Triple(song, wanted, item)
+            item
         }
+        made = fresh
         itemsOf = queue
         itemsAt = at
         itemsLength = length
+        playlistStart = at
         return items
     }
 
@@ -288,12 +303,14 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         val current = playback.index.toInt()
+        // The playlist starts at the song playing: its places are counted from there.
+        val target = if (mediaItemIndex == C.INDEX_UNSET) C.INDEX_UNSET else playlistStart + mediaItemIndex
         return when (seekCommand) {
             // The core keeps the desktop's rules for next and previous.
             COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> skip { core.next() }
             COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> skip { core.previous() }
-            else -> if (mediaItemIndex != current && mediaItemIndex != C.INDEX_UNSET) {
-                skip { core.skipTo(mediaItemIndex.toUInt()) }
+            else -> if (target != current && target != C.INDEX_UNSET) {
+                skip { core.skipTo(target.toUInt()) }
             } else {
                 core.seek(positionMs.coerceAtLeast(0) / 1000f)
                 later { refresh() }
@@ -465,10 +482,18 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         /** The device's volume as Android's keys see it: 0 to 20. */
         private const val VOLUME_STEPS = 20
 
-        fun mediaItem(song: Song): MediaItem = MediaItem.Builder()
+        /** A playlist item's place in the whole queue, in its metadata's
+         *  extras: the playlist leaves out the songs already played. */
+        const val PLACE = "tonearm.place"
+
+        /** The place in the whole queue of the controller's current item. */
+        fun placeOf(item: MediaItem?): Int = item?.mediaMetadata?.extras?.getInt(PLACE, -1) ?: -1
+
+        fun mediaItem(song: Song, place: Int = -1): MediaItem = MediaItem.Builder()
             .setMediaId(song.videoId)
             .setMediaMetadata(
                 MediaMetadata.Builder()
+                    .setExtras(if (place >= 0) android.os.Bundle().apply { putInt(PLACE, place) } else null)
                     .setTitle(song.title)
                     .setArtist(song.artist)
                     .setAlbumTitle(song.album.ifEmpty { null })

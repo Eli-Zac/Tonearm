@@ -15,6 +15,12 @@
     <!-- Downloads finishing with the app closed. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- Android Auto's provider that says whether the phone is on a car's
+         screen (CarConnection.kt), for the mini player's line. -->
+    <queries>
+        <provider android:authorities="androidx.car.app.connection" />
+    </queries>
+
     <application
         android:name=".TonearmApp"
         android:label="Tonearm"
