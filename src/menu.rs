@@ -73,12 +73,15 @@ pub enum Action {
     /// One of the hero's buttons, folded into the dots menu for want of
     /// room: 1 shuffle, 2 mix, 3 follow, 4 save, 5 download.
     Hero(u8),
+    /// Opens the page's collaborative playlist's Collaborate panel.
+    Collaborate,
+    /// Who may vote on the page's playlist: 1 everyone, 2 collaborators
+    /// only, 3 no one.
+    VotePermission(u8),
 }
 
 /// What the name prompt is asking for.
 pub enum Prompt {
-    /// A name for a new playlist, which this song goes in.
-    NewPlaylist(Option<Item>),
     /// A new name for this playlist.
     Rename(String),
     /// Yes to delete this playlist, with its title.
@@ -348,6 +351,20 @@ impl App {
         if let Some(id) = header.byline_browse_id.clone() {
             lines.glyph("Go to artist", artist, Action::Browse(id));
         }
+        // A collaborative playlist of the user's own: its Collaborate panel,
+        // and who may vote, as the two choices it isn't already.
+        if header.collaboration_settings {
+            let people = lines.icons.get_artist();
+            lines.glyph("Collaborate", people, Action::Collaborate);
+        }
+        if let Some(now) = header.vote_permission {
+            let up = lines.icons.get_heart();
+            for (value, label) in [(1u8, "Let everyone vote"), (2, "Only collaborators vote"), (3, "Turn off voting")] {
+                if value != now {
+                    lines.glyph(label, up.clone(), Action::VotePermission(value));
+                }
+            }
+        }
         if let Some(playlist) = header.playlist_id.clone().filter(|_| header.editable) {
             let (settings, trash) = (lines.icons.get_settings(), lines.icons.get_trash());
             lines.glyph("Rename playlist", settings, Action::RenamePlaylist(playlist.clone(), header.title.clone()));
@@ -386,7 +403,7 @@ impl App {
     }
 
     /// The library or one of its lists, where everything shown is saved.
-    fn on_library_page(&self) -> bool {
+    pub(crate) fn on_library_page(&self) -> bool {
         match self.history.borrow().last() {
             Some(crate::Route::Library) => true,
             Some(crate::Route::Browse { id, .. }) => core_menu::is_library_page(id),
@@ -395,7 +412,7 @@ impl App {
     }
 
     /// Opens the page shown now again, so it shows what just changed.
-    fn reload_page(self: &Rc<Self>) {
+    pub(crate) fn reload_page(self: &Rc<Self>) {
         let current = self.history.borrow().last().cloned();
         if let Some(route) = current {
             self.open(route, false);
@@ -532,6 +549,8 @@ impl App {
             },
             Action::RemoveHeld(key) => self.settle_held(key, true),
             Action::KeepHeld(key) => self.settle_held(key, false),
+            Action::Collaborate => self.collab_show(),
+            Action::VotePermission(permission) => self.set_vote_permission(permission),
         }
     }
 
@@ -569,8 +588,10 @@ impl App {
         });
     }
 
+    /// New playlist, as YouTube Music asks: title, visibility, Collaborate.
+    /// `item` is the song it starts with, from a song's menu.
     pub fn ask_new_playlist(self: &Rc<Self>, item: Option<Item>) {
-        self.ask(Prompt::NewPlaylist(item), "New playlist", "Create", "", false);
+        self.ask_new_playlist_dialog(item, false);
     }
 
     /// Opens the name prompt for `prompt`, filled with `text`.
@@ -589,27 +610,6 @@ impl App {
         let name = text.trim().to_string();
         let client = self.client.clone();
         match prompt {
-            Prompt::NewPlaylist(item) => {
-                if name.is_empty() {
-                    return;
-                }
-                self.api.run(move || {
-                    let songs: Vec<String> = item.iter().filter_map(|i| i.video_id.clone()).collect();
-                    let result = client.create_playlist(&name, &songs);
-                    on_ui(move |app| match result {
-                        Ok(_) => {
-                            app.toast(match &item {
-                                Some(song) => format!("Added {} to {name}", song.title),
-                                None => format!("Made {name}"),
-                            });
-                            if app.on_library_page() {
-                                app.reload_page();
-                            }
-                        }
-                        Err(message) => app.toast(message),
-                    });
-                });
-            }
             Prompt::Rename(playlist) => {
                 if name.is_empty() {
                     return;

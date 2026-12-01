@@ -18,8 +18,10 @@ use tonearm_core::queue::{Added, Queue, Repeat, Step};
 use tonearm_core::{audio, history, innertube, listen, offline, resolver, services, store, suggest};
 
 mod account;
+mod artist_mix;
 mod auto;
 mod cast;
+mod collab;
 mod connect;
 mod downloads;
 mod lyrics;
@@ -1266,6 +1268,22 @@ impl Tonearm {
                 if self.request.load(Ordering::SeqCst) != request {
                     return Ok(());
                 }
+                // A music video that wouldn't show plays as its song.
+                let song = match self.song_instead(&song) {
+                    Some(instead) if self.request.load(Ordering::SeqCst) == request => {
+                        let swapped = {
+                            let mut queue = self.queue.lock().unwrap();
+                            let index = queue.index();
+                            queue.swap_at(index, |s| s.video_id == song.video_id, instead.clone())
+                        };
+                        if swapped {
+                            self.changed();
+                        }
+                        instead
+                    }
+                    Some(_) => return Ok(()),
+                    None => song,
+                };
                 let mut found = self.resolver.resolve(&song.video_id);
                 // No connection: still loading, the song waits for one and
                 // then plays, as on Spotify, rather than failing at once.
@@ -1322,6 +1340,23 @@ impl Tonearm {
         }
         self.loading.store(false, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// The song to play in place of `song` when it is a music video that
+    /// wouldn't show now (see `tonearm_core::song_version`). Blocks on the
+    /// network the first time a video is asked about.
+    pub(crate) fn song_instead(&self, song: &Song) -> Option<Song> {
+        if !song.is_video {
+            return None;
+        }
+        let item = innertube::model::Item {
+            video_id: Some(song.video_id.clone()),
+            title: song.title.clone(),
+            subtitle: format!("{} • Video", song.artist),
+            duration: song.duration.clone(),
+            ..Default::default()
+        };
+        tonearm_core::song_version::instead_of(&self.client, &item).as_ref().and_then(crate::song)
     }
 
     /// The song playing has run out: what the queue says comes next.

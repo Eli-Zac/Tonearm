@@ -48,6 +48,16 @@ pub struct Item {
     /// take that one out.
     #[uniffi(default = None)]
     pub set_video_id: Option<String>,
+    /// What kind of thing it is ("Song", "Video", "Album" and so on), on
+    /// the All search tab's rows, where kinds are mixed. Empty elsewhere.
+    #[uniffi(default = "")]
+    pub label: String,
+    /// On a collaborative playlist: who added the song (their avatars'
+    /// links), and its vote while voting is on.
+    #[uniffi(default = [])]
+    pub added_by: Vec<String>,
+    #[uniffi(default = None)]
+    pub vote: Option<crate::collab::SongVote>,
 }
 
 /// A chart song's move, marked beside its rank.
@@ -132,6 +142,14 @@ pub struct Header {
     /// An artist page's channel, and whether it is followed, when it can be.
     pub channel_id: Option<String>,
     pub followed: Option<bool>,
+    /// A collaborative playlist: its members' avatars, in place of the
+    /// owner's name. Empty for any other page.
+    pub members: Vec<String>,
+    /// The owner may change who votes: 1 everyone, 2 collaborators only,
+    /// 3 no one. None when there is no voting to set.
+    pub vote_permission: Option<u8>,
+    /// The owner's Collaborate sheet can be opened from this page.
+    pub collaboration_settings: bool,
 }
 
 /// One of Home's moods, such as "Relax".
@@ -203,6 +221,9 @@ pub fn item(i: &model::Item) -> Item {
             model::Trend::Same => Trend::Same,
         },
         set_video_id: i.set_video_id.clone(),
+        label: String::new(),
+        added_by: i.added_by.iter().map(|a| art(a, 88)).collect(),
+        vote: i.vote.as_ref().map(crate::collab::song_vote),
     }
 }
 
@@ -285,6 +306,9 @@ pub fn page(p: &model::Page) -> Page {
             saved: h.liked,
             channel_id: h.channel_id.clone(),
             followed: h.subscribed,
+            members: h.members.iter().map(|a| art(a, 88)).collect(),
+            vote_permission: h.vote_permission,
+            collaboration_settings: h.collaboration_settings,
         }),
         shelves: {
             // An artist's top songs are numbered like a chart, as the desktop's.

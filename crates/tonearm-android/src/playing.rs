@@ -338,6 +338,25 @@ impl Tonearm {
         }
         let worker = self.clone();
         std::thread::spawn(move || {
+            let mut video_id = video_id;
+            // A music video that wouldn't show opens as its song.
+            let queued = worker.queue.lock().unwrap().items().get(index).cloned().filter(|s| s.video_id == video_id);
+            if let Some(instead) = queued.and_then(|s| worker.song_instead(&s)) {
+                if !worker.fade.lock().unwrap().as_ref().is_some_and(|n| n.token == token) {
+                    return;
+                }
+                if worker.queue.lock().unwrap().swap_at(index, |s| s.video_id == video_id, instead.clone()) {
+                    if let Some(next) = worker.fade.lock().unwrap().as_mut().filter(|n| n.token == token) {
+                        next.video_id = instead.video_id.clone();
+                    }
+                    worker.changed();
+                    video_id = instead.video_id;
+                    if let Some(path) = offline::local_file(&video_id) {
+                        worker.audio.prepare(audio::Input::File(path), token);
+                        return;
+                    }
+                }
+            }
             let result = worker.resolver.resolve(&video_id);
             let still = worker.fade.lock().unwrap().as_ref().is_some_and(|n| n.token == token);
             match result {

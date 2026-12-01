@@ -175,6 +175,12 @@ impl Tonearm {
         core::videos_now(core::videos(), metered)
     }
 
+    /// Android says whether the connection is metered (mobile data), so a
+    /// music video that wouldn't show plays as its song.
+    pub fn set_metered(&self, metered: bool) {
+        tonearm_core::song_version::set_metered(metered);
+    }
+
     /// A music video's picture alone (no sound), to show in step with the
     /// song: its link and the user agent to fetch it with. None for a song
     /// with no music video, or none to be had. Blocks on the network.
@@ -272,17 +278,17 @@ impl Tonearm {
 
     pub fn connections(&self) -> Connections {
         let s = self.service_settings.lock().unwrap();
+        let link = tonearm_core::discord_link::cached();
         Connections {
+            discord_account_linked: link.linked,
+            discord_account_name: link.username,
+            tonearm_signed_in: tonearm_core::account::current().is_some(),
             lastfm_user: s.lastfm_user.clone(),
             lastfm_builtin: !services::LASTFM_KEY.is_empty() && !services::LASTFM_SECRET.is_empty(),
             lastfm_key: s.lastfm_key.clone(),
             lastfm_secret: s.lastfm_secret.clone(),
             lastfm_waiting: !self.lastfm_token.lock().unwrap().is_empty(),
-        let link = tonearm_core::discord_link::cached();
             spotify_id: s.spotify_id.clone(),
-            discord_account_linked: link.linked,
-            discord_account_name: link.username,
-            tonearm_signed_in: tonearm_core::account::current().is_some(),
             spotify_secret: s.spotify_secret.clone(),
             spotify_linked: !s.spotify_id.is_empty() && !s.spotify_secret.is_empty(),
             canvas_linked: !s.spotify_cookie.is_empty(),
@@ -296,12 +302,6 @@ impl Tonearm {
         }
     }
 
-    /// Turns Discord on or off. `app` is the user's own application ID, for
-    /// a build without one of its own, and is ignored when turning off.
-    pub fn discord_toggle(&self, app: String) -> Result<(), TonearmError> {
-        {
-            let mut s = self.service_settings.lock().unwrap();
-            if s.discord_id().is_empty() {
     /// Starts linking Discord to the Tonearm account: the Discord page to
     /// open in a browser. Then poll `discord_link_refresh`. Blocks.
     pub fn discord_link_begin(&self) -> Result<String, TonearmError> {
@@ -326,6 +326,12 @@ impl Tonearm {
         Ok(())
     }
 
+    /// Turns Discord on or off. `app` is the user's own application ID, for
+    /// a build without one of its own, and is ignored when turning off.
+    pub fn discord_toggle(&self, app: String) -> Result<(), TonearmError> {
+        {
+            let mut s = self.service_settings.lock().unwrap();
+            if s.discord_id().is_empty() {
                 let app = app.trim().to_string();
                 if services::DISCORD_APP.is_empty() && app.parse::<u64>().is_err() {
                     return Err("Enter your Discord application ID first.".to_string().into());

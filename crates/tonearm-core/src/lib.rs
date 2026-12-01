@@ -9,10 +9,12 @@ pub mod account;
 pub mod analysis;
 pub mod animated_art;
 pub mod audio;
+pub mod artist_mix;
 pub mod backdrop;
 #[cfg(feature = "beat-model")]
 pub mod beat_model;
 pub mod cast;
+pub mod collab;
 pub mod connect;
 pub mod connect_link;
 pub mod decode;
@@ -42,12 +44,13 @@ pub mod releases;
 pub mod resolver;
 #[cfg(target_os = "android")]
 mod discord_android;
+pub mod discord_link;
 pub mod services;
 pub mod session;
-pub mod discord_link;
 pub mod settings;
 pub mod settings_sync;
 pub mod sleep;
+pub mod song_version;
 pub mod spotify;
 pub mod spotify_jam;
 pub mod spotify_token;

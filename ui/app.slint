@@ -75,6 +75,50 @@ export struct ItemData {
     // A playlist's service, badged on its card: 0 none, 1 YouTube Music,
     // 2 Spotify.
     service: int,
+    // On a collaborative playlist: who added the song, and its vote while
+    // voting is on (votes, and mine: 0 none, 1 up, 2 down).
+    added-by: image,
+    has-added-by: bool,
+    can-vote: bool,
+    votes: int,
+    vote-mine: int,
+}
+
+// A member of a collaborative playlist, on its Collaborate panel: what
+// their menu offers besides View channel, such as Remove.
+export struct CollabMember {
+    name: string,
+    role: string,
+    avatar: image,
+    has-avatar: bool,
+    actions: [string],
+}
+
+// An artist on the Mix panel, and whether it is picked.
+export struct MixArtistRow {
+    name: string,
+    avatar: image,
+    has-avatar: bool,
+    picked: bool,
+}
+
+// A filter chip on the Mix page's Adjust, and its place among them all.
+export struct MixChip {
+    label: string,
+    on: bool,
+    index: int,
+}
+
+// A group of filters, shown as a line of its own.
+export struct MixChipLine {
+    chips: [MixChip],
+}
+
+// A pick in the Mix page's top row: which artist, and its picture.
+export struct MixPick {
+    index: int,
+    avatar: image,
+    has-avatar: bool,
 }
 
 // kind: 0 section header, 1 list item, 2 row of cards, 3 load more marker,
@@ -145,6 +189,10 @@ export struct PageHeader {
     // A playlist's service, shown by its label: 0 none, 1 YouTube Music,
     // 2 Spotify.
     service: int,
+    // A collaborative playlist: its members' avatars stand in for the
+    // owner's name and open Collaborate.
+    collaborative: bool,
+    members: [image],
 }
 
 // A playlist's service as its official logo, in full colour: 1 YouTube
@@ -1109,6 +1157,204 @@ component PillButton inherits Rectangle {
     }
 }
 
+// A white button floating over the end of a list, as YouTube Music's
+// "+ New": a plus and a label. `compact` (while the list scrolls down), it
+// folds to a round plus. The phone's FloatingButton is the same.
+component FloatingButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> compact;
+    callback clicked;
+    height: 48px;
+    width: compact ? self.height : 16px + 16px + 10px + label.preferred-width + 4px + 16px;
+    animate width { duration: 200ms; easing: ease-out; }
+    border-radius: self.height / 2;
+    clip: true;
+    background: touch.pressed ? #d0d0d6 : (touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
+    animate background { duration: 120ms; }
+    Path {
+        x: 16px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 1 8 L 15 8 M 8 1 L 8 15";
+        stroke: #08080a;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+    }
+    label := Text {
+        x: 42px;
+        width: self.preferred-width;
+        text: root.text;
+        color: #08080a;
+        font-size: 15px;
+        font-weight: 700;
+        vertical-alignment: center;
+        opacity: root.compact ? 0 : 1;
+        animate opacity { duration: 150ms; }
+    }
+    // Folded, its name shows when the mouse rests on it.
+    TipSource {
+        tip: root.compact ? root.text : "";
+        hovered: (touch.has-hover && !Scroll.active);
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A card over the window, framed the same way for every overlay: the page
+// dimmed under it, the card's corners, border and shadow, the title and
+// what it is about 24 pixels in, and the content (its children) below.
+// Text in the content lines up with the title: menu rows that carry their
+// own 12 pixels of room sit in `inset` 12 (the default), while fields and
+// buttons take `inset` 24. Centred over the dimmed page, as dialogs are, or
+// `anchored` just above a point (its right edge at `anchor-x`, sitting
+// above `anchor-y`) with the page left undimmed, as the New menu opens over
+// its button. A click outside or Escape calls `closed`.
+component Overlay inherits Rectangle {
+    in property <string> title;
+    // A line or more under the title, saying what it is about.
+    in property <string> about;
+    in property <bool> anchored;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> card-width: 400px;
+    in property <length> inset: 12px;
+    // Room between the content's children.
+    in property <length> spacing: 0px;
+    callback closed();
+    // Only a centred dialog dims the page. One anchored to its button
+    // leaves it as it is, and a click anywhere off it still closes it.
+    background: root.anchored ? transparent : #00000099;
+    TouchArea {
+        clicked => { root.closed(); }
+    }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+        card := Rectangle {
+            width: min(root.card-width, root.width - 48px);
+            height: content.y + content.preferred-height + (root.inset > 12px ? 24px : 12px);
+            x: root.anchored ? max(24px, min(root.width - self.width - 24px, root.anchor-x - self.width)) : (root.width - self.width) / 2;
+            y: root.anchored ? max(24px, root.anchor-y - self.height - 8px) : (root.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            // Clicks on the card stay on it.
+            TouchArea { }
+            // Placed one under another rather than in a layout, as a layout
+            // under-counts the lines of wrapped text, and the card came out
+            // short.
+            title-text := Text {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: root.title == "" ? 0px : self.preferred-height;
+                text: root.title;
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            about-text := Text {
+                x: 24px;
+                y: title-text.y + title-text.height + (root.about == "" ? 0px : 8px);
+                width: parent.width - 48px;
+                height: root.about == "" ? 0px : self.preferred-height;
+                text: root.about;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            content := VerticalLayout {
+                x: root.inset;
+                y: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + (root.inset > 12px ? 20px : 12px);
+                width: parent.width - root.inset * 2;
+                height: self.preferred-height;
+                spacing: root.spacing;
+                @children
+            }
+        }
+    }
+}
+
+// A choice in a menu with a line under it, as the New menu's: an icon
+// (a font glyph, or a stroked 24 unit path), a title and its line. Off,
+// it is greyed and takes no clicks.
+component ChoiceRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> stroke;
+    in property <string> title;
+    in property <string> line;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 52px;
+    border-radius: 8px;
+    background: enabled && (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 14px;
+        opacity: root.enabled ? 1 : 0.38;
+        Rectangle {
+            width: 26px;
+            if root.stroke == "": Icon {
+                text: root.icon;
+                font-size: 22px;
+                color: Theme.text;
+            }
+            if root.stroke != "": Path {
+                x: (parent.width - 22px) / 2;
+                y: (parent.height - 22px) / 2;
+                width: 22px;
+                height: 22px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.stroke;
+                stroke: Theme.text;
+                stroke-width: 1.8px;
+                stroke-line-cap: round;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.line;
+                color: Theme.dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 // One of the Party join card's two choices: an icon, a title and a line
 // under it, and a radio circle. The one picked is in the accent colour.
 component PartyListenChoice inherits Rectangle {
@@ -1869,6 +2115,139 @@ component Switch inherits Rectangle {
     }
 }
 
+// A switch on the Collaborate panel: its title and line on the left, 12
+// pixels in, as an Overlay row is, and the switch at the end.
+component CollabSwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> line;
+    in property <bool> on;
+    callback toggled(bool);
+    padding: 12px;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        if root.line != "": Text {
+            text: root.line;
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            on: root.on;
+            toggled(on) => { root.toggled(on); }
+        }
+    }
+}
+
+// A member on the Collaborate panel: their avatar, name and role. A click
+// opens their channel; the dots offer what the server lets be done, such
+// as Remove.
+component CollabMemberRow inherits Rectangle {
+    in property <CollabMember> member;
+    callback channel();
+    callback action(int);
+    height: 60px;
+    border-radius: 8px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.channel(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 14px;
+        alignment: stretch;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                clip: true;
+                background: #ffffff14;
+                if root.member.has-avatar: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.member.avatar;
+                    image-fit: cover;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.member.name;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.member.role != "": Text {
+                text: root.member.role;
+                color: Theme.dim;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        if root.member.actions.length > 0: VerticalLayout {
+            alignment: center;
+            dots := IconButton {
+                icon: Icons.dots;
+                tip: "More";
+                clicked => { menu.show(); }
+            }
+        }
+    }
+    menu := PopupWindow {
+        x: root.width - 200px;
+        y: root.height - 6px;
+        width: 200px;
+        height: 10px + root.member.actions.length * 34px;
+        Rectangle {
+            border-radius: 12px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 5px;
+                for label[i] in root.member.actions: Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: (pick.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                    Text {
+                        x: 10px;
+                        text: label;
+                        color: Theme.text;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    pick := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.action(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // A slider that stops only at each of `labels`, a dot marking each stop,
 // and the label it is on at its right. A drag shows where it is going and
 // picks it once let go; a click picks the stop nearest. The phone's
@@ -2385,8 +2764,11 @@ component SongRow inherits Rectangle {
     property <bool> art-hot;
     property <bool> sub-hot;
     property <bool> album-hot;
+    property <bool> vote-hot;
+    // A vote on a collaborative playlist: up (true) or down.
+    callback vote(bool);
     // Held while scrolling: see Scroll.
-    property <bool> hovered: !Scroll.active && ((touch.has-hover && !Scroll.active) || root.num-hot || root.art-hot || root.sub-hot || root.album-hot);
+    property <bool> hovered: !Scroll.active && ((touch.has-hover && !Scroll.active) || root.num-hot || root.art-hot || root.sub-hot || root.album-hot || root.vote-hot);
     // A row reused for another song starts clean: a part removed while under
     // the mouse never says it left.
     property <string> key: item.key;
@@ -2623,6 +3005,61 @@ component SongRow inherits Rectangle {
                     font-weight: 700;
                     horizontal-alignment: center;
                     vertical-alignment: center;
+                }
+            }
+        }
+        // On a collaborative playlist: who added it.
+        if item.has-added-by: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: item.added-by;
+                    image-fit: cover;
+                }
+            }
+        }
+        // Its vote while voting is on: up, the count, down. The one cast
+        // is lit; pressing it again takes it back.
+        if item.can-vote: HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    width: 28px;
+                    height: 28px;
+                    shape: "M12 5 L19 13 L14.5 13 L14.5 19 L9.5 19 L9.5 13 L5 13 Z";
+                    size: 16px;
+                    tint: item.vote-mine == 1 ? Theme.accent : Theme.dim;
+                    tip: item.vote-mine == 1 ? "Upvote pressed" : "Upvote";
+                    changed hovered => { root.vote-hot = self.hovered; }
+                    clicked => { root.vote(true); }
+                }
+            }
+            Text {
+                width: 22px;
+                text: item.votes;
+                color: item.vote-mine != 0 ? Theme.text : Theme.dim;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    width: 28px;
+                    height: 28px;
+                    shape: "M12 19 L19 11 L14.5 11 L14.5 5 L9.5 5 L9.5 11 L5 11 Z";
+                    size: 16px;
+                    tint: item.vote-mine == 2 ? Theme.accent : Theme.dim;
+                    tip: item.vote-mine == 2 ? "Downvote pressed" : "Downvote";
+                    changed hovered => { root.vote-hot = self.hovered; }
+                    clicked => { root.vote(false); }
                 }
             }
         }
@@ -4357,6 +4794,8 @@ component DetailHeader inherits Rectangle {
     callback follow();
     callback like();
     callback byline-clicked();
+    // A collaborative playlist's members were clicked.
+    callback members-clicked();
     // A right click or the dots button, at window coordinates.
     callback menu(length, length);
     property <length> pad: Hero.pad(compact);
@@ -4500,6 +4939,45 @@ component DetailHeader inherits Rectangle {
                     font-weight: 700;
                     open => { root.byline-clicked(); }
                     menu(x, y) => { root.menu(x, y); }
+                }
+            }
+            // A collaborative playlist's members, overlapping, then the
+            // dots YouTube Music draws after them. A click opens Collaborate.
+            if root.data.collaborative: Rectangle {
+                height: 26px;
+                property <int> shown: min(root.data.members.length, 5);
+                width: self.shown * 18px + 8px + 26px;
+                for face[i] in root.data.members: Rectangle {
+                    visible: i < 5;
+                    x: i * 18px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    border-width: 2px;
+                    border-color: #00000060;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: face;
+                        image-fit: cover;
+                    }
+                }
+                Rectangle {
+                    x: parent.shown * 18px + 8px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: members-touch.has-hover ? #ffffff40 : #ffffff26;
+                    Icon {
+                        text: Icons.dots;
+                        font-size: 16px;
+                        color: #ffffff;
+                    }
+                }
+                members-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.members-clicked(); }
                 }
             }
             if root.data.meta != "": Text {
@@ -5471,6 +5949,71 @@ export component AppWindow inherits Window {
     in-out property <string> prompt-text;
     callback prompt-done(string);
     callback new-playlist();
+    callback new-collaborative();
+    // Library's New > Mix, as the phone app's "Pick music": the artists
+    // YouTube Music suggests, the picks in the order picked, Adjust's Music
+    // discovery (0 Familiar, 1 Blend, 2 Discover) and filters, and Done.
+    // Rust fills and runs it.
+    callback new-mix();
+    in-out property <bool> artist-mix-open;
+    in-out property <bool> artist-mix-adjusting;
+    in property <bool> artist-mix-loading;
+    in property <bool> artist-mix-making;
+    in property <[MixArtistRow]> artist-mix-artists;
+    in property <[MixPick]> artist-mix-picks;
+    in property <int> artist-mix-discovery: 1;
+    in property <[MixChipLine]> artist-mix-filters;
+    callback artist-mix-pick(int);
+    callback artist-mix-discovery-picked(int);
+    callback artist-mix-filter(int);
+    callback artist-mix-play();
+    // The New playlist dialog, as YouTube Music's: a title, who can see it
+    // (0 public, 1 unlisted, 2 private) and Collaborate, which can't be
+    // private. Rust opens it and makes the playlist.
+    in-out property <bool> np-open;
+    in-out property <string> np-title;
+    in-out property <int> np-privacy;
+    in-out property <bool> np-collab;
+    callback np-create(string, int, bool);
+    // A collaborative playlist's Collaborate panel, filled by Rust.
+    in-out property <bool> collab-open;
+    in property <bool> collab-loading;
+    in property <bool> collab-collaborate;
+    in property <string> collab-collaborate-line;
+    in property <bool> collab-allow-new;
+    in property <string> collab-allow-new-line;
+    in property <bool> collab-has-link;
+    in property <[CollabMember]> collab-members;
+    // Asked before Collaborate is turned off.
+    in-out property <bool> collab-confirm-open;
+    in property <string> collab-confirm-title;
+    in property <string> collab-confirm-text;
+    in property <string> collab-confirm-button;
+    // 0 Collaborate, 1 Allow new collaborators, switched to `on`.
+    callback collab-switch(int, bool);
+    callback collab-turn-off();
+    callback collab-invite();
+    callback collab-member-channel(int);
+    callback collab-member-action(int, int);
+    // Opens the Collaborate panel of the playlist on the page.
+    callback collab-show();
+    // An invite to collaborate, from a link: who invites, to what.
+    in-out property <bool> invite-open;
+    in property <string> invite-headline;
+    in property <string> invite-message;
+    in property <image> invite-avatar;
+    in property <bool> invite-has-avatar;
+    in property <string> invite-join-label: "Join";
+    in property <string> invite-decline-label: "Decline";
+    in property <bool> invite-busy;
+    callback invite-join();
+    // A song's vote on a collaborative playlist: the row, and up or down.
+    callback vote(int, bool);
+    // Library's New menu: open, and the point it opens above (its button's
+    // top right corner).
+    in-out property <bool> new-open;
+    in-out property <length> new-anchor-x;
+    in-out property <length> new-anchor-y;
     in property <bool> loading;
     in property <bool> can-back;
     in property <int> nav: 0;
@@ -5790,6 +6333,13 @@ export component AppWindow inherits Window {
     callback spotify-unlink();
     in property <bool> discord-on;
     callback discord-toggle();
+    // Discord linked to the Tonearm account: the status shows from any
+    // device, without the Discord app. Its name, and a sign-in waiting.
+    in property <bool> discord-account-linked;
+    in property <string> discord-account-name;
+    in property <bool> discord-account-waiting;
+    callback discord-account-link();
+    callback discord-account-unlink();
     // What the Discord member list shows: 0 artist, 1 song, 2 app name.
     in-out property <int> discord-status;
     callback discord-status-changed(int);
@@ -6333,13 +6883,6 @@ export component AppWindow inherits Window {
         VerticalLayout {
             if root.nav != 3 && root.nav != 5: VerticalLayout {
                 // Room above the page, except over a detail page's hero,
-    // Discord linked to the Tonearm account: the status shows from any
-    // device, without the Discord app. Its name, and a sign-in waiting.
-    in property <bool> discord-account-linked;
-    in property <string> discord-account-name;
-    in property <bool> discord-account-waiting;
-    callback discord-account-link();
-    callback discord-account-unlink();
                 // whose art runs to the top edge.
                 padding-top: root.header.kind == 0 ? 14px : 0px;
                 // The title's capitals start 24 pixels down, as Home's chips
@@ -6370,14 +6913,6 @@ export component AppWindow inherits Window {
                             color: Theme.dim;
                             font-size: 14px;
                             overflow: elide;
-                        }
-                    }
-                    if root.nav == 2 && root.signed-in: VerticalLayout {
-                        alignment: center;
-                        padding-right: 14px;
-                        PillButton {
-                            text: "New playlist";
-                            clicked => { root.new-playlist(); }
                         }
                     }
                     if root.page-playable: VerticalLayout {
@@ -6534,6 +7069,7 @@ export component AppWindow inherits Window {
                                 activated => { root.item-activated(row.item.id); }
                                 rested => { root.item-rested(row.item.id); }
                                 play => { root.item-play(row.item.id); }
+                                vote(up) => { root.vote(row.item.id, up); }
                                 open(b) => { root.open-browse(b); }
                                 menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
                             }
@@ -6618,6 +7154,7 @@ export component AppWindow inherits Window {
                                 follow => { root.toggle-follow(); }
                                 like => { root.toggle-like-page(); }
                                 byline-clicked => { root.byline-clicked(); }
+                                members-clicked => { root.collab-show(); }
                                 menu(x, y) => { root.show-menu(3, 0, x, y); }
                             }
                             if row.kind == 5: Text {
@@ -6800,6 +7337,33 @@ export component AppWindow inherits Window {
                         content-y <=> page-list.content-y;
                         content-height: page-list.content-height;
                         view-height: page-list.visible-height;
+                    }
+                    // Whether the list was last scrolled down, away from its
+                    // top, for the New button to fold. A few pixels of
+                    // wobble don't count.
+                    property <length> list-y: page-list.content-y;
+                    property <length> list-y-was: 0px;
+                    property <bool> scrolled-down;
+                    changed list-y => {
+                        if self.list-y >= 0px {
+                            self.scrolled-down = false;
+                            self.list-y-was = self.list-y;
+                        } else if abs(self.list-y - self.list-y-was) >= 4px {
+                            self.scrolled-down = self.list-y < self.list-y-was;
+                            self.list-y-was = self.list-y;
+                        }
+                    }
+                    // Library's New, as the phone has it.
+                    if root.nav == 2 && root.header.kind == 0: new-button := FloatingButton {
+                        x: parent.width - self.width - 24px;
+                        y: parent.height - self.height - 20px;
+                        text: "New";
+                        compact: page-box.scrolled-down;
+                        clicked => {
+                            root.new-anchor-x = self.absolute-position.x + self.width;
+                            root.new-anchor-y = self.absolute-position.y;
+                            root.new-open = true;
+                        }
                     }
                 }
             }
@@ -7945,6 +8509,27 @@ export component AppWindow inherits Window {
                             inset: 0px;
                             changed(i) => { root.discord-status-changed(i); }
                         }
+                        // Through the Tonearm account: any device, no Discord app.
+                        if root.discord-builtin && root.tonearm-email != "": AccountRow {
+                            linked: root.discord-account-linked;
+                            title: root.discord-account-linked ? "Linked as " + root.discord-account-name
+                                : root.discord-account-waiting ? "Waiting for Discord" : "Show it from any device";
+                            subtitle: root.discord-account-linked
+                                ? "Your status shows whenever any of your devices plays, even with Discord closed. Unlinking stops it on all of them."
+                                : root.discord-account-waiting
+                                ? "Approve Tonearm in the Discord page that opened. Tonearm links by itself once you do."
+                                : "Link Discord to your Tonearm account. Your status then shows from your phone and computers alike, with no Discord app needed.";
+                            link-text: root.discord-account-waiting ? "Open again" : "Link Discord";
+                            unlink-text: "Unlink";
+                            link => { root.discord-account-link(); }
+                            unlink => { root.discord-account-unlink(); }
+                        }
+                        if root.discord-builtin && root.tonearm-email == "": Text {
+                            text: "Sign in to your Tonearm account to show your status from any device, even with Discord closed.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
                         if !root.discord-builtin && !root.discord-on: Field {
                             placeholder: "Discord application ID";
                             text <=> root.svc-discord;
@@ -8512,27 +9097,6 @@ export component AppWindow inherits Window {
                 x: 8px;
                 y: 28px;
                 width: parent.width - 16px;
-                        // Through the Tonearm account: any device, no Discord app.
-                        if root.discord-builtin && root.tonearm-email != "": AccountRow {
-                            linked: root.discord-account-linked;
-                            title: root.discord-account-linked ? "Linked as " + root.discord-account-name
-                                : root.discord-account-waiting ? "Waiting for Discord" : "Show it from any device";
-                            subtitle: root.discord-account-linked
-                                ? "Your status shows whenever any of your devices plays, even with Discord closed. Unlinking stops it on all of them."
-                                : root.discord-account-waiting
-                                ? "Approve Tonearm in the Discord page that opened. Tonearm links by itself once you do."
-                                : "Link Discord to your Tonearm account. Your status then shows from your phone and computers alike, with no Discord app needed.";
-                            link-text: root.discord-account-waiting ? "Open again" : "Link Discord";
-                            unlink-text: "Unlink";
-                            link => { root.discord-account-link(); }
-                            unlink => { root.discord-account-unlink(); }
-                        }
-                        if root.discord-builtin && root.tonearm-email == "": Text {
-                            text: "Sign in to your Tonearm account to show your status from any device, even with Discord closed.";
-                            color: Theme.dim;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
                 title: remote ? root.connect-remote : casting ? root.cast-name : "This computer";
                 subtitle: remote ? "Tonearm Connect" : !casting ? "" : root.cast-connecting ? "Connecting…" : "Casting from this computer";
                 kind: remote ? root.connect-remote-kind : !casting ? 3 : root.cast-active >= 0 ? root.cast-devices[root.cast-active].kind : 0;
@@ -10385,77 +10949,41 @@ export component AppWindow inherits Window {
     }
 
     // The name prompt. The dimmed window behind it closes it on a click.
-    if root.prompt-open: Rectangle {
-        background: #00000090;
-        TouchArea {
-            clicked => { root.prompt-open = false; }
-        }
-        FocusScope {
-            key-pressed(event) => {
-                if event.text == Key.Escape {
+    if root.prompt-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: root.prompt-title;
+        card-width: 380px;
+        inset: 24px;
+        spacing: 20px;
+        closed => { root.prompt-open = false; }
+        if !root.prompt-confirm: name := Field {
+            placeholder: "Name";
+            text <=> root.prompt-text;
+            init => { self.take-focus(); }
+            accepted(text) => {
+                if text != "" {
                     root.prompt-open = false;
-                    return accept;
+                    root.prompt-done(text);
                 }
-                reject
             }
-            Rectangle {
-                x: (root.width - self.width) / 2;
-                y: (root.height - self.height) / 2;
-                width: 380px;
-                height: root.prompt-confirm ? 132px : 172px;
-                border-radius: 16px;
-                background: Theme.raised;
-                border-width: 1px;
-                border-color: Theme.line;
-                drop-shadow-blur: 30px;
-                drop-shadow-color: #000000a0;
-                // Keeps clicks on the box from closing it.
-                TouchArea { }
-                Text {
-                    x: 22px;
-                    y: 20px;
-                    width: parent.width - 44px;
-                    text: root.prompt-title;
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-                if !root.prompt-confirm: name := Field {
-                    x: 22px;
-                    y: 60px;
-                    width: parent.width - 44px;
-                    placeholder: "Name";
-                    text <=> root.prompt-text;
-                    init => { self.take-focus(); }
-                    accepted(text) => {
-                        if text != "" {
-                            root.prompt-open = false;
-                            root.prompt-done(text);
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    x: 22px;
-                    y: parent.height - 56px;
-                    width: parent.width - 44px;
-                    height: 36px;
-                    alignment: end;
-                    spacing: 10px;
-                    PillButton {
-                        text: "Cancel";
-                        clicked => { root.prompt-open = false; }
-                    }
-                    PillButton {
-                        text: root.prompt-action;
-                        primary: !root.prompt-confirm;
-                        danger: root.prompt-confirm;
-                        clicked => {
-                            if root.prompt-confirm || root.prompt-text != "" {
-                                root.prompt-open = false;
-                                root.prompt-done(root.prompt-text);
-                            }
-                        }
+        }
+        HorizontalLayout {
+            height: 36px;
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.prompt-open = false; }
+            }
+            PillButton {
+                text: root.prompt-action;
+                primary: !root.prompt-confirm;
+                danger: root.prompt-confirm;
+                clicked => {
+                    if root.prompt-confirm || root.prompt-text != "" {
+                        root.prompt-open = false;
+                        root.prompt-done(root.prompt-text);
                     }
                 }
             }
@@ -10465,241 +10993,165 @@ export component AppWindow inherits Window {
     // Asked of a guest before joining a Party, as Spotify asks before a
     // Jam: who is in it, and where to listen. Nothing is joined until Join;
     // Not now, Escape or a click outside closes it.
-    if root.party-ask-open: Rectangle {
-        background: #00000090;
-        TouchArea {
-            clicked => { root.party-ask-open = false; }
-        }
-        FocusScope {
-            init => { self.focus(); }
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.party-ask-open = false;
-                    return accept;
-                }
-                reject
-            }
+    if root.party-ask-open: Overlay {
+        width: root.width;
+        height: root.height;
+        inset: 24px;
+        closed => { root.party-ask-open = false; }
+        // The members, overlapping, centred.
+        Rectangle {
+            height: 48px;
             Rectangle {
-                x: (root.width - self.width) / 2;
-                y: (root.height - self.height) / 2;
-                width: 400px;
-                height: 382px +(root.party-ask-error != "" ? 24px : 0px);
-                border-radius: 16px;
-                background: Theme.raised;
-                border-width: 1px;
-                border-color: Theme.line;
-                drop-shadow-blur: 30px;
-                drop-shadow-color: #000000a0;
-                // Keeps clicks on the box from closing it.
-                TouchArea { }
-                // The members, overlapping, centred.
-                Rectangle {
-                    y: 24px;
+                width: (max(1, min(root.party-ask-faces.length, 4)) - 1) * 30px + 48px;
+                x: (parent.width - self.width) / 2;
+                for face[index] in root.party-ask-faces: Rectangle {
+                    visible: index < 4;
+                    x: index * 30px;
+                    width: 48px;
                     height: 48px;
-                    width: (max(1, min(root.party-ask-faces.length, 4)) - 1) * 30px + 48px;
-                    x: (parent.width - self.width) / 2;
-                    for face[index] in root.party-ask-faces: Rectangle {
-                        visible: index < 4;
-                        x: index * 30px;
-                        width: 48px;
-                        height: 48px;
-                        border-radius: 24px;
-                        border-width: 2px;
-                        border-color: Theme.raised;
-                        background: face.color;
-                        Text {
-                            text: face.letter;
-                            color: #ffffff;
-                            font-size: 20px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-                Text {
-                    x: 24px;
-                    y: 86px;
-                    width: parent.width - 48px;
-                    text: root.party-ask-host == "" ? "Join this Party?" : "Join " + root.party-ask-host + "'s Party?";
-                    color: Theme.text;
-                    font-size: 20px;
-                    font-weight: 800;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-                PartyListenChoice {
-                    x: 24px;
-                    y: 128px;
-                    width: parent.width - 48px;
-                    icon: @image-url("headphones.svg");
-                    title: "Play on this computer";
-                    subtitle: "Choose if you're listening on your own";
-                    selected: root.party-ask-here;
-                    picked => { root.party-ask-here = true; }
-                }
-                PartyListenChoice {
-                    x: 24px;
-                    y: 198px;
-                    width: parent.width - 48px;
-                    icon: @image-url("speaker.svg");
-                    title: root.party-ask-host == "" ? "Play from the host's speaker" : "Play from " + root.party-ask-host + "'s speaker";
-                    subtitle: root.party-ask-host == "" ? "Choose if you're with the host" : "Choose if you're with " + root.party-ask-host;
-                    selected: !root.party-ask-here;
-                    picked => { root.party-ask-here = false; }
-                }
-                if root.party-ask-error != "": Text {
-                    x: 24px;
-                    y: 270px;
-                    width: parent.width - 48px;
-                    text: root.party-ask-error;
-                    color: #ff8095;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-                // Accent filled, as the app's accent, not a white pill.
-                Rectangle {
-                    x: 24px;
-                    y: 274px + (root.party-ask-error != "" ? 24px : 0px);
-                    width: parent.width - 48px;
-                    height: 44px;
-                    border-radius: 22px;
-                    background: join-touch.has-hover ? #ff6b85 : Theme.accent;
-                    animate background { duration: 120ms; }
+                    border-radius: 24px;
+                    border-width: 2px;
+                    border-color: Theme.raised;
+                    background: face.color;
                     Text {
-                        text: root.party-busy ? "Joining…" : "Join";
+                        text: face.letter;
                         color: #ffffff;
-                        font-size: 16px;
+                        font-size: 20px;
                         font-weight: 700;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
-                    join-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            if !root.party-busy { root.party-ask-join(root.party-ask-here); }
-                        }
-                    }
                 }
-                Rectangle {
-                    x: 24px;
-                    y: 322px + (root.party-ask-error != "" ? 24px : 0px);
-                    width: parent.width - 48px;
-                    height: 36px;
-                    border-radius: 18px;
-                    background: not-now-touch.has-hover ? #ffffff14 : transparent;
-                    animate background { duration: 120ms; }
-                    Text {
-                        text: "Not now";
-                        color: Theme.text;
-                        font-size: 15px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    not-now-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.party-ask-open = false; }
-                    }
+            }
+        }
+        Rectangle { height: 14px; }
+        Text {
+            height: 28px;
+            text: root.party-ask-host == "" ? "Join this Party?" : "Join " + root.party-ask-host + "'s Party?";
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { height: 14px; }
+        PartyListenChoice {
+            icon: @image-url("headphones.svg");
+            title: "Play on this computer";
+            subtitle: "Choose if you're listening on your own";
+            selected: root.party-ask-here;
+            picked => { root.party-ask-here = true; }
+        }
+        Rectangle { height: 8px; }
+        PartyListenChoice {
+            icon: @image-url("speaker.svg");
+            title: root.party-ask-host == "" ? "Play from the host's speaker" : "Play from " + root.party-ask-host + "'s speaker";
+            subtitle: root.party-ask-host == "" ? "Choose if you're with the host" : "Choose if you're with " + root.party-ask-host;
+            selected: !root.party-ask-here;
+            picked => { root.party-ask-here = false; }
+        }
+        Rectangle { height: 14px; }
+        if root.party-ask-error != "": Text {
+            height: 24px;
+            text: root.party-ask-error;
+            color: #ff8095;
+            font-size: 13px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        // Accent filled, as the app's accent, not a white pill.
+        Rectangle {
+            height: 44px;
+            border-radius: 22px;
+            background: join-touch.has-hover ? #ff6b85 : Theme.accent;
+            animate background { duration: 120ms; }
+            Text {
+                text: root.party-busy ? "Joining…" : "Join";
+                color: #ffffff;
+                font-size: 16px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            join-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if !root.party-busy { root.party-ask-join(root.party-ask-here); }
                 }
+            }
+        }
+        Rectangle { height: 4px; }
+        Rectangle {
+            height: 36px;
+            border-radius: 18px;
+            background: not-now-touch.has-hover ? #ffffff14 : transparent;
+            animate background { duration: 120ms; }
+            Text {
+                text: "Not now";
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            not-now-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.party-ask-open = false; }
             }
         }
     }
 
     // Asked on leaving the transition editor with changes not saved.
-    if root.discard-open: Rectangle {
-        background: #00000090;
-        TouchArea {
-            clicked => { root.discard-open = false; }
-        }
-        FocusScope {
-            init => { self.focus(); }
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.discard-open = false;
-                    return accept;
+    if root.discard-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Discard changes?";
+        about: "If you go back now, you'll lose your changes.";
+        inset: 24px;
+        closed => { root.discard-open = false; }
+        HorizontalLayout {
+            height: 44px;
+            alignment: end;
+            spacing: 8px;
+            Rectangle {
+                width: keep-text.preferred-width + 32px;
+                border-radius: 22px;
+                background: (keep-touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
+                animate background { duration: 120ms; }
+                keep-text := Text {
+                    text: "Keep editing";
+                    horizontal-alignment: center;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
                 }
-                reject
+                keep-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.discard-open = false; }
+                }
             }
             Rectangle {
-                x: (root.width - self.width) / 2;
-                y: (root.height - self.height) / 2;
-                width: 400px;
-                height: 164px;
-                border-radius: 16px;
-                background: Theme.raised;
-                border-width: 1px;
-                border-color: Theme.line;
-                drop-shadow-blur: 30px;
-                drop-shadow-color: #000000a0;
-                // Keeps clicks on the box from closing it.
-                TouchArea { }
-                Text {
-                    x: 24px;
-                    y: 22px;
-                    text: "Discard changes?";
-                    color: Theme.text;
-                    font-size: 24px;
-                    font-weight: 800;
+                width: discard-text.preferred-width + 48px;
+                border-radius: 22px;
+                background: discard-touch.pressed ? #c8102a : (discard-touch.has-hover && !Scroll.active) ? #ff2a40 : #e91429;
+                animate background { duration: 120ms; }
+                discard-text := Text {
+                    text: "Discard";
+                    horizontal-alignment: center;
+                    color: #ffffff;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
                 }
-                Text {
-                    x: 24px;
-                    y: 60px;
-                    width: parent.width - 48px;
-                    text: "If you go back now, you'll lose your changes.";
-                    color: Theme.dim;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    x: 24px;
-                    y: parent.height - 24px - 44px;
-                    width: parent.width - 48px;
-                    height: 44px;
-                    alignment: end;
-                    spacing: 8px;
-                    Rectangle {
-                        width: keep-text.preferred-width + 32px;
-                        border-radius: 22px;
-                        background: (keep-touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
-                        animate background { duration: 120ms; }
-                        keep-text := Text {
-                            text: "Keep editing";
-                            horizontal-alignment: center;
-                            color: Theme.text;
-                            font-size: 15px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        keep-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.discard-open = false; }
-                        }
-                    }
-                    Rectangle {
-                        width: discard-text.preferred-width + 48px;
-                        border-radius: 22px;
-                        background: discard-touch.pressed ? #c8102a : (discard-touch.has-hover && !Scroll.active) ? #ff2a40 : #e91429;
-                        animate background { duration: 120ms; }
-                        discard-text := Text {
-                            text: "Discard";
-                            horizontal-alignment: center;
-                            color: #ffffff;
-                            font-size: 15px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        discard-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.discard-open = false;
-                                if root.discard-then < 0 {
-                                    root.close-mix-panel();
-                                } else {
-                                    root.switch-panel(root.discard-then);
-                                }
-                            }
+                discard-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.discard-open = false;
+                        if root.discard-then < 0 {
+                            root.close-mix-panel();
+                        } else {
+                            root.switch-panel(root.discard-then);
                         }
                     }
                 }
@@ -10905,114 +11357,688 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The choices of a setting, over the window, as a ChoiceSetting row
-    // opened it: its name, what it does, and a radio button for each
-    // choice. A click picks one and closes it; Cancel or a click outside
-    // leaves it as it was.
-    if Choice.open: Rectangle {
-        x: 0;
-        y: 0;
+    // Library's New, opening over its button as the phone's sheet rises.
+    // A greyed choice leaves it open, as on the phone.
+    if root.new-open: Overlay {
         width: root.width;
         height: root.height;
-        background: #00000099;
-        TouchArea {
-            clicked => { Choice.open = false; }
+        title: "New";
+        anchored: true;
+        anchor-x: root.new-anchor-x;
+        anchor-y: root.new-anchor-y;
+        card-width: 320px;
+        closed => { root.new-open = false; }
+        ChoiceRow {
+            stroke: "M3.5 6.5H15 M3.5 11H15 M3.5 15.5H9 M17.5 17V8.5L21 10.5 M12.5 17.2a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
+            title: "Playlist";
+            line: root.signed-in ? "Curate songs, videos, and podcasts" : "Sign in to YouTube Music first";
+            enabled: root.signed-in;
+            clicked => {
+                root.new-open = false;
+                root.new-playlist();
+            }
         }
-        picker := Rectangle {
-            width: min(440px, parent.width - 48px);
-            height: cancel-row.y + cancel-row.height + 10px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: 16px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000099;
-            // Clicks on the card stay on it.
-            TouchArea { }
-            // Placed one under another rather than in a layout, as a
-            // layout under-counts the lines of wrapped text, and the card
-            // came out short.
-            title-text := Text {
-                x: 24px;
-                y: 22px;
-                width: parent.width - 48px;
-                text: Choice.title;
+        ChoiceRow {
+            stroke: "M6.2 8a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0 M3.5 20c0.6 -3.8 3.2 -5.8 6.5 -5.8c1.4 0 2.6 0.3 3.6 1 M18 14.5v6 M15 17.5h6";
+            title: "Collaborative playlist";
+            line: root.signed-in ? "Create a playlist with friends" : "Sign in to YouTube Music first";
+            enabled: root.signed-in;
+            clicked => {
+                root.new-open = false;
+                root.new-collaborative();
+            }
+        }
+        ChoiceRow {
+            icon: Icons.radio;
+            title: "Mix";
+            line: root.signed-in ? "Pick artists, we’ll create a mix" : "Sign in to YouTube Music first";
+            enabled: root.signed-in;
+            clicked => {
+                root.new-open = false;
+                root.new-mix();
+            }
+        }
+    }
+
+    // Mix, as YouTube Music's phone app has it: "Pick music" over the main
+    // area (the side menu and the player stay), the artists it suggests in
+    // a grid, big and round. A picked one dims behind a ring and a tick and
+    // joins the row at the top, and a bar rises with Adjust and Done.
+    // Adjust offers Music discovery (Familiar, Blend, Discover) and filters.
+    if root.artist-mix-open: mix-page := Rectangle {
+        x: side + gap * 2;
+        y: top-bar;
+        width: main-width;
+        height: body-height;
+        border-radius: Theme.radius;
+        clip: true;
+        background: Theme.island;
+        // Columns as wide as fit, about 170px each.
+        property <int> cols: max(3, floor((self.width - 48px) / 170px));
+        property <length> cell: (self.width - 48px - (self.cols - 1) * 20px) / self.cols;
+        property <length> photo: min(self.cell, 200px);
+        property <int> rows: ceil(root.artist-mix-artists.length / self.cols);
+        property <length> row-height: self.photo + 64px;
+        // Clicks stay on the page.
+        TouchArea { }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if root.artist-mix-adjusting {
+                        root.artist-mix-adjusting = false;
+                    } else {
+                        root.artist-mix-open = false;
+                    }
+                    return accept;
+                }
+                reject
+            }
+        }
+        // The top: the title, the picks in its place once there are some,
+        // or Adjust's title with a way back; and the close button.
+        HorizontalLayout {
+            y: 16px;
+            height: 72px;
+            padding-left: 24px;
+            padding-right: 16px;
+            spacing: 12px;
+            if root.artist-mix-adjusting: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.back;
+                    tip: "Back";
+                    clicked => { root.artist-mix-adjusting = false; }
+                }
+            }
+            if root.artist-mix-adjusting || root.artist-mix-picks.length == 0: Text {
+                text: root.artist-mix-adjusting ? "Adjust" : "Pick music";
                 color: Theme.text;
-                font-size: 20px;
-                font-weight: 700;
-                wrap: word-wrap;
+                font-size: 30px;
+                font-weight: 800;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
             }
-            about-text := Text {
-                x: 24px;
-                y: title-text.y + title-text.height + 8px;
-                width: parent.width - 48px;
-                height: Choice.about == "" ? 0px : self.preferred-height;
-                text: Choice.about;
-                color: Theme.dim;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            list-flick := Flickable {
-                x: 0;
-                y: about-text.y + about-text.height + 12px;
-                width: parent.width;
-                // Every choice when they fit, else as many as leave room
-                // round the card, and it scrolls.
-                height: min(Choice.options.length * 44px, root.height - 340px);
-                content-height: Choice.options.length * 44px;
-                VerticalLayout {
-                    for option[i] in Choice.options: Rectangle {
-                        height: 44px;
-                        background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                        // A radio button: a ring, filled in the middle when picked.
+            if !root.artist-mix-adjusting && root.artist-mix-picks.length > 0: Flickable {
+                horizontal-stretch: 1;
+                content-width: picks-row.preferred-width;
+                picks-row := HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    for pick in root.artist-mix-picks: VerticalLayout {
+                        alignment: center;
                         Rectangle {
-                            x: 24px;
-                            y: 12px;
-                            width: 20px;
-                            height: 20px;
-                            border-radius: 10px;
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 24px;
                             border-width: 2px;
-                            border-color: i == Choice.selected ? Theme.accent : Theme.dim;
+                            border-color: #ffffff;
                             Rectangle {
-                                x: 5px;
-                                y: 5px;
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                background: Theme.accent;
-                                visible: i == Choice.selected;
+                                x: 4px;
+                                y: 4px;
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                clip: true;
+                                background: #ffffff14;
+                                if pick.has-avatar: Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: pick.avatar;
+                                    image-fit: cover;
+                                }
                             }
-                        }
-                        Text {
-                            x: 60px;
-                            width: parent.width - 84px;
-                            height: parent.height;
-                            text: option;
-                            color: Theme.text;
-                            font-size: 15px;
-                            font-weight: i == Choice.selected ? 600 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        row := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                Choice.selected = i;
-                                Choice.picked = i;
-                                Choice.open = false;
-                                Choice.picks += 1;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.artist-mix-pick(pick.index); }
                             }
                         }
                     }
                 }
             }
-            cancel-row := Rectangle {
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 22px;
+                    background: (close-touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                    Path {
+                        x: (parent.width - 22px) / 2;
+                        y: (parent.height - 22px) / 2;
+                        width: 22px;
+                        height: 22px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M5 5L19 19 M19 5L5 19";
+                        stroke: Theme.text;
+                        stroke-width: 2.2px;
+                        stroke-line-cap: round;
+                    }
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.artist-mix-open = false; }
+                    }
+                }
+            }
+        }
+        // The artists. Bones in the grid's shape while names are found.
+        if !root.artist-mix-adjusting: Flickable {
+            y: 100px;
+            height: parent.height - 100px;
+            content-height: (root.artist-mix-loading ? 2 : mix-page.rows) * mix-page.row-height + 140px;
+            if root.artist-mix-loading: Rectangle {
+                for bone[i] in mix-page.cols * 2: Rectangle {
+                    x: 24px + mod(i, mix-page.cols) * (mix-page.cell + 20px) + (mix-page.cell - mix-page.photo) / 2;
+                    y: 12px + floor(i / mix-page.cols) * mix-page.row-height;
+                    width: mix-page.photo;
+                    height: mix-page.photo;
+                    border-radius: mix-page.photo / 2;
+                    background: #ffffff10;
+                    Rectangle {
+                        x: (parent.width - 80px) / 2;
+                        y: parent.height + 16px;
+                        width: 80px;
+                        height: 14px;
+                        border-radius: 7px;
+                        background: #ffffff10;
+                    }
+                }
+            }
+            for artist[i] in root.artist-mix-artists: Rectangle {
+                x: 24px + mod(i, mix-page.cols) * (mix-page.cell + 20px);
+                y: 12px + floor(i / mix-page.cols) * mix-page.row-height;
+                width: mix-page.cell;
+                height: mix-page.row-height;
+                property <float> lift: cell-touch.has-hover && !artist.picked ? 1.03 : 1.0;
+                photo := Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    width: mix-page.photo * parent.lift;
+                    height: mix-page.photo * parent.lift;
+                    y: (mix-page.photo - self.height) / 2;
+                    animate width, height { duration: 140ms; easing: ease-out; }
+                    border-radius: self.width / 2;
+                    clip: true;
+                    background: #ffffff14;
+                    if artist.has-avatar: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: artist.avatar;
+                        image-fit: cover;
+                    }
+                    Rectangle {
+                        background: #00000099;
+                        opacity: artist.picked ? 1 : 0;
+                        animate opacity { duration: 160ms; }
+                    }
+                }
+                // The ring and tick of a pick.
+                Rectangle {
+                    x: photo.x;
+                    y: photo.y;
+                    width: photo.width;
+                    height: photo.height;
+                    border-radius: self.width / 2;
+                    border-width: 2.5px;
+                    border-color: #ffffff;
+                    opacity: artist.picked ? 1 : 0;
+                    animate opacity { duration: 160ms; }
+                    Path {
+                        x: (parent.width - 40px) / 2;
+                        y: (parent.height - 40px) / 2;
+                        width: 40px;
+                        height: 40px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M5.5 12.5L10 17L18.5 7.5";
+                        stroke: #ffffff;
+                        stroke-width: 2.6px;
+                        stroke-line-cap: round;
+                    }
+                }
+                Text {
+                    y: mix-page.photo + 12px;
+                    width: parent.width;
+                    text: artist.name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    height: 40px;
+                    vertical-alignment: top;
+                }
+                cell-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.artist-mix-pick(i); }
+                }
+            }
+        }
+        // Adjust: Music discovery as three round buttons, then the filters.
+        if root.artist-mix-adjusting: Flickable {
+            y: 100px;
+            height: parent.height - 100px;
+            content-height: adjust.preferred-height + 140px;
+            adjust := VerticalLayout {
+                x: 24px;
+                width: min(parent.width - 48px, 640px);
+                height: self.preferred-height;
+                alignment: start;
+                spacing: 18px;
+                Text {
+                    text: "Music discovery";
+                    color: Theme.dim;
+                    font-size: 17px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    spacing: 28px;
+                    alignment: start;
+                    for choice[i] in ["Familiar", "Blend", "Discover"]: VerticalLayout {
+                        spacing: 12px;
+                        Rectangle {
+                            width: 112px;
+                            height: 112px;
+                            border-radius: 56px;
+                            border-width: root.artist-mix-discovery == i ? 0px : 1.5px;
+                            border-color: (choice-touch.has-hover && !Scroll.active) ? #ffffff77 : #ffffff44;
+                            background: root.artist-mix-discovery == i
+                                ? @linear-gradient(135deg, #ddfbe9 0%, #c7f3fa 55%, #e3e5ff 100%)
+                                : transparent;
+                            // Sound spreading: from the middle (Familiar),
+                            // turning (Blend), all round (Discover).
+                            Path {
+                                x: (parent.width - 62px) / 2;
+                                y: (parent.height - 62px) / 2;
+                                width: 62px;
+                                height: 62px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: root.artist-mix-discovery == i ? #111111 : #b0b0b0;
+                                stroke-width: 1.3px;
+                                stroke-line-cap: round;
+                                commands: i == 0
+                                    ? "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M8.5 9.5a3.5 3.5 0 0 0 0 5 M15.5 9.5a3.5 3.5 0 0 1 0 5 M6.5 7.5a6.5 6.5 0 0 0 0 9 M17.5 7.5a6.5 6.5 0 0 1 0 9 M4.5 5.5a9.5 9.5 0 0 0 0 13 M19.5 5.5a9.5 9.5 0 0 1 0 13"
+                                    : i == 1
+                                    ? "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M8.8 10.2a3.6 3.6 0 0 1 5.5 -1.4 M15.2 13.8a3.6 3.6 0 0 1 -5.5 1.4 M7 8a6.3 6.3 0 0 1 9.5 -1.6 M17 16a6.3 6.3 0 0 1 -9.5 1.6 M5.2 6a9 9 0 0 1 13.4 -1.6 M18.8 18a9 9 0 0 1 -13.4 1.6"
+                                    : "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M12 8.5a3.5 3.5 0 1 1 -3.3 2.4 M12 5.5a6.5 6.5 0 1 1 -6.2 4.5 M12 2.5a9.5 9.5 0 1 1 -9.1 6.7";
+                            }
+                            choice-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.artist-mix-discovery-picked(i); }
+                            }
+                        }
+                        Text {
+                            text: choice;
+                            horizontal-alignment: center;
+                            color: root.artist-mix-discovery == i ? Theme.text : Theme.dim;
+                            font-size: 16px;
+                            font-weight: root.artist-mix-discovery == i ? 700 : 500;
+                        }
+                    }
+                }
+                Rectangle { height: 12px; }
+                Text {
+                    text: "Filters";
+                    color: Theme.dim;
+                    font-size: 17px;
+                    font-weight: 600;
+                }
+                // The filters, a line per group, as the phone's wrap them.
+                for line in root.artist-mix-filters: HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    for chip in line.chips: Rectangle {
+                        width: chip-label.preferred-width + 36px;
+                        height: 40px;
+                        border-radius: 8px;
+                        background: chip.on ? Theme.text : (chip-touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
+                        animate background { duration: 120ms; }
+                        chip-label := Text {
+                            text: chip.label;
+                            color: chip.on ? #08080a : Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        chip-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.artist-mix-filter(chip.index); }
+                        }
+                    }
+                }
+            }
+        }
+        // The bar that rises once something is picked: Adjust's round
+        // button (lit while on Adjust) and a wide white Done.
+        if root.artist-mix-picks.length > 0: Rectangle {
+            y: parent.height - 112px;
+            height: 112px;
+            background: @linear-gradient(180deg, Theme.island.transparentize(1.0) 0%, Theme.island 40%, Theme.island 100%);
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 30px;
+                padding-bottom: 18px;
+                spacing: 16px;
+                alignment: center;
+                Rectangle {
+                    width: 64px;
+                    height: 64px;
+                    border-radius: 32px;
+                    border-width: root.artist-mix-adjusting ? 0px : 1.5px;
+                    border-color: (tune-touch.has-hover && !Scroll.active) ? #ffffff88 : #ffffff55;
+                    background: root.artist-mix-adjusting ? #f2f2f2 : transparent;
+                    Path {
+                        x: (parent.width - 28px) / 2;
+                        y: (parent.height - 28px) / 2;
+                        width: 28px;
+                        height: 28px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M3 7.5H6.5 M11.5 7.5H21 M3 16.5H12.5 M17.5 16.5H21 M6.5 7.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M12.5 16.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
+                        stroke: root.artist-mix-adjusting ? #111111 : #ffffff;
+                        stroke-width: 1.8px;
+                        stroke-line-cap: round;
+                    }
+                    tune-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.artist-mix-adjusting = !root.artist-mix-adjusting; }
+                    }
+                }
+                // Stays in place while the mix is made, faded.
+                Rectangle {
+                    width: min(560px, mix-page.width - 152px);
+                    height: 64px;
+                    border-radius: 32px;
+                    background: (done-touch.has-hover && !Scroll.active) ? #ffffff : #f2f2f2;
+                    opacity: root.artist-mix-making ? 0.5 : 1;
+                    Text {
+                        text: "Done";
+                        color: #111111;
+                        font-size: 19px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    done-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if !root.artist-mix-making {
+                                root.artist-mix-play();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // New playlist, as YouTube Music asks: its title, who can see it, and
+    // Collaborate. A collaborative playlist can't be private: the dialog
+    // says so, and hides the switch until the privacy changes.
+    if root.np-open: np-dialog := Overlay {
+        width: root.width;
+        height: root.height;
+        title: "New playlist";
+        inset: 24px;
+        spacing: 14px;
+        closed => { root.np-open = false; }
+        property <bool> refused: root.np-collab && root.np-privacy == 2;
+        property <bool> ready: root.np-title != "" && !self.refused;
+        Field {
+            placeholder: "Title";
+            text <=> root.np-title;
+            init => { self.take-focus(); }
+            accepted(text) => {
+                if np-dialog.ready {
+                    root.np-open = false;
+                    root.np-create(root.np-title, root.np-privacy, root.np-collab);
+                }
+            }
+        }
+        ChoiceSetting {
+            title: "Visibility";
+            about: "Who can see this playlist";
+            options: ["Public", "Unlisted", "Private"];
+            selected <=> root.np-privacy;
+            inset: 0px;
+        }
+        // Keeps its room either way, so nothing under it moves.
+        Rectangle {
+            height: 24px;
+            if np-dialog.refused: Text {
+                text: "Change privacy to allow collaboration.";
+                color: #ff8095;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            if !np-dialog.refused: SettingRow {
+                title: "Collaborate";
+                Switch {
+                    on: root.np-collab;
+                    toggled(on) => { root.np-collab = on; }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-top: 6px;
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.np-open = false; }
+            }
+            PillButton {
+                text: "Create";
+                primary: true;
+                opacity: np-dialog.ready ? 1 : 0.4;
+                clicked => {
+                    if np-dialog.ready {
+                        root.np-open = false;
+                        root.np-create(root.np-title, root.np-privacy, root.np-collab);
+                    }
+                }
+            }
+        }
+    }
+
+    // A collaborative playlist's Collaborate panel, as YouTube Music's: its
+    // two switches, the invite link, and who is in it.
+    if root.collab-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Collaborate";
+        card-width: 460px;
+        closed => { root.collab-open = false; }
+        // The panel's size while it loads, so nothing jumps once it comes.
+        if root.collab-loading: Rectangle {
+            height: 252px;
+            for bar[i] in [0.6, 0.45, 0.7, 0.4]: Rectangle {
+                x: 12px;
+                y: 18px + i * 56px;
+                width: (parent.width - 24px) * bar;
+                height: 12px;
+                border-radius: 6px;
+                background: #ffffff14;
+            }
+        }
+        if !root.collab-loading: CollabSwitchRow {
+            title: "Collaborate";
+            line: root.collab-collaborate-line;
+            on: root.collab-collaborate;
+            toggled(on) => { root.collab-switch(0, on); }
+        }
+        if !root.collab-loading && root.collab-collaborate: CollabSwitchRow {
+            title: "Allow new collaborators";
+            line: root.collab-allow-new-line;
+            on: root.collab-allow-new;
+            toggled(on) => { root.collab-switch(1, on); }
+        }
+        if !root.collab-loading && root.collab-collaborate: HorizontalLayout {
+            padding: 12px;
+            PillButton {
+                text: "Copy invite link";
+                opacity: root.collab-has-link && root.collab-allow-new ? 1 : 0.4;
+                clicked => {
+                    if root.collab-has-link && root.collab-allow-new {
+                        root.collab-invite();
+                    }
+                }
+            }
+        }
+        if !root.collab-loading: Flickable {
+            height: min(root.collab-members.length * 60px, 300px);
+            content-height: root.collab-members.length * 60px;
+            VerticalLayout {
+                for member[i] in root.collab-members: CollabMemberRow {
+                    member: member;
+                    channel => { root.collab-member-channel(i); }
+                    action(a) => { root.collab-member-action(i, a); }
+                }
+            }
+        }
+    }
+
+    // Asked before Collaborate is turned off, in YouTube Music's words.
+    if root.collab-confirm-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: root.collab-confirm-title;
+        about: root.collab-confirm-text;
+        inset: 24px;
+        closed => { root.collab-confirm-open = false; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.collab-confirm-open = false; }
+            }
+            PillButton {
+                text: root.collab-confirm-button;
+                danger: true;
+                clicked => {
+                    root.collab-confirm-open = false;
+                    root.collab-turn-off();
+                }
+            }
+        }
+    }
+
+    // An invite to collaborate, opened from a link: Join or Decline.
+    if root.invite-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: root.invite-headline;
+        about: root.invite-message;
+        inset: 24px;
+        spacing: 18px;
+        closed => { root.invite-open = false; }
+        if root.invite-has-avatar: HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: 56px;
+                height: 56px;
+                border-radius: 28px;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.invite-avatar;
+                    image-fit: cover;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: root.invite-decline-label;
+                clicked => { root.invite-open = false; }
+            }
+            PillButton {
+                text: root.invite-busy ? "Joining…" : root.invite-join-label;
+                primary: true;
+                clicked => {
+                    if !root.invite-busy {
+                        root.invite-join();
+                    }
+                }
+            }
+        }
+    }
+
+    // The choices of a setting, over the window, as a ChoiceSetting row
+    // opened it: its name, what it does, and a radio button for each
+    // choice. A click picks one and closes it; Cancel or a click outside
+    // leaves it as it was.
+    if Choice.open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: Choice.title;
+        about: Choice.about;
+        card-width: 440px;
+        closed => { Choice.open = false; }
+        list-flick := Flickable {
+            // Every choice when they fit, else as many as leave room round
+            // the card, and it scrolls.
+            height: min(Choice.options.length * 44px, root.height - 340px);
+            content-height: Choice.options.length * 44px;
+            VerticalLayout {
+                for option[i] in Choice.options: Rectangle {
+                    height: 44px;
+                    border-radius: 8px;
+                    background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
+                    // A radio button: a ring, filled in the middle when picked.
+                    Rectangle {
+                        x: 12px;
+                        y: 12px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        border-width: 2px;
+                        border-color: i == Choice.selected ? Theme.accent : Theme.dim;
+                        Rectangle {
+                            x: 5px;
+                            y: 5px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: Theme.accent;
+                            visible: i == Choice.selected;
+                        }
+                    }
+                    Text {
+                        x: 48px;
+                        width: parent.width - 60px;
+                        height: parent.height;
+                        text: option;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: i == Choice.selected ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    row := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Choice.selected = i;
+                            Choice.picked = i;
+                            Choice.open = false;
+                            Choice.picks += 1;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-top: 6px;
+            alignment: end;
+            Rectangle {
                 width: cancel-text.preferred-width + 28px;
                 height: 36px;
-                x: parent.width - self.width - 12px;
-                y: list-flick.y + list-flick.height + 6px;
                 border-radius: 18px;
                 background: (cancel-touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
                 cancel-text := Text {

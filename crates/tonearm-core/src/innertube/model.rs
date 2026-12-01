@@ -40,6 +40,64 @@ pub struct Item {
     /// A mood or genre button's colour (0xAARRGGBB), as YouTube Music
     /// stripes it. Only those buttons have one.
     pub color: Option<u32>,
+    /// On a collaborative playlist: who added the song (their avatars'
+    /// links), and its vote while voting is on.
+    pub added_by: Vec<String>,
+    pub vote: Option<Vote>,
+}
+
+/// A song's vote on a collaborative playlist: its count, how this user
+/// voted, and the tokens that cast or take back each vote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Vote {
+    pub votes: i64,
+    pub mine: VoteMine,
+    pub up: String,
+    pub up_undo: String,
+    pub down: String,
+    pub down_undo: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoteMine {
+    #[default]
+    None,
+    Up,
+    Down,
+}
+
+impl Vote {
+    /// The feedback token for pressing up (`up` true) or down: casting
+    /// that vote, or taking it back when it is the one cast.
+    pub fn token(&self, up: bool) -> &str {
+        match (up, self.mine) {
+            (true, VoteMine::Up) => &self.up_undo,
+            (true, _) => &self.up,
+            (false, VoteMine::Down) => &self.down_undo,
+            (false, _) => &self.down,
+        }
+    }
+
+    /// The vote as it stands once up (`up` true) or down is pressed, shown
+    /// at once while the request goes.
+    pub fn pressed(&self, up: bool) -> Vote {
+        let before = match self.mine {
+            VoteMine::Up => 1,
+            VoteMine::Down => -1,
+            VoteMine::None => 0,
+        };
+        let mine = match (up, self.mine) {
+            (true, VoteMine::Up) | (false, VoteMine::Down) => VoteMine::None,
+            (true, _) => VoteMine::Up,
+            (false, _) => VoteMine::Down,
+        };
+        let after = match mine {
+            VoteMine::Up => 1,
+            VoteMine::Down => -1,
+            VoteMine::None => 0,
+        };
+        Vote { votes: self.votes - before + after, mine, ..self.clone() }
+    }
 }
 
 /// A chart song's move, as YouTube Music marks it beside the rank.
@@ -201,6 +259,15 @@ pub struct Header {
     /// The artist's shuffle and radio, as YouTube Music starts them.
     pub shuffle: Option<Item>,
     pub radio: Option<Item>,
+    /// A collaborative playlist: its members' avatars, in place of the
+    /// owner's name. Empty for any other page.
+    pub members: Vec<String>,
+    /// The owner may change who votes: 1 everyone, 2 collaborators only,
+    /// 3 no one. None when the playlist has no voting to set.
+    pub vote_permission: Option<u8>,
+    /// The owner's own collaborative settings (the Collaborate panel) can be
+    /// opened from this page.
+    pub collaboration_settings: bool,
 }
 
 #[derive(Clone, Debug, Default)]

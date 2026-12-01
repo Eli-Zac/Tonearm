@@ -251,7 +251,47 @@ fn list_item(r: &Value) -> Item {
     if item.video_id.is_none() {
         item.library = library_toggle(r);
     }
+    // On a collaborative playlist: who added it, and its vote.
+    if let Some(stack) = r.get("contributorsAvatars").and_then(|c| c.get("avatarStackViewModel")) {
+        item.added_by = avatars(stack);
+    }
+    item.vote = r.get("engagementBar").and_then(|b| find(b, "votingViewModel")).and_then(vote);
     item
+}
+
+/// The pictures in an avatar stack, as their links.
+fn avatars(stack: &Value) -> Vec<String> {
+    stack
+        .get("avatars")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| find(a, "sources")?.as_array()?.last()?.get("url")?.as_str().map(str::to_string))
+        .collect()
+}
+
+/// A song's vote on a collaborative playlist, from its voting buttons.
+fn vote(v: &Value) -> Option<Vote> {
+    let token = |button: &str, toggled: bool| -> Option<String> {
+        let side = v.get(button)?.get("toggleButtonViewModel")?;
+        let which = if toggled { "toggledButtonViewModel" } else { "defaultButtonViewModel" };
+        let feedback = find(side.get(which)?, "feedbackEndpoint")?;
+        string(feedback, "feedbackToken")
+    };
+    let state = v.get("initialState");
+    let mine = match state.and_then(|s| s.get("status")).and_then(Value::as_str) {
+        Some("VOTE_STATUS_UPVOTED") => VoteMine::Up,
+        Some("VOTE_STATUS_DOWNVOTED") => VoteMine::Down,
+        _ => VoteMine::None,
+    };
+    Some(Vote {
+        votes: state.and_then(|s| s.get("votes")).and_then(Value::as_i64).unwrap_or(0),
+        mine,
+        up: token("upvoteButton", false)?,
+        up_undo: token("upvoteButton", true)?,
+        down: token("downvoteButton", false)?,
+        down_undo: token("downvoteButton", true)?,
+    })
 }
 
 /// The library toggle in an album's or playlist's menu: the playlist it
@@ -415,6 +455,12 @@ fn detail_header(key: &str, h: &Value) -> Option<Header> {
             let parts = subtitle.map(dot_parts).unwrap_or_default();
             header.label = parts.first().cloned().unwrap_or_default();
             header.kind = page_kind(&header.label);
+            // A mix's page (Library > New > Mix's, say) leads with its
+            // artists, not "Playlist"; its own playlist is a mix ("RD…").
+            let mix = find(h, "playlistId").and_then(Value::as_str).is_some_and(|id| id.starts_with("RD"));
+            if header.kind == PageKind::Other && mix {
+                header.kind = PageKind::Playlist;
+            }
             // The artist or owner: the strapline on albums, the avatar stack
             // on playlists, a run of the subtitle on the older header.
             let strapline = h.get("straplineTextOne");
@@ -438,6 +484,14 @@ fn detail_header(key: &str, h: &Value) -> Option<Header> {
                     .and_then(|t| string(t, "content"))
                     .unwrap_or_default();
                 header.byline_browse_id = find(stack, "browseEndpoint").and_then(|b| string(b, "browseId"));
+                // A collaborative playlist's stack opens Collaborate, and
+                // its members stand in for the owner's name.
+                let opens = find(stack, "showEngagementPanelEndpoint")
+                    .and_then(|e| find(e, "tag"))
+                    .and_then(Value::as_str);
+                if opens == Some(crate::collab::PANEL_ID) {
+                    header.members = avatars(stack);
+                }
             }
             let year = parts
                 .iter()
@@ -612,6 +666,23 @@ impl Walker {
                             self.walk(child);
                             if let Some(h) = self.page.header.as_mut() {
                                 h.editable = true;
+                                let edit = child.get("editHeader").and_then(|e| e.get("musicPlaylistEditHeaderRenderer"));
+                                if let Some(edit) = edit {
+                                    h.collaboration_settings = edit.get("collaborationSettingsCommand").is_some();
+                                    h.vote_permission = edit
+                                        .get("voteDropdown")
+                                        .and_then(|d| find(d, "entries"))
+                                        .and_then(Value::as_array)
+                                        .and_then(|entries| {
+                                            entries.iter().find_map(|e| {
+                                                let item = e.get("dropdownItemRenderer")?;
+                                                (item.get("isSelected")?.as_bool()?)
+                                                    .then(|| item.get("int32Value")?.as_u64())
+                                                    .flatten()
+                                            })
+                                        })
+                                        .map(|v| v as u8);
+                                }
                             }
                         }
                         "musicCarouselShelfRenderer" => self.shelf(child, true),

@@ -6,7 +6,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -41,22 +40,33 @@ private class NewChoice(
     val title: String,
     val line: String,
     val ready: Boolean = false,
+    val onPick: () -> Unit = {},
     val icon: @Composable () -> Unit,
 )
 
-/** The New sheet, rising from the bottom as the sleep timer's does. */
+/** The New sheet, rising from the bottom as the sleep timer's does.
+ *  `onPlaylist` is told whether the playlist is collaborative. */
 @Composable
-fun NewSheet(signedIn: Boolean, onPlaylist: () -> Unit) {
+fun NewSheet(signedIn: Boolean, onMix: () -> Unit = {}, onPlaylist: (Boolean) -> Unit) {
     val choices = listOf(
         NewChoice(
             "Playlist",
             if (signedIn) "Curate songs and videos" else "Sign in to YouTube Music first",
             ready = signedIn,
+            onPick = { onPlaylist(false) },
         ) { Drawn(R.drawable.ic_new_playlist) },
-        NewChoice("Collaborative playlist", "Create a playlist with friends") { Drawn(R.drawable.ic_new_collab) },
-        NewChoice("AI playlist", "Describe what you want, let AI make it") { Icon(Icons.sparkle, size = 26.sp) },
-        NewChoice("Taste match", "Blend friends' tastes into a playlist") { Drawn(R.drawable.ic_new_match) },
-        NewChoice("Mix", "Pick an artist and get a mix") { Icon(Icons.radio, size = 26.sp) },
+        NewChoice(
+            "Collaborative playlist",
+            if (signedIn) "Create a playlist with friends" else "Sign in to YouTube Music first",
+            ready = signedIn,
+            onPick = { onPlaylist(true) },
+        ) { Drawn(R.drawable.ic_new_collab) },
+        NewChoice(
+            "Mix",
+            if (signedIn) "Pick artists and get a mix" else "Sign in to YouTube Music first",
+            ready = signedIn,
+            onPick = onMix,
+        ) { Icon(Icons.radio, size = 26.sp) },
     )
     Column(
         Modifier
@@ -82,7 +92,7 @@ fun NewSheet(signedIn: Boolean, onPlaylist: () -> Unit) {
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = if (choice.ready) androidx.compose.material3.ripple() else null,
-                    ) { if (choice.ready) onPlaylist() }
+                    ) { if (choice.ready) choice.onPick() }
                     .alpha(if (choice.ready) 1f else 0.38f)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -116,13 +126,21 @@ private val WRONG = Color(0xFFFF8095)
 
 /**
  * A new playlist, as YouTube Music asks for one: its title, who may see it,
- * and Collaborate, which Tonearm can't do yet.
+ * and Collaborate (on from the start for New > Collaborative playlist). A
+ * collaborative playlist can't be private: the visibility turns red and
+ * says so, the switch goes, and Create waits, as on YouTube Music.
  */
 @Composable
-fun NewPlaylistDialog(onDismiss: () -> Unit, onCreate: (String, PlaylistPrivacy) -> Unit) {
+fun NewPlaylistDialog(
+    collaborative: Boolean = false,
+    onDismiss: () -> Unit,
+    onCreate: (String, PlaylistPrivacy, Boolean) -> Unit,
+) {
     var name by remember { mutableStateOf("") }
     var visibility by remember { mutableStateOf(VISIBILITIES.first()) }
     var choosing by remember { mutableStateOf(false) }
+    var collaborate by remember { mutableStateOf(collaborative) }
+    val refused = collaborate && visibility.value == PlaylistPrivacy.PRIVATE
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         val focus = LocalFocusManager.current
         Column(
@@ -136,7 +154,7 @@ fun NewPlaylistDialog(onDismiss: () -> Unit, onCreate: (String, PlaylistPrivacy)
             TitleField(name) { name = it }
             Row(
                 Modifier.fillMaxWidth().height(60.dp).clip(FIELD_SHAPE)
-                    .border(1.dp, Color(0x33FFFFFF), FIELD_SHAPE)
+                    .border(1.dp, if (refused) WRONG else Color(0x33FFFFFF), FIELD_SHAPE)
                     .clickable {
                         focus.clearFocus()
                         choosing = true
@@ -150,20 +168,31 @@ fun NewPlaylistDialog(onDismiss: () -> Unit, onCreate: (String, PlaylistPrivacy)
                 }
                 Icon(Icons.down, size = 20.sp)
             }
-            // Greyed until Tonearm can invite people.
-            Row(
-                Modifier.fillMaxWidth().height(56.dp).alpha(0.38f).padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Title("Collaborate", size = 16.sp, weight = FontWeight.Normal, modifier = Modifier.weight(1f))
-                Switch(checked = false, onCheckedChange = null, enabled = false)
+            // Collaborate, or in its place while it refuses Private, why.
+            // Both take the same room, so the buttons don't move.
+            Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.CenterStart) {
+                if (refused) {
+                    Text(
+                        uniffi.tonearm_android.privateRefused(), color = WRONG, fontFamily = Tonearm.font,
+                        fontSize = 12.sp, modifier = Modifier.padding(start = 2.dp),
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxSize().clip(FIELD_SHAPE).clickable { collaborate = !collaborate }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Title("Collaborate", size = 16.sp, weight = FontWeight.Normal, modifier = Modifier.weight(1f))
+                        ToggleSwitch(collaborate) { collaborate = it }
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 PillButton("Cancel", onClick = onDismiss)
-                val ready = name.isNotBlank()
+                val ready = name.isNotBlank() && !refused
                 PillButton("Create", primary = true, modifier = Modifier.alpha(if (ready) 1f else 0.4f)) {
-                    if (ready) onCreate(name.trim(), visibility.value)
+                    if (ready) onCreate(name.trim(), visibility.value, collaborate)
                 }
             }
         }

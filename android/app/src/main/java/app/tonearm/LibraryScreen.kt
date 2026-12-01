@@ -1,11 +1,6 @@
 package app.tonearm
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
@@ -224,7 +219,7 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
         }
     }
     StatusBar(scrolled)
-    NewButton(compact = scrollingDown(state), Modifier.align(Alignment.BottomEnd).padding(16.dp), onNew)
+    FloatingButton("New", compact = scrollingDown(state), Modifier.align(Alignment.BottomEnd).padding(16.dp), onNew)
     }
 }
 
@@ -245,34 +240,6 @@ private fun scrollingDown(state: LazyListState): Boolean {
         }
     }
     return down
-}
-
-/** YouTube Music's "+ New", floating over the end of the list. `compact`,
- *  it folds to a round "+". */
-@Composable
-private fun NewButton(compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Row(
-        modifier.height(56.dp).clip(RoundedCornerShape(28.dp)).background(Tonearm.text)
-            .clickable(onClick = onClick).padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
-            val width = 2.dp.toPx()
-            val cap = androidx.compose.ui.graphics.StrokeCap.Round
-            drawLine(Tonearm.bg, androidx.compose.ui.geometry.Offset(0f, center.y),
-                androidx.compose.ui.geometry.Offset(size.width, center.y), width, cap)
-            drawLine(Tonearm.bg, androidx.compose.ui.geometry.Offset(center.x, 0f),
-                androidx.compose.ui.geometry.Offset(center.x, size.height), width, cap)
-        }
-        AnimatedVisibility(
-            !compact,
-            enter = expandHorizontally(tween(200)) + fadeIn(tween(200)),
-            exit = shrinkHorizontally(tween(200)) + fadeOut(tween(120)),
-        ) {
-            Title("New", size = 15.sp, weight = FontWeight.Bold, color = Tonearm.bg,
-                modifier = Modifier.padding(start = 10.dp, end = 4.dp))
-        }
-    }
 }
 
 /** Liked Music and Downloads side by side, and Episodes for later under

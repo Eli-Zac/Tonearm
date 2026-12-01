@@ -177,6 +177,20 @@ impl<T: Clone> Queue<T> {
         self.set(items, index);
     }
 
+    /// Puts `new` in place of the item at `index`, if that is still the one
+    /// `is_old` picks (and in the order kept from before shuffle too): a
+    /// music video swapped for its song. False when it has moved on.
+    pub fn swap_at(&mut self, index: usize, is_old: impl Fn(&T) -> bool, new: T) -> bool {
+        if !self.items.get(index).is_some_and(&is_old) {
+            return false;
+        }
+        if let Some(old) = self.unshuffled.as_mut().and_then(|list| list.iter_mut().find(|i| is_old(i))) {
+            *old = new.clone();
+        }
+        self.items[index] = new;
+        true
+    }
+
     /// Whether the order from before shuffle is kept, to put back when
     /// shuffle ends.
     pub fn has_order(&self) -> bool {
@@ -476,6 +490,21 @@ pub fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_swaps_for_its_song_in_both_orders() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set_shuffle(true, |a, b| a == b);
+        q.start(vec![1, 2, 3], 0);
+        let at = q.items().iter().position(|i| *i == 2).unwrap();
+        assert!(q.swap_at(at, |i| *i == 2, 20));
+        assert_eq!(q.items()[at], 20);
+        q.set_shuffle(false, |a, b| a == b);
+        assert_eq!(q.items(), &[1, 20, 3][..]);
+        // Moved on meanwhile: left alone.
+        assert!(!q.swap_at(0, |i| *i == 2, 21));
+        assert_eq!(q.items()[0], 1);
+    }
 
     #[test]
     fn found_songs_go_after_the_ones_queued_and_into_the_old_order() {

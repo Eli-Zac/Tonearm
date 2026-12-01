@@ -91,11 +91,11 @@ impl Tonearm {
     pub fn search_page(&self, query: String) -> Result<pages::Page, TonearmError> {
         let cached = self.suggest.lock().unwrap().get(&query);
         if let Some(found) = cached.filter(|f| !f.page.shelves.is_empty()) {
-            return Ok(pages::page(&found.page));
+            return Ok(labelled(&found.page));
         }
         let mut page = self.client.search(&query)?;
         self.tailor(&query, &mut page, true);
-        Ok(pages::page(&page))
+        Ok(labelled(&page))
     }
 
     /// One tab of the results, as the desktop's: 0 all, 1 songs, 2 videos,
@@ -117,6 +117,20 @@ impl Tonearm {
         self.tailor("", &mut page, false);
         Ok(pages::page(&page))
     }
+}
+
+/// The All tab's page, each row saying what kind of thing it is, as songs,
+/// videos, albums and the rest are mixed there.
+fn labelled(page: &tonearm_core::innertube::model::Page) -> pages::Page {
+    let mut shown = pages::page(page);
+    // `pages::page` leaves out empty shelves, and keeps every row of the rest.
+    let sources = page.shelves.iter().filter(|s| !s.items.is_empty());
+    for (shelf, source) in shown.shelves.iter_mut().zip(sources) {
+        for (item, from) in shelf.items.iter_mut().zip(&source.items) {
+            item.label = tonearm_core::innertube::kind_label(from).to_string();
+        }
+    }
+    shown
 }
 
 impl Tonearm {

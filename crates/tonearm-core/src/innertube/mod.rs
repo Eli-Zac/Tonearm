@@ -17,7 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "https://music.youtube.com";
 const BASE: &str = "https://music.youtube.com/youtubei/v1/";
-const CLIENT_VERSION: &str = "1.20261101.01.00";
+pub(crate) const CLIENT_VERSION: &str = "1.20261101.01.00";
+/// The YouTube website's client version, for `post_youtube`.
+const WEB_CLIENT_VERSION: &str = "2.20261101.01.00";
 /// The iOS YouTube app version the loudness lookup speaks as.
 const IOS_VERSION: &str = "20.10.4";
 pub const USER_AGENT: &str =
@@ -364,11 +366,16 @@ fn cookie_value<'a>(cookie: &'a str, name: &str) -> Option<&'a str> {
 
 /// The `Authorization` header signed-in requests to music.youtube.com carry.
 pub(crate) fn sapisid_hash(sapisid: &str) -> String {
+    sapisid_hash_for(sapisid, ORIGIN)
+}
+
+/// As `sapisid_hash`, for a request made from `origin`.
+fn sapisid_hash_for(sapisid: &str, origin: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let digest = Sha1::digest(format!("{now} {sapisid} {ORIGIN}"));
+    let digest = Sha1::digest(format!("{now} {sapisid} {origin}"));
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("SAPISIDHASH {now}_{hex}")
 }
@@ -403,6 +410,46 @@ pub fn is_video(item: &Item) -> bool {
             .subtitle
             .split(" • ")
             .any(|p| p == "Video" || p.ends_with(" views"))
+}
+
+/// The kinds YouTube Music names at the start of a subtitle.
+const KIND_LABELS: [&str; 10] = [
+    "Song", "Video", "Album", "Single", "EP", "Artist", "Playlist", "Episode", "Podcast", "Profile",
+];
+
+/// What kind of thing an item is, as the All search tab names it: YouTube
+/// Music's own word when its subtitle starts with one, else worked out from
+/// the item (a video's subtitle often leaves "Video" out). Empty when it
+/// can't tell.
+pub fn kind_label(item: &Item) -> &'static str {
+    let first = item.subtitle.split(" • ").next().unwrap_or("").trim();
+    if let Some(label) = KIND_LABELS.iter().find(|l| **l == first) {
+        return label;
+    }
+    if is_video(item) {
+        return "Video";
+    }
+    match item.kind {
+        Kind::Song if item.video_id.is_some() => "Song",
+        Kind::Album => "Album",
+        Kind::Artist => "Artist",
+        Kind::Playlist => "Playlist",
+        _ => "",
+    }
+}
+
+/// The subtitle with its kind first, for the All search tab, where songs,
+/// videos, albums and the rest are mixed: as it is when it already says.
+pub fn labelled_subtitle(item: &Item) -> String {
+    let label = kind_label(item);
+    let first = item.subtitle.split(" • ").next().unwrap_or("").trim();
+    if label.is_empty() || first == label {
+        item.subtitle.clone()
+    } else if item.subtitle.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} • {}", item.subtitle)
+    }
 }
 
 /// Accepts what people paste: the raw value or a whole `Cookie: ...` line.
@@ -590,6 +637,70 @@ impl Client {
         }
     }
 
+    /// A request to YouTube itself (www.youtube.com, as its web client), for
+    /// what YouTube Music's web player leaves out, such as a playlist's
+    /// comments. Signed in with the same session.
+    pub fn post_youtube(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        self.post_as("https://www.youtube.com", "WEB", WEB_CLIENT_VERSION, endpoint, body)
+    }
+
+    /// A request from `origin` speaking as another client (`name` at
+    /// `version`), signed in with the same session.
+    pub fn post_as(&self, origin: &str, name: &str, version: &str, endpoint: &str, mut body: Value) -> Result<Value, String> {
+        body["context"] = json!({"client": {"clientName": name, "clientVersion": version, "hl": "en"}});
+        let url = format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false");
+        let mut request = self
+            .http()
+            .post(&url)
+            .set("User-Agent", USER_AGENT)
+            .set("Origin", origin)
+            .set("X-Origin", origin)
+            .set("Accept-Language", "en");
+        if let Some(auth) = self.session.auth() {
+            request = request
+                .set("Cookie", &auth.cookie)
+                .set("Authorization", &sapisid_hash_for(&auth.sapisid, origin))
+                .set("X-Goog-AuthUser", "0");
+        }
+        match request.send_json(body) {
+            Ok(response) => response.into_json().map_err(|e| format!("Bad response: {e}")),
+            Err(ureq::Error::Status(code, _)) => Err(format!("YouTube answered with HTTP {code}")),
+            Err(e) => Err(format!("Network error: {e}")),
+        }
+    }
+
+    /// A request to YouTube Music with a body already encoded (protobuf, or
+    /// Google's positional "json+protobuf"), signed in as the web player.
+    /// Gives the HTTP status, the answer's content type and its bytes.
+    /// For calls whose JSON names aren't known, such as the phone app's.
+    pub fn post_raw(&self, endpoint: &str, content_type: &str, body: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+        let url = format!("{BASE}{endpoint}?prettyPrint=false");
+        let mut request = self
+            .http()
+            .post(&url)
+            .set("User-Agent", USER_AGENT)
+            .set("Origin", ORIGIN)
+            .set("X-Origin", ORIGIN)
+            .set("Accept-Language", "en")
+            .set("Content-Type", content_type)
+            .set("X-Goog-Api-Format-Version", "2");
+        if let Some(auth) = self.session.auth() {
+            request = request
+                .set("Cookie", &auth.cookie)
+                .set("Authorization", &sapisid_hash(&auth.sapisid))
+                .set("X-Goog-AuthUser", "0");
+        }
+        let response = match request.send_bytes(body) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Err(format!("Network error: {e}")),
+        };
+        let status = response.status();
+        let kind = response.content_type().to_string();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut response.into_reader(), &mut bytes).map_err(|e| format!("Bad response: {e}"))?;
+        Ok((status, kind, bytes))
+    }
+
     /// Adds a song to the account's YouTube Music history, as the web
     /// player does when a song plays: the player endpoint gives the song's
     /// playback stats address, and a ping to it records the play. Does
@@ -775,6 +886,62 @@ impl Client {
             .filter(|i| i.video_id.is_some())
             .collect();
         Ok((items, lyrics))
+    }
+
+    /// The song of a music video, found by search and kept only when it is
+    /// surely the same recording: the same title (less "Official Video" and
+    /// the like), the same artist and a length within a few seconds. None
+    /// when no song is that sure. (YouTube Music's own song/video pairing
+    /// isn't sent to Tonearm.)
+    pub fn song_version(&self, video: &Item) -> Result<Option<Item>, String> {
+        use crate::song_version::{same_artist, same_title, LENGTH_SLACK};
+        let artist = crate::history::artist_of(video);
+        let title = crate::song_version::clean_title(&video.title, &artist);
+        if title.is_empty() || artist.is_empty() {
+            return Ok(None);
+        }
+        let page = self.search_in(&format!("{title} {artist}"), 1)?;
+        let mut video_seconds = None;
+        for song in page.shelves.iter().flat_map(|s| s.items.iter()).take(5) {
+            if song.video_id.is_none() || song.video_id == video.video_id {
+                continue;
+            }
+            if !same_title(&video.title, &artist, &song.title) || !same_artist(&artist, &crate::history::artist_of(song)) {
+                continue;
+            }
+            let video_seconds = match video_seconds {
+                Some(s) => s,
+                None => *video_seconds.insert(self.length_of(video)?),
+            };
+            let seconds = self.length_of(song)?;
+            if video_seconds > 0.0 && seconds > 0.0 && (seconds - video_seconds).abs() <= LENGTH_SLACK {
+                return Ok(Some(song.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// How long an item runs, in seconds: from its details, or else from
+    /// YouTube's player. 0 when neither says.
+    fn length_of(&self, item: &Item) -> Result<f32, String> {
+        let stated = item.duration_secs();
+        if stated > 0.0 {
+            return Ok(stated);
+        }
+        // Search rows put the length among the subtitle's parts.
+        let in_subtitle = item.subtitle.split(" • ").find_map(|part| {
+            let probe = Item { duration: part.trim().to_string(), ..Item::default() };
+            (part.contains(':')).then(|| probe.duration_secs()).filter(|s| *s > 0.0)
+        });
+        if let Some(seconds) = in_subtitle {
+            return Ok(seconds);
+        }
+        let Some(id) = item.video_id.as_deref() else { return Ok(0.0) };
+        let response = self.post("player", json!({"videoId": id}))?;
+        Ok(response["videoDetails"]["lengthSeconds"]
+            .as_str()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.0))
     }
 
     /// Plain, untimed lyrics from the track's own Lyrics tab.
@@ -1014,6 +1181,23 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_tab_rows_say_what_they_are() {
+        let item = |kind: Kind, subtitle: &str| Item {
+            kind,
+            subtitle: subtitle.into(),
+            video_id: matches!(kind, Kind::Song).then(|| "v".to_string()),
+            ..Item::default()
+        };
+        // Said already: left as it is.
+        assert_eq!(labelled_subtitle(&item(Kind::Song, "Song • Rick Astley • 2B plays")), "Song • Rick Astley • 2B plays");
+        assert_eq!(labelled_subtitle(&item(Kind::Album, "Album • Rick Astley • 1987")), "Album • Rick Astley • 1987");
+        // A video that leaves "Video" out, and a song with only its artist.
+        assert_eq!(labelled_subtitle(&item(Kind::Song, "OxYy • 502K views • 4:17")), "Video • OxYy • 502K views • 4:17");
+        assert_eq!(labelled_subtitle(&item(Kind::Song, "Rick Astley • Whenever You Need Somebody")), "Song • Rick Astley • Whenever You Need Somebody");
+        assert_eq!(labelled_subtitle(&item(Kind::Artist, "")), "Artist");
+    }
 
     #[test]
     fn answers_refresh_the_cookie_and_tell_the_app() {

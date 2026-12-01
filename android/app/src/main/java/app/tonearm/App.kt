@@ -51,6 +51,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.CastState
 import uniffi.tonearm_android.Item
+import uniffi.tonearm_android.CollabInvite
+import uniffi.tonearm_android.InviteOpened
+import uniffi.tonearm_android.SongVote
 import uniffi.tonearm_android.SleepTimer
 import uniffi.tonearm_android.Suggestions
 import uniffi.tonearm_android.isLibraryPage
@@ -104,6 +107,15 @@ fun App(core: Core, controller: MediaController?) {
     // Library's New sheet, and the name it asks for.
     var newOpen by remember { mutableStateOf(false) }
     var namingPlaylist by remember { mutableStateOf(false) }
+    // New > Collaborative playlist: the dialog opens with Collaborate on.
+    var namingCollab by remember { mutableStateOf(false) }
+    // A collaborative playlist's Collaborate sheet.
+    var collabOpen by remember { mutableStateOf<CollabRequest?>(null) }
+    // New > Mix: pick artists, then the mix plays.
+    var artistMixOpen by remember { mutableStateOf(false) }
+    // An invite from a link, asking Join or Decline.
+    var invite by remember { mutableStateOf<Pair<CollabInvite, InviteOpened>?>(null) }
+    var inviteBusy by remember { mutableStateOf(false) }
     var sleep by remember { mutableStateOf<SleepTimer?>(null) }
     val sleepOptions = remember(core) { core.sleepOptions() }
     var mixEdit by remember { mutableStateOf<Pair<Item, Item>?>(null) }
@@ -114,6 +126,31 @@ fun App(core: Core, controller: MediaController?) {
         if (linked == null) return@LaunchedEffect
         PartyLinks.pending = null
         if (core.party() == null) partyUi.ask(core, linked) { toast = it }
+    }
+    // An invite to a collaborative playlist opened or shared to the app,
+    // or pasted in search: its invite, or the playlist when there is
+    // nothing to join (the user's own, or one they are in).
+    val inviteLink = InviteLinks.pending
+    LaunchedEffect(inviteLink) {
+        if (inviteLink == null) return@LaunchedEffect
+        // Clearing it restarts this effect, so the work goes on in the
+        // screen's own scope rather than being cancelled with it.
+        InviteLinks.pending = null
+        scope.launch { try {
+            val opened = withContext(Dispatchers.IO) { core.openInvite(inviteLink) }
+            val asked = opened.invite
+            if (asked != null) {
+                invite = asked to opened
+            } else {
+                nowPlayingOpen = false
+                tab = Tab.Library
+                stacks.getValue(Tab.Library).add(Route(opened.browseId, opened.params, ""))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast = e.message ?: "Couldn't open that link"
+        } }
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -353,6 +390,13 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
+        override fun vote(vote: SongVote, up: Boolean): SongVote = core.vote(vote, up)
+        override fun votePressed(vote: SongVote, up: Boolean): SongVote = core.votePressed(vote, up)
+        override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
+        override fun collabMenu(item: Item, collab: CollabMenu) {
+            menu(item)
+            menuItem = menuItem?.copy(onPage = true, collab = collab)
+        }
         override fun download(items: List<Item>) = downloadCall { core.download(items) }
         override fun downloadCollection(item: Item) = downloadCall { core.downloadCollection(item) }
         override fun removeDownloads(videoIds: List<String>) = downloadCall { core.removeDownloads(videoIds) }
@@ -381,13 +425,16 @@ fun App(core: Core, controller: MediaController?) {
         override fun libraryChanged() {
             scope.launch { libraryEpoch++ }
         }
+        override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
     }
 
     val stack = stacks.getValue(tab)
-    BackHandler(enabled = mixEdit != null || newOpen || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = mixEdit != null || newOpen || artistMixOpen || collabOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             mixEdit != null -> mixEdit = null
             newOpen -> newOpen = false
+            artistMixOpen -> artistMixOpen = false
+            collabOpen != null -> collabOpen = null
             castOpen -> castOpen = false
             sleepOpen -> sleepOpen = false
             menuItem != null -> menuItem = null
@@ -533,18 +580,27 @@ fun App(core: Core, controller: MediaController?) {
             exit = slideOutVertically { it },
         ) {
             DragToClose(newOpen, { newOpen = false }) {
-                NewSheet(signedIn = remember { core.signedIn() }) {
+                NewSheet(
+                    signedIn = remember { core.signedIn() },
+                    onMix = {
+                        newOpen = false
+                        artistMixOpen = true
+                    },
+                ) { collaborative ->
                     newOpen = false
+                    namingCollab = collaborative
                     namingPlaylist = true
                 }
             }
         }
         if (namingPlaylist) {
-            NewPlaylistDialog(onDismiss = { namingPlaylist = false }) { name, privacy ->
+            NewPlaylistDialog(namingCollab, onDismiss = { namingPlaylist = false }) { name, privacy, collaborate ->
                 namingPlaylist = false
                 scope.launch {
                     try {
-                        val id = withContext(Dispatchers.IO) { core.createPlaylist(name, privacy) }
+                        val id = withContext(Dispatchers.IO) {
+                            if (collaborate) core.createCollaborative(name, privacy) else core.createPlaylist(name, privacy)
+                        }
                         libraryEpoch++
                         toast = "Made $name"
                         stacks.getValue(Tab.Library).add(Route("VL$id", null, name))
@@ -553,6 +609,72 @@ fun App(core: Core, controller: MediaController?) {
                     }
                 }
             }
+        }
+        // New > Mix: "Pick music", over everything, as the phone app's.
+        AnimatedVisibility(
+            artistMixOpen,
+            enter = slideInVertically(tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it },
+            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it },
+        ) {
+            ArtistMixScreen(core, onClose = { artistMixOpen = false }, onToast = { toast = it }) { id, title ->
+                artistMixOpen = false
+                actions.playItem(playlistItem(id, title))
+            }
+        }
+        // A collaborative playlist's Collaborate sheet, the same way as New.
+        AnimatedVisibility(collabOpen != null, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { collabOpen = null },
+            )
+        }
+        // The last one shown stays while the sheet slides away.
+        var collabShown by remember { mutableStateOf<CollabRequest?>(null) }
+        if (collabOpen != null) collabShown = collabOpen
+        AnimatedVisibility(
+            collabOpen != null,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            collabShown?.let { request ->
+                DragToClose(collabOpen != null, { collabOpen = null }) {
+                    CollabSheet(
+                        request, core,
+                        onToast = { toast = it },
+                        onOpen = { id, name ->
+                            collabOpen = null
+                            nowPlayingOpen = false
+                            stacks.getValue(tab).add(Route(id, null, name))
+                        },
+                        onChanged = { libraryEpoch++ },
+                    )
+                }
+            }
+        }
+        invite?.let { (asked, opened) ->
+            InviteDialog(
+                asked, inviteBusy,
+                onDecline = { invite = null },
+                onJoin = {
+                    inviteBusy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { core.inviteJoin() }
+                            invite = null
+                            libraryEpoch++
+                            nowPlayingOpen = false
+                            tab = Tab.Library
+                            stacks.getValue(Tab.Library).add(Route(opened.browseId, opened.params, ""))
+                        } catch (e: Exception) {
+                            toast = e.message ?: "Couldn't join"
+                        }
+                        inviteBusy = false
+                    }
+                },
+            )
         }
         // The sleep timer's sheet, the same way.
         AnimatedVisibility(sleepOpen, enter = fadeIn(), exit = fadeOut()) {
@@ -941,6 +1063,14 @@ fun SearchScreen(core: Core, actions: Actions) {
     fun search(text: String) {
         val words = text.trim()
         if (words.isEmpty()) return
+        // A collaborative playlist's invite link pasted in: its invite, as
+        // on the desktop, rather than a search for it.
+        if (uniffi.tonearm_android.isInviteLink(words)) {
+            putAway()
+            query = ""
+            InviteLinks.pending = words
+            return
+        }
         putAway()
         query = words
         searched = words
@@ -1067,7 +1197,12 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
     Box(Modifier.fillMaxSize()) {
         PageView(
             // A library page loads again when something is saved or followed.
-            key = if (isLibraryPage(route.id)) route to libraryEpoch else route,
+            // A playlist loads again when its collaboration or voting changed.
+            key = when {
+                isLibraryPage(route.id) -> route to libraryEpoch
+                route.id.startsWith("VL") && CollabChanges.count > 0 -> route to CollabChanges.count
+                else -> route
+            },
             underStatusBar = true,
             load = { withContext(Dispatchers.IO) { core.browse(route.id, route.params) } },
             more = { token -> withContext(Dispatchers.IO) { core.more(token) } },

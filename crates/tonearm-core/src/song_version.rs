@@ -1,0 +1,178 @@
+//! A music video played as its song, when the video wouldn't show anyway.
+//!
+//! The song has the album's cover and the album's details, so when
+//! Settings > Music videos keep the video from showing (Off, or Wi-Fi only
+//! on a metered connection), both apps play the song in the video's place.
+//! YouTube Music doesn't send Tonearm its own song/video pairing, so the
+//! song is found by search, and taken only when it is surely the same
+//! recording: the same title once "Official Video" and the like are gone,
+//! the same artist, and a length within a few seconds. Anything less sure
+//! plays the video as it is.
+
+use crate::innertube::model::Item;
+use crate::innertube::Client;
+use crate::settings;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// How far apart, in seconds, the video's and the song's lengths may be.
+pub const LENGTH_SLACK: f32 = 3.0;
+
+/// Whether the connection is paid by the amount, as the app last said.
+static METERED: AtomicBool = AtomicBool::new(false);
+
+/// What each video was found to be: Some(song), or None for a video with
+/// no sure song. Only answers that came back are kept.
+fn cache() -> &'static Mutex<HashMap<String, Option<Item>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Item>>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The app says whether its connection is metered: a phone's mobile data,
+/// or a Wi-Fi Windows marks as metered.
+pub fn set_metered(metered: bool) {
+    METERED.store(metered, Ordering::SeqCst);
+}
+
+/// Whether a music video would show now, as Settings say on this
+/// connection.
+pub fn videos_show() -> bool {
+    settings::videos_now(settings::videos(), METERED.load(Ordering::SeqCst))
+}
+
+/// The song to play in place of `item` when it is a music video that
+/// wouldn't show now. None to play it as it is. Blocks on the network the
+/// first time a video is asked about.
+pub fn instead_of(client: &Client, item: &Item) -> Option<Item> {
+    let id = item.video_id.as_deref()?;
+    if !crate::innertube::is_video(item) || videos_show() {
+        return None;
+    }
+    if let Some(known) = known(id) {
+        return known;
+    }
+    // A failed lookup counts as no song, so it isn't tried over and over.
+    let found = client.song_version(item).unwrap_or(None);
+    cache().lock().unwrap().insert(id.to_string(), found.clone());
+    found
+}
+
+/// What a video was found to be, if it has been asked about: Some(song) or
+/// None. No network.
+pub fn known(video_id: &str) -> Option<Option<Item>> {
+    cache().lock().unwrap().get(video_id).cloned()
+}
+
+/// Words in brackets that only describe the upload, not the recording.
+const NOISE: [&str; 13] = [
+    "official", "video", "lyric", "audio", "visualizer", "visualiser", "hd", "4k", "mv", "m/v", "clip", "hq", "explicit",
+];
+
+/// A title as both a video and its song would have it: brackets that only
+/// describe the upload and any "feat." part gone, a leading "Artist - "
+/// gone, in lower case with only letters, digits and single spaces.
+pub fn clean_title(title: &str, artist: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = title;
+    // Bracketed parts: dropped when they are noise or a featuring credit.
+    while let Some(open) = rest.find(['(', '[']) {
+        let close_char = if rest[open..].starts_with('(') { ')' } else { ']' };
+        let Some(close) = rest[open..].find(close_char).map(|c| open + c) else { break };
+        kept.push_str(&rest[..open]);
+        let inside = rest[open + 1..close].to_lowercase();
+        let words: Vec<&str> = inside.split(|c: char| !c.is_alphanumeric() && c != '/').filter(|w| !w.is_empty()).collect();
+        let noise = words.iter().any(|w| NOISE.contains(w));
+        let featuring = words.first().is_some_and(|w| matches!(*w, "feat" | "ft" | "featuring" | "with"));
+        if !noise && !featuring {
+            kept.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    kept.push_str(rest);
+    let mut text = kept.to_lowercase();
+    // "Artist - Title", as video uploads name themselves.
+    if let Some((before, after)) = text.split_once(" - ") {
+        if artist_names(artist).iter().any(|a| normal(before) == *a || normal(before).contains(a.as_str())) {
+            text = after.to_string();
+        }
+    }
+    // A featuring credit outside brackets runs to the end.
+    for mark in [" feat. ", " ft. ", " feat ", " ft ", " featuring "] {
+        if let Some(at) = text.find(mark) {
+            text.truncate(at);
+        }
+    }
+    // A " - Official Video" style tail.
+    if let Some((before, after)) = text.rsplit_once(" - ") {
+        if after.split_whitespace().any(|w| NOISE.contains(&w)) {
+            text = before.to_string();
+        }
+    }
+    normal(&text)
+}
+
+/// Lower case, letters and digits only, single spaces.
+fn normal(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Each name in an artist credit such as "Luis Fonsi & Daddy Yankee".
+fn artist_names(credit: &str) -> Vec<String> {
+    let mut text = credit.to_lowercase();
+    for mark in [" & ", ", ", " x ", " and ", " feat. ", " ft. ", " with "] {
+        text = text.replace(mark, "|");
+    }
+    text.split('|').map(normal).filter(|n| !n.is_empty()).collect()
+}
+
+/// Whether a video's title and a song's title name the same song.
+pub fn same_title(video_title: &str, artist: &str, song_title: &str) -> bool {
+    let video = clean_title(video_title, artist);
+    !video.is_empty() && video == clean_title(song_title, artist)
+}
+
+/// Whether the video's artist credit and the song's share their first
+/// name: the video's lead artist is among the song's, or the other way.
+pub fn same_artist(video_artist: &str, song_artist: &str) -> bool {
+    let (video, song) = (artist_names(video_artist), artist_names(song_artist));
+    match (video.first(), song.first()) {
+        (Some(v), Some(s)) => song.contains(v) || video.contains(s),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_lose_what_only_describes_the_upload() {
+        let a = "Rick Astley";
+        assert_eq!(clean_title("Rick Astley - Never Gonna Give You Up (Official Music Video)", a), "never gonna give you up");
+        assert_eq!(clean_title("Never Gonna Give You Up [4K Remaster]", a), "never gonna give you up");
+        assert_eq!(clean_title("Despacito ft. Daddy Yankee", "Luis Fonsi"), "despacito");
+        assert_eq!(clean_title("Con Calma (feat. Snow)", "Daddy Yankee"), "con calma");
+        assert_eq!(clean_title("Song Name - Official Lyric Video", a), "song name");
+        // What tells recordings apart stays.
+        assert_eq!(clean_title("Everlong (Acoustic)", "Foo Fighters"), "everlong acoustic");
+        assert_eq!(clean_title("Tour (Replay Mix)", "Macky Gee"), "tour replay mix");
+    }
+
+    #[test]
+    fn only_the_same_song_by_the_same_artist_matches() {
+        assert!(same_title("Rick Astley - Never Gonna Give You Up (Official Video)", "Rick Astley", "Never Gonna Give You Up"));
+        assert!(!same_title("Everlong (Acoustic)", "Foo Fighters", "Everlong"));
+        assert!(!same_title("Everlong (Live at Wembley)", "Foo Fighters", "Everlong"));
+        assert!(same_artist("Luis Fonsi & Daddy Yankee", "Luis Fonsi, Daddy Yankee"));
+        assert!(same_artist("Daddy Yankee", "Daddy Yankee & Snow"));
+        assert!(!same_artist("LuisFonsiVEVO", "Luis Fonsi"));
+        assert!(!same_artist("", "Luis Fonsi"));
+    }
+}

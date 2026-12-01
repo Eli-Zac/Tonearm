@@ -631,6 +631,32 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
+/// Base64 back to bytes, in either alphabet (`+/` or `-_`), padded or not.
+/// None for anything else.
+pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut bits = 0u32;
+    let mut have = 0;
+    let mut out = Vec::new();
+    for c in input.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32;
+        bits = bits << 6 | v;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------- Last.fm
 
 /// Signs and sends one Last.fm call. The signature is the MD5 of every

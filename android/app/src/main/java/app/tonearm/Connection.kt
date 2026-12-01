@@ -23,11 +23,16 @@ object Connection {
         if (started) return
         started = true
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        // The core plays a music video as its song when the video wouldn't
+        // show, which on Wi-Fi only depends on the connection being metered.
+        val core = (context.applicationContext as TonearmApp).core
         online = manager.getNetworkCapabilities(manager.activeNetwork)?.isUsable() ?: false
+        core.setMetered(manager.isActiveNetworkMetered)
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     online = capabilities.isUsable()
+                    core.setMetered(!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
                 }
 
                 override fun onLost(network: Network) {

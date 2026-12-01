@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod artist_mix;
 mod blur;
 mod canvas;
 mod casting;
+mod collab;
 mod detail;
 mod downloading;
 mod images;
@@ -97,6 +99,16 @@ enum Target {
     /// A cover on the Syncs page: its row, and 0 the source or 1 the
     /// destination.
     SyncRow { generation: u64, index: usize, side: u8 },
+    /// Who added a page's song, on a collaborative playlist.
+    AddedBy { generation: u64, id: usize },
+    /// A collaborative playlist's member, in the page's header.
+    HeaderMember { generation: u64, index: usize },
+    /// A member on the Collaborate panel.
+    CollabMember { generation: u64, index: usize },
+    /// The inviter on an invite to collaborate.
+    Invite,
+    /// An artist on the Mix panel.
+    MixArtist { generation: u64, index: usize },
 }
 
 /// The entries Quick access shows in the side menu.
@@ -361,6 +373,10 @@ struct App {
     pending: RefCell<HashMap<String, Vec<Target>>>,
     history: RefCell<Vec<Route>>,
     page: RefCell<PageState>,
+    /// Collaborative playlists: the Collaborate panel, invites, new ones.
+    collab: RefCell<collab::CollabUi>,
+    /// Library's New > Mix: the artists offered and what is picked.
+    artist_mix: RefCell<artist_mix::MixUi>,
     taste: RefCell<history::History>,
     quick_access: RefCell<quick_access::QuickAccess>,
     pinned_rows: RefCell<PinnedRows>,
@@ -417,6 +433,9 @@ struct App {
     wide: RefCell<Option<Motion>>,
     /// Counts clips, for `Motion::id`.
     clips: Cell<u64>,
+    /// Counts songs picked to play, so a music video's song found late only
+    /// starts if nothing else was picked meanwhile.
+    picks: Cell<u64>,
     /// While a Party guest or a Tonearm Connect remote: the other device's
     /// time into the song, whether it plays, and when that was read, for a
     /// music video to keep to. Set each tick; None otherwise.
@@ -503,6 +522,8 @@ struct App {
     tonearm_devices: RefCell<Vec<String>>,
     /// Counts pairing codes made, so an old code's timer leaves a newer one.
     tonearm_pair: Cell<u32>,
+    /// Counts Discord link attempts, so an old one's wait leaves a newer one.
+    discord_link_try: Cell<u32>,
     listen: RefCell<tonearm_core::listen::Listen>,
     /// When the song on Discord started, in Unix seconds, or None while it
     /// shows nothing; and when Discord was last told.
@@ -522,8 +543,6 @@ struct App {
     suggest_timer: Timer,
     /// What was searched for lately, newest first.
     recent_searches: RefCell<Vec<String>>,
-    /// Counts Discord link attempts, so an old one's wait leaves a newer one.
-    discord_link_try: Cell<u32>,
     /// What each line of the open right click menu does.
     menu: RefCell<Vec<menu::Action>>,
     /// What the name prompt open now is for.
@@ -873,6 +892,10 @@ impl App {
                     self.sync_rows.set_row_data(index, row);
                 }
             }
+            Target::MixArtist { generation, index } => self.place_mix_thumb(generation, index, image),
+            collab_target => {
+                self.place_collab_thumb(&collab_target, image);
+            }
         }
     }
 
@@ -888,7 +911,7 @@ impl App {
         let art = self.thumb(&item.thumb, px, target);
         let (runs, short) = detail::link_runs(&item.subtitle, item);
         let (album, album_browse) = item.album.clone().unwrap_or_default();
-        ItemData {
+        let mut data = ItemData {
             id: id as i32,
             key: history::key_of(item).unwrap_or_default().into(),
             title: item.title.as_str().into(),
@@ -920,7 +943,10 @@ impl App {
             // one once it is matched.
             pending: item.kind == Kind::Song && item.video_id.is_none(),
             service: service_of(item.browse_id.as_deref(), item.kind == Kind::Playlist),
-        }
+            ..ItemData::default()
+        };
+        self.collab_row(&mut data, item, Some(target));
+        data
     }
 
     // --------------------------------------------------------------- pages
@@ -1087,7 +1113,16 @@ impl App {
                 Route::Explore => tonearm_core::explore::fetch(&client),
                 Route::Library => client.browse("FEmusic_library_landing", None),
                 Route::Browse { id, params } => client.browse(id, params.as_deref()),
-                Route::Search(query, tab) => client.search_in(query, *tab),
+                Route::Search(query, tab) => client.search_in(query, *tab).map(|mut page| {
+                    // All mixes songs, videos, albums and the rest: each row
+                    // says which it is.
+                    if *tab == 0 {
+                        for item in page.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
+                            item.subtitle = innertube::labelled_subtitle(item);
+                        }
+                    }
+                    page
+                }),
                 Route::Downloads => Ok(offline::downloads_page()),
             };
             on_ui(move |app| app.show(generation, result));
@@ -1740,6 +1775,11 @@ impl App {
         }
         if header.kind == PageKind::Artist && !header.banner {
             data.round = true;
+        }
+        // A collaborative playlist's members stand in for its owner.
+        if !header.members.is_empty() {
+            data.collaborative = true;
+            data.members = self.header_members(generation, &header.members);
         }
         self.show_mix_header(&mut data, header.kind == PageKind::Playlist);
         let art = if header.banner {
@@ -2822,8 +2862,71 @@ impl App {
     /// so, it crossfades into it as a mix at a song's end does; otherwise it
     /// starts at once.
     fn play_index(self: &Rc<Self>, index: usize) {
+        let pick = self.picks.get() + 1;
+        self.picks.set(pick);
+        // A music video that wouldn't show plays as its song, once found.
+        let looking = self.swap_for_song(index, move |app| {
+            if app.picks.get() == pick {
+                app.play_index_now(index);
+            }
+        });
+        if !looking {
+            self.play_index_now(index);
+        }
+    }
+
+    fn play_index_now(self: &Rc<Self>, index: usize) {
         if !self.fade_to_index(index) {
             self.start_index(index);
+        }
+    }
+
+    /// When the queue's item at `index` is a music video that wouldn't show
+    /// now (see `tonearm_core::song_version`), puts its song in its place:
+    /// at once when it is known, or else looked up on a worker, `then`
+    /// running once that is done. True only while it looks; `then` does not
+    /// run otherwise.
+    fn swap_for_song(self: &Rc<Self>, index: usize, then: impl FnOnce(&Rc<App>) + Send + 'static) -> bool {
+        let Some(item) = self.player.borrow().queue.items().get(index).cloned() else {
+            return false;
+        };
+        let Some(video_id) = item.video_id.clone() else { return false };
+        // A downloaded video plays as it is, with no network.
+        if !innertube::is_video(&item) || offline::local_file(&video_id).is_some() {
+            return false;
+        }
+        tonearm_core::song_version::set_metered(music_video::metered());
+        if tonearm_core::song_version::videos_show() {
+            return false;
+        }
+        if let Some(known) = tonearm_core::song_version::known(&video_id) {
+            if let Some(song) = known {
+                self.put_song_in(index, &video_id, song);
+            }
+            return false;
+        }
+        let client = self.client.clone();
+        self.api.run(move || {
+            let found = tonearm_core::song_version::instead_of(&client, &item);
+            on_ui(move |app| {
+                if let Some(song) = found {
+                    app.put_song_in(index, &video_id, song);
+                }
+                then(app);
+            });
+        });
+        true
+    }
+
+    /// Puts `song` in place of the video `video_id` at `index`, if it is
+    /// still there.
+    fn put_song_in(self: &Rc<Self>, index: usize, video_id: &str, song: Item) {
+        let swapped = {
+            let mut player = self.player.borrow_mut();
+            player.queue.swap_at(index, |i| i.video_id.as_deref() == Some(video_id), song)
+        };
+        if swapped {
+            self.rebuild_queue_model();
         }
     }
 
@@ -3933,6 +4036,12 @@ impl App {
     /// skipping to it, or reaching it, starts at once. With the cache off,
     /// it still resolves the stream link to skip the lookup's wait.
     fn prefetch_next(self: &Rc<Self>) {
+        // A music video next that wouldn't show is swapped for its song
+        // first, well before a crossfade or a gapless start opens it.
+        let next_index = self.player.borrow().queue.index() + 1;
+        if self.swap_for_song(next_index, |app| app.prefetch_next()) {
+            return;
+        }
         let (next, after) = {
             let player = self.player.borrow();
             let id = |n: usize| player.queue.items().get(n).and_then(|item| item.video_id.clone());
@@ -4728,10 +4837,14 @@ impl App {
         let cover_seen = seen && self.ui.get_panel() == 3;
         // The panel's cover is out of sight while the view is expanded.
         let expanded = self.ui.get_np_expanded();
+        // While a Party guest or a Tonearm Connect remote, the song plays on
+        // the other device, not this computer's engine (as of the last tick).
+        let remote_plays = self.remote_time.lock().unwrap().is_some_and(|(_, playing, _)| playing);
+        let plays = state == audio::PLAYING || remote_plays;
         for slot in [&self.canvas, &self.wide] {
             if let Some(m) = slot.borrow().as_ref() {
                 let shown = cover_seen && ((m.panel && !expanded) || (m.wide && expanded));
-                m.clip.paused.store(!shown || state != audio::PLAYING, Ordering::SeqCst);
+                m.clip.paused.store(!shown || !plays, Ordering::SeqCst);
             }
         }
         let (generation, duration) = {
@@ -5141,6 +5254,10 @@ impl App {
             .set_svc_spotify_cookie(s.spotify_cookie.as_str().into());
         self.ui.set_canvas_linked(!s.spotify_cookie.is_empty());
         self.ui.set_discord_on(!s.discord_id().is_empty());
+        let link = tonearm_core::discord_link::cached();
+        self.ui.set_discord_account_linked(link.linked);
+        self.ui.set_discord_account_name(link.username.into());
+        self.ui.set_tonearm_email(tonearm_core::account::current().map(|a| a.email).unwrap_or_default().into());
         self.ui.set_discord_status(match s.discord_status.as_str() {
             "song" => 1,
             "app" => 2,
@@ -5218,6 +5335,75 @@ impl App {
         });
     }
 
+    /// Links Discord to the Tonearm account: opens Discord's page in the
+    /// browser, then asks the account every few seconds, for five minutes,
+    /// whether the user approved there.
+    fn discord_account_link(self: &Rc<Self>) {
+        let attempt = self.discord_link_try.get() + 1;
+        self.discord_link_try.set(attempt);
+        self.ui.set_services_note("Opening Discord".into());
+        let services = self.services.clone();
+        std::thread::spawn(move || {
+            let url = match tonearm_core::discord_link::begin() {
+                Ok(url) => url,
+                Err(message) => {
+                    on_ui(move |app| app.ui.set_services_note(message.into()));
+                    return;
+                }
+            };
+            services::open_browser(&url);
+            on_ui(move |app| {
+                if app.discord_link_try.get() == attempt {
+                    app.ui.set_discord_account_waiting(true);
+                    app.ui.set_services_note("".into());
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(300);
+            let linked = loop {
+                std::thread::sleep(Duration::from_secs(3));
+                match tonearm_core::discord_link::refresh() {
+                    Ok(link) if link.linked => break Some(link),
+                    _ if Instant::now() < deadline => {}
+                    _ => break None,
+                }
+            };
+            if linked.is_some() {
+                services.send(services::Event::DiscordLinkChanged);
+            }
+            on_ui(move |app| {
+                if app.discord_link_try.get() != attempt {
+                    return; // A newer attempt took over, or the user unlinked.
+                }
+                app.ui.set_discord_account_waiting(false);
+                app.show_services();
+                app.ui.set_services_note(match linked {
+                    Some(link) => format!("Discord is linked as {}. Your status shows from any of your devices.", link.username).into(),
+                    None => "Discord did not confirm in time. Press Link Discord to try again.".into(),
+                });
+            });
+        });
+    }
+
+    /// Unlinks Discord from the Tonearm account, for every device.
+    fn discord_account_unlink(self: &Rc<Self>) {
+        self.discord_link_try.set(self.discord_link_try.get() + 1);
+        self.ui.set_discord_account_waiting(false);
+        let services = self.services.clone();
+        std::thread::spawn(move || {
+            let result = tonearm_core::discord_link::unlink();
+            if result.is_ok() {
+                services.send(services::Event::DiscordLinkChanged);
+            }
+            on_ui(move |app| {
+                app.show_services();
+                app.ui.set_services_note(match result {
+                    Ok(()) => "Discord is unlinked from your Tonearm account".into(),
+                    Err(message) => message.into(),
+                });
+            });
+        });
+    }
+
     /// Forgets the Spotify client ID and secret.
     fn spotify_unlink(self: &Rc<Self>) {
         {
@@ -5254,10 +5440,6 @@ impl App {
             return;
         }
         let (key, secret) = {
-        let link = tonearm_core::discord_link::cached();
-        self.ui.set_discord_account_linked(link.linked);
-        self.ui.set_discord_account_name(link.username.into());
-        self.ui.set_tonearm_email(tonearm_core::account::current().map(|a| a.email).unwrap_or_default().into());
             let s = self.settings.borrow();
             let (key, secret) = s.lastfm_keys();
             (key.to_string(), secret.to_string())
@@ -5335,75 +5517,6 @@ impl App {
                         app.ui.set_account_art(image);
                         app.ui.set_account_has_art(true);
                     }
-    /// Links Discord to the Tonearm account: opens Discord's page in the
-    /// browser, then asks the account every few seconds, for five minutes,
-    /// whether the user approved there.
-    fn discord_account_link(self: &Rc<Self>) {
-        let attempt = self.discord_link_try.get() + 1;
-        self.discord_link_try.set(attempt);
-        self.ui.set_services_note("Opening Discord".into());
-        let services = self.services.clone();
-        std::thread::spawn(move || {
-            let url = match tonearm_core::discord_link::begin() {
-                Ok(url) => url,
-                Err(message) => {
-                    on_ui(move |app| app.ui.set_services_note(message.into()));
-                    return;
-                }
-            };
-            services::open_browser(&url);
-            on_ui(move |app| {
-                if app.discord_link_try.get() == attempt {
-                    app.ui.set_discord_account_waiting(true);
-                    app.ui.set_services_note("".into());
-                }
-            });
-            let deadline = Instant::now() + Duration::from_secs(300);
-            let linked = loop {
-                std::thread::sleep(Duration::from_secs(3));
-                match tonearm_core::discord_link::refresh() {
-                    Ok(link) if link.linked => break Some(link),
-                    _ if Instant::now() < deadline => {}
-                    _ => break None,
-                }
-            };
-            if linked.is_some() {
-                services.send(services::Event::DiscordLinkChanged);
-            }
-            on_ui(move |app| {
-                if app.discord_link_try.get() != attempt {
-                    return; // A newer attempt took over, or the user unlinked.
-                }
-                app.ui.set_discord_account_waiting(false);
-                app.show_services();
-                app.ui.set_services_note(match linked {
-                    Some(link) => format!("Discord is linked as {}. Your status shows from any of your devices.", link.username).into(),
-                    None => "Discord did not confirm in time. Press Link Discord to try again.".into(),
-                });
-            });
-        });
-    }
-
-    /// Unlinks Discord from the Tonearm account, for every device.
-    fn discord_account_unlink(self: &Rc<Self>) {
-        self.discord_link_try.set(self.discord_link_try.get() + 1);
-        self.ui.set_discord_account_waiting(false);
-        let services = self.services.clone();
-        std::thread::spawn(move || {
-            let result = tonearm_core::discord_link::unlink();
-            if result.is_ok() {
-                services.send(services::Event::DiscordLinkChanged);
-            }
-            on_ui(move |app| {
-                app.show_services();
-                app.ui.set_services_note(match result {
-                    Ok(()) => "Discord is unlinked from your Tonearm account".into(),
-                    Err(message) => message.into(),
-                });
-            });
-        });
-    }
-
                     *app.account_photo.borrow_mut() = account.photo;
                     if app.ui.get_nav() == 5 {
                         app.show_profile_photo();
@@ -5857,6 +5970,24 @@ fn probe(args: &[String]) {
         }),
         // A music video's picture: --probe video <videoId>. Finds the stream,
         // checks the link opens, and decodes a few frames of it.
+        // `--probe song-version <search>`: the song found for the top music
+        // video of a search, which plays in its place when videos don't show.
+        "song-version" => {
+            let page = match client.search_in(arg(1), 2) {
+                Ok(page) => page,
+                Err(e) => return println!("error: {e}"),
+            };
+            let Some(video) = page.shelves.iter().flat_map(|s| s.items.iter()).find(|i| i.video_id.is_some()) else {
+                return println!("no video found");
+            };
+            println!("video: {} | {}", video.title, video.subtitle);
+            match client.song_version(video) {
+                Ok(Some(song)) => println!("song: {} | {} | {}", song.video_id.unwrap_or_default(), song.title, song.subtitle),
+                Ok(None) => println!("no sure song"),
+                Err(e) => println!("error: {e}"),
+            }
+            return;
+        }
         "video" => {
             let Some(resolver) = resolver::default() else {
                 return println!("error: no resolver");
@@ -6518,6 +6649,7 @@ fn main() -> Result<(), slint::PlatformError> {
         lastfm_token: RefCell::default(),
         tonearm_devices: RefCell::default(),
         tonearm_pair: Cell::new(0),
+        discord_link_try: Cell::new(0),
         listen: RefCell::default(),
         presence: Cell::new((None, Instant::now())),
         ui,
@@ -6531,6 +6663,8 @@ fn main() -> Result<(), slint::PlatformError> {
         pending: RefCell::default(),
         history: RefCell::default(),
         page: RefCell::default(),
+        collab: RefCell::default(),
+        artist_mix: RefCell::default(),
         taste: RefCell::new(history::History::load()),
         quick_access: RefCell::new(quick_access::QuickAccess::load()),
         pinned_rows: RefCell::default(),
@@ -6560,6 +6694,7 @@ fn main() -> Result<(), slint::PlatformError> {
         canvas: RefCell::new(None),
         wide: RefCell::new(None),
         clips: Cell::new(0),
+        picks: Cell::new(0),
         remote_time: Arc::new(Mutex::new(None)),
         page_motion: RefCell::new(None),
         cover_choices: Cell::new(load_cover_choices()),
@@ -6649,10 +6784,14 @@ translate: Cell::new(load_translate()),
     on!(on_open_profile, |app| app.show_profile());
     on!(on_profile_played_picked, |app, index| app.profile_played(index.max(0) as usize));
     on!(on_profile_played_play, |app, index| app.profile_played(index.max(0) as usize));
-        discord_link_try: Cell::new(0),
     on!(on_profile_artist_picked, |app, index| app.profile_artist(index.max(0) as usize));
     on!(on_search, |app, query| {
         let query = query.trim().to_string();
+        // A pasted invite link opens its invite, not a search for it.
+        if collab::is_invite(&query) {
+            app.open_invite_link(query);
+            return;
+        }
         if !query.is_empty() {
             app.remember_search(&query);
             app.open(Route::Search(query, 0), true);
@@ -6722,6 +6861,22 @@ translate: Cell::new(load_translate()),
     });
     on!(on_prompt_done, |app, text| app.prompt_done(text.to_string()));
     on!(on_new_playlist, |app| app.ask_new_playlist(None));
+    on!(on_new_collaborative, |app| app.ask_new_playlist_dialog(None, true));
+    on!(on_np_create, |app, title, privacy, collaborate| app.create_new_playlist(title.to_string(), privacy, collaborate));
+    on!(on_new_mix, |app| app.mix_show());
+    on!(on_artist_mix_pick, |app, index| app.mix_pick(index.max(0) as usize));
+    on!(on_artist_mix_discovery_picked, |app, index| app.mix_discovery(index.max(0) as usize));
+    on!(on_artist_mix_filter, |app, index| app.mix_filter(index.max(0) as usize));
+    on!(on_artist_mix_play, |app| app.mix_play());
+    on!(on_collab_show, |app| app.collab_show());
+    on!(on_collab_switch, |app, which, on| app.collab_switch(which, on));
+    on!(on_collab_turn_off, |app| app.collab_turn_off());
+    on!(on_collab_invite, |app| app.collab_invite());
+    on!(on_collab_member_channel, |app, index| app.collab_member_channel(index.max(0) as usize));
+    on!(on_collab_member_action, |app, index, action| app
+        .collab_member_action(index.max(0) as usize, action.max(0) as usize));
+    on!(on_invite_join, |app| app.invite_join());
+    on!(on_vote, |app, id, up| app.vote_on(id.max(0) as usize, up));
     on!(on_panel_changed, |app, panel| {
         // Now playing previews the lyrics, so it needs them too.
         if panel == 2 || panel == 3 {
@@ -6762,6 +6917,8 @@ translate: Cell::new(load_translate()),
     on!(on_sync_open, |app, key, side| app.sync_open(&key, side));
     on!(on_sync_act, |app, key, action| app.sync_act(key.to_string(), action));
     on!(on_discord_toggle, |app| app.discord_toggle());
+    on!(on_discord_account_link, |app| app.discord_account_link());
+    on!(on_discord_account_unlink, |app| app.discord_account_unlink());
     on!(on_discord_status_changed, |app, choice| app.discord_status(choice));
     on!(on_check_update, |app| app.check_update(false));
     on!(on_install_update, |app| app.install_update());
@@ -6881,6 +7038,11 @@ translate: Cell::new(load_translate()),
     let result = slint::run_event_loop_until_quit();
     let _ = app.ui.hide();
     app.finish_cast();
+    // A status shown through the Tonearm account stays on Discord until
+    // cleared (a Discord app here clears its own as Tonearm closes).
+    if tonearm_core::discord_link::linked() {
+        app.services.stop_and_wait(Duration::from_secs(3));
+    }
     #[cfg(windows)]
     taskbar::detach();
     // Save where we are, and wait for it behind any saves still queued.
@@ -6917,8 +7079,6 @@ mod tests {
             artists: vec![("Simon & Garfunkel".into(), Some("UC3".into()))],
             ..Item::default()
         };
-    on!(on_discord_account_link, |app| app.discord_account_link());
-    on!(on_discord_account_unlink, |app| app.discord_account_unlink());
         assert_eq!(lead_artist(&duo, "Simon & Garfunkel"), "Simon & Garfunkel");
         // No links: cut at the first separator.
         let plain = Item::default();
@@ -6994,8 +7154,3 @@ mod tests {
         assert_eq!(seconds, 158.0);
     }
 }
-    // A status shown through the Tonearm account stays on Discord until
-    // cleared (a Discord app here clears its own as Tonearm closes).
-    if tonearm_core::discord_link::linked() {
-        app.services.stop_and_wait(Duration::from_secs(3));
-    }

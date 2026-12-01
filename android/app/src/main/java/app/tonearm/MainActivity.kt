@@ -89,7 +89,20 @@ class MainActivity : ComponentActivity() {
     /** A Party link opened the app (a phone camera's scan, or a link in a
      *  message): the join sheet asks where to listen, and joins on Join. */
     private fun joinParty(intent: android.content.Intent?) {
-        val link = intent?.data?.toString() ?: return
+        if (intent == null) return
+        // An invite to a collaborative playlist, opened as a link or shared
+        // to Tonearm as text (YouTube Music's own share puts words first).
+        val shared = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
+            ?.let { Regex("https://\\S+").findAll(it).map { m -> m.value }.firstOrNull { uniffi.tonearm_android.isInviteLink(it) } }
+        // A plain playlist link opens the playlist, through the same way.
+        val opened = intent.data?.takeIf { it.path == "/playlist" && it.getQueryParameter("list") != null }?.toString()
+        (opened ?: shared)?.let {
+            intent.data = null
+            intent.removeExtra(android.content.Intent.EXTRA_TEXT)
+            InviteLinks.pending = it
+            return
+        }
+        val link = intent.data?.toString() ?: return
         val core = (application as TonearmApp).core
         val code = core.partyCodeFrom(link) ?: return
         // Once: the same intent comes back when the screen is rebuilt.

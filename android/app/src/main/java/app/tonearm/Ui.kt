@@ -52,7 +52,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.ui.graphics.StrokeCap
 import uniffi.tonearm_android.Header
+import uniffi.tonearm_android.SongVote
+import uniffi.tonearm_android.VoteMine
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.ItemKind
 import uniffi.tonearm_android.Link
@@ -125,6 +133,16 @@ interface Actions {
     /** An album, artist or playlist page was opened from a card or row:
      *  the history remembers it for the profile. */
     fun opened(item: Item) {}
+    /** Up (`up` true) or down on a collaborative playlist's song. Blocks;
+     *  gives the vote as it now stands, throws when it isn't taken. */
+    fun vote(vote: SongVote, up: Boolean): SongVote = vote
+    /** The vote as it shows at once when pressed. */
+    fun votePressed(vote: SongVote, up: Boolean): SongVote = vote
+    /** A collaborative playlist's member avatars: its Collaborate sheet. */
+    fun collaborate(playlistId: String, title: String) {}
+    /** A collaborative playlist page's own menu, with Collaborate and
+     *  who may vote. */
+    fun collabMenu(item: Item, collab: CollabMenu) = menu(item)
 }
 
 /** A tap on a card or row that isn't a song in a list. */
@@ -181,13 +199,20 @@ fun Art(url: String?, size: Dp, shape: Shape = RoundedCornerShape(8.dp), modifie
 }
 
 /** What a row says under its title: the artist and album for a song,
- *  YouTube Music's own line for the rest. */
-fun Item.line(showAlbum: Boolean = true): String =
-    if (kind == ItemKind.SONG && artist.isNotEmpty()) {
+ *  YouTube Music's own line for the rest. On the All search tab it starts
+ *  with what kind of thing it is, unless the line says so already. */
+fun Item.line(showAlbum: Boolean = true): String {
+    val base = if (kind == ItemKind.SONG && artist.isNotEmpty()) {
         listOf(artist, if (showAlbum) album else "").filter { it.isNotEmpty() }.joinToString(" • ")
     } else {
         subtitle
     }
+    return when {
+        label.isEmpty() || base.substringBefore(" • ") == label -> base
+        base.isEmpty() -> label
+        else -> "$label • $base"
+    }
+}
 
 fun Item.round(): Boolean = kind == ItemKind.ARTIST
 
@@ -195,7 +220,11 @@ fun Item.round(): Boolean = kind == ItemKind.ARTIST
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ItemRow(item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)? = null, rank: Int = 0, showAlbum: Boolean = true) {
+fun ItemRow(
+    item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)? = null, rank: Int = 0, showAlbum: Boolean = true,
+    /** On a collaborative playlist with voting on: casts votes. */
+    voting: Actions? = null,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -208,6 +237,11 @@ fun ItemRow(item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Un
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // On a collaborative playlist: who added it, as YouTube
+                // Music's small avatar before the line.
+                item.addedBy.firstOrNull()?.let {
+                    Art(it, 16.dp, CircleShape, Modifier.padding(end = 6.dp))
+                }
                 if (item.explicit) Explicit()
                 Dim(item.line(showAlbum))
             }
@@ -215,7 +249,75 @@ fun ItemRow(item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Un
         // A song's download slot, kept whether or not it is saved, as the
         // desktop's rows: saved, downloading, or empty.
         item.videoId?.let { DownloadMark(it) }
-        if (item.duration.isNotEmpty()) Dim(item.duration, 13.sp, modifier = Modifier.padding(start = 8.dp))
+        val vote = item.vote
+        if (vote != null && voting != null) {
+            VoteArrows(vote, voting)
+        } else if (item.duration.isNotEmpty()) {
+            Dim(item.duration, 13.sp, modifier = Modifier.padding(start = 8.dp))
+        }
+    }
+}
+
+/**
+ * A collaborative playlist song's vote, as YouTube Music's: an up arrow,
+ * the count, a down arrow; the one cast is filled. A press shows at once
+ * and is put back if YouTube Music doesn't take it.
+ */
+@Composable
+private fun VoteArrows(given: SongVote, actions: Actions) {
+    var vote by remember(given) { mutableStateOf(given) }
+    val scope = rememberCoroutineScope()
+    fun press(up: Boolean) {
+        val before = vote
+        vote = actions.votePressed(before, up)
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { actions.vote(before, up) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                vote = before
+                actions.notify(e.message ?: "Couldn't vote")
+            }
+        }
+    }
+    Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        VoteArrow(up = true, cast = vote.mine == VoteMine.UP) { press(true) }
+        Text(
+            vote.votes.toString(), modifier = Modifier.widthIn(min = 18.dp), color = Tonearm.text,
+            fontFamily = Tonearm.font, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1,
+        )
+        VoteArrow(up = false, cast = vote.mine == VoteMine.DOWN) { press(false) }
+    }
+}
+
+@Composable
+private fun VoteArrow(up: Boolean, cast: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(14.dp, 14.dp)) {
+            // A fat arrow: a head and a stem.
+            val w = size.width
+            val h = size.height
+            val path = Path().apply {
+                if (up) {
+                    moveTo(w / 2, 0f); lineTo(w, h * 0.55f); lineTo(w * 0.7f, h * 0.55f)
+                    lineTo(w * 0.7f, h); lineTo(w * 0.3f, h); lineTo(w * 0.3f, h * 0.55f); lineTo(0f, h * 0.55f)
+                } else {
+                    moveTo(w / 2, h); lineTo(w, h * 0.45f); lineTo(w * 0.7f, h * 0.45f)
+                    lineTo(w * 0.7f, 0f); lineTo(w * 0.3f, 0f); lineTo(w * 0.3f, h * 0.45f); lineTo(0f, h * 0.45f)
+                }
+                close()
+            }
+            if (cast) {
+                drawPath(path, Tonearm.text)
+            } else {
+                drawPath(path, Color(0xB3FFFFFF), style = androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx(),
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+        }
     }
 }
 
@@ -471,6 +573,7 @@ fun LazyListScope.shelf(
                     rank = if (shelf.ranked) i + 1 else 0,
                     // An album's own page needs no album name on every row.
                     showAlbum = !onAlbum,
+                    voting = actions,
                 )
                 }
                 if (mixing && item.videoId != null) {
@@ -581,7 +684,13 @@ fun PageHeader(
                 modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp))
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            if (header.byline.isNotEmpty()) {
+            // A collaborative playlist: its members' avatars where the
+            // owner's name goes, opening Collaborate, as YouTube Music's.
+            val members = header.members
+            val collabId = header.playlistId
+            if (members.isNotEmpty() && collabId != null) {
+                MemberStack(members) { actions.collaborate(collabId, header.title) }
+            } else if (header.byline.isNotEmpty()) {
                 Title(
                     header.byline, size = 15.sp, weight = FontWeight.Medium,
                     modifier = Modifier.clickable(enabled = header.bylineId != null) {
@@ -672,7 +781,13 @@ fun PageHeader(
             // for YouTube Music's.
             if (spotify == null) HeroIcon(Icons.dots, filled = true) {
                 val item = header.asItem(saved, pageId, pageParams)
-                if (header.banner) actions.pageMenu(item, followed == true) else actions.menu(item)
+                val collabId = header.playlistId
+                when {
+                    header.banner -> actions.pageMenu(item, followed == true)
+                    collabId != null && (header.collaborationSettings || header.votePermission != null) ->
+                        actions.collabMenu(item, CollabMenu(collabId, header.title, header.collaborationSettings, header.votePermission))
+                    else -> actions.menu(item)
+                }
             }
             Spacer(Modifier.weight(1f))
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
@@ -690,6 +805,32 @@ fun PageHeader(
         }
         if (header.about.isNotEmpty() && header.banner) {
             Dim(header.about, 13.sp, lines = 3, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+    }
+}
+
+/** A collaborative playlist's members under its title: their avatars,
+ *  overlapping, then a "•••" bubble, as YouTube Music has them. */
+@Composable
+fun MemberStack(avatars: List<String>, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        avatars.take(5).forEachIndexed { index, url ->
+            Box(
+                Modifier.offset(x = (-8 * index).dp).size(28.dp).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp),
+            ) {
+                Art(url, 25.dp, CircleShape)
+            }
+        }
+        val shift = (-8 * avatars.take(5).size).dp
+        Box(
+            Modifier.offset(x = shift).size(28.dp).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp)
+                .clip(CircleShape).background(Tonearm.raised),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("•••", color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 9.sp, maxLines = 1)
         }
     }
 }
@@ -1491,5 +1632,31 @@ private fun LoadFailedView(message: String, offline: Boolean, onDownloads: () ->
 fun Message(text: String) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
         Dim(text, 15.sp, lines = 6)
+    }
+}
+
+/** A white button floating over the end of a list, as YouTube Music's
+ *  "+ New": a plus and `label`. `compact` (while the list scrolls down), it
+ *  folds to a round plus. The desktop's FloatingButton is the same. */
+@Composable
+fun FloatingButton(label: String, compact: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(48.dp).clip(CircleShape).background(Tonearm.text)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(16.dp)) {
+            val width = 2.dp.toPx()
+            drawLine(Tonearm.bg, Offset(0f, center.y), Offset(size.width, center.y), width, StrokeCap.Round)
+            drawLine(Tonearm.bg, Offset(center.x, 0f), Offset(center.x, size.height), width, StrokeCap.Round)
+        }
+        AnimatedVisibility(
+            !compact,
+            enter = expandHorizontally(tween(200)) + fadeIn(tween(200)),
+            exit = shrinkHorizontally(tween(200)) + fadeOut(tween(120)),
+        ) {
+            Title(label, size = 15.sp, weight = FontWeight.Bold, color = Tonearm.bg,
+                modifier = Modifier.padding(start = 10.dp, end = 4.dp))
+        }
     }
 }

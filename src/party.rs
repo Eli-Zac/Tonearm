@@ -133,7 +133,7 @@ fn qr_image(code: &str) -> Option<Image> {
 }
 
 /// Puts text on the clipboard with Windows' own clip.exe.
-fn copy_text(text: &str) -> bool {
+pub(crate) fn copy_text(text: &str) -> bool {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

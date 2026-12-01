@@ -46,6 +46,24 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tonearm" android:host="party" />
             </intent-filter>
+            <!-- Invites to a collaborative playlist (docs/collab-playlists.md):
+                 offered for YouTube Music playlist links, and as a place to
+                 share one to. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="music.youtube.com" />
+                <data android:host="www.youtube.com" />
+                <data android:host="youtube.com" />
+                <data android:path="/playlist" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Android's answer to installing an update. -->
