@@ -86,19 +86,20 @@ internal fun UpdateBar(modifier: Modifier = Modifier) {
 /** A size in bytes as "44.3 MB". */
 internal fun megabytes(bytes: Long): String = "%.1f MB".format(bytes / 1048576.0)
 
-/** `2026-11-29` as "29 November 2026", or empty. */
+/** `2026-11-29` as "29 Nov 2026", or empty. */
 private fun released(date: String): String =
     runCatching {
-        java.time.LocalDate.parse(date).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy"))
+        java.time.LocalDate.parse(date).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH))
     }.getOrDefault("")
 
 /**
  * Tells of a new version when the app opens. A header in the logo's red
- * names it, with this version, its size and when it came out under it;
+ * names it, with this version and when it came out under it;
  * then what's new, from its release notes; then Download now or Remind me
  * later. Once the download starts, its progress shows in place of the
  * buttons; hiding the dialog leaves it going, and Settings shows it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UpdateDialog(core: Core) {
     val version = Updater.available
@@ -116,10 +117,15 @@ fun UpdateDialog(core: Core) {
             UpdateHero(version)
             Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 24.dp)) {
                 // What it is beside what's here: this version, its size, its day.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // They wrap to a second line when they don't fit, rather
+                // than the last one being squeezed to its first character.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // The size is on the Download button.
                     MetaPill("You have $current")
-                    if (Updater.size > 0) MetaPill(megabytes(Updater.size))
-                    released(Updater.date).takeIf { it.isNotEmpty() }?.let { MetaPill(it) }
+                    released(Updater.date).takeIf { it.isNotEmpty() }?.let { MetaPill("Released $it") }
                 }
                 val notes = Updater.notes
                 if (notes.isNotBlank()) {

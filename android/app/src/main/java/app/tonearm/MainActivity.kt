@@ -90,6 +90,11 @@ class MainActivity : ComponentActivity() {
      *  message): the join sheet asks where to listen, and joins on Join. */
     private fun joinParty(intent: android.content.Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("preview_update", false)) {
+            intent.removeExtra("preview_update")
+            Updater.preview((application as TonearmApp).core, applicationContext)
+            return
+        }
         // An invite to a collaborative playlist, opened as a link or shared
         // to Tonearm as text (YouTube Music's own share puts words first).
         val shared = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)

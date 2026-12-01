@@ -10,7 +10,7 @@
 //! release has no versioned one.
 
 pub use crate::releases::Release;
-use crate::releases::{download, latest_matching, newer};
+use crate::releases::{download_with_progress, latest_matching, newer};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,8 +34,69 @@ static RESTART: AtomicBool = AtomicBool::new(false);
 
 /// The latest release when it is newer than this build.
 pub fn check(http: &ureq::Agent) -> Result<Option<Release>, String> {
+    check_as(http, VERSION)
+}
+
+/// The latest release when it is newer than `current`. A preview of the
+/// new-version dialog passes `0.0.0`, so the latest release always shows.
+pub fn check_as(http: &ureq::Agent, current: &str) -> Result<Option<Release>, String> {
     let release = latest_matching(http, REPO, is_installer)?;
-    Ok(newer(&release.version, VERSION).then_some(release))
+    Ok(newer(&release.version, current).then_some(release))
+}
+
+/// `2026-11-29T10:00:00Z` as "29 Nov 2026", or empty.
+pub fn release_day(published: &str) -> String {
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = published.get(..10).unwrap_or("").split('-');
+    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return String::new();
+    };
+    let (Ok(month), Ok(day)) = (month.parse::<usize>(), day.parse::<u32>()) else {
+        return String::new();
+    };
+    match MONTHS.get(month.wrapping_sub(1)) {
+        Some(name) => format!("{day} {name} {year}"),
+        None => String::new(),
+    }
+}
+
+/// A release's notes as lines to draw: (kind, inline Markdown). Kind 0 is
+/// the opening before any heading, 1 a heading, 2 a bullet point and 3 any
+/// other paragraph. Links keep only their text, as nothing opens them.
+pub fn note_lines(markdown: &str) -> Vec<(i32, String)> {
+    let mut headed = false;
+    markdown
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            if let Some(heading) = line.strip_prefix('#') {
+                headed = true;
+                (1, unlink(heading.trim_start_matches('#').trim()))
+            } else if let Some(point) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                (2, unlink(point))
+            } else {
+                (if headed { 3 } else { 0 }, unlink(line))
+            }
+        })
+        .collect()
+}
+
+/// `[text](url)` as `text`.
+fn unlink(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find("](") else { break };
+        let Some(end) = after[close + 2..].find(')') else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(&after[..close]);
+        rest = &after[close + 2 + end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Where the downloaded installer waits to be run.
@@ -49,8 +110,13 @@ fn paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
 }
 
 /// Downloads and verifies the installer. It runs after `restart`.
-pub fn install(http: &ureq::Agent, release: &Release) -> Result<(), String> {
-    let bytes = download(http, release)?;
+/// `progress` hears the bytes so far and the whole size (0 when not known).
+pub fn install(
+    http: &ureq::Agent,
+    release: &Release,
+    progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    let bytes = download_with_progress(http, release, progress)?;
     std::fs::write(installer_path(), &bytes)
         .map_err(|e| format!("Cannot save the installer: {e}"))?;
     RESTART.store(true, Ordering::SeqCst);

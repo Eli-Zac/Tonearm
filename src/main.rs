@@ -558,6 +558,11 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
+/// A size in bytes as "44.3 MB".
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1048576.0)
+}
+
 /// Runs `f` on the UI thread with the app. Safe to call from any thread.
 fn on_ui(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || {
@@ -5592,7 +5597,9 @@ impl App {
 
     /// Asks GitHub for a newer release. A quiet check only speaks up when
     /// there is one, so a failed check at start up stays out of the way.
-    fn check_update(self: &Rc<Self>, quiet: bool) {
+    /// `preview` shows the new-version dialog for the latest release even
+    /// when this version is as new (`tonearm --preview-update`).
+    fn check_update(self: &Rc<Self>, quiet: bool, preview: bool) {
         if self.ui.get_update_busy() {
             return;
         }
@@ -5602,7 +5609,7 @@ impl App {
         }
         let http = self.http.clone();
         self.api.run(move || {
-            let result = update::check(&http);
+            let result = if preview { update::check_as(&http, "0.0.0") } else { update::check(&http) };
             on_ui(move |app| {
                 app.ui.set_update_busy(false);
                 match result {
@@ -5610,12 +5617,28 @@ impl App {
                         let note = format!("Tonearm {} is ready to install.", release.version);
                         app.ui.set_update_note(note.as_str().into());
                         app.ui.set_update_available(true);
+                        app.ui.set_update_version(release.version.trim_start_matches('v').into());
+                        let size = release.size();
+                        app.ui.set_update_size(if size > 0 { megabytes(size).into() } else { "".into() });
+                        app.ui.set_update_date(update::release_day(&release.published).into());
+                        let lines: Vec<NoteLine> = update::note_lines(&release.notes)
+                            .into_iter()
+                            .map(|(kind, text)| {
+                                // Headings are bold, drawn as Markdown's bold.
+                                let markdown = if kind == 1 { format!("**{}**", text.replace("**", "")) } else { text };
+                                let styled = slint::StyledText::from_markdown(&markdown)
+                                    .unwrap_or_else(|_| slint::StyledText::from_plain_text(&markdown));
+                                NoteLine { kind, text: styled }
+                            })
+                            .collect();
+                        app.ui.set_update_notes(ModelRc::new(VecModel::from(lines)));
+                        // A version not told of yet opens the dialog, as
+                        // on the phone, once each time the app starts.
+                        let new = app.release.borrow().as_ref().map(|r| r.version != release.version).unwrap_or(true);
                         *app.release.borrow_mut() = Some(release);
-                        if quiet {
-                            app.toast_with(note, "Update", |app| {
-                                app.install_update();
-                                app.toast("Downloading the update. Tonearm restarts when it is ready.");
-                            });
+                        if quiet && new {
+                            app.ui.set_update_error("".into());
+                            app.ui.set_update_dialog_open(true);
                         }
                     }
                     Ok(None) => {
@@ -5643,11 +5666,28 @@ impl App {
             return;
         }
         self.ui.set_update_busy(true);
+        self.ui.set_update_downloading(true);
+        self.ui.set_update_error("".into());
+        self.ui.set_update_progress(-1.0);
         self.ui
             .set_update_note(format!("Downloading Tonearm {}", release.version).into());
         let http = self.http.clone();
         self.api.run(move || {
-            let result = update::install(&http, &release);
+            // Told on screen each whole percent, not every chunk.
+            let mut shown = -1i64;
+            let result = update::install(&http, &release, |done, size| {
+                if size == 0 {
+                    return;
+                }
+                let percent = (done * 100 / size) as i64;
+                if percent != shown {
+                    shown = percent;
+                    on_ui(move |app| {
+                        app.ui.set_update_progress(done as f32 / size as f32);
+                        app.ui.set_update_downloaded(format!("{} of {}", megabytes(done), megabytes(size)).into());
+                    });
+                }
+            });
             on_ui(move |app| match result {
                 Ok(()) => {
                     app.ui.set_update_note("Restarting".into());
@@ -5656,6 +5696,8 @@ impl App {
                 }
                 Err(message) => {
                     app.ui.set_update_busy(false);
+                    app.ui.set_update_downloading(false);
+                    app.ui.set_update_error(message.as_str().into());
                     app.ui.set_update_note(message.into());
                 }
             });
@@ -6933,7 +6975,11 @@ translate: Cell::new(load_translate()),
     on!(on_discord_account_link, |app| app.discord_account_link());
     on!(on_discord_account_unlink, |app| app.discord_account_unlink());
     on!(on_discord_status_changed, |app, choice| app.discord_status(choice));
-    on!(on_check_update, |app| app.check_update(false));
+    on!(on_check_update, |app| app.check_update(false, false));
+    on!(on_show_update, |app| {
+        app.ui.set_update_error("".into());
+        app.ui.set_update_dialog_open(true);
+    });
     on!(on_install_update, |app| app.install_update());
     on!(on_toast_clicked, |app| app.toast_clicked());
     on!(on_cache_choice_changed, |app, choice| app.set_cache_choice(choice));
@@ -7036,7 +7082,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_connect_choice(i32::from(!tonearm_core::settings::connect_on()));
     app.connect_begin();
     app.repair_downloads();
-    app.check_update(true);
+    app.check_update(true, args.iter().any(|a| a == "--preview-update"));
     app.schedule_syncs();
     app.start_cast_search();
     // Opened with a Party's link (tonearm://party/K7Q-M4P or its web link):

@@ -90,7 +90,7 @@ object Updater {
         state = State.Checking
         upToDate = false
         try {
-            val update = core.updateAvailable(current(context))
+            val update = core.updateAvailable(previewAs ?: current(context))
             if (update != null) {
                 if (available != update.version) announce = update.version
                 available = update.version
@@ -105,6 +105,25 @@ object Updater {
             state = State.Idle
         } catch (e: Exception) {
             state = if (quiet) State.Idle else State.Failed(e.message ?: "Couldn't check for updates")
+        }
+    }
+
+    private var previewAs: String? = null
+
+    /** Shows the new-version dialog for the latest release even when this
+     *  version is as new, to see how it looks: started from adb with
+     *  `am start -n app.tonearm/.MainActivity --ez preview_update true`. */
+    fun preview(core: Core, context: Context) {
+        // Every check until the app closes, so the one the app makes as it
+        // opens doesn't take the preview away again.
+        previewAs = "0.0.0"
+        Prefs.scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                while (state.busy) kotlinx.coroutines.delay(100)
+                check(core, context)
+            }
+            announce = null
+            if (available != null) prompt = true
         }
     }
 

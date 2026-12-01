@@ -9,6 +9,14 @@ import "Figtree-SemiBold.ttf";
 import "Figtree-Bold.ttf";
 import "Figtree-ExtraBold.ttf";
 
+// A line of a release's notes in the new-version dialog: kind 0 the
+// opening before any heading, 1 a heading, 2 a bullet point, 3 another
+// paragraph; its text with Markdown's bold and code.
+export struct NoteLine {
+    kind: int,
+    text: styled-text,
+}
+
 // A piece of a subtitle. A piece with a browse id opens that page when
 // clicked, such as an artist or an album.
 export struct Run {
@@ -1291,6 +1299,100 @@ component Overlay inherits Rectangle {
                 spacing: root.spacing;
                 @children
             }
+        }
+    }
+}
+
+// A small rounded tag of plain facts in the new-version dialog, as "44.6 MB".
+component UpdatePill inherits Rectangle {
+    in property <string> text;
+    width: label.preferred-width + 20px;
+    height: 24px;
+    border-radius: 12px;
+    background: #ffffff14;
+    label := Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A button as wide as its column, 44 pixels tall: the new-version dialog's
+// Download now (`primary`, white) and Remind me later.
+component WideButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked;
+    height: 44px;
+    border-radius: 22px;
+    background: primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
+        : ((touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14);
+    animate background { duration: 120ms; }
+    Text {
+        text: root.text;
+        color: root.primary ? #08080a : Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A release's notes as the phone draws them: headings with a red mark
+// before them, bullet points with a red dot, the opening a little larger.
+component ReleaseNotes inherits VerticalLayout {
+    in property <[NoteLine]> lines;
+    spacing: 10px;
+    for line[i] in root.lines: VerticalLayout {
+        padding-top: line.kind == 1 && i > 0 ? 10px : 0px;
+        if line.kind == 1: HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+            StyledText {
+                text: line.text;
+                default-color: Theme.text;
+                default-font-size: 17px;
+            }
+        }
+        if line.kind == 2: HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 6px;
+                Rectangle {
+                    y: 7px;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.accent;
+                }
+            }
+            StyledText {
+                text: line.text;
+                default-color: Theme.dim;
+                default-font-size: 14px;
+            }
+        }
+        if line.kind == 0 || line.kind == 3: StyledText {
+            text: line.text;
+            default-color: line.kind == 0 ? Theme.text : Theme.dim;
+            default-font-size: line.kind == 0 ? 15px : 14px;
         }
     }
 }
@@ -6525,6 +6627,20 @@ export component AppWindow inherits Window {
     in property <bool> update-busy;
     callback check-update();
     callback install-update();
+    // The new-version dialog, as the phone's: the version found, its size
+    // ("44.6 MB") and day ("1 Dec 2026"), each empty when not known, and
+    // its notes; while it downloads, how far it has got (0 to 1, or -1
+    // before the size is known) and "12.0 MB of 44.6 MB".
+    in-out property <bool> update-dialog-open;
+    in property <string> update-version;
+    in property <string> update-size;
+    in property <string> update-date;
+    in property <[NoteLine]> update-notes;
+    in property <bool> update-downloading;
+    in property <float> update-progress: -1;
+    in property <string> update-downloaded;
+    in property <string> update-error;
+    callback show-update();
 
     // storage: the offline cache and downloads
     in property <string> storage-note;
@@ -7591,6 +7707,13 @@ export component AppWindow inherits Window {
                             if root.update-busy: VerticalLayout {
                                 alignment: center;
                                 Loader { }
+                            }
+                            if !root.update-busy && root.update-available: VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    text: "What's new";
+                                    clicked => { root.show-update(); }
+                                }
                             }
                             if !root.update-busy: VerticalLayout {
                                 alignment: center;
@@ -12223,6 +12346,203 @@ export component AppWindow inherits Window {
                     if !root.invite-busy {
                         root.invite-join();
                     }
+                }
+            }
+        }
+    }
+
+    // Tells of a new version when the app opens, as the phone does: a
+    // header in the logo's red names it, with this version and
+    // when it came out under it; then what's new, from its release notes;
+    // then Download now or Remind me later. Once the download starts its
+    // progress shows in place of the buttons, and Tonearm restarts on the
+    // new version when it is in.
+    if root.update-dialog-open: Overlay {
+        width: root.width;
+        height: root.height;
+        card-width: 520px;
+        inset: 0px;
+        closed => { root.update-dialog-open = false; }
+        // The header: a glow in the logo's red over the top of a record.
+        hero := Rectangle {
+            height: 156px;
+            border-top-left-radius: 16px;
+            border-top-right-radius: 16px;
+            clip: true;
+            // The red is a child, not the header's own background, so it is
+            // cut at the same edge as the fade over it; as the background it
+            // reached a sliver further, a red line along the bottom.
+            Rectangle {
+                background: @linear-gradient(135deg, #ec343a 0%, #8e1b3a 45%, Theme.raised 100%);
+            }
+            // A softer light from the top right corner.
+            Rectangle {
+                x: parent.width - 260px;
+                y: -260px;
+                width: 520px;
+                height: 520px;
+                background: @radial-gradient(circle, #ffffff40 0%, #ffffff00 70%);
+            }
+            // The record's grooves, its middle below the header so they
+            // arc up across it, faint, every ninth a track gap a touch
+            // brighter.
+            for i in 90: Rectangle {
+                property <length> r: hero.height * 0.55 + i * 5px + floor(i / 9) * 4px;
+                visible: self.r < hero.width * 0.95;
+                x: hero.width / 2 - self.r;
+                y: hero.height * 1.35 - self.r;
+                width: self.r * 2;
+                height: self.r * 2;
+                border-radius: self.r;
+                border-width: 1px;
+                border-color: mod(i, 9) == 8 ? #ffffff21 : #ffffff0d;
+            }
+            // Fades into the card below, so the header has no hard edge. It
+            // runs past the bottom, as a centred card's edge can fall part
+            // way through a pixel, and that last row showed the red as a line.
+            Rectangle {
+                y: parent.height - 40px;
+                height: 42px;
+                background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
+            }
+            Rectangle {
+                x: 24px;
+                y: parent.height - 14px - 56px;
+                width: 56px;
+                height: 56px;
+                border-radius: 16px;
+                background: #ffffff33;
+                border-width: 1px;
+                border-color: #ffffff40;
+                Image {
+                    width: 30px;
+                    height: 30px;
+                    source: @image-url("tonearm-wave.svg");
+                }
+            }
+            VerticalLayout {
+                x: 24px + 56px + 16px;
+                y: parent.height - 14px - 56px;
+                width: parent.width - self.x - 24px;
+                height: 56px;
+                alignment: center;
+                Text {
+                    text: "NEW VERSION";
+                    color: #ffffffd9;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1.4px;
+                }
+                Text {
+                    text: "Tonearm " + root.update-version;
+                    color: #ffffff;
+                    font-size: 26px;
+                    font-weight: 800;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 16px;
+            padding-bottom: 12px;
+            spacing: 0px;
+            // What's here beside when it came out. The size is on the
+            // Download button.
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                UpdatePill { text: "You have " + root.app-version; }
+                if root.update-date != "": UpdatePill { text: "Released " + root.update-date; }
+            }
+            if root.update-notes.length > 0: VerticalLayout {
+                padding-top: 20px;
+                spacing: 10px;
+                Text {
+                    text: "WHAT'S NEW";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1.2px;
+                }
+                Rectangle {
+                    // Never less than a few lines, even in a short window.
+                    height: min(notes.preferred-height, max(100px, min(340px, root.height - 420px)));
+                    notes-flick := Flickable {
+                        viewport-height: notes.preferred-height;
+                        notes := ReleaseNotes {
+                            width: notes-flick.width;
+                            lines: root.update-notes;
+                        }
+                    }
+                    // A fade at the bottom while more is below.
+                    Rectangle {
+                        y: parent.height - self.height;
+                        height: 36px;
+                        visible: notes-flick.viewport-y > notes-flick.height - notes-flick.viewport-height + 1px;
+                        background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
+                    }
+                }
+            }
+            Rectangle { height: 20px; }
+            if root.update-downloading || root.update-error != "": VerticalLayout {
+                spacing: 10px;
+                padding-bottom: 18px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.update-error != "" ? root.update-error
+                            : root.update-progress >= 0 ? "Downloading Tonearm " + root.update-version + "… " + floor(root.update-progress * 100) + "%"
+                            : "Downloading Tonearm " + root.update-version + "…";
+                        color: Theme.dim;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if root.update-downloading && root.update-progress >= 0: Text {
+                        text: root.update-downloaded;
+                        color: Theme.dim;
+                        font-size: 13px;
+                    }
+                }
+                // Fills as it downloads; a band of light runs along it
+                // before the size is known.
+                if root.update-downloading: Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #ffffff24;
+                    clip: true;
+                    if root.update-progress >= 0: Rectangle {
+                        x: 0;
+                        width: parent.width * root.update-progress;
+                        animate width { duration: 150ms; }
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                    if root.update-progress < 0: Rectangle {
+                        width: 80px;
+                        x: mod(animation-tick() / 1ms, 1400) / 1400 * (parent.width + 80px) - 80px;
+                        border-radius: 2px;
+                        background: @linear-gradient(90deg, #ff4f6d00 0%, Theme.accent 50%, #ff4f6d00 100%);
+                    }
+                }
+            }
+            if root.update-downloading: WideButton {
+                text: "Hide";
+                clicked => { root.update-dialog-open = false; }
+            }
+            if !root.update-downloading: VerticalLayout {
+                spacing: 8px;
+                WideButton {
+                    text: root.update-error != "" ? "Try again"
+                        : root.update-size != "" ? "Download now · " + root.update-size : "Download now";
+                    primary: true;
+                    clicked => { root.install-update(); }
+                }
+                WideButton {
+                    text: "Remind me later";
+                    clicked => { root.update-dialog-open = false; }
                 }
             }
         }
