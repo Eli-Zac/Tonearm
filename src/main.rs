@@ -4819,8 +4819,9 @@ impl App {
         self.wave();
         #[cfg(windows)]
         self.attach_taskbar();
-        // Shortcuts reach the window only while something holds focus.
-        if !self.ui.get_typing() && !self.ui.get_hotkeys_focused() {
+        // Shortcuts reach the window only while something holds focus. An
+        // open overlay keeps it, for its Escape.
+        if !self.ui.get_typing() && !self.ui.get_overlay_open() && !self.ui.get_hotkeys_focused() {
             self.ui.invoke_focus_hotkeys();
         }
         self.sleep_tick();

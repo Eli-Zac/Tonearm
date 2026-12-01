@@ -1234,6 +1234,10 @@ component Overlay inherits Rectangle {
         clicked => { root.closed(); }
     }
     FocusScope {
+        // Otherwise, once it has lost focus, it takes the next press
+        // itself to get it back, and a click off the card never reaches
+        // the TouchArea under it: the overlay wouldn't close.
+        focus-on-click: false;
         init => { self.focus(); }
         key-pressed(event) => {
             if event.text == Key.Escape {
@@ -6285,6 +6289,12 @@ export component AppWindow inherits Window {
     callback hotkey(string, bool, bool, bool) -> bool;
     // True while a text box has the cursor, so keys type into it.
     out property <bool> typing: TextInputInterface.text-input-focused;
+    // An Overlay (or Mix's page) is open: it holds the focus for its
+    // Escape, so the app leaves it there rather than handing it back to
+    // the shortcuts.
+    out property <bool> overlay-open: root.prompt-open || root.party-ask-open || root.discard-open
+        || root.new-open || root.collab-open || root.collab-confirm-open || root.invite-open || Choice.open
+        || root.artist-mix-open;
     out property <bool> hotkeys-focused: hotkeys.has-focus;
     public function focus-hotkeys() { hotkeys.focus(); }
     public function focus-search() { search.take-focus(); }
