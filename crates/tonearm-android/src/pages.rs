@@ -150,6 +150,9 @@ pub struct Header {
     pub vote_permission: Option<u8>,
     /// The owner's Collaborate sheet can be opened from this page.
     pub collaboration_settings: bool,
+    /// Who can see the user's own playlist: 0 public, 1 unlisted, 2
+    /// private. None for any other page. (Its description is `about`.)
+    pub privacy: Option<u8>,
 }
 
 /// One of Home's moods, such as "Relax".
@@ -309,6 +312,7 @@ pub fn page(p: &model::Page) -> Page {
             members: h.members.iter().map(|a| art(a, 88)).collect(),
             vote_permission: h.vote_permission,
             collaboration_settings: h.collaboration_settings,
+            privacy: h.privacy,
         }),
         shelves: {
             // An artist's top songs are numbered like a chart, as the desktop's.

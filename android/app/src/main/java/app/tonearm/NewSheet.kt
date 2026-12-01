@@ -112,17 +112,17 @@ private fun Drawn(icon: Int) {
     Image(painterResource(icon), null, Modifier.size(26.dp), colorFilter = ColorFilter.tint(Tonearm.text))
 }
 
-/** Who may see a new playlist, in YouTube Music's words. */
-private class Visibility(val value: PlaylistPrivacy, val title: String, val line: String, val icon: Int)
+/** Who may see a playlist, in YouTube Music's words. */
+internal class Visibility(val value: PlaylistPrivacy, val title: String, val line: String, val icon: Int)
 
-private val VISIBILITIES = listOf(
+internal val VISIBILITIES = listOf(
     Visibility(PlaylistPrivacy.PUBLIC, "Public", "Anyone can search for and view", R.drawable.ic_visibility_public),
     Visibility(PlaylistPrivacy.UNLISTED, "Unlisted", "Anyone with the link can view", R.drawable.ic_visibility_unlisted),
     Visibility(PlaylistPrivacy.PRIVATE, "Private", "Only you can view", R.drawable.ic_visibility_private),
 )
 
-private val FIELD_SHAPE = RoundedCornerShape(10.dp)
-private val WRONG = Color(0xFFFF8095)
+internal val FIELD_SHAPE = RoundedCornerShape(10.dp)
+internal val WRONG = Color(0xFFFF8095)
 
 /**
  * A new playlist, as YouTube Music asks for one: its title, who may see it,
@@ -152,21 +152,9 @@ fun NewPlaylistDialog(
             Title("New playlist", size = 20.sp, weight = FontWeight.Bold)
             Spacer(Modifier.height(18.dp))
             TitleField(name) { name = it }
-            Row(
-                Modifier.fillMaxWidth().height(60.dp).clip(FIELD_SHAPE)
-                    .border(1.dp, if (refused) WRONG else Color(0x33FFFFFF), FIELD_SHAPE)
-                    .clickable {
-                        focus.clearFocus()
-                        choosing = true
-                    }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Dim("Visibility", 12.sp)
-                    Title(visibility.title, size = 16.sp, weight = FontWeight.Normal)
-                }
-                Icon(Icons.down, size = 20.sp)
+            PickerField("Visibility", visibility.title, wrong = refused) {
+                focus.clearFocus()
+                choosing = true
             }
             // Collaborate, or in its place while it refuses Private, why.
             // Both take the same room, so the buttons don't move.
@@ -205,42 +193,77 @@ fun NewPlaylistDialog(
     }
 }
 
-/** The title's box: its label inside once there is something to label, and
- *  red, saying why, when it is left empty. */
+/** A box that opens a choice: its label, what is chosen, and a down arrow;
+ *  red while the choice is refused. */
+@Composable
+internal fun PickerField(label: String, value: String, wrong: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).clip(FIELD_SHAPE)
+            .border(1.dp, if (wrong) WRONG else Color(0x33FFFFFF), FIELD_SHAPE)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Dim(label, 12.sp)
+            Title(value, size = 16.sp, weight = FontWeight.Normal)
+        }
+        Icon(Icons.down, size = 20.sp)
+    }
+}
+
+/** The title's box, focused as the dialog opens. */
 @Composable
 private fun TitleField(value: String, onChange: (String) -> Unit) {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { requester.requestFocus() }
+    TextBox("Title", "Choose a title", value, required = true, modifier = Modifier.focusRequester(requester), onChange = onChange)
+}
+
+/** A text box: its label inside once there is something to label, and,
+ *  when `required`, red, saying why, when it is left empty. Grows to a few
+ *  lines unless `singleLine`. */
+@Composable
+internal fun TextBox(
+    label: String,
+    placeholder: String,
+    value: String,
+    required: Boolean = false,
+    singleLine: Boolean = true,
+    modifier: Modifier = Modifier,
+    onChange: (String) -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     // Only once it has been left: not as the dialog opens.
     var visited by remember { mutableStateOf(false) }
-    val wrong = visited && !focused && value.isBlank()
-    val requester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { requester.requestFocus() }
+    val wrong = required && visited && !focused && value.isBlank()
     BasicTextField(
         value = value,
         onValueChange = onChange,
-        singleLine = true,
+        singleLine = singleLine,
+        maxLines = if (singleLine) 1 else 4,
         textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 16.sp),
         cursorBrush = SolidColor(Tonearm.text),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged {
+        modifier = modifier.fillMaxWidth().onFocusChanged {
             if (it.isFocused) visited = true
             focused = it.isFocused
         },
         decorationBox = { field ->
             Column(
-                Modifier.fillMaxWidth().height(60.dp)
+                Modifier.fillMaxWidth().heightIn(min = 60.dp)
                     .border(
                         if (focused) 2.dp else 1.dp,
                         if (wrong) WRONG else if (focused) Tonearm.text else Color(0x33FFFFFF),
                         FIELD_SHAPE,
                     )
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 val labelled = focused || value.isNotEmpty()
-                if (labelled) Dim("Title", 12.sp)
+                if (labelled) Dim(label, 12.sp)
                 Box {
-                    if (!labelled) Dim("Choose a title", 16.sp)
+                    if (!labelled) Dim(placeholder, 16.sp)
                     // Kept in place while unlabelled, to take the focus.
                     field()
                 }
@@ -248,7 +271,7 @@ private fun TitleField(value: String, onChange: (String) -> Unit) {
         },
     )
     // Keeps its room, so nothing under it moves when it speaks.
-    Box(Modifier.fillMaxWidth().height(26.dp).padding(start = 2.dp), contentAlignment = Alignment.CenterStart) {
+    Box(Modifier.fillMaxWidth().height(if (required) 26.dp else 14.dp).padding(start = 2.dp), contentAlignment = Alignment.CenterStart) {
         if (wrong) Text("A title is required", color = WRONG, fontFamily = Tonearm.font, fontSize = 12.sp)
     }
 }
@@ -256,7 +279,7 @@ private fun TitleField(value: String, onChange: (String) -> Unit) {
 /** "Set visibility", rising over the dialog. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: (Visibility) -> Unit) {
+internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: (Visibility) -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Tonearm.raised,

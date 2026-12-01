@@ -111,6 +111,8 @@ fun App(core: Core, controller: MediaController?) {
     var namingCollab by remember { mutableStateOf(false) }
     // A collaborative playlist's Collaborate sheet.
     var collabOpen by remember { mutableStateOf<CollabRequest?>(null) }
+    // Edit playlist, for the user's own playlist: its page's header.
+    var editOpen by remember { mutableStateOf<uniffi.tonearm_android.Header?>(null) }
     // New > Mix: pick artists, then the mix plays.
     var artistMixOpen by remember { mutableStateOf(false) }
     // An invite from a link, asking Join or Decline.
@@ -393,9 +395,9 @@ fun App(core: Core, controller: MediaController?) {
         override fun vote(vote: SongVote, up: Boolean): SongVote = core.vote(vote, up)
         override fun votePressed(vote: SongVote, up: Boolean): SongVote = core.votePressed(vote, up)
         override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
-        override fun collabMenu(item: Item, collab: CollabMenu) {
+        override fun ownMenu(item: Item, header: uniffi.tonearm_android.Header) {
             menu(item)
-            menuItem = menuItem?.copy(onPage = true, collab = collab)
+            menuItem = menuItem?.copy(onPage = true, edit = header)
         }
         override fun download(items: List<Item>) = downloadCall { core.download(items) }
         override fun downloadCollection(item: Item) = downloadCall { core.downloadCollection(item) }
@@ -425,16 +427,17 @@ fun App(core: Core, controller: MediaController?) {
         override fun libraryChanged() {
             scope.launch { libraryEpoch++ }
         }
-        override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
+        override fun editPlaylist(header: uniffi.tonearm_android.Header) { editOpen = header }
     }
 
     val stack = stacks.getValue(tab)
-    BackHandler(enabled = mixEdit != null || newOpen || artistMixOpen || collabOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             mixEdit != null -> mixEdit = null
             newOpen -> newOpen = false
             artistMixOpen -> artistMixOpen = false
             collabOpen != null -> collabOpen = null
+            editOpen != null -> editOpen = null
             castOpen -> castOpen = false
             sleepOpen -> sleepOpen = false
             menuItem != null -> menuItem = null
@@ -619,6 +622,76 @@ fun App(core: Core, controller: MediaController?) {
             ArtistMixScreen(core, onClose = { artistMixOpen = false }, onToast = { toast = it }) { id, title ->
                 artistMixOpen = false
                 actions.playItem(playlistItem(id, title))
+            }
+        }
+        // Edit playlist, the same way as New.
+        AnimatedVisibility(editOpen != null, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { editOpen = null },
+            )
+        }
+        var editShown by remember { mutableStateOf<uniffi.tonearm_android.Header?>(null) }
+        if (editOpen != null) editShown = editOpen
+        AnimatedVisibility(
+            editOpen != null,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            editShown?.let { header ->
+                DragToClose(editOpen != null, { editOpen = null }) {
+                    EditPlaylistSheet(
+                        header,
+                        onCollaborate = {
+                            editOpen = null
+                            header.playlistId?.let { collabOpen = CollabRequest(it, header.title) }
+                        },
+                        onCancel = { editOpen = null },
+                        onDelete = {
+                            editOpen = null
+                            val id = header.playlistId ?: return@EditPlaylistSheet
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { core.deletePlaylist(id) }
+                                    toast = "Deleted ${header.title}"
+                                    PageCache.forgetPlaylist(id)
+                                    libraryEpoch++
+                                    // The page of a deleted playlist has nothing
+                                    // left to show: back to where it was opened.
+                                    val pages = stacks.getValue(tab)
+                                    if (pages.lastOrNull()?.id?.removePrefix("VL") == id.removePrefix("VL")) {
+                                        pages.removeAt(pages.lastIndex)
+                                    }
+                                } catch (e: Exception) {
+                                    toast = e.message ?: "Couldn't delete the playlist"
+                                }
+                            }
+                        },
+                    ) { edit ->
+                        editOpen = null
+                        if (edit.newTitle == null && edit.description == null && edit.privacy == null && edit.vote == null) {
+                            return@EditPlaylistSheet
+                        }
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    core.editPlaylistDetails(edit.playlistId, edit.newTitle, edit.description, edit.privacy)
+                                    edit.vote?.let { core.setVotePermission(edit.playlistId, it) }
+                                }
+                                toast = "Saved ${edit.title}"
+                            } catch (e: Exception) {
+                                toast = e.message ?: "Couldn't save the playlist"
+                            }
+                            // The page and the library show it as it now is.
+                            PageCache.forgetPlaylist(edit.playlistId)
+                            CollabChanges.count++
+                            libraryEpoch++
+                        }
+                    }
+                }
             }
         }
         // A collaborative playlist's Collaborate sheet, the same way as New.
@@ -836,6 +909,7 @@ fun ConfirmDialog(
     text: String,
     confirm: String,
     cancel: String = "Cancel",
+    danger: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -851,7 +925,7 @@ fun ConfirmDialog(
             Spacer(Modifier.height(20.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 PillButton(cancel, onClick = onDismiss)
-                PillButton(confirm, primary = true, onClick = onConfirm)
+                PillButton(confirm, primary = !danger, danger = danger, onClick = onConfirm)
             }
         }
     }

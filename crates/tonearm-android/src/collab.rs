@@ -262,6 +262,28 @@ impl Tonearm {
         Ok(format!("Voting: {name}"))
     }
 
+    /// Edit playlist's Save: the title, description and visibility given, in
+    /// one edit; those left None stay as they are. Blocks.
+    pub fn edit_playlist_details(
+        &self,
+        playlist_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        privacy: Option<PlaylistPrivacy>,
+    ) -> Result<(), TonearmError> {
+        let privacy = privacy.map(|p| match p {
+            PlaylistPrivacy::Public => "PUBLIC",
+            PlaylistPrivacy::Unlisted => "UNLISTED",
+            PlaylistPrivacy::Private => "PRIVATE",
+        });
+        Ok(self.client.edit_playlist_details(&playlist_id, title.as_deref(), description.as_deref(), privacy)?)
+    }
+
+    /// Deletes one of the user's playlists. Blocks.
+    pub fn delete_playlist(&self, playlist_id: String) -> Result<(), TonearmError> {
+        Ok(self.client.delete_playlist(&playlist_id)?)
+    }
+
     /// What an invite link opens. Blocks.
     pub fn open_invite(&self, link: String) -> Result<InviteOpened, TonearmError> {
         let (invite, browse_id, params) = self.client.open_invite(&link)?;

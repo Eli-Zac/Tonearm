@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.Header
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.ItemKind
 import uniffi.tonearm_android.Link
@@ -40,22 +41,18 @@ interface MenuHost {
     /** Something was saved to or taken out of the library, or an artist
      *  followed: the library shows it again. */
     fun libraryChanged()
-    /** Opens a collaborative playlist's Collaborate sheet. */
-    fun collaborate(playlistId: String, title: String) {}
+    /** Opens Edit playlist for one of the user's own playlists. */
+    fun editPlaylist(header: Header) {}
 }
 
-/** A playlist page's own menu, when it is collaborative: whether its
- *  Collaborate sheet can be opened, and who may vote (1 everyone, 2
- *  collaborators only, 3 no one), when the owner can set it. */
-data class CollabMenu(val playlistId: String, val title: String, val settings: Boolean, val votePermission: UByte?)
-
 /** A long press: the item, and whether it was on the library, where the
- *  artists listed are followed. */
+ *  artists listed are followed. `edit` is the page's header when the menu
+ *  is that of the user's own playlist, which offers Edit playlist. */
 data class MenuRequest(
     val item: Item,
     val inLibrary: Boolean = false,
     val onPage: Boolean = false,
-    val collab: CollabMenu? = null,
+    val edit: Header? = null,
 )
 
 /** A song in the queue, as the item its menu works on. */
@@ -92,8 +89,6 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     val item = request.item
     // Add to playlist turns the menu into the list of the user's playlists.
     var picking by remember(request) { mutableStateOf(false) }
-    // Voting turns it into the voting choices.
-    var voting by remember(request) { mutableStateOf(false) }
     // Only locks inside the core, so cheap enough to read as it opens.
     val lines = remember(request) {
         core.menu(item, request.inLibrary).filterNot { line ->
@@ -122,26 +117,18 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
-        val collab = request.collab
         if (picking) {
             PlaylistPicker(item, core, host, onClose)
-        } else if (voting && collab != null) {
-            VotingPicker(collab, core, host, onClose)
         } else {
             Entries(item, lines, core, host, onClose) { picking = true }
-            // A collaborative playlist's own: Collaborate, and who may vote,
-            // as YouTube Music's edit page has it.
-            if (collab != null) {
+            // The user's own playlist: everything about it (title,
+            // description, visibility, voting, Collaborate, delete) in one
+            // sheet, as the desktop's.
+            request.edit?.let { header ->
                 Column(Modifier.padding(bottom = 6.dp)) {
-                    if (collab.settings) {
-                        Entry(Icons.artist, "Collaborate") {
-                            onClose()
-                            host.collaborate(collab.playlistId, collab.title)
-                        }
-                    }
-                    collab.votePermission?.let { now ->
-                        val name = uniffi.tonearm_android.voteChoices().firstOrNull { it.value == now }?.name ?: ""
-                        Entry(Icons.settings, if (name.isEmpty()) "Voting" else "Voting: $name") { voting = true }
+                    Entry(Icons.settings, "Edit playlist") {
+                        onClose()
+                        host.editPlaylist(header)
                     }
                 }
             }
@@ -242,43 +229,6 @@ private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -
                         "Added ${item.title} to ${playlist.name}"
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Who may vote on a collaborative playlist's songs: each choice with its
- *  line, the one set checked. */
-@Composable
-private fun VotingPicker(collab: CollabMenu, core: Core, host: MenuHost, onClose: () -> Unit) {
-    Column(Modifier.padding(vertical = 6.dp)) {
-        Title("Voting", size = 16.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
-        uniffi.tonearm_android.voteChoices().forEach { choice ->
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    onClose()
-                    if (choice.value != collab.votePermission) {
-                        host.run {
-                            core.setVotePermission(collab.playlistId, choice.value).also {
-                                PageCache.forgetPlaylist(collab.playlistId)
-                                CollabChanges.count++
-                            }
-                        }
-                    }
-                }.padding(horizontal = 22.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Title(choice.name, size = 16.sp, weight = FontWeight.Medium)
-                    Dim(choice.line, 13.sp)
-                }
-                androidx.compose.material3.RadioButton(
-                    selected = choice.value == collab.votePermission,
-                    onClick = null,
-                    colors = androidx.compose.material3.RadioButtonDefaults.colors(
-                        selectedColor = Tonearm.text, unselectedColor = Tonearm.dim,
-                    ),
-                )
             }
         }
     }

@@ -140,9 +140,8 @@ interface Actions {
     fun votePressed(vote: SongVote, up: Boolean): SongVote = vote
     /** A collaborative playlist's member avatars: its Collaborate sheet. */
     fun collaborate(playlistId: String, title: String) {}
-    /** A collaborative playlist page's own menu, with Collaborate and
-     *  who may vote. */
-    fun collabMenu(item: Item, collab: CollabMenu) = menu(item)
+    /** The menu of the user's own playlist's page, with Edit playlist. */
+    fun ownMenu(item: Item, header: Header) = menu(item)
 }
 
 /** A tap on a card or row that isn't a song in a list. */
@@ -781,11 +780,9 @@ fun PageHeader(
             // for YouTube Music's.
             if (spotify == null) HeroIcon(Icons.dots, filled = true) {
                 val item = header.asItem(saved, pageId, pageParams)
-                val collabId = header.playlistId
                 when {
                     header.banner -> actions.pageMenu(item, followed == true)
-                    collabId != null && (header.collaborationSettings || header.votePermission != null) ->
-                        actions.collabMenu(item, CollabMenu(collabId, header.title, header.collaborationSettings, header.votePermission))
+                    header.editable && header.playlistId != null -> actions.ownMenu(item, header)
                     else -> actions.menu(item)
                 }
             }
