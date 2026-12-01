@@ -1104,6 +1104,32 @@ impl Client {
         )
     }
 
+    /// Edit playlist's Save: the title, description and visibility given
+    /// ("PUBLIC", "UNLISTED" or "PRIVATE"), in one edit. Those left None
+    /// stay as they are; with nothing to change it sends nothing.
+    pub fn edit_playlist_details(
+        &self,
+        playlist_id: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        privacy: Option<&str>,
+    ) -> Result<(), String> {
+        let mut actions = Vec::new();
+        if let Some(title) = title {
+            actions.push(json!({"action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title}));
+        }
+        if let Some(description) = description {
+            actions.push(json!({"action": "ACTION_SET_PLAYLIST_DESCRIPTION", "playlistDescription": description}));
+        }
+        if let Some(privacy) = privacy {
+            actions.push(json!({"action": "ACTION_SET_PLAYLIST_PRIVACY", "playlistPrivacy": privacy}));
+        }
+        if actions.is_empty() {
+            return Ok(());
+        }
+        self.edit_playlist(playlist_id, Value::Array(actions))
+    }
+
     /// Adds a song to a playlist. A song already in it is not added twice.
     pub fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<(), String> {
         self.edit_playlist(

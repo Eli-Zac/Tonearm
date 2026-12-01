@@ -2016,6 +2016,10 @@ component ChoiceSetting inherits Rectangle {
     callback changed(int);
     // Room round it inside its card. Its hover shows across all of it.
     in property <length> inset: 20px;
+    // In an overlay, as a menu row: its text stays lined up with the
+    // fields (inset 0), and the hover reaches this far past it each side,
+    // with menu rows' colour and corners and a little room above and below.
+    in property <length> bleed: 0px;
     property <int> picks: Choice.picks;
     changed picks => {
         if Choice.owner == root.title {
@@ -2023,11 +2027,17 @@ component ChoiceSetting inherits Rectangle {
             root.changed(Choice.picked);
         }
     }
-    border-radius: 12px;
-    background: (touch.has-hover && !Scroll.active) ? #ffffff0a : transparent;
-    animate background { duration: 120ms; }
+    Rectangle {
+        x: -root.bleed;
+        width: root.width + root.bleed * 2;
+        border-radius: root.bleed > 0 ? 8px : 12px;
+        background: !(touch.has-hover && !Scroll.active) ? transparent : root.bleed > 0 ? Theme.hover : #ffffff0a;
+        animate background { duration: 120ms; }
+    }
     HorizontalLayout {
         padding: root.inset;
+        padding-top: root.bleed > 0 ? 8px : root.inset;
+        padding-bottom: root.bleed > 0 ? 8px : root.inset;
         spacing: 16px;
         VerticalLayout {
             alignment: center;
@@ -2053,6 +2063,8 @@ component ChoiceSetting inherits Rectangle {
         }
     }
     touch := TouchArea {
+        x: -root.bleed;
+        width: root.width + root.bleed * 2;
         mouse-cursor: pointer;
         clicked => {
             Choice.owner = root.title;
@@ -2062,6 +2074,95 @@ component ChoiceSetting inherits Rectangle {
             Choice.selected = root.selected;
             Choice.open = true;
         }
+    }
+}
+
+// A button that is only its word in the accent colour, a pill showing on
+// hover: Cancel at the foot of a picker or panel.
+component TextButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: label.preferred-width + 28px;
+    height: 36px;
+    border-radius: 18px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    label := Text {
+        text: root.text;
+        color: Theme.accent;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A Field in an overlay whose content sits in `inset` 24: its box reaches
+// 12 pixels past each side, as far as a menu row's hover, so boxes and
+// highlights share their edges down the card.
+component OverlayField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> field.text;
+    callback accepted(string);
+    public function take-focus() { field.take-focus(); }
+    height: 40px;
+    field := Field {
+        x: -12px;
+        width: root.width + 24px;
+        placeholder: root.placeholder;
+        accepted(text) => { root.accepted(text); }
+    }
+}
+
+// A row in an overlay that opens something else, as ChoiceSetting with
+// `bleed` 12 looks: a title, a line under it and an arrow, its hover
+// reaching 12 pixels past each side.
+component OverlayLinkRow inherits Rectangle {
+    in property <string> title;
+    in property <string> line;
+    callback clicked;
+    Rectangle {
+        x: -12px;
+        width: root.width + 24px;
+        border-radius: 8px;
+        background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+        animate background { duration: 120ms; }
+    }
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.line;
+                color: Theme.dim;
+                font-size: 14px;
+            }
+        }
+        Icon {
+            width: 18px;
+            text: Icons.right;
+            color: Theme.dim;
+            font-size: 16px;
+        }
+    }
+    touch := TouchArea {
+        x: -12px;
+        width: root.width + 24px;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -2099,11 +2200,14 @@ component SettingRow inherits HorizontalLayout {
 // takes the accent when on. The phone's ToggleSwitch.
 component Switch inherits Rectangle {
     in property <bool> on;
+    // Off, it is greyed and takes no clicks.
+    in property <bool> enabled: true;
     callback toggled(bool);
     width: 42px;
     height: 24px;
     border-radius: 12px;
-    background: root.on ? Theme.accent : (touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff30;
+    opacity: root.enabled ? 1 : 0.38;
+    background: root.on ? Theme.accent : (root.enabled && touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff30;
     animate background { duration: 150ms; }
     Rectangle {
         x: root.on ? parent.width - self.width - 3px : 3px;
@@ -2114,17 +2218,20 @@ component Switch inherits Rectangle {
         background: #ffffff;
     }
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.toggled(!root.on); }
     }
 }
 
 // A switch on the Collaborate panel: its title and line on the left, 12
-// pixels in, as an Overlay row is, and the switch at the end.
+// pixels in, as an Overlay row is, and the switch at the end. `refused`
+// greys the switch and shows the line in red, saying why it can't be on.
 component CollabSwitchRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> line;
     in property <bool> on;
+    in property <bool> refused;
     callback toggled(bool);
     padding: 12px;
     spacing: 16px;
@@ -2140,7 +2247,7 @@ component CollabSwitchRow inherits HorizontalLayout {
         }
         if root.line != "": Text {
             text: root.line;
-            color: Theme.dim;
+            color: root.refused ? #ff8095 : Theme.dim;
             font-size: 13px;
             wrap: word-wrap;
         }
@@ -2149,6 +2256,7 @@ component CollabSwitchRow inherits HorizontalLayout {
         alignment: center;
         Switch {
             on: root.on;
+            enabled: !root.refused;
             toggled(on) => { root.toggled(on); }
         }
     }
@@ -2212,6 +2320,8 @@ component CollabMemberRow inherits Rectangle {
             alignment: center;
             dots := IconButton {
                 icon: Icons.dots;
+                // Only the fill weight has the dots.
+                fill: true;
                 tip: "More";
                 clicked => { menu.show(); }
             }
@@ -4946,11 +5056,12 @@ component DetailHeader inherits Rectangle {
                 }
             }
             // A collaborative playlist's members, overlapping, then the
-            // dots YouTube Music draws after them. A click opens Collaborate.
+            // dots YouTube Music draws after them, overlapping the same way.
+            // A click opens Collaborate.
             if root.data.collaborative: Rectangle {
                 height: 26px;
                 property <int> shown: min(root.data.members.length, 5);
-                width: self.shown * 18px + 8px + 26px;
+                width: self.shown * 18px + 26px;
                 for face[i] in root.data.members: Rectangle {
                     visible: i < 5;
                     x: i * 18px;
@@ -4968,13 +5079,18 @@ component DetailHeader inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    x: parent.shown * 18px + 8px;
+                    x: parent.shown * 18px;
                     width: 26px;
                     height: 26px;
                     border-radius: 13px;
-                    background: members-touch.has-hover ? #ffffff40 : #ffffff26;
+                    border-width: 2px;
+                    border-color: #00000060;
+                    // Solid, as it overlaps the last member.
+                    background: members-touch.has-hover ? #55555c : #404047;
                     Icon {
                         text: Icons.dots;
+                        // Only the fill weight has the dots.
+                        fill: true;
                         font-size: 16px;
                         color: #ffffff;
                     }
@@ -5979,10 +6095,26 @@ export component AppWindow inherits Window {
     in-out property <int> np-privacy;
     in-out property <bool> np-collab;
     callback np-create(string, int, bool);
+    // Edit playlist, for the user's own playlist: its title, description,
+    // visibility (as above), and on a collaborative one who can vote (0
+    // everyone, 1 collaborators only, 2 no one; -1 when it has no voting).
+    // Collaborate opens its panel. Rust fills it and saves.
+    in-out property <bool> ep-open;
+    in-out property <string> ep-title;
+    in-out property <string> ep-description;
+    in-out property <int> ep-privacy;
+    in-out property <int> ep-vote: -1;
+    in property <bool> ep-collaborative;
+    in property <bool> ep-can-collaborate;
+    callback ep-save(string, string, int, int);
+    callback ep-delete();
     // A collaborative playlist's Collaborate panel, filled by Rust.
     in-out property <bool> collab-open;
     in property <bool> collab-loading;
     in property <bool> collab-collaborate;
+    // The playlist is private, so it can't be made collaborative: YouTube
+    // refuses (HTTP 400), so the switch says so instead.
+    in property <bool> collab-private;
     in property <string> collab-collaborate-line;
     in property <bool> collab-allow-new;
     in property <string> collab-allow-new-line;
@@ -6294,7 +6426,7 @@ export component AppWindow inherits Window {
     // the shortcuts.
     out property <bool> overlay-open: root.prompt-open || root.party-ask-open || root.discard-open
         || root.new-open || root.collab-open || root.collab-confirm-open || root.invite-open || Choice.open
-        || root.artist-mix-open;
+        || root.np-open || root.ep-open || root.artist-mix-open;
     out property <bool> hotkeys-focused: hotkeys.has-focus;
     public function focus-hotkeys() { hotkeys.focus(); }
     public function focus-search() { search.take-focus(); }
@@ -10967,7 +11099,7 @@ export component AppWindow inherits Window {
         inset: 24px;
         spacing: 20px;
         closed => { root.prompt-open = false; }
-        if !root.prompt-confirm: name := Field {
+        if !root.prompt-confirm: name := OverlayField {
             placeholder: "Name";
             text <=> root.prompt-text;
             init => { self.take-focus(); }
@@ -11797,7 +11929,7 @@ export component AppWindow inherits Window {
         closed => { root.np-open = false; }
         property <bool> refused: root.np-collab && root.np-privacy == 2;
         property <bool> ready: root.np-title != "" && !self.refused;
-        Field {
+        OverlayField {
             placeholder: "Title";
             text <=> root.np-title;
             init => { self.take-focus(); }
@@ -11814,6 +11946,7 @@ export component AppWindow inherits Window {
             options: ["Public", "Unlisted", "Private"];
             selected <=> root.np-privacy;
             inset: 0px;
+            bleed: 12px;
         }
         // Keeps its room either way, so nothing under it moves.
         Rectangle {
@@ -11854,6 +11987,103 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Edit playlist, as YouTube Music's: title, description, visibility,
+    // and on a collaborative playlist who can vote; Collaborate opens its
+    // panel, and Delete asks first. Like New playlist, a collaborative
+    // playlist can't be made private.
+    if root.ep-open: ep-dialog := Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Edit playlist";
+        inset: 24px;
+        spacing: 14px;
+        closed => { root.ep-open = false; }
+        property <bool> refused: root.ep-collaborative && root.ep-privacy == 2;
+        property <bool> ready: root.ep-title != "" && !self.refused;
+        OverlayField {
+            placeholder: "Title";
+            text <=> root.ep-title;
+            init => { self.take-focus(); }
+            accepted => {
+                if ep-dialog.ready {
+                    root.ep-open = false;
+                    root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
+                }
+            }
+        }
+        OverlayField {
+            placeholder: "Description";
+            text <=> root.ep-description;
+            accepted => {
+                if ep-dialog.ready {
+                    root.ep-open = false;
+                    root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
+                }
+            }
+        }
+        ChoiceSetting {
+            title: "Visibility";
+            about: "Who can see this playlist";
+            options: ["Public", "Unlisted", "Private"];
+            selected <=> root.ep-privacy;
+            inset: 0px;
+            bleed: 12px;
+        }
+        if ep-dialog.refused: Text {
+            height: 24px;
+            text: "Change privacy to allow collaboration.";
+            color: #ff8095;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        if root.ep-vote >= 0: ChoiceSetting {
+            title: "Voting";
+            about: "Who can vote on songs";
+            options: ["Everyone", "Collaborators only", "Voting off"];
+            selected <=> root.ep-vote;
+            inset: 0px;
+            bleed: 12px;
+        }
+        if root.ep-can-collaborate: OverlayLinkRow {
+            title: "Collaborate";
+            // Private can't be collaborative: this says so before the
+            // panel does.
+            line: root.ep-privacy == 2 && !root.ep-collaborative ? "Change privacy to allow collaboration." : "Invite people and choose who can add songs";
+            clicked => {
+                root.ep-open = false;
+                root.collab-show();
+            }
+        }
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 10px;
+            PillButton {
+                text: "Delete";
+                danger: true;
+                clicked => {
+                    root.ep-open = false;
+                    root.ep-delete();
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            PillButton {
+                text: "Cancel";
+                clicked => { root.ep-open = false; }
+            }
+            PillButton {
+                text: "Save";
+                primary: true;
+                opacity: ep-dialog.ready ? 1 : 0.4;
+                clicked => {
+                    if ep-dialog.ready {
+                        root.ep-open = false;
+                        root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
+                    }
+                }
+            }
+        }
+    }
+
     // A collaborative playlist's Collaborate panel, as YouTube Music's: its
     // two switches, the invite link, and who is in it.
     if root.collab-open: Overlay {
@@ -11876,8 +12106,9 @@ export component AppWindow inherits Window {
         }
         if !root.collab-loading: CollabSwitchRow {
             title: "Collaborate";
-            line: root.collab-collaborate-line;
+            line: root.collab-private ? "Change privacy to allow collaboration." : root.collab-collaborate-line;
             on: root.collab-collaborate;
+            refused: root.collab-private;
             toggled(on) => { root.collab-switch(0, on); }
         }
         if !root.collab-loading && root.collab-collaborate: CollabSwitchRow {
@@ -11907,6 +12138,16 @@ export component AppWindow inherits Window {
                     channel => { root.collab-member-channel(i); }
                     action(a) => { root.collab-member-action(i, a); }
                 }
+            }
+        }
+        // As the pickers' foot. The switches act at once, so this only
+        // closes the panel.
+        HorizontalLayout {
+            padding-top: 6px;
+            alignment: end;
+            TextButton {
+                text: "Cancel";
+                clicked => { root.collab-open = false; }
             }
         }
     }
@@ -12046,23 +12287,9 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             padding-top: 6px;
             alignment: end;
-            Rectangle {
-                width: cancel-text.preferred-width + 28px;
-                height: 36px;
-                border-radius: 18px;
-                background: (cancel-touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                cancel-text := Text {
-                    text: "Cancel";
-                    color: Theme.accent;
-                    font-size: 15px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
-                }
-                cancel-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { Choice.open = false; }
-                }
+            TextButton {
+                text: "Cancel";
+                clicked => { Choice.open = false; }
             }
         }
     }

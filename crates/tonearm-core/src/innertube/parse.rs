@@ -669,6 +669,12 @@ impl Walker {
                                 let edit = child.get("editHeader").and_then(|e| e.get("musicPlaylistEditHeaderRenderer"));
                                 if let Some(edit) = edit {
                                     h.collaboration_settings = edit.get("collaborationSettingsCommand").is_some();
+                                    h.privacy = match edit.get("privacy").and_then(Value::as_str) {
+                                        Some("PUBLIC") => Some(0),
+                                        Some("UNLISTED") => Some(1),
+                                        Some("PRIVATE") => Some(2),
+                                        _ => None,
+                                    };
                                     h.vote_permission = edit
                                         .get("voteDropdown")
                                         .and_then(|d| find(d, "entries"))

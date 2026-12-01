@@ -268,6 +268,9 @@ pub struct Header {
     /// The owner's own collaborative settings (the Collaborate panel) can be
     /// opened from this page.
     pub collaboration_settings: bool,
+    /// Who can see the user's own playlist, from its edit header: 0 public,
+    /// 1 unlisted, 2 private. None for any other page.
+    pub privacy: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default)]

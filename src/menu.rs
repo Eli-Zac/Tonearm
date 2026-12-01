@@ -51,8 +51,8 @@ pub enum Action {
     Library(String, bool, String),
     /// Follows an artist, or stops: channel id, true to follow, the name.
     Follow(String, bool, String),
-    RenamePlaylist(String, String),
-    DeletePlaylist(String, String),
+    /// Opens Edit playlist for the playlist on the page.
+    EditPlaylist,
     /// Pins an album, artist or playlist to the side menu's Quick access,
     /// or unpins it.
     Pin(Item),
@@ -73,17 +73,10 @@ pub enum Action {
     /// One of the hero's buttons, folded into the dots menu for want of
     /// room: 1 shuffle, 2 mix, 3 follow, 4 save, 5 download.
     Hero(u8),
-    /// Opens the page's collaborative playlist's Collaborate panel.
-    Collaborate,
-    /// Who may vote on the page's playlist: 1 everyone, 2 collaborators
-    /// only, 3 no one.
-    VotePermission(u8),
 }
 
 /// What the name prompt is asking for.
 pub enum Prompt {
-    /// A new name for this playlist.
-    Rename(String),
     /// Yes to delete this playlist, with its title.
     Delete(String, String),
 }
@@ -351,24 +344,11 @@ impl App {
         if let Some(id) = header.byline_browse_id.clone() {
             lines.glyph("Go to artist", artist, Action::Browse(id));
         }
-        // A collaborative playlist of the user's own: its Collaborate panel,
-        // and who may vote, as the two choices it isn't already.
-        if header.collaboration_settings {
-            let people = lines.icons.get_artist();
-            lines.glyph("Collaborate", people, Action::Collaborate);
-        }
-        if let Some(now) = header.vote_permission {
-            let up = lines.icons.get_heart();
-            for (value, label) in [(1u8, "Let everyone vote"), (2, "Only collaborators vote"), (3, "Turn off voting")] {
-                if value != now {
-                    lines.glyph(label, up.clone(), Action::VotePermission(value));
-                }
-            }
-        }
-        if let Some(playlist) = header.playlist_id.clone().filter(|_| header.editable) {
-            let (settings, trash) = (lines.icons.get_settings(), lines.icons.get_trash());
-            lines.glyph("Rename playlist", settings, Action::RenamePlaylist(playlist.clone(), header.title.clone()));
-            lines.glyph("Delete playlist", trash, Action::DeletePlaylist(playlist, header.title.clone()));
+        // The user's own playlist: everything about it (title, description,
+        // visibility, voting, Collaborate, delete) in one dialog.
+        if header.playlist_id.is_some() && header.editable {
+            let settings = lines.icons.get_settings();
+            lines.glyph("Edit playlist", settings, Action::EditPlaylist);
         }
         self.copy_line(lines, &open, &header.title);
         self.sync_lines(lines, &open, &header.title);
@@ -523,13 +503,7 @@ impl App {
                     });
                 });
             }
-            Action::RenamePlaylist(playlist, title) => {
-                self.ask(Prompt::Rename(playlist), "Rename playlist", "Save", &title, false);
-            }
-            Action::DeletePlaylist(playlist, title) => {
-                let question = format!("Delete {title}?");
-                self.ask(Prompt::Delete(playlist, title), &question, "Delete", "", true);
-            }
+            Action::EditPlaylist => self.edit_playlist_show(),
             Action::Pin(item) => self.toggle_pin(&item),
             Action::CopyToYouTube(id, title) => self.copy_spotify(id, title),
             Action::StartSync(id, title) => self.start_sync(id, title),
@@ -549,8 +523,6 @@ impl App {
             },
             Action::RemoveHeld(key) => self.settle_held(key, true),
             Action::KeepHeld(key) => self.settle_held(key, false),
-            Action::Collaborate => self.collab_show(),
-            Action::VotePermission(permission) => self.set_vote_permission(permission),
         }
     }
 
@@ -594,6 +566,12 @@ impl App {
         self.ask_new_playlist_dialog(item, false);
     }
 
+    /// Asks before deleting a playlist, as Edit playlist's Delete does.
+    pub(crate) fn ask_delete_playlist(&self, playlist: String, title: String) {
+        let question = format!("Delete {title}?");
+        self.ask(Prompt::Delete(playlist, title), &question, "Delete", "", true);
+    }
+
     /// Opens the name prompt for `prompt`, filled with `text`.
     fn ask(&self, prompt: Prompt, title: &str, action: &str, text: &str, confirm: bool) {
         *self.prompt.borrow_mut() = Some(prompt);
@@ -607,24 +585,9 @@ impl App {
     /// The prompt was answered: `text` is the name typed, if it asked one.
     pub fn prompt_done(self: &Rc<Self>, text: String) {
         let Some(prompt) = self.prompt.borrow_mut().take() else { return };
-        let name = text.trim().to_string();
+        let _ = text;
         let client = self.client.clone();
         match prompt {
-            Prompt::Rename(playlist) => {
-                if name.is_empty() {
-                    return;
-                }
-                self.api.run(move || {
-                    let result = client.rename_playlist(&playlist, &name);
-                    on_ui(move |app| match result {
-                        Ok(()) => {
-                            app.toast(format!("Renamed to {name}"));
-                            app.reload_page();
-                        }
-                        Err(message) => app.toast(message),
-                    });
-                });
-            }
             Prompt::Delete(playlist, title) => {
                 self.api.run(move || {
                     let result = client.delete_playlist(&playlist);

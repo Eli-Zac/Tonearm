@@ -22,7 +22,23 @@ pub struct CollabUi {
     pub new_with: Option<Item>,
     /// The page header's member avatars, filled as they load.
     pub header_members: Rc<VecModel<Image>>,
+    /// Edit playlist: the playlist and what it was as the dialog opened,
+    /// so Save sends only what changed.
+    pub edit: Option<EditStart>,
 }
+
+/// A playlist as Edit playlist found it.
+pub struct EditStart {
+    pub playlist_id: String,
+    pub title: String,
+    pub description: String,
+    /// 0 public, 1 unlisted, 2 private; None when the page didn't say.
+    pub privacy: Option<u8>,
+    /// 1 everyone, 2 collaborators only, 3 no one; None without voting.
+    pub vote: Option<u8>,
+}
+
+const PRIVACY_STATUS: [&str; 3] = ["PUBLIC", "UNLISTED", "PRIVATE"];
 
 /// The vote numbers the window shows for a song: can vote, votes, mine.
 fn vote_fields(vote: Option<&Vote>) -> (bool, i32, i32) {
@@ -221,6 +237,10 @@ impl App {
 
     fn collab_fill(self: &Rc<Self>, generation: u64, panel: Panel) {
         let ui = &self.ui;
+        // A private playlist can't be made collaborative, and its panel
+        // doesn't say so: YouTube refuses the switch with HTTP 400.
+        let private = self.page.borrow().header.as_ref().is_some_and(|h| h.privacy == Some(2));
+        ui.set_collab_private(private && !panel.collaborate.on);
         ui.set_collab_collaborate(panel.collaborate.on);
         ui.set_collab_collaborate_line(panel.collaborate.line.as_str().into());
         ui.set_collab_allow_new(panel.allow_new.on);
@@ -377,22 +397,76 @@ impl App {
         }
     }
 
-    /// Who may vote on the page's playlist: 1 everyone, 2 collaborators
-    /// only, 3 no one.
-    pub(crate) fn set_vote_permission(self: &Rc<Self>, permission: u8) {
-        let Some(playlist_id) = self.page_playlist_id() else { return };
+    // ----------------------------------------------------- edit playlist
+
+    /// Opens Edit playlist, filled from the page's header: the title,
+    /// description and visibility, voting on a collaborative playlist, and
+    /// Collaborate when the playlist offers it.
+    pub(crate) fn edit_playlist_show(self: &Rc<Self>) {
+        let Some(header) = self.page.borrow().header.clone() else { return };
+        let Some(playlist_id) = header.playlist_id.clone() else { return };
+        self.ui.set_ep_title(header.title.as_str().into());
+        self.ui.set_ep_description(header.about.as_str().into());
+        self.ui.set_ep_privacy(header.privacy.unwrap_or(0) as i32);
+        // A collaborative playlist shows its members in place of the
+        // owner's name. YouTube sends a voting choice for any playlist of
+        // the user's, but voting means something only on a collaborative
+        // one, which can't be made private.
+        let collaborative = !header.members.is_empty();
+        let vote = header.vote_permission.filter(|_| collaborative);
+        self.ui.set_ep_collaborative(collaborative);
+        self.ui.set_ep_vote(vote.map_or(-1, |v| v as i32 - 1));
+        self.ui.set_ep_can_collaborate(header.collaboration_settings);
+        self.collab.borrow_mut().edit = Some(EditStart {
+            playlist_id,
+            title: header.title.clone(),
+            description: header.about.clone(),
+            privacy: header.privacy,
+            vote,
+        });
+        self.ui.set_ep_open(true);
+    }
+
+    /// Edit playlist's Save: `privacy` 0 public, 1 unlisted, 2 private;
+    /// `vote` 0 everyone, 1 collaborators only, 2 no one, -1 none.
+    pub(crate) fn edit_playlist_save(self: &Rc<Self>, title: String, description: String, privacy: i32, vote: i32) {
+        let Some(start) = self.collab.borrow_mut().edit.take() else { return };
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let description = description.trim().to_string();
+        let new_title = (title != start.title).then_some(title.clone());
+        let new_description = (description != start.description).then_some(description);
+        let privacy = privacy.clamp(0, 2) as u8;
+        let new_privacy = (Some(privacy) != start.privacy).then(|| PRIVACY_STATUS[privacy as usize]);
+        let vote = (vote >= 0).then(|| vote as u8 + 1);
+        let new_vote = vote.filter(|v| Some(*v) != start.vote);
+        if new_title.is_none() && new_description.is_none() && new_privacy.is_none() && new_vote.is_none() {
+            return;
+        }
         let client = self.client.clone();
         self.api.run(move || {
-            let result = client.set_vote_permission(&playlist_id, permission);
+            let result = client
+                .edit_playlist_details(&start.playlist_id, new_title.as_deref(), new_description.as_deref(), new_privacy)
+                .and_then(|()| match new_vote {
+                    Some(v) => client.set_vote_permission(&start.playlist_id, v),
+                    None => Ok(()),
+                });
             on_ui(move |app| match result {
                 Ok(()) => {
-                    let name = collab::VOTE_CHOICES.iter().find(|c| c.0 == permission).map_or("", |c| c.1);
-                    app.toast(format!("Voting: {name}"));
+                    app.toast(format!("Saved {title}"));
                     app.reload_page();
                 }
                 Err(message) => app.toast(message),
             });
         });
+    }
+
+    /// Edit playlist's Delete: asks first, as before.
+    pub(crate) fn edit_playlist_delete(self: &Rc<Self>) {
+        let Some(start) = self.collab.borrow_mut().edit.take() else { return };
+        self.ask_delete_playlist(start.playlist_id, start.title);
     }
 
     // ---------------------------------------------------------- invites

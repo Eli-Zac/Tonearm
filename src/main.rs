@@ -6864,6 +6864,13 @@ translate: Cell::new(load_translate()),
     on!(on_new_playlist, |app| app.ask_new_playlist(None));
     on!(on_new_collaborative, |app| app.ask_new_playlist_dialog(None, true));
     on!(on_np_create, |app, title, privacy, collaborate| app.create_new_playlist(title.to_string(), privacy, collaborate));
+    on!(on_ep_save, |app, title, description, privacy, vote| app.edit_playlist_save(
+        title.to_string(),
+        description.to_string(),
+        privacy,
+        vote
+    ));
+    on!(on_ep_delete, |app| app.edit_playlist_delete());
     on!(on_new_mix, |app| app.mix_show());
     on!(on_artist_mix_pick, |app, index| app.mix_pick(index.max(0) as usize));
     on!(on_artist_mix_discovery_picked, |app, index| app.mix_discovery(index.max(0) as usize));
