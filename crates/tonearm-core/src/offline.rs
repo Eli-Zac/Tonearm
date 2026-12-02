@@ -619,14 +619,25 @@ pub fn download(
     let video_id = item.video_id.as_deref().ok_or("That is not a song")?;
     let target = download_file(video_id).ok_or("No local data folder")?;
     let mut seconds = 0.0;
-    let cached = cache_file(video_id).filter(|p| p.is_file());
+    // At the download quality from Settings, not the playback one.
+    let wanted = crate::settings::download_quality();
+    let stream = resolver.map(|r| crate::settings::with_quality(wanted, || r.resolve(video_id)));
+    // A cached copy is kept if it's as good as that (or the link can't be
+    // had, offline).
+    let cached = cache_file(video_id).filter(|p| p.is_file()).filter(|p| match &stream {
+        Some(Ok(stream)) if stream.duration > 0.0 => {
+            let size = std::fs::metadata(p).map_or(0, |m| m.len());
+            let kbps = size as f64 * 8.0 / stream.duration as f64 / 1000.0;
+            crate::resolver::kbps(&stream.url).is_none_or(|want| kbps >= want as f64 * 0.85)
+        }
+        _ => true,
+    });
     let moved = cached.is_some_and(|from| {
         std::fs::create_dir_all(target.parent().unwrap()).is_ok()
             && std::fs::rename(&from, &target).is_ok()
     });
     if !moved {
-        let resolver = resolver.ok_or("Playback is not set up yet")?;
-        let stream = resolver.resolve(video_id)?;
+        let stream = stream.ok_or("Playback is not set up yet")??;
         seconds = stream.duration;
         // Shows on the song's row, every couple of percent.
         let id = video_id.to_string();

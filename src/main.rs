@@ -14,6 +14,7 @@ mod media_keys;
 mod menu;
 mod mixing;
 mod party;
+mod play_status;
 mod recommend;
 mod save_file;
 #[cfg(windows)]
@@ -365,6 +366,9 @@ struct Outgoing {
     video_id: String,
     started: Instant,
     until: Instant,
+    /// A mix (with the mix animation), not a plain crossfade: Now playing's
+    /// status on a Connect remote says Mixing.
+    mix: bool,
 }
 
 struct App {
@@ -455,6 +459,8 @@ struct App {
     /// Where a seek sent the song, shown until the audio's report catches
     /// up, so the timeline doesn't jump back.
     seek_hold: audio::SeekHold,
+    /// The line under the player bar's seek bar.
+    play_status: RefCell<play_status::PlayStatus>,
     /// Play or pause just pressed, shown until the audio takes it, so the
     /// button doesn't flick back.
     play_hold: audio::PlayHold,
@@ -3981,6 +3987,7 @@ impl App {
             video_id,
             started: Instant::now(),
             until: Instant::now() + Duration::from_secs_f32(seconds),
+            mix: show_mix,
         });
         self.ui.set_fade_motion_on(motion_on);
         // The mix animation is for mixes. A plain crossfade just fades.
@@ -4850,6 +4857,7 @@ impl App {
             self.ui.invoke_focus_hotkeys();
         }
         self.sleep_tick();
+        self.tick_play_status();
         self.show_editor_loading();
         let followed = self.audio.status.followed.swap(0, Ordering::SeqCst);
         if followed != 0 {
@@ -6793,6 +6801,7 @@ fn main() -> Result<(), slint::PlatformError> {
         outgoing: RefCell::new(None),
         clock: Cell::new((0, Instant::now())),
         seek_hold: audio::SeekHold::default(),
+        play_status: RefCell::default(),
         play_hold: audio::PlayHold::default(),
         crossfade: Cell::new(load_crossfade()),
         crossfade_manual: Cell::new(tonearm_core::settings::crossfade_manual()),
@@ -6931,6 +6940,14 @@ translate: Cell::new(load_translate()),
     on!(on_sleep_chosen, |app, choice| app.set_sleep(choice));
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
+    on!(on_quality_choice_changed, |app, which, choice| {
+        use tonearm_core::settings;
+        match which {
+            0 => app.ui.set_quality_wifi_choice(settings::set_quality(false, choice)),
+            1 => app.ui.set_quality_metered_choice(settings::set_quality(true, choice)),
+            _ => app.ui.set_quality_download_choice(settings::set_download_quality(choice)),
+        }
+    });
     on!(on_close_choice_changed, |app, choice| app.set_close_to_tray(choice == 0));
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
@@ -7108,6 +7125,9 @@ translate: Cell::new(load_translate()),
     app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());
     app.ui.set_videos_choice(tonearm_core::settings::videos());
+    app.ui.set_quality_wifi_choice(tonearm_core::settings::quality(false));
+    app.ui.set_quality_metered_choice(tonearm_core::settings::quality(true));
+    app.ui.set_quality_download_choice(tonearm_core::settings::download_quality());
     let (panel_cover, wide_cover) = app.cover_choices.get();
     app.ui.set_panel_cover(panel_cover);
     app.ui.set_wide_cover(wide_cover);

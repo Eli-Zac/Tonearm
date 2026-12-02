@@ -187,6 +187,15 @@ impl Tonearm {
         core::set_quality(mobile, choice as i32);
     }
 
+    /// Download quality: Low, Normal, High. Kept on this phone only.
+    pub fn download_quality_choices(&self) -> Choices {
+        choices(&core::DOWNLOAD_QUALITY_NAMES, core::download_quality() as usize)
+    }
+
+    pub fn set_download_quality(&self, choice: u32) {
+        core::set_download_quality(choice as i32);
+    }
+
     /// Android's guess at how fast the connection is, in kbps (0 when it
     /// has none): High drops to Normal on a slow one.
     pub fn set_link_speed(&self, kbps: u32) {

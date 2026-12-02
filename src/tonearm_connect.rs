@@ -153,10 +153,19 @@ impl App {
 
     /// The line a remote shows under its seek bar: Buffering while the song
     /// opens, then the quality it streams at.
-    fn connect_status(&self, video_id: Option<&str>) -> String {
+    pub(crate) fn connect_status(&self, video_id: Option<&str>) -> String {
         let Some(id) = video_id else { return String::new() };
         if self.ui.get_buffering() {
             return "Buffering".into();
+        }
+        if self.outgoing.borrow().as_ref().is_some_and(|o| o.mix && std::time::Instant::now() < o.until) {
+            return "Mixing".into();
+        }
+        // The song playing or the next being analysed for a mix.
+        let working = |id: &str| tonearm_core::analysis::progress(id) == tonearm_core::analysis::Progress::Working;
+        let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
+        if self.mixing().uses_analysis() && (working(id) || next.as_deref().is_some_and(working)) {
+            return "Analysing".into();
         }
         let streamed = STREAM_QUALITY.with(|q| q.borrow().iter().rev().find(|(at, _)| at == id).map(|(_, label)| label.clone()));
         // A song the user downloaded plays from the download: said so, with
@@ -476,6 +485,14 @@ impl App {
             linked.link.move_to(row)
         };
         self.toast(told);
+    }
+
+    /// The status line of the device this one controls, as its state says
+    /// (empty from a device too old to send it). None unless a remote.
+    pub(crate) fn connect_remote_status(&self) -> Option<String> {
+        let connect = self.connect.borrow();
+        let remote = connect.as_ref()?.link.remote()?;
+        Some(remote.state["status"].as_str().unwrap_or("").to_string())
     }
 
     /// Whether the player shows another device's songs.

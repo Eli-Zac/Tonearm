@@ -600,9 +600,21 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
         rememberInfiniteTransition(label = "status shine")
             .animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "shine")
     } else null
+    // A song downloaded by hand shows a download mark rather than the word,
+    // so its quality fits between the times.
+    val downloaded = shown.startsWith("Downloaded")
+    val words = if (downloaded) shown.removePrefix("Downloaded").removePrefix(" · ") else shown
     Box(modifier, contentAlignment = Alignment.Center) {
-        Text(
-            shown,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.graphicsLayer { this.alpha = alpha.value },
+        ) {
+        if (downloaded) {
+            Icon(Icons.download, size = 13.sp, color = Tonearm.dim, filled = true)
+            if (words.isNotEmpty()) Spacer(Modifier.width(5.dp))
+        }
+        if (words.isNotEmpty()) Text(
+            words,
             color = Tonearm.dim,
             fontFamily = Tonearm.font,
             fontSize = 12.sp,
@@ -611,7 +623,6 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .graphicsLayer {
-                    this.alpha = alpha.value
                     // Drawn on its own, so the light lands on the words only.
                     if (sweep != null) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 }
@@ -633,6 +644,7 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
                     },
                 ),
         )
+        }
     }
 }
 

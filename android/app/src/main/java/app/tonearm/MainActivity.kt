@@ -325,6 +325,8 @@ fun MiniPlayer(
     var pending by remember { mutableIntStateOf(0) }
     // The song let go from, to know when the player has moved off it.
     var leaving by remember { mutableStateOf<String?>(null) }
+    // The song slid in when let go, held while the player moves to it.
+    var heldComing by remember { mutableStateOf<uniffi.tonearm_android.Song?>(null) }
     // Once the player is on the song slid to, the slide is measured from it
     // rather than from the song let go of: this shift, the same frame the
     // song changes, so the new song never shows for a frame at the old
@@ -405,7 +407,15 @@ fun MiniPlayer(
             // The song on the side it is slid to, looked up only as the side
             // changes.
             val comingIndex = (if (side < 0) next else if (side > 0) previous else null)?.takeIf { it != now.index }
-            val coming = remember(comingIndex, count, now.queueVersion, before) { songAt(comingIndex) }
+            val looked = remember(comingIndex, count, now.queueVersion, before) { songAt(comingIndex) }
+            // Let go, the song slid in stays until the player is on it: the
+            // core moves first (a remote's skip shows at once), so for a
+            // moment the songs either side are the new song's while the
+            // player still plays the old one, and the one slid in would
+            // be swapped for another or none, flashing blank.
+            val waiting = pending != 0 && now.id == leaving
+            val coming = if (waiting) heldComing ?: looked else looked
+            SideEffect { if (!waiting) heldComing = looked }
             // Each song drawn under its own key, its video id (a remote's
             // place in the queue is always 0): as the song changes, the
             // cover and words that slid in carry on as the song playing,

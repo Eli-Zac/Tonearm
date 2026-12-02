@@ -6737,6 +6737,12 @@ export component AppWindow inherits Window {
     in property <float> progress;
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
+    // The line under the seek bar: Buffering, Mixing, Analysing, or the
+    // quality. It fades with play-status-on; the words change while it's
+    // out. play-status-downloaded puts a download mark before them.
+    in property <string> play-status;
+    in property <bool> play-status-downloaded;
+    in property <bool> play-status-on;
     in property <float> volume: 1.0;
     // The cast menu: the devices on the network, the one cast to (-1 for
     // none), whether it has started playing, and its name.
@@ -7008,6 +7014,14 @@ export component AppWindow inherits Window {
     callback videos-choice-changed(int);
     in-out property <int> levelling-choice: 2;
     callback levelling-choice-changed(int);
+    // Playback quality (Low, Normal, High, Always high) off and on a
+    // metered connection, and download quality (Low, Normal, High).
+    // quality-choice-changed's first argument: 0 unmetered, 1 metered,
+    // 2 downloads.
+    in-out property <int> quality-wifi-choice: 2;
+    in-out property <int> quality-metered-choice: 1;
+    in-out property <int> quality-download-choice: 2;
+    callback quality-choice-changed(int, int);
     // Closing the window: 0 keeps playing in the tray, 1 quits.
     in-out property <int> close-choice: 0;
     callback close-choice-changed(int);
@@ -7196,7 +7210,7 @@ export component AppWindow inherits Window {
     property <length> side: menu-collapsed ? 64px : 216px;
     animate side { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     property <length> panel-width: 430px;
-    property <length> player-height: 76px;
+    property <length> player-height: 84px;
     // The bar across the top of the window: back, home and search.
     property <length> top-bar: 64px;
     property <length> body-height: root.height - player-height - gap * 2 - top-bar;
@@ -8545,6 +8559,42 @@ export component AppWindow inherits Window {
                             options: ["Off", "Quiet", "Normal", "Loud"];
                             selected <=> root.levelling-choice;
                             changed(i) => { root.levelling-choice-changed(i); }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Playback quality";
+                            about: "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.";
+                            options: ["Low", "Normal", "High", "Always high"];
+                            selected <=> root.quality-wifi-choice;
+                            changed(i) => { root.quality-choice-changed(0, i); }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Playback quality on a metered connection";
+                            about: "The same, while Windows counts the connection as metered, such as a phone's hotspot set that way.";
+                            options: ["Low", "Normal", "High", "Always high"];
+                            selected <=> root.quality-metered-choice;
+                            changed(i) => { root.quality-choice-changed(1, i); }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Download quality";
+                            about: "The quality songs download at. A song already in the cache at that quality or better is kept rather than fetched again.";
+                            options: ["Low", "Normal", "High"];
+                            selected <=> root.quality-download-choice;
+                            changed(i) => { root.quality-choice-changed(2, i); }
                         }
                     }
                 }
@@ -11779,7 +11829,9 @@ export component AppWindow inherits Window {
         // timeline's track sit as one block, centred in the island.
         // Spotify's measures: 32px buttons with 16px icons, play a 32px
         // circle, centres 40px then 48px apart, the timeline under them.
-        property <length> transport-y: (self.height - 50px) / 2;
+        // Room under the timeline for the status line, always kept, so
+        // nothing moves as it comes and goes.
+        property <length> transport-y: (self.height - 64px) / 2;
         IconButton {
             x: parent.width / 2 - 88px - 16px;
             y: transport-y;
@@ -11875,6 +11927,38 @@ export component AppWindow inherits Window {
             color: Theme.dim;
             font-size: 11px;
             vertical-alignment: center;
+        }
+        // The status line, centred under the timeline. Busy ones have a
+        // band of light running over the words.
+        status-line := HorizontalLayout {
+            property <bool> busy: root.play-status == "Buffering" || root.play-status == "Mixing" || root.play-status == "Analysing";
+            // Where the band of light is, -0.4 to 1.4 across the words.
+            property <float> sweep: busy ? mod(animation-tick() / 1400ms, 1) * 1.8 - 0.4 : 0;
+            x: side + 50px + (centre - 100px - self.width) / 2;
+            y: transport-y + 50px;
+            width: min(self.preferred-width, centre - 100px);
+            height: 14px;
+            spacing: 4px;
+            opacity: root.play-status-on ? 1 : 0;
+            animate opacity { duration: root.play-status-on ? 240ms : 200ms; }
+            if root.play-status-downloaded: Icon {
+                text: Icons.download;
+                font-size: 11px;
+                color: Theme.dim;
+            }
+            Text {
+                text: root.play-status;
+                font-size: 11px;
+                font-weight: status-line.busy ? 600 : 400;
+                overflow: elide;
+                vertical-alignment: center;
+                color: !status-line.busy ? Theme.dim : @linear-gradient(90deg,
+                    Theme.dim 0%,
+                    Theme.dim max(0, status-line.sweep - 0.35) * 100%,
+                    #ffffff clamp(status-line.sweep, 0, 1) * 100%,
+                    Theme.dim min(1, status-line.sweep + 0.35) * 100%,
+                    Theme.dim 100%);
+            }
         }
 
         // right: the panels, then volume, from the right edge in. Left to

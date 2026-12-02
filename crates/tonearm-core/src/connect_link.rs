@@ -270,6 +270,35 @@ pub struct Remote {
     /// The state as the device sent it, before any skip or removal shown
     /// here: what a new state is compared with.
     seen: Value,
+    /// The songs before `before`, nearest last, as seen go by from here:
+    /// a back shown at once then still has a song before it, so the
+    /// player's pages don't lose one and redraw.
+    earlier: Vec<Item>,
+}
+
+fn same_song(a: Option<&Item>, b: Option<&Item>) -> bool {
+    a.and_then(|s| s.video_id.as_deref()).is_some_and(|id| b.and_then(|s| s.video_id.as_deref()) == Some(id))
+}
+
+/// The songs before a new state's `before`, from what was known before it:
+/// kept while it's the same song, one more after a move on, one fewer after
+/// a move back, and none after a jump.
+fn earlier_from(old: &Remote, before: Option<&Item>) -> Vec<Item> {
+    let mut earlier = old.earlier.clone();
+    if same_song(before, old.before.as_ref()) {
+        earlier
+    } else if same_song(before, old.songs.first()) {
+        earlier.extend(old.before.clone());
+        if earlier.len() > 50 {
+            earlier.remove(0);
+        }
+        earlier
+    } else if same_song(before, earlier.last()) {
+        earlier.pop();
+        earlier
+    } else {
+        Vec::new()
+    }
 }
 
 impl Remote {
@@ -298,15 +327,18 @@ impl Remote {
             return None;
         }
         let before = self.songs.first().cloned();
+        self.earlier = earlier_from(self, before.as_ref());
         self.show_step(self.songs[1..].to_vec(), before)
     }
 
     /// Back, shown at once, when the song before is known. The one before
-    /// that isn't, until the device says.
+    /// that is the last seen go by, until the device says.
     fn show_back(&mut self) -> Option<String> {
         let before = self.before.clone()?;
+        let earlier = self.earlier.last().cloned();
+        self.earlier = earlier_from(self, earlier.as_ref());
         let songs: Vec<Item> = std::iter::once(before).chain(self.songs.iter().take(30).cloned()).collect();
-        self.show_step(songs, None)
+        self.show_step(songs, earlier)
     }
 
     pub fn shuffle(&self) -> bool {
@@ -634,6 +666,9 @@ impl Link {
                 }
                 if changed {
                     let mut remote = self.remote_of(id, state);
+                    if let Some(old) = self.remote.as_ref().filter(|r| r.id == remote.id) {
+                        remote.earlier = earlier_from(old, remote.before.as_ref());
+                    }
                     if let Some((gone, until)) = &self.shown_removed {
                         let at = remote.songs.iter().skip(1).position(|s| s.video_id.as_deref() == Some(gone.as_str()));
                         match at {
@@ -679,6 +714,7 @@ impl Link {
             id,
             before: party::song_from(&state["before"]),
             seen: state.clone(),
+            earlier: Vec::new(),
             state,
             clock,
             songs,
@@ -932,6 +968,7 @@ mod tests {
             songs: party::state_songs(&state).into_iter().map(|(i, _)| i).collect(),
             before: party::song_from(&state["before"]),
             seen: Value::Null,
+            earlier: Vec::new(),
             state,
         };
         assert_eq!(remote.before.as_ref().and_then(|s| s.video_id.as_deref()), Some("a"));
@@ -942,9 +979,14 @@ mod tests {
         assert!(remote.clock.as_ref().is_some_and(|c| c.position_ms() < 1000 && c.playing));
         // Nothing after c: no guess.
         assert!(remote.show_next().is_none());
-        // Back to b, then a is unknown until the device says.
+        // Back to b, with a still before it (seen go by), so the player
+        // keeps a page before.
         assert_eq!(remote.show_back().as_deref(), Some("b"));
         assert_eq!(remote.songs.iter().filter_map(|s| s.video_id.as_deref()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(remote.before.as_ref().and_then(|s| s.video_id.as_deref()), Some("a"));
+        // Back to a: what came before it was never seen.
+        assert_eq!(remote.show_back().as_deref(), Some("a"));
+        assert!(remote.before.is_none());
         assert!(remote.show_back().is_none());
     }
 

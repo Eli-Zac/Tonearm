@@ -42,6 +42,12 @@ pub fn quality(url: &str) -> Option<String> {
     Some(format!("{level} quality · {format}"))
 }
 
+/// A stream link's rate in kbps, from its label.
+pub fn kbps(url: &str) -> Option<u64> {
+    let label = quality(url)?;
+    label.rsplit(' ').nth(1)?.parse().ok()
+}
+
 /// The tallest music video picture asked for: plenty for the cover's place,
 /// and light on data.
 pub const VIDEO_HEIGHT: u32 = 720;

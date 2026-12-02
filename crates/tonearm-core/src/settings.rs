@@ -272,8 +272,43 @@ pub fn set_link_speed(kbps: u32) {
     SLOW.store(kbps > 0 && kbps < 1_000, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Download quality, in Settings: Low, Normal or High, as for playback.
+pub const DOWNLOAD_QUALITY_NAMES: [&str; 3] = ["Low", "Normal", "High"];
+
+/// The download quality chosen. High when none is saved.
+pub fn download_quality() -> i32 {
+    store::load("quality-download")
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|choice: &i32| (QUALITY_LOW..=QUALITY_HIGH).contains(choice))
+        .unwrap_or(QUALITY_HIGH)
+}
+
+/// Saves the download quality, giving it back in range.
+pub fn set_download_quality(choice: i32) -> i32 {
+    let choice = choice.clamp(QUALITY_LOW, QUALITY_HIGH);
+    let _ = store::save("quality-download", &choice.to_string());
+    choice
+}
+
+thread_local! {
+    /// A quality that this thread's resolves take instead of the playback
+    /// one: a download's.
+    static QUALITY_HERE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with this thread's resolves at `quality` (Low, Normal, High).
+pub fn with_quality<R>(quality: i32, f: impl FnOnce() -> R) -> R {
+    let before = QUALITY_HERE.with(|q| q.replace(Some(quality)));
+    let result = f();
+    QUALITY_HERE.with(|q| q.set(before));
+    result
+}
+
 /// The quality to stream at now: Low, Normal or High.
 pub fn quality_now() -> i32 {
+    if let Some(quality) = QUALITY_HERE.with(|q| q.get()) {
+        return quality;
+    }
     let metered = crate::song_version::metered();
     quality_for(quality(metered), SLOW.load(std::sync::atomic::Ordering::Relaxed))
 }

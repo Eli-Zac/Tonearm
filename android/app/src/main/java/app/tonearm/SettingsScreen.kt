@@ -449,7 +449,7 @@ private fun PlaybackPage(core: Core) {
     Card {
         ChoiceSetting(
             "Playback quality on Wi-Fi",
-            "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does. Downloads take the quality too.",
+            "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does.",
             remember(Prefs.version) { core.qualityChoices(false) },
             Modifier.padding(20.dp),
         ) {
@@ -464,6 +464,16 @@ private fun PlaybackPage(core: Core) {
             Modifier.padding(20.dp),
         ) {
             core.setQuality(true, it.toUInt())
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Download quality",
+            "The quality songs download at, on any connection. A song already in the cache at that quality or better is kept rather than fetched again.",
+            remember(Prefs.version) { core.downloadQualityChoices() },
+            Modifier.padding(20.dp),
+        ) {
+            core.setDownloadQuality(it.toUInt())
         }
     }
     Card {
