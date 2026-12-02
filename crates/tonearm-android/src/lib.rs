@@ -854,8 +854,27 @@ impl Tonearm {
         let result = self.client.rate(&video_id, like);
         if result.is_err() {
             self.liked.lock().unwrap().remove(&video_id);
+        } else {
+            self.lastfm_love(&video_id, like);
         }
         Ok(result?)
+    }
+
+    /// Tells Last.fm of a like or a like taken back, when that is on, for a
+    /// song in the queue (the names come from there; the service checks
+    /// the setting).
+    fn lastfm_love(&self, video_id: &str, on: bool) {
+        let song = {
+            let queue = self.queue.lock().unwrap();
+            queue.items().iter().find(|s| s.video_id == video_id).cloned()
+        };
+        let Some(song) = song else { return };
+        let item = song_item(&song);
+        self.services.send(services::Event::Love {
+            title: song.title.clone(),
+            artist: tonearm_core::listen::lead_artist(&item.artists, &song.artist),
+            on,
+        });
     }
 
     /// Likes a song on YouTube Music.

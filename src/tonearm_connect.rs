@@ -153,6 +153,10 @@ impl App {
             if !status.is_empty() {
                 state["status"] = status.into();
             }
+            // The user's Last.fm play count, for a remote's Now playing.
+            if let Some(plays) = song.and_then(|s| tonearm_core::services::lastfm_plays(&s.title)) {
+                state["lastfm_plays"] = plays.into();
+            }
             if let Some((from, to)) = mix {
                 state["mix_ms"] = ((from * 1000.0) as u64).into();
                 state["mix_end_ms"] = ((to * 1000.0) as u64).into();
@@ -503,6 +507,14 @@ impl App {
         let connect = self.connect.borrow();
         let remote = connect.as_ref()?.link.remote()?;
         Some(remote.state["status"].as_str().unwrap_or("").to_string())
+    }
+
+    /// While a remote, the user's Last.fm play count for the active device's
+    /// song, as its state says; None when it doesn't say.
+    pub(crate) fn connect_remote_plays(&self) -> Option<u32> {
+        let connect = self.connect.borrow();
+        let remote = connect.as_ref()?.link.remote()?;
+        remote.state["lastfm_plays"].as_u64().map(|n| n.min(u32::MAX as u64) as u32)
     }
 
     /// While a remote, where the active device will start mixing into the

@@ -720,6 +720,18 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
             },
         )
     }
+    // On this phone only, with its Last.fm sign in. Off unless turned on.
+    if (!spotify && c.lastfmUser.isNotEmpty()) Card {
+        SwitchSetting(
+            "Love liked songs",
+            c.lastfmLove,
+            Modifier.padding(20.dp),
+            subtitle = "Liking a song here loves it on Last.fm, and taking the like back unloves it.",
+        ) {
+            core.setLastfmLove(it)
+            shown = core.connections()
+        }
+    }
 }
 
 /** Discord Rich Presence: through the Tonearm account (any device, no

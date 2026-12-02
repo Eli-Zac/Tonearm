@@ -232,6 +232,11 @@ impl Tonearm {
             state["status"] = status.into();
         }
         // Where the mix into the next song starts, for a remote's shine.
+        // The user's Last.fm play count, for a remote's Now playing.
+        let plays = self.lastfm_plays();
+        if !state.is_null() && plays >= 0 {
+            state["lastfm_plays"] = plays.into();
+        }
         if let [from, to] = self.mix_span_ms()[..] {
             if !state.is_null() {
                 state["mix_ms"] = from.into();
@@ -464,6 +469,14 @@ impl Tonearm {
         let link = LINK.lock().unwrap();
         let Some(remote) = link.as_ref().and_then(Link::remote) else { return String::new() };
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
+    }
+
+    /// The user's Last.fm play count for the active device's song, from its
+    /// state; -1 when it doesn't say.
+    pub(crate) fn connect_remote_plays(&self) -> i64 {
+        let link = LINK.lock().unwrap();
+        let Some(remote) = link.as_ref().and_then(Link::remote) else { return -1 };
+        remote.state["lastfm_plays"].as_i64().unwrap_or(-1)
     }
 
     /// Where the active device will mix into the next song, start and end

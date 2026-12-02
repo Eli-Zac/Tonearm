@@ -44,13 +44,16 @@ pub struct Settings {
     pub lastfm_secret: String,
     pub lastfm_session: String,
     pub lastfm_user: String,
+    /// "1" to love a song on Last.fm when it is liked here, and unlove it
+    /// when the like is taken back. Off unless turned on.
+    pub lastfm_love: String,
     pub spotify_id: String,
     pub spotify_secret: String,
     /// The sp_dc cookie of a Spotify web sign in. Only Canvas uses it.
     pub spotify_cookie: String,
 }
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 12] = [
     "discord_on",
     "discord_app",
     "discord_status",
@@ -59,6 +62,7 @@ const FIELDS: [&str; 11] = [
     "lastfm_secret",
     "lastfm_session",
     "lastfm_user",
+    "lastfm_love",
     "spotify_id",
     "spotify_secret",
     "spotify_cookie",
@@ -86,7 +90,7 @@ impl Settings {
         }
     }
 
-    fn slots(&mut self) -> [&mut String; 11] {
+    fn slots(&mut self) -> [&mut String; 12] {
         [
             &mut self.discord_on,
             &mut self.discord_app,
@@ -96,6 +100,7 @@ impl Settings {
             &mut self.lastfm_secret,
             &mut self.lastfm_session,
             &mut self.lastfm_user,
+            &mut self.lastfm_love,
             &mut self.spotify_id,
             &mut self.spotify_secret,
             &mut self.spotify_cookie,
@@ -157,6 +162,14 @@ pub enum Event {
     },
     /// The track has played long enough to count.
     Scrobble,
+    /// A song was liked (`on`) or its like taken back: loved or unloved on
+    /// Last.fm when that is turned on. The playing track is named as it was
+    /// reported; another song by the names given.
+    Love {
+        title: String,
+        artist: String,
+        on: bool,
+    },
     Paused,
     Resumed {
         position: f32,
@@ -220,6 +233,8 @@ impl Services {
                     account_due: None,
                     account_tried: None,
                     party_shown: None,
+                    given_title: String::new(),
+                    plays: std::collections::HashMap::new(),
                 };
                 // The Discord SDK on Android runs its callbacks when asked,
                 // and a status shown through the account is kept alive.
@@ -281,6 +296,26 @@ struct Worker {
     /// The Listen along link the status last carried, to send it again
     /// when a Party starts or ends.
     party_shown: Option<String>,
+    /// The title the playing track was started with, before any Spotify
+    /// lookup renamed it: the name the app asks for its play count by.
+    given_title: String,
+    /// The user's Last.fm play counts looked up lately, by lowercased artist
+    /// and title, with when, so a song played again doesn't ask again.
+    plays: std::collections::HashMap<(String, String), (u32, Instant)>,
+}
+
+/// The playing track's Last.fm play count for the signed in user: the
+/// title as the app started it, and the count. None until looked up.
+static PLAYS: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// How long a play count looked up is kept before asking Last.fm again.
+const PLAYS_KEPT: Duration = Duration::from_secs(60 * 60);
+
+/// How many times the signed in Last.fm user has played the song titled
+/// `title`, if it is the one playing and Last.fm has said. Scrobbles made
+/// while it plays are counted in.
+pub fn lastfm_plays(title: &str) -> Option<u32> {
+    PLAYS.lock().unwrap().as_ref().filter(|(t, _)| t == title).map(|(_, n)| *n)
 }
 
 fn unix_now() -> u64 {
@@ -306,6 +341,11 @@ impl Worker {
                 {
                     self.spotify_token = None;
                 }
+                // Another Last.fm user (or none): their counts, not these.
+                if settings.lastfm_user != self.settings.lastfm_user {
+                    self.plays.clear();
+                    *PLAYS.lock().unwrap() = None;
+                }
                 self.settings = settings;
                 if (discord_changed || status_changed) && self.showing.is_some() {
                     self.presence(self.showing);
@@ -315,6 +355,8 @@ impl Worker {
                 // Taken before the lookups below, which can take a while.
                 let begun = unix_now();
                 let position = track.position;
+                *PLAYS.lock().unwrap() = None;
+                self.given_title = track.title.clone();
                 let meta = self.spotify(&track).unwrap_or(Meta {
                     title: track.title,
                     lead: if track.lead_artist.is_empty() { track.artist.clone() } else { track.lead_artist },
@@ -325,8 +367,10 @@ impl Worker {
                 });
                 self.started = begun;
                 self.lastfm("track.updateNowPlaying", &meta, None);
-                self.current = Some(meta);
+                self.current = Some(meta.clone());
                 self.presence(Some(begun.saturating_sub(position.round() as u64)));
+                // After the status, which shouldn't wait on it.
+                self.look_up_plays(&meta);
             }
             Event::Album { title, album } => {
                 let Some(meta) = self.current.as_mut() else { return };
@@ -342,8 +386,22 @@ impl Worker {
             }
             Event::Scrobble => {
                 if let Some(meta) = self.current.clone() {
-                    self.lastfm("track.scrobble", &meta, Some(self.started));
+                    if self.lastfm("track.scrobble", &meta, Some(self.started)) {
+                        self.count_play(&meta);
+                    }
                 }
+            }
+            Event::Love { title, artist, on } => {
+                if self.settings.lastfm_love != "1" {
+                    return;
+                }
+                // The playing track by the names it was scrobbled with.
+                let meta = match &self.current {
+                    Some(meta) if title == self.given_title => meta.clone(),
+                    _ => Meta { title, lead: artist.clone(), artist, album: String::new(), seconds: 0.0, art: String::new() },
+                };
+                let method = if on { "track.love" } else { "track.unlove" };
+                self.lastfm(method, &Meta { album: String::new(), seconds: 0.0, ..meta }, None);
             }
             Event::Paused => self.presence(None),
             Event::Resumed { position } => {
@@ -429,11 +487,13 @@ impl Worker {
 
     // ------------------------------------------------------------ Last.fm
 
-    fn lastfm(&self, method: &str, meta: &Meta, timestamp: Option<u64>) {
+    /// Sends a signed call about `meta` for the signed in user. Whether
+    /// Last.fm took it.
+    fn lastfm(&self, method: &str, meta: &Meta, timestamp: Option<u64>) -> bool {
         let s = &self.settings;
         let (key, secret) = s.lastfm_keys();
         if key.is_empty() || s.lastfm_session.is_empty() {
-            return;
+            return false;
         }
         let mut params = vec![
             ("method", method.to_string()),
@@ -451,7 +511,51 @@ impl Worker {
         if let Some(t) = timestamp {
             params.push(("timestamp", t.to_string()));
         }
-        let _ = lastfm_call(&self.http, secret, params);
+        lastfm_call(&self.http, secret, params).is_ok()
+    }
+
+    /// Asks Last.fm how many times the signed in user has played the
+    /// track, for Now playing. Read with Tonearm's key, which has Pro, even
+    /// when the user scrobbles with their own; a count kept from the last
+    /// hour is used again. Nothing is shown when Last.fm doesn't say (not
+    /// signed in, the track unknown there, or Pro lapsed: error 33).
+    fn look_up_plays(&mut self, meta: &Meta) {
+        let user = self.settings.lastfm_user.clone();
+        if user.is_empty() || self.settings.lastfm_session.is_empty() {
+            return;
+        }
+        let key = (meta.lead.to_lowercase(), meta.title.to_lowercase());
+        let count = match self.plays.get(&key) {
+            Some((count, when)) if when.elapsed() < PLAYS_KEPT => Some(*count),
+            _ => {
+                let api_key = if LASTFM_KEY.is_empty() { self.settings.lastfm_keys().0 } else { LASTFM_KEY };
+                let count = lastfm_user_plays(&self.http, api_key, &user, &meta.lead, &meta.title);
+                if let Some(count) = count {
+                    self.plays.insert(key, (count, Instant::now()));
+                }
+                count
+            }
+        };
+        // Still the same track: another may have started meanwhile.
+        if let (Some(count), Some(current)) = (count, &self.current) {
+            if current.title == meta.title && current.lead == meta.lead {
+                *PLAYS.lock().unwrap() = Some((self.given_title.clone(), count));
+            }
+        }
+    }
+
+    /// The track was scrobbled: one more play, shown at once.
+    fn count_play(&mut self, meta: &Meta) {
+        let key = (meta.lead.to_lowercase(), meta.title.to_lowercase());
+        if let Some((count, _)) = self.plays.get_mut(&key) {
+            *count += 1;
+        }
+        let mut plays = PLAYS.lock().unwrap();
+        if let Some((title, count)) = plays.as_mut() {
+            if *title == self.given_title {
+                *count += 1;
+            }
+        }
     }
 
     // ------------------------------------------------------------ Discord
@@ -786,6 +890,28 @@ fn lastfm_call(
         Some(message) if json.get("error").is_some() => Err(format!("Last.fm: {message}")),
         _ => Ok(json),
     }
+}
+
+/// How many times Last.fm `user` has played `title` by `artist`, from
+/// track.getInfo (unsigned; Last.fm corrects common misspellings). None
+/// when Last.fm doesn't say.
+fn lastfm_user_plays(http: &ureq::Agent, api_key: &str, user: &str, artist: &str, title: &str) -> Option<u32> {
+    if api_key.is_empty() {
+        return None;
+    }
+    let response = http
+        .get("https://ws.audioscrobbler.com/2.0/")
+        .query("method", "track.getInfo")
+        .query("api_key", api_key)
+        .query("username", user)
+        .query("artist", artist)
+        .query("track", title)
+        .query("autocorrect", "1")
+        .query("format", "json")
+        .call();
+    let json: Value = response.ok()?.into_json().ok()?;
+    let plays = &json.get("track")?["userplaycount"];
+    plays.as_u64().or_else(|| plays.as_str()?.parse().ok()).map(|n| n as u32)
 }
 
 /// Step one of the Last.fm sign in. Returns the token and the page the

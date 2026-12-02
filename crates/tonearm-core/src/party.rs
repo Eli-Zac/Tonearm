@@ -87,6 +87,10 @@ pub fn song_json(item: &crate::innertube::model::Item) -> Value {
         "title": item.title,
         "subtitle": item.subtitle,
         "artists": item.artists.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        // Their pages, beside the names (which older devices read alone),
+        // so the artists and album link on the other device too.
+        "artist_ids": item.artists.iter().map(|(_, id)| id.clone().unwrap_or_default()).collect::<Vec<_>>(),
+        "album": item.album.as_ref().map(|(name, id)| json!({ "name": name, "id": id })),
         "art": item.thumb,
         "duration": item.duration,
         "explicit": item.explicit,
@@ -96,10 +100,24 @@ pub fn song_json(item: &crate::innertube::model::Item) -> Value {
 /// A song from a Party message. None without a video id.
 pub fn song_from(v: &Value) -> Option<crate::innertube::model::Item> {
     let video_id = v["video_id"].as_str().filter(|id| !id.is_empty())?.to_string();
+    // Each name with its page, when the device sent them (older ones don't).
+    let ids = v["artist_ids"].as_array();
     let artists: Vec<(String, Option<String>)> = v["artists"]
         .as_array()
-        .map(|a| a.iter().filter_map(|n| n.as_str()).map(|n| (n.to_string(), None)).collect())
+        .map(|a| {
+            a.iter()
+                .enumerate()
+                .filter_map(|(i, n)| {
+                    let id = ids.and_then(|ids| ids.get(i)?.as_str()).filter(|id| !id.is_empty()).map(str::to_string);
+                    Some((n.as_str()?.to_string(), id))
+                })
+                .collect()
+        })
         .unwrap_or_default();
+    let album = match (v["album"]["name"].as_str(), v["album"]["id"].as_str()) {
+        (Some(name), Some(id)) if !name.is_empty() && !id.is_empty() => Some((name.to_string(), id.to_string())),
+        _ => None,
+    };
     let subtitle = match text(v, "subtitle") {
         s if s.is_empty() => artists.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "),
         s => s,
@@ -112,6 +130,7 @@ pub fn song_from(v: &Value) -> Option<crate::innertube::model::Item> {
         duration: text(v, "duration"),
         video_id: Some(video_id),
         artists,
+        album,
         explicit: v["explicit"].as_bool().unwrap_or(false),
         ..Default::default()
     })
@@ -615,6 +634,23 @@ fn party_event(incoming: Incoming) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_keeps_its_artist_and_album_links_between_devices() {
+        let item = crate::innertube::model::Item {
+            video_id: Some("v".into()),
+            title: "Bambi".into(),
+            artists: vec![("Clairo".into(), Some("UCa".into())), ("Guest".into(), None)],
+            album: Some(("Charm".into(), "MPREb".into())),
+            ..Default::default()
+        };
+        let back = song_from(&song_json(&item)).unwrap();
+        assert_eq!(back.artists, vec![("Clairo".to_string(), Some("UCa".to_string())), ("Guest".to_string(), None)]);
+        assert_eq!(back.album, Some(("Charm".to_string(), "MPREb".to_string())));
+        // From a device too old to send the links: names alone.
+        let old = json!({ "video_id": "v", "title": "Bambi", "artists": ["Clairo"] });
+        assert_eq!(song_from(&old).unwrap().artists, vec![("Clairo".to_string(), None)]);
+    }
 
     #[test]
     fn a_guest_drag_lands_only_where_it_still_fits() {

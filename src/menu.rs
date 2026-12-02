@@ -427,12 +427,13 @@ impl App {
             Action::ToggleDownload(item) => self.toggle_download(item),
             Action::SaveToFile(item) => self.save_to_file(item),
             Action::Like(item) => {
-                if let Some(video_id) = item.video_id {
+                if let Some(video_id) = item.video_id.clone() {
                     let client = self.client.clone();
                     self.api.run(move || {
                         let result = client.rate(&video_id, true);
                         on_ui(move |app| match result {
                             Ok(()) => {
+                                app.lastfm_love_song(&item, true);
                                 app.toast(format!("Liked {}", item.title));
                                 app.sync_soon(crate::syncing::LIKED_MUSIC);
                             }

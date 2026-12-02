@@ -4885,15 +4885,15 @@ impl App {
             self.toast("Sign in to like songs");
             return;
         }
-        let (video_id, liked) = {
+        let (video_id, liked, item) = {
             let mut player = self.player.borrow_mut();
-            let Some(id) = player.queue.current().and_then(|i| i.video_id.clone()) else {
-                return;
-            };
+            let Some(item) = player.queue.current().cloned() else { return };
+            let Some(id) = item.video_id.clone() else { return };
             player.liked = !player.liked;
-            (id, player.liked)
+            (id, player.liked, item)
         };
         self.ui.set_liked(liked);
+        self.lastfm_love_song(&item, liked);
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.rate(&video_id, liked);
@@ -5377,6 +5377,11 @@ impl App {
                 .map_or((1.0, 1.0), |(from, to)| ((from / duration).clamp(0.0, 1.0), (to / duration).clamp(0.0, 1.0)));
             ui.set_fade_from(fade_from);
             ui.set_fade_to(fade_to);
+            let plays = {
+                let player = self.player.borrow();
+                player.queue.current().and_then(|item| services::lastfm_plays(&item.title))
+            };
+            ui.set_lastfm_plays(plays.map_or(-1, |n| n.min(i32::MAX as u32) as i32));
             ui.set_position_text(clock_text(seconds));
             ui.set_progress(if duration > 0.0 {
                 (seconds / duration).min(1.0)
@@ -5393,6 +5398,8 @@ impl App {
             let (from, to) = self.connect_remote_mix().unwrap_or((1.0, 1.0));
             ui.set_fade_from(from);
             ui.set_fade_to(to);
+            // The device it controls says the count (a Party host doesn't).
+            ui.set_lastfm_plays(self.connect_remote_plays().map_or(-1, |n| n.min(i32::MAX as u32) as i32));
         }
         *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
 
@@ -5725,6 +5732,7 @@ impl App {
             _ => 0,
         });
         self.ui.set_discord_party_button(s.discord_party_button == "1");
+        self.ui.set_lastfm_love(s.lastfm_love == "1");
         self.ui
             .set_discord_builtin(!services::DISCORD_APP.is_empty());
         self.ui.set_lastfm_builtin(
@@ -5894,6 +5902,20 @@ impl App {
         self.settings.borrow_mut().discord_party_button = if on { "1" } else { "" }.to_string();
         self.apply_services("");
         self.sync_settings_soon();
+    }
+
+    /// Last.fm's Love liked songs switch. Kept on this device only, with its
+    /// Last.fm sign in.
+    fn lastfm_love(self: &Rc<Self>, on: bool) {
+        self.settings.borrow_mut().lastfm_love = if on { "1" } else { "" }.to_string();
+        self.apply_services("");
+    }
+
+    /// Tells Last.fm of a like or a like taken back, when that is on.
+    fn lastfm_love_song(&self, item: &Item, on: bool) {
+        let (artist, _, _) = credits_with_album(item);
+        let artist = lead_artist(item, &artist);
+        self.services.send(services::Event::Love { title: item.title.clone(), artist, on });
     }
 
     /// Connects Last.fm, or disconnects it when it is connected. Connecting
@@ -7591,6 +7613,7 @@ translate: Cell::new(load_translate()),
     on!(on_discord_account_unlink, |app| app.discord_account_unlink());
     on!(on_discord_status_changed, |app, choice| app.discord_status(choice));
     on!(on_discord_party_button_changed, |app, on| app.discord_party_button(on));
+    on!(on_lastfm_love_changed, |app, on| app.lastfm_love(on));
     on!(on_check_update, |app| app.check_update(false, false));
     on!(on_show_update, |app| {
         app.ui.set_update_error("".into());

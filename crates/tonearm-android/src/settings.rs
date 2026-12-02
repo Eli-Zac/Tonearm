@@ -68,6 +68,8 @@ pub struct Connections {
     pub lastfm_secret: String,
     /// Waiting for the user to approve Tonearm on Last.fm.
     pub lastfm_waiting: bool,
+    /// Liking a song loves it on Last.fm. Off unless turned on.
+    pub lastfm_love: bool,
     pub spotify_id: String,
     pub spotify_secret: String,
     /// Spotify's client ID and secret are set: track details come from it.
@@ -343,6 +345,7 @@ impl Tonearm {
             lastfm_key: s.lastfm_key.clone(),
             lastfm_secret: s.lastfm_secret.clone(),
             lastfm_waiting: !self.lastfm_token.lock().unwrap().is_empty(),
+            lastfm_love: s.lastfm_love == "1",
             spotify_id: s.spotify_id.clone(),
             spotify_secret: s.spotify_secret.clone(),
             spotify_linked: !s.spotify_id.is_empty() && !s.spotify_secret.is_empty(),
@@ -433,6 +436,13 @@ impl Tonearm {
     /// Turns the Listen along button for a hosted Party on or off.
     pub fn set_discord_party_button(&self, on: bool) {
         self.service_settings.lock().unwrap().discord_party_button = if on { "1" } else { "" }.to_string();
+        self.apply_services();
+    }
+
+    /// Turns loving liked songs on Last.fm on or off, on this phone only
+    /// (with its Last.fm sign in).
+    pub fn set_lastfm_love(&self, on: bool) {
+        self.service_settings.lock().unwrap().lastfm_love = if on { "1" } else { "" }.to_string();
         self.apply_services();
     }
 

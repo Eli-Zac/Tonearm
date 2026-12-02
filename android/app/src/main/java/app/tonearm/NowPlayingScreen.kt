@@ -338,9 +338,41 @@ fun NowPlayingScreen(
                 }
             }
             // A guest's "In Eli's Party", in the room that is always kept
-            // here, so nothing moves on joining or leaving.
+            // here, so nothing moves on joining or leaving. Otherwise how
+            // often the user has played the song, from Last.fm, faded in once
+            // it has said.
+            var plays by remember { mutableStateOf(-1L) }
+            LaunchedEffect(core) {
+                while (true) {
+                    plays = withContext(Dispatchers.IO) { runCatching { core.lastfmPlays() }.getOrDefault(-1L) }
+                    delay(1000)
+                }
+            }
             Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
-                if (now.party.isNotEmpty()) Title(now.party, size = 13.sp, color = Tonearm.accent)
+                if (now.party.isNotEmpty()) {
+                    // A remote's "Playing on …", with the count after it.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Title(now.party, size = 13.sp, color = Tonearm.accent, modifier = Modifier.weight(1f, fill = false))
+                        if (plays > 0) Dim(" · " + if (plays == 1L) "1 scrobble" else "$plays scrobbles", 13.sp)
+                    }
+                } else {
+                    var lastPlays by remember { mutableStateOf(0L) }
+                    if (plays >= 0) lastPlays = plays
+                    androidx.compose.animation.AnimatedVisibility(
+                        plays >= 0,
+                        enter = androidx.compose.animation.fadeIn(tween(400)),
+                        exit = androidx.compose.animation.fadeOut(tween(250)),
+                    ) {
+                        Dim(
+                            when (lastPlays) {
+                                0L -> "No scrobbles on Last.fm yet"
+                                1L -> "1 scrobble on Last.fm"
+                                else -> "$lastPlays scrobbles on Last.fm"
+                            },
+                            13.sp,
+                        )
+                    }
+                }
             }
             SeekBar(now, controller)
             Spacer(Modifier.height(18.dp))

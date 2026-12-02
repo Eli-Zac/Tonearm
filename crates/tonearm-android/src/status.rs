@@ -82,6 +82,21 @@ impl Tonearm {
         }
     }
 
+    /// How many times the signed in Last.fm user has played the song
+    /// playing, for Now playing; -1 while unknown, and on a Party guest's
+    /// view. A Tonearm Connect remote's is the active device's, as its state
+    /// says.
+    pub fn lastfm_plays(&self) -> i64 {
+        if self.party_remote_view().is_some() {
+            return -1;
+        }
+        if self.connect_remote_view().is_some() {
+            return self.connect_remote_plays();
+        }
+        let Some(song) = self.current_song() else { return -1 };
+        tonearm_core::services::lastfm_plays(&song.title).map_or(-1, i64::from)
+    }
+
     /// What the line under the seek bar says now; empty for nothing. A
     /// Tonearm Connect remote's is the active device's, as its state says
     /// (empty from a device too old to send it); a Party guest's is empty.
