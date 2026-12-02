@@ -285,6 +285,12 @@ impl App {
         // the Party was started on another device.
         self.ui.set_party_invite_open(ticket.host && !from_account);
         self.ui.set_party_members_open(false);
+        // Started here: the Party panel opens with the invite, as the
+        // phone's sheet does (from Friend activity's card too).
+        self.ui.set_party_settings_open(false);
+        if ticket.host && !from_account {
+            self.ui.invoke_open_panel(7);
+        }
         if let Some(image) = qr_image(&ticket.code) {
             self.ui.set_party_qr(image);
         }
@@ -367,6 +373,12 @@ impl App {
         self.ui.set_party_note("".into());
         self.ui.set_party_invite_open(false);
         self.ui.set_party_members_open(false);
+        self.ui.set_party_settings_open(false);
+        self.ui.set_party_end_open(false);
+        // Out of the Party, its panel gives way to the queue.
+        if self.ui.get_panel() == 7 {
+            self.ui.invoke_open_panel(1);
+        }
         // The adders' avatars go with the Party.
         self.sync_up_next();
         self.friends_party_changed();
@@ -457,6 +469,12 @@ impl App {
 
     /// A guest's Play next or Add to queue: to the Party instead of this
     /// computer's queue. False when not a guest in a Party.
+    /// Whether this computer is a guest in someone else's Party, whose
+    /// queue is the host's.
+    pub(crate) fn party_guest(&self) -> bool {
+        self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host)
+    }
+
     pub(crate) fn party_guest_add(self: &Rc<Self>, item: &Item, next: bool) -> bool {
         let party = self.party.borrow();
         let Some(here) = party.as_ref().filter(|h| !h.ticket.host) else { return false };

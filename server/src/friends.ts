@@ -532,10 +532,16 @@ async function addFriend(s: FriendsSession, env: FriendsEnv, req: Request): Prom
 }
 
 // DELETE /v1/friends/<account>: declines their request, takes back yours, or ends a friendship.
-async function removeFriend(s: FriendsSession, env: FriendsEnv, other: string): Promise<Response> {
+// With ?decline, only declines a request still waiting: a request already
+// accepted on another device (a stale notification) stays a friendship.
+// -> {ok, friend}: how the two stand after ("friends" when nothing changed).
+async function removeFriend(s: FriendsSession, env: FriendsEnv, other: string, declineOnly = false): Promise<Response> {
   const me = s.account_id;
   const row = await friendship(env, me, other);
-  if (!row || row.status === "declined") return json({ ok: true });
+  if (!row || row.status === "declined") return json({ ok: true, friend: "none" });
+  if (declineOnly && !(row.status === "pending" && row.requester === other)) {
+    return json({ ok: true, friend: row.status === "accepted" ? "friends" : "sent" });
+  }
   const [a, b] = pair(me, other);
   if (row.status === "pending" && row.requester === other) {
     // Declined: kept for a while so it can't be sent again at once.
@@ -666,7 +672,7 @@ export function route(req: Request, env: FriendsEnv, path: string, s: FriendsSes
     const friend = path.match(/^\/v1\/friends\/([^/]+)(\/invite|\/ask)?$/);
     if (friend) {
       const other = decodeURIComponent(friend[1]);
-      if (!friend[2] && method === "DELETE") return removeFriend(s, env, other);
+      if (!friend[2] && method === "DELETE") return removeFriend(s, env, other, url.searchParams.has("decline"));
       if (friend[2] === "/invite" && method === "POST") return invite(s, env, other);
       if (friend[2] === "/ask" && method === "POST") return askToJoin(s, env, other);
     }

@@ -256,6 +256,7 @@ impl App {
             let line = popup.ask.as_ref().map(|a| a.party.name.clone()).unwrap_or_else(|| format!("@{}", popup.from.username));
             let id = popup.id.replace(':', "-");
             crate::notify::show(
+                &popup.id,
                 &popup.title,
                 &line,
                 &[
@@ -268,6 +269,8 @@ impl App {
 
     fn friends_drop_popup(self: &Rc<Self>, id: &str) {
         self.friends.borrow_mut().popups.retain(|p| p.id != id);
+        #[cfg(windows)]
+        crate::notify::remove(id);
         self.show_friend_popups();
     }
 
@@ -304,13 +307,13 @@ impl App {
         let popup = self.friends.borrow().popups.iter().find(|p| p.id == id).cloned();
         self.friends_drop_popup(&id);
         if let Some(account_id) = id.strip_prefix("r:") {
-            let username = popup.map(|p| p.from.username).unwrap_or_default();
+            let (username, name) = popup.map(|p| (p.from.username, p.from.display_name)).unwrap_or_default();
             self.friends.borrow_mut().book.forget_request(account_id);
             self.show_friends();
             if yes && !username.is_empty() {
                 self.friends_add(username);
             } else if !yes {
-                self.friends_remove(account_id.to_string());
+                self.friends_decline(account_id.to_string(), name);
             }
             return;
         }
@@ -610,6 +613,38 @@ impl App {
             on_ui(move |app| {
                 if let Err(message) = result {
                     app.toast(message);
+                }
+                app.friends_refresh();
+            });
+        });
+    }
+
+    /// Decline on a request in the list: off the list at once, then declined.
+    pub(crate) fn friends_decline_request(self: &Rc<Self>, account_id: String) {
+        let name = {
+            let mut state = self.friends.borrow_mut();
+            let list = state.book.list.as_ref();
+            let name = list
+                .and_then(|l| l.incoming.iter().find(|p| p.account_id == account_id))
+                .map(|p| p.display_name.clone())
+                .unwrap_or_default();
+            state.book.forget_request(&account_id);
+            name
+        };
+        self.show_friends();
+        self.friends_decline(account_id, name);
+    }
+
+    /// Declines a request, if it still waits: one accepted on another device
+    /// meanwhile stays a friendship, and the toast says so.
+    pub(crate) fn friends_decline(self: &Rc<Self>, account_id: String, name: String) {
+        std::thread::spawn(move || {
+            let result = friends::decline(&account_id);
+            on_ui(move |app| {
+                match result {
+                    Ok(friends::Standing::Friends) if !name.is_empty() => app.toast(format!("You and {name} are already friends")),
+                    Ok(_) => {}
+                    Err(message) => app.toast(message),
                 }
                 app.friends_refresh();
             });

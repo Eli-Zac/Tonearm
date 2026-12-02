@@ -89,12 +89,22 @@ impl Tonearm {
     /// playlists, in YouTube Music's shelves. What the list fetched while
     /// typing is used when it is fresh.
     pub fn search_page(&self, query: String) -> Result<pages::Page, TonearmError> {
+        // Your Spotify playlists with the name searched for join in, as
+        // YouTube Music's own do; asked for while the search runs.
+        let spotify = self.spotify_lists_later();
         let cached = self.suggest.lock().unwrap().get(&query);
-        if let Some(found) = cached.filter(|f| !f.page.shelves.is_empty()) {
-            return Ok(labelled(&found.page));
+        let mut page = match cached.filter(|f| !f.page.shelves.is_empty()) {
+            Some(found) => found.page.clone(),
+            None => {
+                let mut page = self.client.search(&query)?;
+                self.tailor(&query, &mut page, true);
+                page
+            }
+        };
+        if let Some(lists) = spotify.and_then(|s| s.join().ok()) {
+            tonearm_core::spotify::add_to_search(&mut page, &lists, &query);
         }
-        let mut page = self.client.search(&query)?;
-        self.tailor(&query, &mut page, true);
+        tonearm_core::search_results::group(&mut page, &query);
         Ok(labelled(&page))
     }
 
@@ -105,8 +115,11 @@ impl Tonearm {
             return self.search_page(query);
         }
         let mut page = self.client.search_in(&query, tab as usize)?;
-        self.tailor(&query, &mut page, true);
-        Ok(pages::page(&page))
+        // A song from your history goes on top of All only: on Videos,
+        // say, it would be the song where the videos are wanted.
+        self.tailor(&query, &mut page, false);
+        tonearm_core::search_results::tidy_tab(&mut page, &query);
+        Ok(widened(&page, pages::page(&page)))
     }
 
     /// More search results, as the list is scrolled. Search continues
@@ -115,17 +128,36 @@ impl Tonearm {
         let mut page = self.client.search_more(&continuation)?;
         // Later pages have no top result, so the query is not needed.
         self.tailor("", &mut page, false);
-        Ok(pages::page(&page))
+        Ok(widened(&page, pages::page(&page)))
     }
 }
 
-/// The All tab's page, each row saying what kind of thing it is, as songs,
-/// videos, albums and the rest are mixed there.
-fn labelled(page: &tonearm_core::innertube::model::Page) -> pages::Page {
-    let mut shown = pages::page(page);
+/// Marks the videos among search results, whose rows show the thumbnail
+/// 16:9. In the All tab's Videos group they are videos whatever their line
+/// says; elsewhere `is_video` tells.
+fn widened(page: &tonearm_core::innertube::model::Page, mut shown: pages::Page) -> pages::Page {
     // `pages::page` leaves out empty shelves, and keeps every row of the rest.
     let sources = page.shelves.iter().filter(|s| !s.items.is_empty());
     for (shelf, source) in shown.shelves.iter_mut().zip(sources) {
+        let videos = source.title == "Videos" && !source.carousel;
+        for (item, from) in shelf.items.iter_mut().zip(&source.items) {
+            item.wide = from.video_id.is_some() && (videos || tonearm_core::innertube::is_video(from));
+        }
+    }
+    shown
+}
+
+/// The All tab's page, grouped by `search_results::group`. Rows in the top
+/// result and the leftovers say what kind of thing they are; the other
+/// groups' headings say it for them.
+fn labelled(page: &tonearm_core::innertube::model::Page) -> pages::Page {
+    let mut shown = widened(page, pages::page(page));
+    // `pages::page` leaves out empty shelves, and keeps every row of the rest.
+    let sources = page.shelves.iter().filter(|s| !s.items.is_empty());
+    for (shelf, source) in shown.shelves.iter_mut().zip(sources) {
+        if !tonearm_core::search_results::is_mixed(&source.title) {
+            continue;
+        }
         for (item, from) in shelf.items.iter_mut().zip(&source.items) {
             item.label = tonearm_core::innertube::kind_label(from).to_string();
         }

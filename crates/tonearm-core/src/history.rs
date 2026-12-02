@@ -219,6 +219,18 @@ impl History {
         entries.into_iter().take(limit).map(|e| e.item.clone()).collect()
     }
 
+    /// Songs played and pages opened together, newest first, as YouTube
+    /// Music's speed dial mixes them.
+    pub fn recent_all(&self, limit: usize) -> Vec<Item> {
+        let mut entries: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(|e| e.item.video_id.is_some() || e.item.browse_id.is_some())
+            .collect();
+        entries.sort_by(|a, b| b.at.cmp(&a.at));
+        entries.into_iter().take(limit).map(|e| e.item.clone()).collect()
+    }
+
     /// The artists you play most, best first, as folded names.
     pub fn top_artists(&self, limit: usize) -> Vec<String> {
         let now = now();

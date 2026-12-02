@@ -312,7 +312,7 @@ impl Tonearm {
 impl Tonearm {
     /// Whether a playlist has mix mode on.
     pub fn playlist_mix_enabled(&self, playlist_id: String) -> bool {
-        tonearm_core::library::mixed_playlists().contains(&playlist_id)
+        tonearm_core::dj::mixed_playlists().contains(&playlist_id)
     }
 
     /// Turns a playlist's mix mode on or off.
@@ -346,14 +346,23 @@ impl Tonearm {
     }
 
     /// Mix metadata for the ordered songs of a playlist.
-    pub fn mix_rows(&self, playlist_id: String, video_ids: Vec<String>) -> Vec<MixRow> {
+    /// `songs` are the playlist's rows that play, in order. Videos among
+    /// them are never analysed, as on the computer: their tempo and key
+    /// are left empty, waiting for nothing.
+    pub fn mix_rows(&self, playlist_id: String, songs: Vec<pages::Item>) -> Vec<MixRow> {
         if !self.playlist_mix_enabled(playlist_id) {
             return Vec::new();
         }
         tonearm_core::analysis::set_enabled(true);
+        let video_ids: Vec<String> = songs.iter().filter_map(|s| s.video_id.clone()).collect();
+        let videos: std::collections::HashSet<&str> = songs
+            .iter()
+            .filter(|s| tonearm_core::innertube::is_video(&pages::core_item(s)))
+            .filter_map(|s| s.video_id.as_deref())
+            .collect();
         let summaries = tonearm_core::library::summaries(&video_ids);
         for id in &video_ids {
-            if !summaries.contains_key(id) {
+            if !summaries.contains_key(id) && !videos.contains(id.as_str()) {
                 tonearm_core::analysis::request(id);
             }
         }
@@ -384,6 +393,7 @@ impl Tonearm {
                         && tonearm_core::analysis::progress(id) != tonearm_core::analysis::Progress::Idle,
                     analysis_state: match summary {
                         Some(_) => 0,
+                        None if videos.contains(id.as_str()) => 0,
                         None => match tonearm_core::analysis::progress(id) {
                             tonearm_core::analysis::Progress::Working => 1,
                             tonearm_core::analysis::Progress::Waiting => 2,

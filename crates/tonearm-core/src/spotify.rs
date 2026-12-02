@@ -35,6 +35,8 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 /// routes, history and play buttons as YouTube Music pages.
 pub const PREFIX: &str = "spotify:";
 pub const LIKED: &str = "spotify:liked";
+/// Spotify's DJ, the same playlist id for everyone; left out of the library.
+const DJ: &str = "37i9dQZF1EYkqdzj48dyYq";
 
 /// A playlist in your library.
 #[derive(Clone, Debug, Default)]
@@ -259,7 +261,9 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
         let uri = text(item, "/_uri");
         let Some(id) = uri.strip_prefix("spotify:playlist:") else { return };
         let name = text(data, "/name");
-        if name.is_empty() {
+        // Spotify's DJ has no songs to read: Spotify's own apps make it
+        // as it plays, with a voice between songs. It opened empty here.
+        if name.is_empty() || id == DJ {
             return;
         }
         lists.push(Playlist {
@@ -755,6 +759,39 @@ fn cards(lists: &[Playlist]) -> Vec<Item> {
         cards.push(card(&format!("{PREFIX}playlist:{}", list.id), &list.name, subtitle, &list.thumb));
     }
     cards
+}
+
+/// Your Spotify playlists whose names have every word searched for, put
+/// first among the All results so `search_results::group` lists them in
+/// Playlists, as YouTube Music lists your own playlists there.
+pub fn add_to_search(page: &mut Page, lists: &[Playlist], query: &str) {
+    let words: Vec<String> = query.split_whitespace().map(plain).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return;
+    }
+    let found: Vec<Item> = cards(lists)
+        .into_iter()
+        .filter(|card| {
+            let name = plain(&card.title);
+            words.iter().all(|w| name.contains(w.as_str()))
+        })
+        .map(|mut card| {
+            card.subtitle = "Playlist • Spotify".into();
+            card
+        })
+        .take(6)
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let at = page.shelves.iter().position(|s| s.title != crate::search_results::TOP);
+    match at {
+        Some(n) => {
+            let shelf = &mut page.shelves[n];
+            shelf.items.splice(0..0, found);
+        }
+        None => page.shelves.push(Shelf { items: found, ..Shelf::default() }),
+    }
 }
 
 /// The row of your Spotify playlists over Library, with "Show all".
@@ -1429,6 +1466,25 @@ pub fn forget_copy(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_lists_matching_playlists_first() {
+        let list = |id: &str, name: &str| Playlist { id: id.into(), name: name.into(), ..Playlist::default() };
+        let lists = [list("a", "Beabadoobee + Wisp setlist"), list("b", "ily")];
+        let mut page = Page {
+            shelves: vec![
+                Shelf { title: crate::search_results::TOP.into(), items: vec![Item::default()], ..Shelf::default() },
+                Shelf { items: vec![Item::default()], ..Shelf::default() },
+            ],
+            ..Page::default()
+        };
+        add_to_search(&mut page, &lists, "wisp BEABADOOBEE");
+        assert_eq!(page.shelves[0].items.len(), 1);
+        let found = &page.shelves[1].items[0];
+        assert_eq!(found.title, "Beabadoobee + Wisp setlist");
+        assert_eq!(found.browse_id.as_deref(), Some("spotify:playlist:a"));
+        assert_eq!(page.shelves[1].items.len(), 2);
+    }
 
     fn track(title: &str, artists: &[&str], secs: u64) -> Track {
         Track {

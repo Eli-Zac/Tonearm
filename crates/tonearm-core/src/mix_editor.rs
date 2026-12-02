@@ -482,6 +482,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fade_draws_inside_the_box() {
+        let plan = Transition::fade(8.0);
+        let pad = (plan.length * 0.3).max(2.0);
+        let (from, to) = (-pad, plan.length + pad);
+        let path = lanes(&plan, from, to, Param::Volume);
+        for number in path.split_whitespace().filter_map(|w| w.parse::<f64>().ok()) {
+            assert!((0.0..=PICTURE_WIDTH).contains(&number), "{number} in {path}");
+        }
+        assert_eq!(lanes(&plan, from, to, Param::Bass), "M 0 0");
+    }
+
+    #[test]
     fn editor_data_keeps_auto_unselected_and_reports_changes() {
         let settings = Settings::preset(Preset::Auto);
         let mut saved = settings;

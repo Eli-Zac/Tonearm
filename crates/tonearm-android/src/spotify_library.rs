@@ -135,6 +135,19 @@ impl Tonearm {
         self.service_settings.lock().unwrap().spotify_cookie.clone()
     }
 
+    /// Asks for your Spotify playlists on another thread, for search to
+    /// join them in when it has its results; None when Spotify is not
+    /// connected.
+    pub(crate) fn spotify_lists_later(&self) -> Option<std::thread::JoinHandle<Vec<spotify::Playlist>>> {
+        let cookie = self.spotify_cookie();
+        (!cookie.is_empty()).then(|| {
+            std::thread::spawn(move || {
+                let http = innertube::agent(Duration::from_secs(10));
+                spotify::playlists_cached(&http, &cookie).unwrap_or_default()
+            })
+        })
+    }
+
     /// A Spotify playlist's page, or Liked Songs', for `browse`.
     pub(crate) fn spotify_page(&self, id: &str) -> Result<Page, TonearmError> {
         let http = innertube::agent(Duration::from_secs(20));

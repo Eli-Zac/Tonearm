@@ -329,7 +329,20 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
                     is LyricRow.Gap -> Interlude(row, index == gap, time, ripple)
                     is LyricRow.Line -> Line(
                         row.text,
-                        active = row.number == sung,
+                        // A line whose last word is held past the next
+                        // line's start stays lit until it ends, so that word
+                        // fills to its end instead of jumping full as the
+                        // focus moves on.
+                        active = row.number == sung || run {
+                            val line = row.text
+                            val singing by remember(line) {
+                                derivedStateOf {
+                                    line.syllables.isNotEmpty() &&
+                                        time.longValue >= line.start.toLong() && time.longValue < line.end.toLong()
+                                }
+                            }
+                            lyrics.synced && singing
+                        },
                         distance = kotlin.math.abs(row.number - sung.coerceAtLeast(0)),
                         free = free,
                         time = time,

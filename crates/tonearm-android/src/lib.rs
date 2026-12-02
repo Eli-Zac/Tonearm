@@ -457,6 +457,10 @@ impl Tonearm {
         if id.starts_with(tonearm_core::spotify::PREFIX) {
             return self.spotify_page(&id);
         }
+        // A Tonearm DJ mix: today's, kept since Home asked for them.
+        if tonearm_core::dj::is_dj(&id) {
+            return Ok(pages::page(&tonearm_core::dj::page(&id)?));
+        }
         Ok(pages::page(&self.client.browse(&id, params.as_deref())?))
     }
 
@@ -587,6 +591,15 @@ impl Tonearm {
         if item.video_id.is_some() {
             return self.play_radio(item);
         }
+        // A Tonearm DJ mix: its songs, kept here, in the order they mix,
+        // played from the mix so they mix. YouTube Music has no such
+        // playlist, and answered 400.
+        let dj = [&item.browse_id, &item.playlist_id].into_iter().flatten().find(|id| tonearm_core::dj::is_dj(id));
+        if let Some(id) = dj.cloned() {
+            let page = tonearm_core::dj::page(&id)?;
+            let songs: Vec<Song> = songs_of(&page).iter().filter_map(song).collect();
+            return self.set_queue_from_playlist(songs, 0, Some(id));
+        }
         let items = match (&item.playlist_id, &item.browse_id) {
             (Some(playlist), _) => self.client.queue(None, Some(playlist))?.0,
             (None, Some(browse)) => songs_of(&self.client.browse(browse, item.params.as_deref())?),
@@ -626,7 +639,7 @@ impl Tonearm {
     ) -> Result<(), TonearmError> {
         let mixed = playlist_id
             .as_ref()
-            .is_some_and(|id| tonearm_core::library::mixed_playlists().contains(id));
+            .is_some_and(|id| tonearm_core::dj::mixed_playlists().contains(id));
         self.start_list(songs, index, playlist_id, false, mixed)
     }
 
@@ -1619,12 +1632,17 @@ pub fn backdrop(rgba: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
     tonearm_core::backdrop::backdrop(&rgba, width as usize, height as usize)
 }
 
-/// One frame of the background flowing, `t` seconds in: `FRAME` pixels a
-/// side, from what `backdrop` gave.
+/// One frame of the background moving, `t` seconds in: `FRAME` pixels a
+/// side, from what `backdrop` gave. Flowing, or as a mesh, as Settings >
+/// Customization > Background style says (`settings::mesh_backdrop`).
 #[uniffi::export]
 pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
     let n = tonearm_core::backdrop::BASE;
-    tonearm_core::backdrop::wave(&base, n, n, t)
+    if settings::mesh_backdrop() {
+        tonearm_core::backdrop::mesh(&base, n, n, t)
+    } else {
+        tonearm_core::backdrop::wave(&base, n, n, t)
+    }
 }
 
 /// How many times the next part of a long page is tried before Try again

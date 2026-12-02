@@ -6,7 +6,8 @@
 //! 1. lrc.red, syllable timed TTML filed by ISRC
 //! 2. BetterLyrics, the same kind of TTML matched on title and artist
 //! 3. LRCLIB, whole line timings
-//! 4. YouTube Music's own Lyrics tab, plain text
+//! 4. The captions a video's uploader wrote, whole line timings
+//! 5. YouTube Music's own Lyrics tab, plain text
 //!
 //! LyricsPlus is another such service. Its community mirrors were down when
 //! we built this, so it is not wired in yet.
@@ -107,6 +108,11 @@ pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
     }
     if let Some(lines) = lrclib(&http, q) {
         return Some(wrap(lines, "LRCLIB"));
+    }
+    // A video no service knows (a live set, a cover) can still be synced
+    // by the captions its uploader wrote.
+    if let Some(lines) = crate::captions::fetch(client, q.video_id) {
+        return Some(wrap(lines, "YouTube captions"));
     }
     let text = client.plain_lyrics(q.video_id).ok()??;
     let lines = text
@@ -696,7 +702,39 @@ pub fn parse_ttml(ttml: &str) -> Vec<Line> {
     }
     lines.sort_by_key(|l| l.start);
     close_lines(&mut lines);
+    lengthen_clipped_ends(&mut lines);
     lines
+}
+
+/// Some syllable timed lyrics end each line's last syllable a few
+/// hundredths of a second after it starts, though it is sung for a second
+/// or more, so its fill jumped full at once. A last syllable shorter than
+/// a tenth of a second is given the line's usual syllable length instead,
+/// between 0.4 and 1.2 seconds, never running into the next line.
+fn lengthen_clipped_ends(lines: &mut [Line]) {
+    for i in 0..lines.len() {
+        let next = lines.get(i + 1).map(|n| n.start);
+        let line = &mut lines[i];
+        let count = line.syllables.len();
+        let Some(last) = line.syllables.last() else { continue };
+        if last.end.saturating_sub(last.start) >= 100 {
+            continue;
+        }
+        let usual = if count > 1 {
+            line.syllables[..count - 1].iter().map(|s| s.end.saturating_sub(s.start)).sum::<u32>() / (count - 1) as u32
+        } else {
+            0
+        };
+        let start = last.start;
+        let mut end = start + usual.clamp(400, 1200);
+        if let Some(next) = next {
+            end = end.min(next.max(last.end));
+        }
+        if end > last.end {
+            line.syllables[count - 1].end = end;
+            line.end = line.end.max(end);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -725,6 +763,36 @@ mod tests {
       <div><p begin="1:03.354" end="1:04.701" ttm:agent="v1"><span begin="1:03.354" end="1:03.757">One</span> <span begin="1:03.757" end="1:04.207">more</span> <span begin="1:04.207" end="1:04.701">time</span></p>
       <p begin="1:04.710" end="1:06.819"><span begin="1:04.710" end="1:04.942">cel</span><span begin="1:04.942" end="1:05.409">e</span><span begin="1:05.409" end="1:06.819">brate</span>
         <span ttm:role="x-bg"><span begin="1:06.0" end="1:06.5">(oh)</span></span></p></div></body></tt>"#;
+
+    #[test]
+    fn a_clipped_last_syllable_is_given_room_to_fill() {
+        let syllable = |start, end, text: &str| Syllable { start, end, text: text.to_string() };
+        // Not For Radio's Magnet, from lrc.red: the last "far" lasts 20 ms.
+        let mut lines = vec![
+            Line {
+                start: 30416,
+                end: 33896,
+                text: "So far away, so far".into(),
+                syllables: vec![
+                    syllable(30416, 31051, "So "),
+                    syllable(31051, 31495, "far "),
+                    syllable(31495, 33155, "away, "),
+                    syllable(33155, 33876, "so "),
+                    syllable(33876, 33896, "far"),
+                ],
+                ..Line::default()
+            },
+            Line { start: 34200, end: 36000, text: "Next".into(), ..Line::default() },
+        ];
+        lengthen_clipped_ends(&mut lines);
+        // The usual 865 ms would run into the next line, so it stops there.
+        assert_eq!(lines[0].syllables[4].end, 34200);
+        assert_eq!(lines[0].end, 34200);
+        // A syllable that already has its length is left alone.
+        let before = lines[0].syllables[3].clone();
+        lengthen_clipped_ends(&mut lines);
+        assert_eq!(lines[0].syllables[3], before);
+    }
 
     #[test]
     fn ttml_keeps_word_boundaries_and_syllable_times() {

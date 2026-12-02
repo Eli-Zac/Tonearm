@@ -214,6 +214,15 @@ impl App {
         use tonearm_core::settings;
         for key in keys {
             match key.as_str() {
+                "discord-status" | "discord-party-button" => {
+                    let saved = tonearm_core::services::Settings::load();
+                    {
+                        let mut s = self.settings.borrow_mut();
+                        s.discord_status = saved.discord_status;
+                        s.discord_party_button = saved.discord_party_button;
+                    }
+                    self.apply_services("");
+                }
                 "crossfade" => {
                     self.crossfade.set(settings::crossfade());
                     self.ui.set_crossfade_choice(settings::crossfade_choice() as i32);
@@ -267,7 +276,7 @@ impl App {
         let mix = keys.iter().any(|k| k.starts_with("mix/"));
         let transitions = keys.iter().any(|k| k.starts_with("transition/"));
         if mix {
-            *self.mixed_playlists.borrow_mut() = tonearm_core::library::mixed_playlists();
+            *self.mixed_playlists.borrow_mut() = tonearm_core::dj::mixed_playlists();
             let mut header = self.ui.get_header();
             let playlist = header.can_mix;
             self.show_mix_header(&mut header, playlist);

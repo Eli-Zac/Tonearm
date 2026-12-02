@@ -15,10 +15,13 @@ pub mod backdrop;
 #[cfg(feature = "beat-model")]
 pub mod beat_model;
 pub mod cast;
+pub mod captions;
+pub mod chapters;
 pub mod collab;
 pub mod connect;
 pub mod connect_link;
 pub mod decode;
+pub mod dj;
 pub mod explore;
 pub mod friends;
 pub mod fmp4;
@@ -44,6 +47,7 @@ pub mod quick_access;
 pub mod recommend;
 pub mod releases;
 pub mod resolver;
+pub mod search_results;
 #[cfg(target_os = "android")]
 mod discord_android;
 pub mod discord_link;

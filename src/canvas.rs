@@ -333,18 +333,10 @@ impl Clip {
     /// Starts looping the clip at `path`, handing each frame to `show`
     /// with a heavy blur of it for a background. The clip loops from its
     /// start; the blur goes back and forth, so a clip that does not loop
-    /// cleanly never jumps behind the expanded view.
-    /// `failed` runs once if the clip cannot be decoded at all.
-    pub fn play(
-        path: PathBuf,
-        show: impl Fn(Pixels, Pixels) + Send + 'static,
-        failed: impl FnOnce(String) + Send + 'static,
-    ) -> Clip {
-        Clip::play_at(path, WIDTH, show, failed)
-    }
-
-    /// As `play`, decoding at `width` instead, or the clip's own width when
-    /// that is smaller. Apple's moving covers are shown larger than Canvas.
+    /// cleanly never jumps behind the expanded view. It decodes at `width`,
+    /// or the clip's own width when that is smaller (Canvas at `WIDTH`;
+    /// Apple's moving covers larger). `failed` runs once if the clip cannot
+    /// be decoded at all.
     pub fn play_at(
         path: PathBuf,
         width: u32,

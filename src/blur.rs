@@ -245,10 +245,28 @@ pub fn backdrop(src: &SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8P
     SharedPixelBuffer::clone_from_slice(&out, n, n)
 }
 
-/// `base`, a backdrop, flowing like liquid at `t` seconds: one small frame
-/// of the background's slow swirl, as the core works it out.
+/// `a` and `b`, the same size, mixed: all `a` at `k` 0, all `b` at 1.
+pub fn mix(a: &SharedPixelBuffer<Rgba8Pixel>, b: &SharedPixelBuffer<Rgba8Pixel>, k: f32) -> SharedPixelBuffer<Rgba8Pixel> {
+    let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    let bytes: Vec<u8> = a
+        .as_bytes()
+        .iter()
+        .zip(b.as_bytes())
+        .map(|(&a, &b)| ((a as u32 * (256 - k) + b as u32 * k + 128) >> 8) as u8)
+        .collect();
+    SharedPixelBuffer::clone_from_slice(&bytes, b.width(), b.height())
+}
+
+/// `base`, a backdrop, flowing like liquid at `t` seconds, ready to show,
+/// as the core works it out (`tonearm_core::backdrop`).
 pub fn wave(base: &SharedPixelBuffer<Rgba8Pixel>, t: f32) -> SharedPixelBuffer<Rgba8Pixel> {
-    let n = tonearm_core::backdrop::FRAME as u32;
-    let out = tonearm_core::backdrop::wave(base.as_bytes(), base.width() as usize, base.height() as usize, t);
+    let n = tonearm_core::backdrop::SHOWN as u32;
+    let out = tonearm_core::backdrop::wave_shown(base.as_bytes(), base.width() as usize, base.height() as usize, t);
     SharedPixelBuffer::clone_from_slice(&out, n, n)
+}
+
+/// The mesh of `base`, a backdrop, at `t` seconds: colours and places for
+/// the window to draw (`tonearm_core::backdrop::mesh_look`).
+pub fn mesh(base: &SharedPixelBuffer<Rgba8Pixel>, t: f32) -> tonearm_core::backdrop::MeshLook {
+    tonearm_core::backdrop::mesh_look(base.as_bytes(), base.width() as usize, base.height() as usize, t)
 }

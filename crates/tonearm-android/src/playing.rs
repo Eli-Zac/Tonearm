@@ -217,16 +217,22 @@ impl Tonearm {
             let queue = self.queue.lock().unwrap();
             queue.follows().and_then(|i| queue.items().get(i).map(|s| (i, s.video_id.clone())))
         };
+        let next_video = {
+            let queue = self.queue.lock().unwrap();
+            target.as_ref().and_then(|(i, _)| queue.items().get(*i)).is_some_and(|s| s.is_video)
+        };
         let m = self.mixing();
         let mut planned = None;
         if let (Some((_, video_id)), true) = (&target, duration > 0.0) {
-            let Some(playing) = self.current_song().map(|song| song.video_id) else {
+            let Some(current) = self.current_song() else {
                 return;
             };
-            if m.uses_analysis() && offline::saved_file(&playing).is_some() {
+            let playing = current.video_id;
+            // Songs only, as on the computer: videos are never analysed.
+            if m.uses_analysis() && !current.is_video && offline::saved_file(&playing).is_some() {
                 tonearm_core::analysis::request_at(&playing, tonearm_core::analysis::Priority::Playing);
             }
-            if m.uses_analysis() && offline::saved_file(video_id).is_some() {
+            if m.uses_analysis() && !next_video && offline::saved_file(video_id).is_some() {
                 tonearm_core::analysis::request_at(video_id, tonearm_core::analysis::Priority::Next);
             }
             // Read before the cache is locked: the editor locks them the
@@ -440,6 +446,22 @@ impl Tonearm {
                         art: song.cover.clone(),
                         position,
                     }));
+                    // A song from a search row or a card, or a music video,
+                    // comes without its album: Discord and Last.fm get it
+                    // once found (`song_version::album_of`).
+                    if song.album.is_empty() {
+                        let mut item = item.clone();
+                        if song.is_video {
+                            item.subtitle = format!("Video • {}", item.subtitle);
+                        }
+                        let worker = self.clone();
+                        let title = song.title.clone();
+                        std::thread::spawn(move || {
+                            if let Some((album, _)) = tonearm_core::song_version::album_of(&worker.client, &item) {
+                                worker.services.send(services::Event::Album { title, album });
+                            }
+                        });
+                    }
                     // Discord has the song at the player's place in it. If
                     // that drifts, `keep_presence_true` corrects it.
                     let long_ago = std::time::Instant::now()

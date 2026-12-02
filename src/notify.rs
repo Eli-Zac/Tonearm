@@ -16,7 +16,8 @@ fn escape(text: &str) -> String {
 /// Shows a notification with a title, a line under it, and buttons, each a
 /// label and the link it opens. Failures are ignored: the popup in the
 /// window is still there.
-pub(crate) fn show(title: &str, line: &str, buttons: &[(&str, &str)]) {
+pub(crate) fn show(tag: &str, title: &str, line: &str, buttons: &[(&str, &str)]) {
+    let tag = short_tag(tag);
     let actions: String = buttons
         .iter()
         .map(|(label, link)| {
@@ -34,10 +35,38 @@ pub(crate) fn show(title: &str, line: &str, buttons: &[(&str, &str)]) {
             let document = XmlDocument::new()?;
             document.LoadXml(&HSTRING::from(xml))?;
             let toast = ToastNotification::CreateToastNotification(&document)?;
+            toast.SetTag(&HSTRING::from(&tag))?;
+            toast.SetGroup(&HSTRING::from(GROUP))?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::shell::APP_ID))?.Show(&toast)
         };
         if let Err(e) = shown() {
             eprintln!("notification failed: {e}");
         }
+    });
+}
+
+const GROUP: &str = "friends";
+
+/// Windows keeps tags short: the popup's id, hashed.
+fn short_tag(id: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Takes back the notification shown for `tag` (answered elsewhere, or in
+/// the window), from the screen and the notification centre.
+pub(crate) fn remove(tag: &str) {
+    let tag = short_tag(tag);
+    std::thread::spawn(move || {
+        let removed = || -> windows::core::Result<()> {
+            ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+                &HSTRING::from(&tag),
+                &HSTRING::from(GROUP),
+                &HSTRING::from(crate::shell::APP_ID),
+            )
+        };
+        let _ = removed();
     });
 }

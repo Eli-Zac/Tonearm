@@ -9,7 +9,8 @@
 //! the list keeps going, easing off, on credit: the late step pays it back.
 
 use slint::platform::WindowEvent;
-use slint::winit_030::winit::event::{MouseScrollDelta, WindowEvent as WinitEvent};
+use slint::winit_030::winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent as WinitEvent};
+use slint::winit_030::winit::keyboard::{Key, NamedKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, LogicalPosition, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
@@ -126,7 +127,14 @@ const HOLD: Duration = Duration::from_millis(300);
 /// their hover effects meanwhile. A row lighting up as it slid under the
 /// cursor made Windows send a touchpad flick's coasting as one jump half a
 /// second late, rather than the stream of small steps it sends elsewhere.
-pub fn install<C: ComponentHandle + 'static>(ui: &C, scrolling: impl Fn(bool) + 'static) {
+///
+/// The same hook (a window has one) takes the system's back and forward:
+/// the mouse's side buttons, Alt with the left and right arrows, and a
+/// keyboard's own Back and Forward keys, telling `navigate` (true for
+/// forward), as a browser does.
+pub fn install<C: ComponentHandle + 'static>(ui: &C, scrolling: impl Fn(bool) + 'static, navigate: impl Fn(bool) + 'static) {
+    // Whether Alt is held, for Alt with an arrow.
+    let alt = Cell::new(false);
     let pacer = Rc::new(RefCell::new(Pacer::default()));
     // Where the mouse is, in logical pixels: the scrolling goes there.
     let cursor = Rc::new(Cell::new(LogicalPosition::default()));
@@ -143,6 +151,36 @@ pub fn install<C: ComponentHandle + 'static>(ui: &C, scrolling: impl Fn(bool) + 
     let keep_hover = std::env::var_os("TONEARM_TEST_HOVER").is_some();
     ui.window().on_winit_window_event(move |window, event| match event {
         WinitEvent::CursorLeft { .. } if keep_hover => EventResult::PreventDefault,
+        WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back, .. } => {
+            navigate(false);
+            EventResult::PreventDefault
+        }
+        WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Forward, .. } => {
+            navigate(true);
+            EventResult::PreventDefault
+        }
+        // Their release, so nothing under the cursor hears half a click.
+        WinitEvent::MouseInput { button: MouseButton::Back | MouseButton::Forward, .. } => EventResult::PreventDefault,
+        WinitEvent::ModifiersChanged(modifiers) => {
+            alt.set(modifiers.state().alt_key());
+            EventResult::Propagate
+        }
+        WinitEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            let way = match &event.logical_key {
+                Key::Named(NamedKey::BrowserBack) => Some(false),
+                Key::Named(NamedKey::BrowserForward) => Some(true),
+                Key::Named(NamedKey::ArrowLeft) if alt.get() => Some(false),
+                Key::Named(NamedKey::ArrowRight) if alt.get() => Some(true),
+                _ => None,
+            };
+            match way {
+                Some(forward) => {
+                    navigate(forward);
+                    EventResult::PreventDefault
+                }
+                None => EventResult::Propagate,
+            }
+        }
         WinitEvent::CursorMoved { position, .. } => {
             let scale = window.scale_factor();
             let at = LogicalPosition::new(position.x as f32 / scale, position.y as f32 / scale);

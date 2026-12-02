@@ -159,6 +159,7 @@ impl Tonearm {
                     self.gained.store(0, std::sync::atomic::Ordering::SeqCst);
                 }
                 key if tonearm_core::settings::CAST_KEYS.contains(&key) => self.cast_parts_changed(),
+                "discord-status" | "discord-party-button" => self.discord_settings_synced(),
                 _ => {}
             }
         }
@@ -167,7 +168,7 @@ impl Tonearm {
         if changed.iter().any(|k| k.starts_with("transition/") || k.starts_with("mix/")) {
             let origin = self.playlist_origin.lock().unwrap().clone();
             if let Some(id) = origin {
-                let mixed = tonearm_core::library::mixed_playlists().contains(&id);
+                let mixed = tonearm_core::dj::mixed_playlists().contains(&id);
                 self.mix_mode.store(mixed, std::sync::atomic::Ordering::SeqCst);
             }
             self.plans.lock().unwrap().forget();

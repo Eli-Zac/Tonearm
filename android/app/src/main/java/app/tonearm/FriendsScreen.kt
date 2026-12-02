@@ -384,7 +384,7 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
             }
         }
         Box {
-            Box(Modifier.size(36.dp).clip(CircleShape).clickable { menu = true }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(36.dp).clip(CircleShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
                 Icon(Icons.dots, size = 18.sp, color = Tonearm.dim, filled = true)
             }
             androidx.compose.material3.DropdownMenu(
@@ -442,7 +442,7 @@ private fun Bars(color: Color) {
 @Composable
 private fun SmallPill(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.height(28.dp).clip(RoundedCornerShape(14.dp))
+        Modifier.height(28.dp).clip(RoundedCornerShape(Tonearm.button))
             .background(if (active) Color(0xFFF0F0F3) else Color(0x14FFFFFF))
             .clickable(onClick = onClick).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
@@ -465,7 +465,7 @@ private fun UserLine(user: FriendUser, scope: CoroutineScope, core: Core, onToas
             2u -> PillButton("Cancel") { scope.call(onToast) { core.friendsRemove(user.person.id); null } }
             3u -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PillButton("Accept", primary = true) { scope.call(onToast) { core.friendsAdd(user.person.username) } }
-                PillButton("Decline") { scope.call(onToast) { core.friendsRemove(user.person.id); null } }
+                PillButton("Decline") { scope.call(onToast) { core.friendsDecline(user.person.id).ifEmpty { null } } }
             }
             1u -> Dim("Friends", 14.sp)
             else -> Dim("You", 14.sp)
@@ -685,9 +685,21 @@ object FriendsAlerts {
             app.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            // Notifications up, by popup id: one whose popup has gone
+            // (answered on another device, or taken back) comes down.
+            val posted = mutableSetOf<String>()
             while (true) {
                 val alerts = runCatching { core.friendsTakeAlerts() }.getOrDefault(emptyList())
-                if (!AppVisible.on) alerts.forEach { post(app, it) }
+                if (!AppVisible.on) alerts.forEach { post(app, it); posted += it.id }
+                if (posted.isNotEmpty()) {
+                    val waiting = runCatching { core.friendsPopupIds() }.getOrNull()?.toSet()
+                    if (waiting != null) {
+                        posted.filter { it !in waiting }.forEach {
+                            runCatching { NotificationManagerCompat.from(app).cancel(it.hashCode()) }
+                            posted -= it
+                        }
+                    }
+                }
                 delay(2000)
             }
         }

@@ -48,6 +48,9 @@ pub enum Action {
     NewPlaylist(Option<Item>),
     /// Takes a song out of the playlist on this page.
     OutOfPlaylist(String, Item),
+    /// Takes the song at this place in the queue out of it, if it is
+    /// still this song there: Remove from queue.
+    OutOfQueue(usize, Item),
     /// Saves an album or playlist to the library, or takes it out: its
     /// playlist id, true to save, and its title.
     Library(String, bool, String),
@@ -163,6 +166,13 @@ impl App {
                     (player.queue.items().get(index).cloned(), index == player.queue.index())
                 };
                 if let Some(item) = item {
+                    // A song up next: first of all, it can go, as on the
+                    // phone. Not the one playing, and not for a Party
+                    // guest, whose queue is the host's.
+                    if source == QUEUE_ITEM && !playing && !self.party_guest() {
+                        let trash = lines.icons.get_trash();
+                        lines.glyph("Remove from queue", trash, Action::OutOfQueue(id, item.clone()));
+                    }
                     self.item_lines(&mut lines, &item, playing);
                 }
             }
@@ -452,6 +462,7 @@ impl App {
                 });
             }
             Action::NewPlaylist(item) => self.ask_new_playlist(item),
+            Action::OutOfQueue(at, item) => self.remove_from_queue(at, &item),
             Action::OutOfPlaylist(playlist, item) => {
                 let (Some(video_id), Some(set)) = (item.video_id.clone(), item.set_video_id.clone()) else {
                     return;
@@ -697,6 +708,24 @@ impl App {
         self.rebuild_queue_model();
         self.prefetch_next();
         self.toast(format!("Added {title} to the queue"));
+    }
+
+    /// Remove from queue: the song at `at` in the queue, if it is still
+    /// `item` there. While a remote, the player shows the active device's
+    /// songs in its order, so the same place is asked to go there too.
+    pub fn remove_from_queue(self: &Rc<Self>, at: usize, item: &Item) {
+        let removed = {
+            let mut player = self.player.borrow_mut();
+            let here = player.queue.items().get(at).is_some_and(|i| i.video_id.is_some() && i.video_id == item.video_id);
+            here && player.queue.remove(at, |a, b| a.video_id.is_some() && a.video_id == b.video_id)
+        };
+        if !removed {
+            return;
+        }
+        if !self.connect_remove(at) {
+            self.prefetch_next();
+        }
+        self.rebuild_queue_model();
     }
 
     /// Builds the queue list again after songs moved. Ids are positions,

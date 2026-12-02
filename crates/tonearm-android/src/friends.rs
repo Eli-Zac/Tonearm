@@ -479,6 +479,33 @@ impl Tonearm {
         })
     }
 
+    /// Declines a request, if it still waits: one accepted on another device
+    /// meanwhile stays a friendship. What to tell the user (empty for
+    /// nothing). Blocks.
+    pub fn friends_decline(&self, id: String) -> Result<String, TonearmError> {
+        let name = with(|state| {
+            let list = state.book.list.as_ref();
+            list.and_then(|l| l.incoming.iter().find(|p| p.account_id == id)).map(|p| p.display_name.clone())
+        });
+        let now = friends::decline(&id).map_err(failed)?;
+        with(|state| {
+            state.book.forget_request(&id);
+            state.popups.retain(|p| p.id != format!("r:{id}"));
+        });
+        bump();
+        refresh();
+        Ok(match (now, name) {
+            (Standing::Friends, Some(name)) => format!("You and {name} are already friends"),
+            _ => String::new(),
+        })
+    }
+
+    /// The ids of the popups still waiting for an answer: a notification
+    /// for one that's gone (answered on another device) is taken back.
+    pub fn friends_popup_ids(&self) -> Vec<String> {
+        with(|state| state.popups.iter().map(|p| p.id.clone()).collect())
+    }
+
     /// Declines a request, takes one back, or ends a friendship. Blocks.
     pub fn friends_remove(&self, id: String) -> Result<(), TonearmError> {
         friends::remove(&id).map_err(failed)?;
@@ -521,8 +548,7 @@ impl Tonearm {
             let note = if yes && !username.is_empty() {
                 self.friends_add(username)?
             } else {
-                self.friends_remove(account_id.to_string())?;
-                String::new()
+                self.friends_decline(account_id.to_string())?
             };
             return Ok(FriendAnswer { join: None, note });
         }

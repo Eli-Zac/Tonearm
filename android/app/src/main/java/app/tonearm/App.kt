@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -382,6 +384,10 @@ fun App(core: Core, controller: MediaController?) {
             menuItem = menuItem?.copy(inLibrary = followed, onPage = true)
         }
         override val playing: String? get() = playingId
+        override val playingNow: Boolean get() = now?.playing == true
+        override fun togglePlay() {
+            controller?.let { if (it.isPlaying) it.pause() else it.play() }
+        }
         override fun albumMotion(album: String, artist: String, firstSong: String): String? =
             if (core.animatedCovers()) core.albumMotion(album, artist, firstSong) else null
         // As the menu's save and follow: a note saying what happened, and
@@ -410,7 +416,7 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
-        override fun mixRows(playlistId: String, videoIds: List<String>) = core.mixRows(playlistId, videoIds)
+        override fun mixRows(playlistId: String, songs: List<Item>) = core.mixRows(playlistId, songs)
         override fun editMix(from: Item, to: Item) { mixEdit = from to to }
         override fun follow(channelId: String, follow: Boolean, name: String) =
             libraryCall { core.follow(channelId, follow, name) }
@@ -909,6 +915,26 @@ fun App(core: Core, controller: MediaController?) {
                 MixSheet(from, to, core, onClose = { mixEdit = null }) { message -> toast = message }
             }
         }
+        // The Party's sheet, the same way, from the Party bar over the queue.
+        AnimatedVisibility(partyUi.sheet, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { partyUi.sheet = false },
+            )
+        }
+        AnimatedVisibility(
+            partyUi.sheet,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            DragToClose(partyUi.sheet, { partyUi.sheet = false }) {
+                PartySheet(core, partyUi)
+            }
+        }
+        androidx.activity.compose.BackHandler(partyUi.sheet) { partyUi.sheet = false }
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
         val belowDp = with(LocalDensity.current) { below.toDp() }
         FriendsPopups(core, partyUi, Modifier.align(Alignment.BottomCenter).padding(bottom = belowDp + 8.dp)) { toast = it }
@@ -1314,14 +1340,25 @@ fun SearchBox(query: String, onChange: (String) -> Unit, onFocus: (Boolean) -> U
             if (query.isEmpty()) {
                 Text("Search", color = Tonearm.faint, fontFamily = Tonearm.font, fontSize = 16.sp)
             }
+            // The field keeps its own text. A query set from outside, such
+            // as a suggestion picked or the box cleared, is put into it;
+            // what is typed goes out.
+            val field = rememberTextFieldState(query)
+            LaunchedEffect(query) {
+                if (field.text.toString() != query) field.setTextAndPlaceCursorAtEnd(query)
+            }
+            val change by rememberUpdatedState(onChange)
+            val current by rememberUpdatedState(query)
+            LaunchedEffect(field) {
+                snapshotFlow { field.text.toString() }.collect { if (it != current) change(it) }
+            }
             BasicTextField(
-                value = query,
-                onValueChange = onChange,
-                singleLine = true,
+                state = field,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 16.sp),
                 cursorBrush = SolidColor(Tonearm.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                onKeyboardAction = { onSearch() },
                 modifier = Modifier.fillMaxWidth().onFocusChanged { onFocus(it.isFocused) },
             )
         }

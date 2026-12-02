@@ -189,6 +189,7 @@ impl App {
                 }
             }
         }
+        self.tally_rows();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.add_to_playlist(&playlist, &video_id);

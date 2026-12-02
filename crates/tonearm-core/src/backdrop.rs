@@ -7,6 +7,8 @@
 pub const BASE: usize = 32;
 /// How many pixels a side each frame of the flow is.
 pub const FRAME: usize = 64;
+/// How many pixels a side a frame is once `stretch`ed for showing.
+pub const SHOWN: usize = 256;
 
 /// A very blurred copy of the `width` by `height` picture `rgba`: shrunk to
 /// `BASE` pixels a side by averaging, then softened twice more so no block
@@ -76,9 +78,19 @@ pub fn backdrop(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
 /// Made many times a second, so the slow current, which only varies along
 /// one axis at a time, is worked out once a row and once a column.
 pub fn wave(base: &[u8], width: usize, height: usize, t: f32) -> Vec<u8> {
+    bytes(&wave_frame(base, width, height, t))
+}
+
+/// `wave`, enlarged smoothly to `SHOWN` pixels a side for showing.
+pub fn wave_shown(base: &[u8], width: usize, height: usize, t: f32) -> Vec<u8> {
+    stretch_frame(&wave_frame(base, width, height, t), FRAME)
+}
+
+/// `wave`'s colours, kept as fractions so nothing is rounded until shown.
+fn wave_frame(base: &[u8], width: usize, height: usize, t: f32) -> Vec<[f32; 3]> {
     let n = FRAME;
     let (w, h) = (width, height);
-    let mut out = vec![0u8; n * n * 4];
+    let mut out = vec![[0f32; 3]; n * n];
     if w < 2 || h < 2 || base.len() < w * h * 4 {
         return out;
     }
@@ -120,37 +132,263 @@ pub fn wave(base: &[u8], width: usize, height: usize, t: f32) -> Vec<u8> {
             }
             // Pushed away from grey, so the colours stand apart as they flow.
             let grey = (c[0] + c[1] + c[2]) / 3.0;
-            let o = (y * n + x) * 4;
+            let o = &mut out[y * n + x];
             for k in 0..3 {
-                out[o + k] = (grey + (c[k] - grey) * 1.35).clamp(0.0, 255.0) as u8;
+                o[k] = (grey + (c[k] - grey) * 1.35).clamp(0.0, 255.0);
             }
-            out[o + 3] = 255;
         }
     }
     // Where the flow folds over itself it leaves a crease. Two light
     // softenings melt those into the rest.
-    let mut copy = vec![0u8; out.len()];
+    let mut copy = out.clone();
     for _ in 0..2 {
         copy.copy_from_slice(&out);
         for y in 0..n {
             for x in 0..n {
-                let mut sum = [0u32; 3];
-                let mut count = 0;
+                let mut sum = [0f32; 3];
+                let mut count = 0.0;
                 for yy in y.saturating_sub(1)..(y + 2).min(n) {
                     for xx in x.saturating_sub(1)..(x + 2).min(n) {
-                        let p = (yy * n + xx) * 4;
-                        sum[0] += copy[p] as u32;
-                        sum[1] += copy[p + 1] as u32;
-                        sum[2] += copy[p + 2] as u32;
-                        count += 1;
+                        let p = copy[yy * n + xx];
+                        sum[0] += p[0];
+                        sum[1] += p[1];
+                        sum[2] += p[2];
+                        count += 1.0;
                     }
                 }
-                let o = (y * n + x) * 4;
-                out[o] = (sum[0] / count) as u8;
-                out[o + 1] = (sum[1] / count) as u8;
-                out[o + 2] = (sum[2] / count) as u8;
+                out[y * n + x] = [sum[0] / count, sum[1] / count, sum[2] / count];
             }
         }
     }
     out
+}
+
+/// `mesh_look` drawn into a frame, `FRAME * FRAME * 4` bytes, as `wave` is:
+/// for the phone, which enlarges it smoothly as it draws.
+pub fn mesh(base: &[u8], width: usize, height: usize, t: f32) -> Vec<u8> {
+    bytes(&mesh_frame(base, width, height, t))
+}
+
+/// The cover's main colours: up to `k` groups of like pixels in `base`,
+/// each as its average colour and the share of the picture it covers,
+/// most covered first.
+fn palette(base: &[u8], width: usize, height: usize, k: usize) -> Vec<([f32; 3], f32)> {
+    let pixels: Vec<[f32; 3]> = base
+        .chunks_exact(4)
+        .take(width * height)
+        .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
+        .collect();
+    if pixels.is_empty() {
+        return Vec::new();
+    }
+    let dist = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+    // Started apart: each next centre the pixel farthest from those so far.
+    let mut centres = vec![pixels[pixels.len() / 2]];
+    while centres.len() < k {
+        let far = pixels
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                let da = centres.iter().map(|c| dist(*a, *c)).fold(f32::MAX, f32::min);
+                let db = centres.iter().map(|c| dist(*b, *c)).fold(f32::MAX, f32::min);
+                da.total_cmp(&db)
+            })
+            .unwrap();
+        if centres.iter().any(|c| dist(*c, far) < 1.0) {
+            break;
+        }
+        centres.push(far);
+    }
+    let mut counts = vec![0usize; centres.len()];
+    for _ in 0..8 {
+        let mut sums = vec![[0f32; 3]; centres.len()];
+        counts.iter_mut().for_each(|c| *c = 0);
+        for p in &pixels {
+            let (best, _) = centres
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (i, dist(*p, *c)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            for j in 0..3 {
+                sums[best][j] += p[j];
+            }
+            counts[best] += 1;
+        }
+        for (i, c) in centres.iter_mut().enumerate() {
+            if counts[i] > 0 {
+                let n = counts[i] as f32;
+                *c = [sums[i][0] / n, sums[i][1] / n, sums[i][2] / n];
+            }
+        }
+    }
+    let total = pixels.len() as f32;
+    let mut out: Vec<([f32; 3], f32)> = centres
+        .into_iter()
+        .zip(counts)
+        .filter(|(_, n)| *n > 0)
+        .map(|(c, n)| (c, n as f32 / total))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+/// The mesh at a moment: a ground colour, and soft round patches of colour
+/// over it, each fading out from its middle. The desktop draws this itself
+/// with smooth gradients at the window's full size; the phone gets it
+/// drawn into a small frame (`mesh`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshLook {
+    pub ground: [f32; 3],
+    /// Each patch's colour, and its middle, 0 to 1 across and down.
+    pub patches: Vec<([f32; 3], f32, f32)>,
+}
+
+/// How far each patch reaches, as a share of the longer side.
+pub const MESH_REACH: f32 = 0.62;
+/// How strong a patch is at its middle.
+pub const MESH_STRENGTH: f32 = 0.85;
+
+/// How strong a patch is a share `d` of its reach from its middle: a
+/// smooth falloff to nothing at the rim, so no edge shows where it ends.
+pub fn mesh_falloff(d: f32) -> f32 {
+    let d = d.clamp(0.0, 1.0);
+    MESH_STRENGTH * (1.0 - d * d * d * (d * (d * 6.0 - 15.0) + 10.0))
+}
+
+/// The mesh of `base`, a `width` by `height` backdrop, at `t` seconds: the
+/// cover's four main colours, each home in a quarter of the view and
+/// drifting slowly around it, on paths whose speeds share no rhythm, so
+/// they never line up the same way twice. The ground is the main colour,
+/// darker.
+pub fn mesh_look(base: &[u8], width: usize, height: usize, t: f32) -> MeshLook {
+    if width < 2 || height < 2 || base.len() < width * height * 4 {
+        return MeshLook { ground: [0.0; 3], patches: Vec::new() };
+    }
+    // Each patch's home, and its speed (radians a second) round it.
+    const HOMES: [(f32, f32, f32); 4] = [(0.20, 0.25, 0.071), (0.80, 0.20, -0.053), (0.75, 0.80, 0.061), (0.25, 0.75, -0.083)];
+    let colours = palette(base, width, height, HOMES.len());
+    let rich = |c: [f32; 3]| {
+        // A little richer, so the patches read as separate colours.
+        let grey = (c[0] + c[1] + c[2]) / 3.0;
+        [0, 1, 2].map(|k| (grey + (c[k] - grey) * 1.4).clamp(0.0, 255.0))
+    };
+    let ground = colours.first().map_or([0.0; 3], |(c, _)| rich(*c).map(|v| v * 0.55));
+    let patches = (0..HOMES.len())
+        .filter_map(|i| {
+            // Fewer colours than patches: they take turns.
+            let (c, _) = colours.get(i % colours.len().max(1))?;
+            let (hx, hy, speed) = HOMES[i];
+            let phase = t * speed + i as f32 * 1.7;
+            let x = hx + 0.16 * phase.cos();
+            let y = hy + 0.16 * (phase * 0.9 + i as f32 * 0.6).sin();
+            Some((rich(*c), x, y))
+        })
+        .collect();
+    MeshLook { ground, patches }
+}
+
+/// `a` turning into `b`: all `a` at `k` 0, all `b` at 1. Patches pair up in
+/// order; where one look has more, the extras fade in or out.
+pub fn mix_looks(a: &MeshLook, b: &MeshLook, k: f32) -> MeshLook {
+    let k = k.clamp(0.0, 1.0);
+    let lerp = |x: [f32; 3], y: [f32; 3]| [0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * k);
+    let count = a.patches.len().max(b.patches.len());
+    let patches = (0..count)
+        .map(|i| match (a.patches.get(i), b.patches.get(i)) {
+            (Some(p), Some(q)) => (lerp(p.0, q.0), p.1 + (q.1 - p.1) * k, p.2 + (q.2 - p.2) * k),
+            (Some(p), None) => (lerp(p.0, a.ground), p.1, p.2),
+            (None, Some(q)) => (lerp(b.ground, q.0), q.1, q.2),
+            (None, None) => unreachable!(),
+        })
+        .collect();
+    MeshLook { ground: lerp(a.ground, b.ground), patches }
+}
+
+fn mesh_frame(base: &[u8], width: usize, height: usize, t: f32) -> Vec<[f32; 3]> {
+    let n = FRAME;
+    let look = mesh_look(base, width, height, t);
+    let mut out = vec![look.ground; n * n];
+    for yy in 0..n {
+        let v = yy as f32 / (n - 1) as f32;
+        for xx in 0..n {
+            let u = xx as f32 / (n - 1) as f32;
+            let mut c = look.ground;
+            // Laid one over another, as the desktop draws them.
+            for (colour, x, y) in &look.patches {
+                let d = ((u - x).powi(2) + (v - y).powi(2)).sqrt() / MESH_REACH;
+                let a = mesh_falloff(d);
+                for k in 0..3 {
+                    c[k] += (colour[k] - c[k]) * a;
+                }
+            }
+            out[yy * n + xx] = c;
+        }
+    }
+    out
+}
+
+/// `frame`, `n` pixels a side, enlarged to `SHOWN` pixels a side for
+/// showing. Stretched straight by the window, a small frame shows its
+/// pixels as faint creases; enlarged here along a smooth curve first, the
+/// window's stretch has none to show. No grain against banding: the window
+/// enlarges this again several times over, which turned grain into blotches.
+fn stretch_frame(frame: &[[f32; 3]], n: usize) -> Vec<u8> {
+    let m = SHOWN;
+    // For each shown pixel along a side: the four frame pixels it reads
+    // from and how much of each, along a Catmull-Rom curve.
+    let taps: Vec<([usize; 4], [f32; 4])> = (0..m)
+        .map(|i| {
+            let f = ((i as f32 + 0.5) * n as f32 / m as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+            let i0 = f.floor() as isize;
+            let a = f - i0 as f32;
+            let at = |d: isize| (i0 + d).clamp(0, n as isize - 1) as usize;
+            let (a2, a3) = (a * a, a * a * a);
+            let w = [
+                0.5 * (-a3 + 2.0 * a2 - a),
+                0.5 * (3.0 * a3 - 5.0 * a2 + 2.0),
+                0.5 * (-3.0 * a3 + 4.0 * a2 + a),
+                0.5 * (a3 - a2),
+            ];
+            ([at(-1), at(0), at(1), at(2)], w)
+        })
+        .collect();
+    // Across first: n rows of m.
+    let mut wide = vec![[0f32; 3]; n * m];
+    for y in 0..n {
+        let row = &frame[y * n..(y + 1) * n];
+        for (x, (i, w)) in taps.iter().enumerate() {
+            let mut c = [0f32; 3];
+            for j in 0..4 {
+                let p = row[i[j]];
+                c[0] += p[0] * w[j];
+                c[1] += p[1] * w[j];
+                c[2] += p[2] * w[j];
+            }
+            wide[y * m + x] = c;
+        }
+    }
+    // Then down.
+    let mut out = vec![0u8; m * m * 4];
+    for (y, (i, w)) in taps.iter().enumerate() {
+        for x in 0..m {
+            let mut c = [0f32; 3];
+            for j in 0..4 {
+                let p = wide[i[j] * m + x];
+                c[0] += p[0] * w[j];
+                c[1] += p[1] * w[j];
+                c[2] += p[2] * w[j];
+            }
+            let o = (y * m + x) * 4;
+            for k in 0..3 {
+                out[o + k] = (c[k] + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            out[o + 3] = 255;
+        }
+    }
+    out
+}
+
+fn bytes(frame: &[[f32; 3]]) -> Vec<u8> {
+    frame.iter().flat_map(|c| [c[0] as u8, c[1] as u8, c[2] as u8, 255]).collect()
 }

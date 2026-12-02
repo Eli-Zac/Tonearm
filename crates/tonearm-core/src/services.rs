@@ -148,6 +148,13 @@ pub struct Track {
 pub enum Event {
     Configure(Settings),
     Started(Track),
+    /// The album of the track named `title`, found after it started without
+    /// one (`song_version::album_of`). Ignored when another track plays now
+    /// or it already has an album.
+    Album {
+        title: String,
+        album: String,
+    },
     /// The track has played long enough to count.
     Scrobble,
     Paused,
@@ -320,6 +327,18 @@ impl Worker {
                 self.lastfm("track.updateNowPlaying", &meta, None);
                 self.current = Some(meta);
                 self.presence(Some(begun.saturating_sub(position.round() as u64)));
+            }
+            Event::Album { title, album } => {
+                let Some(meta) = self.current.as_mut() else { return };
+                if meta.title != title || !meta.album.is_empty() || album.is_empty() {
+                    return;
+                }
+                meta.album = album;
+                let meta = meta.clone();
+                self.lastfm("track.updateNowPlaying", &meta, None);
+                // Shown again as it is: playing from where it started, or
+                // paused.
+                self.presence(self.showing);
             }
             Event::Scrobble => {
                 if let Some(meta) = self.current.clone() {
@@ -578,7 +597,8 @@ pub(crate) struct Presence {
     pub party: Option<String>,
 }
 
-/// The Listen along button's label.
+/// The Listen along button's label. The phone's Discord sets its own.
+#[cfg(not(target_os = "android"))]
 pub(crate) const PARTY_BUTTON: &str = "Listen along";
 
 /// Discord rejects text shorter than two characters.

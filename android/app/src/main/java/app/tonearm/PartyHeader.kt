@@ -2,7 +2,11 @@ package app.tonearm
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -127,6 +131,14 @@ class PartyUi {
     var members by mutableStateOf(false)
     var menu by mutableStateOf(false)
     var code by mutableStateOf("")
+    /** The queue's Party button was pressed: Start a Party or Join a Party,
+     *  over the queue (PartyChooser). */
+    var chooser by mutableStateOf(false)
+    /** The Party's sheet: the invite, the members and the rest, opened
+     *  from the Party button at the top of the queue (PartySheet). */
+    var sheet by mutableStateOf(false)
+    /** The sheet's settings page is showing, in place of the Party. */
+    var settings by mutableStateOf(false)
     /** A Party looked at and not yet joined: the join sheet shows for it. */
     var asking by mutableStateOf<PartyLook?>(null)
     private var seen: ULong? = null
@@ -137,7 +149,7 @@ class PartyUi {
         // The host sees the invite once, as soon as the Party starts.
         if (now != null && now.host && invited != now.code) invite = true
         if (now != null) invited = now.code
-        if (now == null) { invite = false; members = false; menu = false }
+        if (now == null) { invite = false; members = false; menu = false; sheet = false; settings = false }
         party = now
         seen = version
     }
@@ -152,7 +164,7 @@ class PartyUi {
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { runCatching { core.partyLook(text) } }
-                result.getOrNull()?.let { asking = it }
+                result.getOrNull()?.let { asking = it; chooser = false; joining = false }
                     ?: onError(result.exceptionOrNull()?.message ?: "Couldn't join that Party")
             } finally {
                 busy = false
@@ -204,153 +216,245 @@ class PartyUi {
 }
 
 /**
- * The Party at the top of the queue. Not in one: Start a Party and Join a
- * Party (a code, a link or a QR scan). In one, a single row: the members'
- * avatars and the Party's name (both open the members), Invite, and ⋯ for
- * Members and End (Leave for a guest), and for the host casting to Tonearm's
- * own receiver, what the TV shows of the Party. Under it the invite card when shown,
- * and for the host a compact "Let others change what's playing".
+ * The Party at the top of the queue, while in one: its members' avatars,
+ * its name and a line under, as one button that opens the Party's sheet.
+ * Kept out of the list, so it shows whatever the list's scroll.
  */
 @Composable
-fun PartyHeader(core: Core, ui: PartyUi, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
+    val p = ui.party ?: return
+    Row(
+        modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(Tonearm.button))
+            .background(Tonearm.hover).border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.button))
+            .clickable { ui.sheet = true }
+            .padding(start = 12.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PartyFaces(p, ring = Tonearm.bg)
+        Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
+            Title(p.name, size = 16.sp, weight = FontWeight.Bold)
+            Dim(partyLine(p), 13.sp)
+        }
+        Icon(Icons.right, size = 18.sp, color = Tonearm.dim)
+    }
+}
+
+/** The first few members, overlapping. At least one avatar's room, so the
+ *  name beside never shifts as the members come in. */
+@Composable
+private fun PartyFaces(p: PartyView, ring: Color) {
+    val shown = p.members.take(4)
+    Box(Modifier.width((shown.size.coerceAtLeast(1) * 18 + 14).dp), contentAlignment = Alignment.CenterStart) {
+        shown.forEachIndexed { i, m ->
+            Box(Modifier.offset(x = (i * 18).dp)) { PartyAvatar(m.name, 32.dp, ring = ring) }
+        }
+    }
+}
+
+/**
+ * The Party's sheet, rising from the bottom as the Devices and Sleep timer
+ * sheets do, and built as they are (same title, labels, rows and padding).
+ * Laid out as Spotify's Jam sheet: the Party's name, then + to invite over
+ * the members' faces, and on the right settings and End (Leave for a
+ * guest). Under it the invite card while shown, and the members. Settings
+ * turns the sheet to its settings page (PartySettings).
+ */
+@Composable
+fun PartySheet(core: Core, ui: PartyUi) {
     val clipboard = LocalClipboardManager.current
     val scope = ui.scope
-
-    // Joining asks where to listen first, in the join sheet (PartyJoinSheet).
-    fun join(text: String) = ui.ask(core, text)
-
-    Column(modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val p = ui.party
-        if (p == null) {
-            if (!ui.joining) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton(if (ui.busy) "Starting…" else "Start a Party") {
-                        if (ui.busy) return@PillButton
-                        ui.busy = true
-                        ui.error = ""
-                        scope.launch {
-                            try {
-                                val name = myName(core, context)
-                                val result = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }
-                                result.exceptionOrNull()?.let { ui.error = it.message ?: "Couldn't start a Party" }
-                            } finally {
-                                ui.busy = false
-                            }
+    val p = ui.party ?: return
+    // A new opening starts on the Party, not where the last one was left.
+    LaunchedEffect(Unit) { ui.settings = false }
+    // End (or Leave) asks first.
+    var ending by remember { mutableStateOf(false) }
+    if (ending) {
+        ConfirmDialog(
+            title = if (p.host) "End the Party?" else "Leave the Party?",
+            text = if (p.host) "Everyone in it stops listening along, and the invite link stops working."
+            else "You stop listening along. You can join again with the code or link.",
+            confirm = if (p.host) "End" else "Leave",
+            danger = true,
+            onDismiss = { ending = false },
+        ) {
+            ending = false
+            scope.launch(Dispatchers.IO) { core.partyEnd() }
+        }
+    }
+    androidx.activity.compose.BackHandler(ui.settings) { ui.settings = false }
+    // The whole screen's height, below the status bar, as the queue sheet
+    // is: both pages keep it, so switching never changes the sheet's size.
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .background(Tonearm.raised)
+            .navigationBarsPadding()
+            .padding(top = 10.dp),
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
+        )
+        androidx.compose.animation.AnimatedContent(
+            ui.settings,
+            transitionSpec = {
+                val ease = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(260, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+                val fade = androidx.compose.animation.core.tween<Float>(200)
+                // Settings comes in from the right; back goes the other way.
+                val way = if (targetState) 1 else -1
+                (androidx.compose.animation.slideInHorizontally(ease) { it * way / 3 } + androidx.compose.animation.fadeIn(fade))
+                    .togetherWith(androidx.compose.animation.slideOutHorizontally(ease) { -it * way / 3 } + androidx.compose.animation.fadeOut(fade))
+                    .using(androidx.compose.animation.SizeTransform(clip = true))
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            label = "party page",
+        ) { settings ->
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                // The invite card opening or closing slides what is under it.
+                .animateContentSize(androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+        ) {
+            if (settings) {
+                PartySettings(core, ui, p)
+                return@Column
+            }
+            Title(p.name, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                // + to invite, with the members' faces tucked behind it: the
+                // + and every face are one press, showing the invite.
+                val shown = p.members.take(5)
+                Row(
+                    Modifier.clip(RoundedCornerShape(18.dp)).clickable { ui.invite = !ui.invite }, // round: the + and faces, one press
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).background(Tonearm.hover), contentAlignment = Alignment.Center) {
+                        PlusMark()
+                    }
+                    Box(Modifier.offset(x = (-4).dp).width((shown.size * 26 + 10).dp).height(36.dp), contentAlignment = Alignment.CenterStart) {
+                        shown.forEachIndexed { i, m ->
+                            Box(Modifier.offset(x = (i * 26).dp)) { PartyAvatar(m.name, 36.dp, ring = Tonearm.raised) }
                         }
                     }
-                    PillButton("Join a Party") { ui.joining = true; ui.error = "" }
                 }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CodeBox(ui.code, { ui.code = it }, Modifier.weight(1f)) { join(ui.code) }
-                    PillButton(if (ui.busy) "Joining…" else "Join", primary = true) { join(ui.code) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton("Scan a QR code") {
-                        // Google's scanner screen reads it; no camera permission here.
-                        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-                        GmsBarcodeScanning.getClient(context, options).startScan()
-                            .addOnSuccessListener { barcode ->
-                                val found = core.partyCodeFrom(barcode.rawValue.orEmpty())
-                                if (found == null) ui.error = "That QR code isn't a Tonearm Party" else join(found)
-                            }
-                    }
-                    PillButton("Cancel") { ui.joining = false; ui.error = "" }
-                }
-            }
-            if (ui.error.isNotEmpty()) Text(ui.error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
-            return@Column
-        }
-
-        Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-            // The first few members, overlapping, and the name: a tap
-            // opens the members.
-            val shown = p.members.take(4)
-            Row(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
-                    .clickable { ui.members = !ui.members },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // At least one avatar's room, so the name never shifts as
-                // the members come in.
-                Box(Modifier.width((shown.size.coerceAtLeast(1) * 18 + 14).dp), contentAlignment = Alignment.CenterStart) {
-                    shown.forEachIndexed { i, m ->
-                        Box(Modifier.offset(x = (i * 18).dp)) { PartyAvatar(m.name, 32.dp, ring = Tonearm.bg) }
-                    }
-                }
-                Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
-                    Title(p.name, size = 17.sp, weight = FontWeight.Bold)
-                    Dim(partyLine(p), 13.sp)
-                }
-            }
-            PillButton("Invite") { ui.invite = !ui.invite }
-            Box {
+                Spacer(Modifier.weight(1f))
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { ui.menu = true },
+                    // Just the icon, as the queue's Party button.
+                    Modifier.size(40.dp).clip(CircleShape).clickable { ui.settings = true }, // round: settings
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.dots, size = 22.sp, filled = true) }
-                if (ui.menu) {
-                    // Read when the menu opens: whether it casts changes without the Party changing.
-                    var tv by remember { mutableStateOf(core.partyTv()) }
-                    // Read when the menu opens, as the TV's toggles are.
-                    var here by remember { mutableStateOf(core.partyListeningHere()) }
-                    PartyMenu(
-                        host = p.host,
-                        listeningHere = here.takeIf { !p.host },
-                        onListenHere = { on ->
-                            here = on
-                            scope.launch(Dispatchers.IO) { core.partyListenHere(on) }
-                        },
-                        tv = tv.takeIf { it.available },
-                        onTv = { part, on ->
-                            tv = when (part) {
-                                0 -> tv.copy(qr = on)
-                                1 -> tv.copy(members = on)
-                                else -> tv.copy(queue = on)
-                            }
-                            scope.launch(Dispatchers.IO) { core.setPartyTv(part.toUInt(), on) }
-                        },
-                        onDismiss = { ui.menu = false },
-                        onMembers = { ui.menu = false; ui.members = !ui.members },
-                        onEnd = { ui.menu = false; scope.launch(Dispatchers.IO) { core.partyEnd() } },
-                    )
+                ) { Icon(Icons.settings, size = 22.sp) }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier.height(36.dp).clip(RoundedCornerShape(Tonearm.button)).background(Tonearm.hover)
+                        .clickable { ending = true }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (p.host) "End" else "Leave", color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
             }
-        }
-        if (p.note.isNotEmpty()) Dim(p.note, 13.sp)
-        if (ui.invite) {
-            InviteCard(
-                p,
-                qr = remember(p.code) { core.partyQr(p.code) },
-                onCopy = { clipboard.setText(AnnotatedString(p.link)) },
-                onClose = { ui.invite = false },
-            )
-            // Friends to invite straight to the Party (docs/friends.md).
-            if (p.host) InviteFriends(core)
-        }
-        if (p.host) {
-            PartyToggle("Let others change what's playing", p.othersControl) {
-                scope.launch(Dispatchers.IO) { core.partySetOthers(!p.othersControl) }
+            if (p.note.isNotEmpty()) Dim(p.note, 12.sp, lines = 2, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            if (ui.invite) {
+                Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    InviteCard(
+                        p,
+                        qr = remember(p.code) { core.partyQr(p.code) },
+                        onCopy = { clipboard.setText(AnnotatedString(p.link)) },
+                        onClose = { ui.invite = false },
+                    )
+                    // Friends to invite straight to the Party (docs/friends.md).
+                    if (p.host) InviteFriends(core)
+                }
             }
-        }
-        if (ui.members) {
-            Column {
-                Dim("Members", 13.sp, modifier = Modifier.padding(bottom = 4.dp))
-                p.members.forEach { m ->
-                    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PartyAvatar(m.name, 36.dp)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Title(m.name, size = 15.sp)
-                            Dim(m.line, 13.sp)
-                        }
-                        if (p.host && !m.host) {
-                            PillButton("Remove") { scope.launch(Dispatchers.IO) { core.partyRemove(m.id) } }
-                        }
+            PartyLabel("Members · ${partyLine(p)}", top = 14.dp)
+            p.members.forEach { m ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PartyAvatar(m.name, 36.dp)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Title(m.name, size = 14.sp)
+                        if (m.line.isNotEmpty()) Dim(m.line, 12.sp)
+                    }
+                    if (p.host && !m.host) {
+                        PillButton("Remove") { scope.launch(Dispatchers.IO) { core.partyRemove(m.id) } }
                     }
                 }
             }
+            Spacer(Modifier.height(12.dp))
         }
+        }
+    }
+}
+
+/** A section's small grey heading, as the Devices sheet's. */
+@Composable
+private fun PartyLabel(text: String, top: Dp = 0.dp) {
+    Dim(text, 12.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = top, bottom = 6.dp))
+}
+
+/** The sheet's settings page, as Spotify's Guest controls, in this sheet's
+ *  look: back and the title, then Settings' own switch rows (as the
+ *  Collaborate sheet has them). The host has guest controls and what the
+ *  TV shows; a guest whether this phone plays too. */
+@Composable
+private fun PartySettings(core: Core, ui: PartyUi, p: PartyView) {
+    val scope = ui.scope
+    // Read when the page opens: these change without the Party changing.
+    var tv by remember { mutableStateOf(core.partyTv()) }
+    var here by remember { mutableStateOf(core.partyListeningHere()) }
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).clickable { ui.settings = false }, // round: the back arrow
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.back, size = 20.sp) }
+        Title("Party settings", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
+    }
+    val row = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+    if (p.host) {
+        PartyLabel("Guests", top = 8.dp)
+        SwitchSetting(
+            "Play, pause and skip songs", p.othersControl, row,
+            subtitle = "Everyone in the Party can control what's playing. Anyone can always add songs.",
+        ) { scope.launch(Dispatchers.IO) { core.partySetOthers(it) } }
+    } else {
+        PartyLabel("Listening", top = 8.dp)
+        SwitchSetting(
+            "Play on this phone", here, row,
+            subtitle = "Hear the Party here as well as on ${p.members.firstOrNull { it.host }?.name ?: "the host"}'s speaker.",
+        ) { on ->
+            here = on
+            scope.launch(Dispatchers.IO) { core.partyListenHere(on) }
+        }
+    }
+    if (tv.available) {
+        PartyLabel("On the TV", top = 14.dp)
+        fun setTv(part: Int, on: Boolean) {
+            tv = when (part) {
+                0 -> tv.copy(qr = on)
+                1 -> tv.copy(members = on)
+                else -> tv.copy(queue = on)
+            }
+            scope.launch(Dispatchers.IO) { core.setPartyTv(part.toUInt(), on) }
+        }
+        SwitchSetting("Join QR code", tv.qr, row) { setTv(0, it) }
+        SwitchSetting("Members", tv.members, row) { setTv(1, it) }
+        SwitchSetting("Up next", tv.queue, row) { setTv(2, it) }
+    }
+    Spacer(Modifier.height(12.dp))
+}
+
+/** A + drawn as two strokes, as the close mark is: the icon font is cut
+ *  down to the glyphs the app uses. */
+@Composable
+private fun PlusMark() {
+    Canvas(Modifier.size(18.dp)) {
+        val w = 2.dp.toPx()
+        drawLine(Tonearm.text, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(Tonearm.text, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), w, androidx.compose.ui.graphics.StrokeCap.Round)
     }
 }
 
@@ -360,59 +464,6 @@ private fun partyLine(p: PartyView): String = when {
     !p.host && p.playing.isNotEmpty() -> p.playing
     p.members.size <= 1 -> "Just you so far"
     else -> "${p.members.size} people"
-}
-
-/** ⋯: Members, and End the Party (Leave for a guest), in a small card
- *  under the button, as the desktop's menu. */
-@Composable
-private fun PartyMenu(
-    host: Boolean,
-    listeningHere: Boolean?,
-    onListenHere: (Boolean) -> Unit,
-    tv: PartyTv?,
-    onTv: (Int, Boolean) -> Unit,
-    onDismiss: () -> Unit,
-    onMembers: () -> Unit,
-    onEnd: () -> Unit,
-) {
-    val y = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
-    androidx.compose.ui.window.Popup(
-        alignment = Alignment.TopEnd,
-        offset = androidx.compose.ui.unit.IntOffset(0, y),
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.PopupProperties(focusable = true),
-    ) {
-        Column(
-            Modifier.width(200.dp).clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel)).padding(vertical = 6.dp),
-        ) {
-            MenuChoice("Members", Tonearm.text, onMembers)
-            if (listeningHere != null) {
-                // A guest hears the host's phone either way; this adds their own.
-                Column(Modifier.padding(horizontal = 12.dp)) {
-                    PartyToggle("Play on this phone", listeningHere) { onListenHere(!listeningHere) }
-                }
-            }
-            if (tv != null) {
-                // What the TV shows, for the host casting to Tonearm's own receiver.
-                Dim("On the TV", 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
-                Column(Modifier.padding(horizontal = 12.dp)) {
-                    PartyToggle("Join QR code", tv.qr) { onTv(0, !tv.qr) }
-                    PartyToggle("Members", tv.members) { onTv(1, !tv.members) }
-                    PartyToggle("Up next", tv.queue) { onTv(2, !tv.queue) }
-                }
-            }
-            MenuChoice(if (host) "End the Party" else "Leave the Party", Color(0xFFFF8095), onEnd)
-        }
-    }
-}
-
-@Composable
-private fun MenuChoice(text: String, color: Color, onClick: () -> Unit) {
-    Box(
-        Modifier.fillMaxWidth().height(46.dp).clickable(onClick = onClick).padding(horizontal = 16.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) { Title(text, size = 15.sp, color = color, weight = FontWeight.Medium) }
 }
 
 /** "Invite friends to your Party": Copy link and the code on the left,
@@ -563,13 +614,144 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
                 Text(if (busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
             Box(
-                Modifier.padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(22.dp))
+                Modifier.padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(Tonearm.button))
                     .clickable { if (!busy) onCancel() }.padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             }
         }
+    }
+}
+
+/**
+ * The queue's Party button opens this: Start a Party, or Join a Party with
+ * a code, a link or a QR scan. Styled as the join sheet (PartyJoinSheet),
+ * which takes over once a code is found. Keep it like the desktop's.
+ */
+@Composable
+fun PartyChooser(core: Core, ui: PartyUi) {
+    val context = LocalContext.current
+    fun close() { if (!ui.busy) { ui.chooser = false; ui.joining = false; ui.error = "" } }
+    fun join(text: String) = ui.ask(core, text)
+    androidx.compose.ui.window.Dialog(onDismissRequest = { close() }) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.size(52.dp).clip(CircleShape).background(Tonearm.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(
+                    androidx.compose.ui.res.painterResource(R.drawable.ic_button_party), null,
+                    Modifier.size(28.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.accent),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                if (ui.joining) "Join a Party" else "Party",
+                color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (ui.joining) "Type the code or paste the link a friend sent, or scan their QR code."
+                else "Listen together. Everyone adds songs to the same queue.",
+                color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+            if (!ui.joining) {
+                PartyChoiceRow(R.drawable.ic_button_party, if (ui.busy) "Starting…" else "Start a Party", "Friends join with a code or link") {
+                    if (ui.busy) return@PartyChoiceRow
+                    ui.busy = true
+                    ui.error = ""
+                    ui.scope.launch {
+                        try {
+                            val name = myName(core, context)
+                            val result = withContext(Dispatchers.IO) { runCatching { core.partyStart(name) } }
+                            val failure = result.exceptionOrNull()
+                            if (failure != null) ui.error = failure.message ?: "Couldn't start a Party"
+                            else { ui.chooser = false; ui.refresh(core); ui.sheet = true }
+                        } finally {
+                            ui.busy = false
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                PartyChoiceRow(R.drawable.ic_party_members, "Join a Party", "Use a code, a link or a QR code") {
+                    if (!ui.busy) { ui.joining = true; ui.error = "" }
+                }
+            } else {
+                CodeBox(ui.code, { ui.code = it }, Modifier.fillMaxWidth()) { join(ui.code) }
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(Tonearm.button))
+                        .background(Tonearm.hover).border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.button))
+                        .clickable {
+                            // Google's scanner screen reads it; no camera permission here.
+                            val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+                            GmsBarcodeScanning.getClient(context, options).startScan()
+                                .addOnSuccessListener { barcode ->
+                                    val found = core.partyCodeFrom(barcode.rawValue.orEmpty())
+                                    if (found == null) ui.error = "That QR code isn't a Tonearm Party" else join(found)
+                                }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Scan a QR code", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            }
+            if (ui.error.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(ui.error, color = Color(0xFFFF8095), fontFamily = Tonearm.font, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(18.dp))
+            if (ui.joining) {
+                val press = remember { MutableInteractionSource() }
+                val pressed by press.collectIsPressedAsState()
+                val ready = ui.code.isNotBlank()
+                Box(
+                    Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(Tonearm.button))
+                        .background((if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent).copy(alpha = if (ready) 1f else 0.4f))
+                        .clickable(interactionSource = press, indication = null) { if (ready) join(ui.code) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (ui.busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            }
+            Box(
+                Modifier.padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(Tonearm.button))
+                    .clickable { if (ui.joining) { ui.joining = false; ui.error = "" } else close() }
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (ui.joining) "Back" else "Not now", color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+/** One of the chooser's two ways in: an icon, a title and a line under it,
+ *  as the join sheet's rows, with an arrow for where it leads. */
+@Composable
+private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(Tonearm.hover)
+            .border(1.dp, Tonearm.line, RoundedCornerShape(12.dp))
+            .clickable(onClick = onPick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Image(
+            androidx.compose.ui.res.painterResource(icon), null,
+            Modifier.size(24.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.text),
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(title, color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
+        }
+        Icon(Icons.right, size = 18.sp, color = Tonearm.dim)
     }
 }
 

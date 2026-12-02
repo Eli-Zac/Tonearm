@@ -32,6 +32,18 @@ const KEYS: [&str; 11] = [
     "cast-titles",
     "cast-queue",
 ];
+/// Settings kept inside the services settings (with keys and sign-ins that
+/// never sync): the account key, and the field it is.
+const SERVICE_KEYS: [(&str, &str); 2] = [("discord-status", "discord_status"), ("discord-party-button", "discord_party_button")];
+
+fn service_field<'a>(settings: &'a mut crate::services::Settings, field: &str) -> Option<&'a mut String> {
+    match field {
+        "discord_status" => Some(&mut settings.discord_status),
+        "discord_party_button" => Some(&mut settings.discord_party_button),
+        _ => None,
+    }
+}
+
 /// A pin is the key `pin/<page id>` holding the item as JSON.
 const PIN: &str = "pin/";
 /// A transition chosen by hand is `transition/<from video id>/<to video id>`
@@ -87,6 +99,12 @@ fn read_local() -> BTreeMap<String, String> {
             all.insert(key.to_string(), value);
         }
     }
+    let mut services = crate::services::Settings::load();
+    for (key, field) in SERVICE_KEYS {
+        if let Some(value) = service_field(&mut services, field).filter(|v| !v.is_empty()) {
+            all.insert(key.to_string(), value.clone());
+        }
+    }
     for item in QuickAccess::load().items() {
         if let Some(id) = &item.browse_id {
             all.insert(format!("{PIN}{id}"), item.to_json().to_string());
@@ -133,6 +151,12 @@ fn write_local(key: &str, value: Option<&str>) {
                 }
             }
             None => library::set_playlist_mix(id, false),
+        }
+    } else if let Some((_, field)) = SERVICE_KEYS.iter().find(|(k, _)| *k == key) {
+        let mut services = crate::services::Settings::load();
+        if let Some(slot) = service_field(&mut services, field) {
+            *slot = value.unwrap_or("").to_string();
+            let _ = services.save();
         }
     } else if KEYS.contains(&key) {
         // A sync that turns crossfade off keeps the length it had here.

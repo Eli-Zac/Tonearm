@@ -440,6 +440,36 @@ async function readAnalyses(s: Session, env: Env, url: URL): Promise<Response> {
   return json({ analyses });
 }
 
+const MAX_DJ = 512 * 1024; // the day's mixes, as JSON
+
+// GET /v1/dj  ->  {day, data}, or {} before any device made them
+async function readDj(s: Session, env: Env): Promise<Response> {
+  const row = await env.DB.prepare("SELECT day, data FROM dj_mixes WHERE account_id = ?")
+    .bind(s.account_id)
+    .first();
+  return json(row ? { day: row.day, data: row.data } : {});
+}
+
+// PUT /v1/dj {day, data}  ->  {day, data}: the mixes kept for that day.
+// The first device to send a day's mixes wins; one sending the same day
+// later gets those back instead, so all devices show the same mixes.
+async function writeDj(s: Session, env: Env, req: Request): Promise<Response> {
+  const input = await body(req);
+  const day = String(input.day ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Fail(400, "bad day");
+  const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
+  if (data.length > MAX_DJ) throw new Fail(413, "mixes too large");
+  await env.DB.prepare(
+    `INSERT INTO dj_mixes (account_id, day, data, updated) VALUES (?, ?, ?, ?)
+     ON CONFLICT(account_id) DO UPDATE SET day = excluded.day, data = excluded.data,
+       updated = excluded.updated
+     WHERE excluded.day > dj_mixes.day`,
+  )
+    .bind(s.account_id, day, data, Date.now())
+    .run();
+  return readDj(s, env);
+}
+
 const PARTY_FAILS_PER_MINUTE = 60; // lookups of codes that don't exist, across everyone
 
 const room = (env: Env, code: string) => env.PARTY.get(env.PARTY.idFromName(code));
@@ -583,6 +613,8 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path.startsWith("/v1/analysis/") && method === "PUT") {
       return writeAnalysis(s, env, req, cleanVideoId(decodeURIComponent(path.slice("/v1/analysis/".length))));
     }
+    if (path === "/v1/dj" && method === "GET") return readDj(s, env);
+    if (path === "/v1/dj" && method === "PUT") return writeDj(s, env, req);
     if (path === "/v1/discord" && method === "GET") return discord.linkStatus(s, env);
     if (path === "/v1/discord" && method === "DELETE") return discord.unlink(s, env);
     if (path === "/v1/discord/link" && method === "POST") return discord.startLink(s, env, url);

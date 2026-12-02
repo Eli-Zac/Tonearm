@@ -41,14 +41,14 @@ impl Tonearm {
         for pin in pins.items() {
             add(pin, true, &mut out);
         }
+        // Then songs played and pages opened, newest first, mixed as
+        // YouTube Music's speed dial does. Pages alone used to come first
+        // and fill every place, so no song ever showed.
         let taste = self.taste.lock().unwrap();
-        for opened in taste.recent(false, MOST) {
-            if quick_access::can_pin(&opened) {
-                add(&opened, false, &mut out);
+        for recent in taste.recent_all(MOST * 2) {
+            if quick_access::can_pin(&recent) {
+                add(&recent, false, &mut out);
             }
-        }
-        for played in taste.recent(true, MOST) {
-            add(&played, false, &mut out);
         }
         out
     }

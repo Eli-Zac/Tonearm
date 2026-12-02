@@ -16,6 +16,8 @@ pub struct Parts {
     releases: Option<Page>,
     /// The account's play history. Only when signed in.
     played: Option<Page>,
+    /// Today's Tonearm DJ mixes.
+    dj: Vec<crate::dj::Mix>,
     /// Folded names of the artists the account follows.
     followed: Vec<String>,
 }
@@ -26,6 +28,7 @@ pub fn fetch(client: &Client) -> Parts {
     let signed_in = client.signed_in();
     std::thread::scope(|scope| {
         let releases = scope.spawn(|| client.browse("FEmusic_new_releases", None).ok());
+        let dj = scope.spawn(crate::dj::mixes);
         let played = scope.spawn(|| {
             signed_in
                 .then(|| client.browse("FEmusic_history", None).ok())
@@ -51,6 +54,7 @@ pub fn fetch(client: &Client) -> Parts {
         Parts {
             home,
             releases: releases.join().ok().flatten(),
+            dj: dj.join().unwrap_or_default(),
             played: played.join().ok().flatten(),
             followed: followed.join().unwrap_or_default(),
         }
@@ -241,6 +245,7 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
 
     let ours = [
         shelf("Jump back in", jump),
+        crate::dj::shelf(&parts.dj),
         listen_again.filter(|s| !s.items.is_empty()),
         shelf("Made for you", mixes),
         shelf("Recently played", recent),

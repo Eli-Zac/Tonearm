@@ -191,7 +191,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable
             // The heading beside the back button.
             Row(Modifier.padding(top = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.offset(x = (-8).dp).size(40.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onBack),
+                    Modifier.offset(x = (-8).dp).size(40.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onBack), // round: the back arrow
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.back, size = 20.sp)
@@ -491,30 +491,46 @@ private fun PlaybackPage(core: Core) {
 
 @Composable
 private fun CustomizationPage(core: Core) {
+    // Grouped under headings, as on the desktop.
+    SettingsHeading("Covers", "What shows in the cover's place.")
     Card {
-        ChoiceSetting(
-            "Now playing cover",
-            "What Now playing shows for the cover. Animated cover is the album's moving cover from Apple Music, when it has one. Without a clip, the still cover shows.",
-            remember(Prefs.version) { core.coverChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setCover(it.toUInt())
-            Prefs.changed()
-            Prefs.syncSoon(core)
+        Column {
+            ChoiceSetting(
+                "Now playing cover",
+                "What Now playing shows for the cover. Animated cover is the album's moving cover from Apple Music, when it has one. Without a clip, the still cover shows.",
+                remember(Prefs.version) { core.coverChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setCover(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            ChoiceSetting(
+                "Music videos",
+                "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
+                remember(Prefs.version) { core.musicVideosChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setMusicVideos(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
         }
     }
+    SettingsHeading("Look", "The cover's colours behind Now playing.")
     Card {
         ChoiceSetting(
-            "Music videos",
-            "A music video plays in the cover's place, in step with the song. Wi-Fi only keeps to the still frame on mobile data.",
-            remember(Prefs.version) { core.musicVideosChoices() },
+            "Background style",
+            "How the cover's colours move behind Now playing. Flowing swirls them like ink in water. Mesh drifts soft patches of the cover's main colours past each other.",
+            remember(Prefs.version) { core.backdropStyleChoices() },
             Modifier.padding(20.dp),
         ) {
-            core.setMusicVideos(it.toUInt())
+            core.setBackdropStyle(it.toUInt())
             Prefs.changed()
-            Prefs.syncSoon(core)
         }
     }
+    SettingsHeading("Lyrics")
     Card {
         ChoiceSetting(
             "Translate lyrics",
@@ -527,23 +543,41 @@ private fun CustomizationPage(core: Core) {
             Prefs.syncSoon(core)
         }
     }
-    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Title("Cast screen", size = 20.sp, weight = FontWeight.ExtraBold)
-        Text(
-            "What the TV shows when you cast to it.",
-            color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
-        )
-    }
-    for ((part, title) in listOf("Lyrics", "Album cover", "Song titles", "Up next").withIndex()) {
-        Card {
-            var on by remember(Prefs.version) { mutableStateOf(core.castPart(part.toUInt())) }
-            SwitchSetting(title, on, Modifier.padding(20.dp)) {
-                on = it
-                core.setCastPart(part.toUInt(), it)
-                Prefs.syncSoon(core)
+    SettingsHeading("Cast screen", "What the TV shows when you cast to it.")
+    Card {
+        Column {
+            for ((part, title) in listOf("Lyrics", "Album cover", "Song titles", "Up next").withIndex()) {
+                if (part > 0) SettingsDivider()
+                var on by remember(Prefs.version) { mutableStateOf(core.castPart(part.toUInt())) }
+                SwitchSetting(title, on, Modifier.padding(20.dp)) {
+                    on = it
+                    core.setCastPart(part.toUInt(), it)
+                    Prefs.syncSoon(core)
+                }
             }
         }
     }
+}
+
+/** A settings page's heading over a card of settings, with what they are
+ *  about under it when there is something to say. */
+@Composable
+private fun SettingsHeading(title: String, about: String? = null) {
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Title(title, size = 20.sp, weight = FontWeight.ExtraBold)
+        if (about != null) {
+            Text(
+                about,
+                color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
+            )
+        }
+    }
+}
+
+/** A thin line between two settings in a card, short of its edges. */
+@Composable
+private fun SettingsDivider() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Color(0x0FFFFFFF)))
 }
 
 @Composable
@@ -744,6 +778,7 @@ private fun DiscordPage(core: Core) {
             Modifier.padding(20.dp),
         ) {
             core.setDiscordStatus(it.toUInt())
+            Prefs.syncSoon(core)
             shown = core.connections()
         }
     }
@@ -755,6 +790,7 @@ private fun DiscordPage(core: Core) {
             subtitle = "While you host a Party, your status shows a Listen along button that opens its join link. Anyone who can see your status can join. Shows through your Tonearm account's link or a computer's Discord app.",
         ) {
             core.setDiscordPartyButton(it)
+            Prefs.syncSoon(core)
             shown = core.connections()
         }
     }
@@ -1384,7 +1420,7 @@ internal fun ChoicePicker(
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
                 Text(
                     "Cancel", color = Tonearm.accent, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onDismiss)
+                    modifier = Modifier.clip(RoundedCornerShape(Tonearm.button)).clickable(onClick = onDismiss)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }

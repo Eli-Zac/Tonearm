@@ -54,8 +54,8 @@ private val slideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 /**
  * The queue as a full-screen sheet over Now playing, as Spotify's phone
  * queue: it rises from the queue button and goes with a swipe down or the
- * X. One list holds the Party, the song playing and what plays next, so
- * the Party scrolls away and the songs get the screen. A slim player along
+ * X. In a Party, the Party sits above the list as one button opening its
+ * sheet; the list holds the song playing and what plays next. A slim player along
  * the bottom keeps play and pause at hand; tapping it goes back.
  */
 @Composable
@@ -94,13 +94,27 @@ private fun QueueSheetBody(
         )
         Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 20.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Title("Queue", size = 22.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            // Not in a Party: the Party button opens Start or Join over the
+            // queue. In one, the Party bar under the header opens its sheet.
+            if (party.party == null) {
+                Box(Modifier.size(44.dp).clip(CircleShape).clickable { party.chooser = true }, contentAlignment = Alignment.Center) {
+                    androidx.compose.foundation.Image(
+                        androidx.compose.ui.res.painterResource(R.drawable.ic_button_party), "Party",
+                        Modifier.size(22.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.text),
+                    )
+                }
+            }
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
                 CloseMark()
             }
         }
+        // In a Party: the Party as one button, held above the list, opening
+        // its sheet.
+        PartyBar(party, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         QueuePane(core, party, onMenu, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp))
         PlayerStrip(now, controller, onClose)
     }
+    if (party.chooser) PartyChooser(core, party)
 }
 
 /** The song playing, slim, along the sheet's foot: its cover, name and
@@ -125,12 +139,12 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
     }
 }
 
-/** Items in the list before the first song up next: the Party, "Now
- *  playing", the song playing and "Next up". */
-private const val LEAD = 4
+/** Items in the list before the first song up next: "Now playing", the
+ *  song playing and "Next up". */
+private const val LEAD = 3
 
 /**
- * The Party, the song playing, then the songs up next, all in one list.
+ * The song playing, then the songs up next, all in one list.
  * Tap a song to play it, long press it for its menu. Drag one by its
  * handle to a new place: a raised copy follows the finger, the rows it
  * passes step aside to open the gap it will drop into, and near the top or
@@ -198,10 +212,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     }
 
     if (index !in songs.indices) {
-        Column(modifier) {
-            PartyHeader(core, party)
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Dim("Play something to start a queue", 15.sp) }
-        }
+        Box(modifier, contentAlignment = Alignment.Center) { Dim("Play something to start a queue", 15.sp) }
         return
     }
     val upNext = songs.subList(index + 1, songs.size)
@@ -289,8 +300,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 state = list,
                 userScrollEnabled = from < 0,
             ) {
-                // LEAD counts these four.
-                item(key = "party") { PartyHeader(core, party) }
+                // LEAD counts these three.
                 item(key = "now-label") { SectionLabel("Now playing") }
                 item(key = "now") {
                     QueueRow(songs[index], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })

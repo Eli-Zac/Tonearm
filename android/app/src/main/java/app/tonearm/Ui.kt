@@ -12,6 +12,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,6 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
@@ -102,6 +107,12 @@ interface Actions {
     fun pageMenu(item: Item, followed: Boolean) = menu(item)
     /** The video id playing, to mark its row. */
     val playing: String?
+    /** Whether that song is playing now rather than paused, so its play
+     *  button's bars move. */
+    val playingNow: Boolean get() = false
+    /** Pauses the song playing, or plays it on: a play button on what is
+     *  already playing, as the desktop's. */
+    fun togglePlay() {}
     /** An album's moving cover as a local file, when it has one and
      *  Settings shows moving covers. Blocks. */
     fun albumMotion(album: String, artist: String, firstSong: String): String? = null
@@ -111,7 +122,7 @@ interface Actions {
     fun playlistMixEnabled(playlistId: String): Boolean = false
     fun setPlaylistMix(playlistId: String, on: Boolean, onComplete: () -> Unit = {}) = onComplete()
     /** Tempo, key and transition labels for the songs of a mixed playlist. */
-    fun mixRows(playlistId: String, videoIds: List<String>): List<MixRow> = emptyList()
+    fun mixRows(playlistId: String, songs: List<Item>): List<MixRow> = emptyList()
     /** Opens the editor for the transition from one song into the next. */
     fun editMix(from: Item, to: Item) {}
     /** Follows an artist, or stops. */
@@ -171,7 +182,7 @@ fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier
 }
 
 @Composable
-fun Art(url: String?, size: Dp, shape: Shape = RoundedCornerShape(8.dp), modifier: Modifier = Modifier) {
+fun Art(url: String?, size: Dp, shape: Shape = RoundedCornerShape(8.dp), modifier: Modifier = Modifier, width: Dp = size) {
     // A bone sweeps where the cover is coming, as the desktop's
     // `ArtPending`; one that never comes stops it after a while, so an
     // idle screen stays idle.
@@ -181,7 +192,7 @@ fun Art(url: String?, size: Dp, shape: Shape = RoundedCornerShape(8.dp), modifie
         kotlinx.coroutines.delay(8000)
         loading = false
     }
-    Box(modifier.size(size).clip(shape).background(Tonearm.raised)) {
+    Box(modifier.size(width, size).clip(shape).background(Tonearm.raised)) {
         if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
         AsyncImage(
             model = model,
@@ -201,7 +212,11 @@ fun Art(url: String?, size: Dp, shape: Shape = RoundedCornerShape(8.dp), modifie
  *  YouTube Music's own line for the rest. On the All search tab it starts
  *  with what kind of thing it is, unless the line says so already. */
 fun Item.line(showAlbum: Boolean = true): String {
-    val base = if (kind == ItemKind.SONG && artist.isNotEmpty()) {
+    val base = if (wide) {
+        // A video in search results: who put it up and how many have
+        // watched it, as YouTube Music says. Its length is at the right.
+        subtitle.split(" • ").filterNot { it.matches(Regex("\\d+(:\\d\\d)+")) }.joinToString(" • ")
+    } else if (kind == ItemKind.SONG && artist.isNotEmpty()) {
         listOf(artist, if (showAlbum) album else "").filter { it.isNotEmpty() }.joinToString(" • ")
     } else {
         subtitle
@@ -232,7 +247,9 @@ fun ItemRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (rank > 0) Rank(rank, item.trend, playing)
-        Art(item.thumb, 50.dp, if (item.round()) CircleShape else RoundedCornerShape(8.dp))
+        // A video in search results keeps its own 16:9 shape.
+        Art(item.thumb, 50.dp, if (item.round()) CircleShape else RoundedCornerShape(8.dp),
+            width = if (item.wide) 89.dp else 50.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -521,8 +538,8 @@ fun LazyListScope.shelf(
                 // all" plays them in order, as YouTube Music's.
                 if (shelf.layout == ShelfLayout.GRID && shelf.moreId == null && shelf.items.any { it.videoId != null }) {
                     Box(
-                        Modifier.padding(end = 8.dp).height(34.dp).clip(RoundedCornerShape(17.dp))
-                            .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(17.dp))
+                        Modifier.padding(end = 8.dp).height(34.dp).clip(RoundedCornerShape(Tonearm.button))
+                            .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(Tonearm.button))
                             .clickable { actions.playList(shelf.items.filter { it.videoId != null }, 0) }
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
@@ -533,7 +550,7 @@ fun LazyListScope.shelf(
                 // A quiet "Show all" on the right, as the desktop's shelf titles.
                 shelf.moreId?.let { id ->
                     Box(
-                        Modifier.height(28.dp).clip(RoundedCornerShape(14.dp))
+                        Modifier.height(28.dp).clip(RoundedCornerShape(Tonearm.button))
                             .clickable { actions.open(id, shelf.moreParams, shelf.title) }
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
@@ -545,6 +562,19 @@ fun LazyListScope.shelf(
         }
     }
     when (shelf.layout) {
+        // Search's pick, as the desktop's: a card of its own.
+        ShelfLayout.LIST if shelf.title == "Top result" && shelf.items.size == 1 -> item(contentType = "top") {
+            val item = shelf.items[0]
+            val playing = item.videoId != null && item.videoId == actions.playing
+            TopResultCard(
+                item,
+                playing = playing,
+                onClick = { if (item.videoId != null) actions.playList(shelf.items, 0) else actions.tap(item) },
+                onPlay = { if (playing) actions.togglePlay() else actions.playItem(item) },
+                onMenu = { actions.menu(item) },
+                running = playing && actions.playingNow,
+            )
+        }
         ShelfLayout.LIST -> itemsIndexed(shelf.items, contentType = { _, _ -> "row" }) { i, item ->
             Column {
                 // A Spotify song not matched yet has no menu to offer.
@@ -708,6 +738,9 @@ fun PageHeader(
         val play: (() -> Unit)? = when {
             spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
             header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
+            // A Tonearm DJ mix is Tonearm's own, not a YouTube Music
+            // playlist: its songs, in the order they mix.
+            header.mixLocked && songs.isNotEmpty() -> { { actions.playListFromPlaylist(songs, 0, header.playlistId!!) } }
             header.playlistId != null -> { { actions.playItem(playlistItem(header.playlistId!!, header.title)) } }
             songs.isNotEmpty() -> { { actions.playList(songs, 0) } }
             else -> null
@@ -792,7 +825,8 @@ fun PageHeader(
                 if (mixing == null) {
                     Bone(Modifier.padding(end = 4.dp).size(48.dp), CircleShape)
                 } else {
-                    MixButton(mixing) { onMixToggle(!mixing) }
+                    // A Tonearm DJ mix always mixes: the button stays on.
+                    MixButton(mixing || header.mixLocked) { if (!header.mixLocked) onMixToggle(!mixing) }
                 }
             }
             play?.let {
@@ -1001,6 +1035,90 @@ fun playlistItem(playlistId: String, title: String) = Item(
     libraryPlaylist = null, saved = false, color = null, trend = Trend.NONE,
 )
 
+/**
+ * Search's top result, as the desktop's: a raised card lit by its own
+ * cover, blurred, with the cover large, the title large under nothing
+ * else, what kind of thing it is, and a play button.
+ */
+/**
+ * Three bars, as the desktop's `Bars`: moving while the song plays, still
+ * at their resting heights while it is paused.
+ */
+@Composable
+fun PlayingBars(running: Boolean, color: Color = Color.White, height: Dp = 16.dp) {
+    val time = if (running) {
+        rememberInfiniteTransition(label = "bars")
+            .animateFloat(0f, 3600f, infiniteRepeatable(tween(6_000, easing = LinearEasing)), label = "t").value
+    } else 0f
+    Row(Modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+        repeat(3) { i ->
+            val share = if (running) {
+                0.25f + 0.75f * kotlin.math.abs(kotlin.math.sin(Math.toRadians((time * (0.33f + i * 0.07f) + i * 70f).toDouble())).toFloat())
+            } else listOf(0.5f, 0.8f, 0.35f)[i]
+            Box(Modifier.width(3.5.dp).fillMaxHeight(share).clip(RoundedCornerShape(2.dp)).background(color))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TopResultCard(
+    item: Item, playing: Boolean, onClick: () -> Unit, onPlay: () -> Unit, onMenu: () -> Unit,
+    /** It is the song playing and not paused: its button's bars move. */
+    running: Boolean = false,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
+            .clip(shape).background(Tonearm.raised)
+            .combinedClickable(onClick = onClick, onLongClick = onMenu),
+    ) {
+        // The cover, blurred and dimmed, as a wash behind the card.
+        if (item.thumb.isNotEmpty()) {
+            AsyncImage(
+                model = item.thumb,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize().blur(40.dp).graphicsLayer { alpha = 0.55f },
+            )
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.horizontalGradient(0f to Color(0x66000000), 1f to Color(0xB3000000)),
+                ),
+            )
+        }
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Art(
+                item.thumb, 88.dp,
+                if (item.round()) CircleShape else RoundedCornerShape(10.dp),
+                width = if (item.wide) 156.dp else 88.dp,
+            )
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Title(item.title, size = 22.sp, weight = FontWeight.Bold, color = if (playing) Tonearm.accent else Tonearm.text)
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (item.explicit) Explicit()
+                    Dim(item.line())
+                }
+            }
+            if (playing) {
+                // What is playing shows its bars, as the desktop's play
+                // buttons do, and pauses or plays on from here.
+                Box(
+                    Modifier.padding(start = 10.dp).size(48.dp).clip(CircleShape)
+                        .background(Tonearm.accent).clickable(onClick = onPlay),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlayingBars(running)
+                }
+            } else if (item.videoId != null || item.playlistId != null || item.browseId != null) {
+                Box(Modifier.padding(start = 10.dp)) {
+                    RoundButton(Icons.play, accent = true, size = 48.dp, onClick = onPlay)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClick: () -> Unit) {
     Box(
@@ -1129,7 +1247,7 @@ fun PillButton(
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
     Box(
-        modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(background)
+        modifier.height(36.dp).clip(RoundedCornerShape(Tonearm.button)).background(background)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
@@ -1305,6 +1423,8 @@ private fun PageViewBody(
             // Any playlist can mix, as on the desktop: Replay Mix too, not
             // only the user's own.
             val canMix = header?.canMix == true && playlistId != null
+            // Tonearm DJ's mixes always mix.
+            val mixLocked = header?.mixLocked == true
             // The user's own YouTube Music playlist: songs can come out.
             val canRemove = header?.editable == true && playlistId != null && !(pageId?.startsWith("spotify:") ?: false)
             var removing by remember(key) { mutableStateOf<Item?>(null) }
@@ -1317,19 +1437,19 @@ private fun PageViewBody(
             val mixItems = remember(songs) { songs.mapNotNull { item -> item.videoId?.let { it to item } }.toMap() }
             // Again after a sync, which can bring mix mode from another device.
             LaunchedEffect(canMix, playlistId, MixSaves.synced) {
-                mixing = if (canMix && playlistId != null) {
-                    withContext(Dispatchers.IO) { actions.playlistMixEnabled(playlistId) }
+                mixing = if (canMix) {
+                    mixLocked || withContext(Dispatchers.IO) { actions.playlistMixEnabled(playlistId) }
                 } else {
                     false
                 }
             }
             LaunchedEffect(canMix, playlistId, mixing, songIds, mixRefresh, MixSaves.count) {
-                if (!canMix || playlistId == null || mixing != true) {
+                if (!canMix || mixing != true) {
                     mixRows = emptyMap()
                     return@LaunchedEffect
                 }
                 while (true) {
-                    val rows = withContext(Dispatchers.IO) { actions.mixRows(playlistId, songIds) }
+                    val rows = withContext(Dispatchers.IO) { actions.mixRows(playlistId, songs.filter { it.videoId != null }) }
                     mixRows = rows.associateBy { it.fromVideoId }
                     if (rows.none { it.analyzing }) break
                     delay(750)
@@ -1461,7 +1581,8 @@ private fun PageViewBody(
                     }
                 }
                 val onAlbum = shown.header?.label in setOf("Album", "EP", "Single")
-                val sourcePlaylist = playlistId?.takeIf { shown.header?.label == "Playlist" }
+                // A Tonearm DJ mix's songs play from it, so they mix.
+                val sourcePlaylist = playlistId?.takeIf { shown.header?.label == "Playlist" || mixLocked }
                 shown.shelves.forEach {
                     shelf(it, actions, onAlbum, mixing == true, mixRows, sourcePlaylist, mixItems, spotifyId,
                         onRemove = if (canRemove) ({ removing = it }) else null)
@@ -1469,7 +1590,7 @@ private fun PageViewBody(
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.
                 if (loadingMore) items(3) { RowSkeleton(it + 5) }
-                if (canRecommend && playlistId != null) {
+                if (canRecommend) {
                     item(contentType = "title") {
                         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 10.dp)) {
                             Title("Recommended", size = 20.sp, weight = FontWeight.Bold)
@@ -1641,7 +1762,7 @@ fun Message(text: String) {
 @Composable
 fun FloatingButton(label: String, compact: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        modifier.height(48.dp).clip(CircleShape).background(Tonearm.text)
+        modifier.height(48.dp).clip(RoundedCornerShape(Tonearm.button)).background(Tonearm.text)
             .clickable(onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

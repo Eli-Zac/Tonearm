@@ -8,8 +8,6 @@
 
 use crate::analysis::Analysis;
 use crate::innertube::model::Item;
-#[cfg(test)]
-use crate::mix::{Param, Side, Transition};
 use crate::transition::{self, Preset, Settings};
 use crate::{credits, library, App, AppWindow, MixSong, Place};
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -92,14 +90,17 @@ impl App {
 
     /// Marks a playlist's header as able to mix, and whether it does.
     pub fn show_mix_header(&self, data: &mut crate::PageHeader, playlist: bool) {
+        let key = self.page_key();
+        // Tonearm DJ's mixes always mix: the button stays on.
+        data.mix_locked = playlist && tonearm_core::dj::is_dj(&key);
         data.can_mix = playlist;
-        data.mixing = playlist && self.mixed_playlists.borrow().contains(&self.page_key());
+        data.mixing = playlist && (data.mix_locked || self.mixed_playlists.borrow().contains(&key));
     }
 
     /// The Mix button on a playlist.
     pub fn toggle_mix(self: &Rc<Self>) {
         let key = self.page_key();
-        if key.is_empty() {
+        if key.is_empty() || tonearm_core::dj::is_dj(&key) {
             return;
         }
         let on = !self.mixed_playlists.borrow().contains(&key);
@@ -139,6 +140,9 @@ impl App {
     /// songs already on this computer are queued for analysis first.
     pub fn show_mix_rows(&self) {
         self.mix_rows(true);
+        // Transition chips came or went, and rows with them, as when
+        // Recommended fills: the list's height changed.
+        self.tally_rows();
     }
 
     /// As `show_mix_rows`, for the analyzer's news: queues nothing more.
@@ -153,8 +157,13 @@ impl App {
         let summaries = if mixing { library::summaries(&ids) } else { Default::default() };
         // Songs already on this computer can be worked out now, so they
         // show as waiting rather than missing.
+        // Videos are never analysed, as when they play.
         if mixing && queue {
-            for id in &ids {
+            let song_ids = songs
+                .iter()
+                .filter(|(_, item)| !tonearm_core::innertube::is_video(item))
+                .filter_map(|(_, item)| item.video_id.as_ref());
+            for id in song_ids {
                 if !summaries.contains_key(id) {
                     crate::analysis::request(id);
                 }
@@ -183,7 +192,10 @@ impl App {
                 None => (String::new(), String::new()),
             };
             // 0 known, 1 being analyzed, 2 waiting, 3 nothing to analyze yet.
-            let state = if !mixing || summaries.contains_key(video_id) {
+            // A video is never analysed, so it waits for nothing: its
+            // tempo and key are just left empty.
+            let video = tonearm_core::innertube::is_video(item);
+            let state = if !mixing || video || summaries.contains_key(video_id) {
                 0
             } else {
                 match crate::analysis::progress(video_id) {
@@ -821,193 +833,6 @@ impl App {
     }
 }
 
-/// The picture's size in the editor, in logical pixels: the side panel's
-/// width less its padding, by the graph's height in `app.slint`. Paths are
-/// drawn at this size, as Slint keeps a path's proportions.
-#[cfg(test)]
-pub const PICTURE_WIDTH: f64 = 340.0;
-#[cfg(test)]
-pub const PICTURE_HEIGHT: f64 = 230.0;
-
-/// Draws a transition: the song going out in the top half, the one coming
-/// in below, from a little before the mix to a little after.
-#[cfg(test)]
-struct Picture<'a> {
-    plan: &'a Transition,
-    out_length: f64,
-    /// Seconds of the transition at the left and right edges.
-    from: f64,
-    to: f64,
-}
-
-/// Points along each line.
-#[cfg(test)]
-const STEPS: usize = 170;
-
-#[cfg(test)]
-impl<'a> Picture<'a> {
-    /// The next song's speed through the mix.
-    fn in_speed(&self) -> f64 {
-        self.plan
-            .lanes
-            .iter()
-            .find(|l| l.side == Side::In && l.param == Param::Speed)
-            .and_then(|l| l.value(0.0))
-            .unwrap_or(1.0) as f64
-    }
-
-    fn new(plan: &'a Transition, out_length: f64) -> Picture<'a> {
-        let pad = (plan.length * 0.3).max(2.0);
-        Picture { plan, out_length, from: -pad, to: plan.length + pad }
-    }
-
-    fn x(&self, t: f64) -> f64 {
-        (t - self.from) / (self.to - self.from) * PICTURE_WIDTH
-    }
-
-    /// Where the mix starts and ends, as shares of the width, for the card
-    /// drawn behind it.
-    fn card(&self) -> (f32, f32) {
-        ((self.x(0.0) / PICTURE_WIDTH) as f32, (self.x(self.plan.length) / PICTURE_WIDTH) as f32)
-    }
-
-    /// A song's half: its top and its height.
-    fn half(side: Side) -> (f64, f64) {
-        let h = PICTURE_HEIGHT / 2.0;
-        if side == Side::Out { (0.0, h) } else { (h, h) }
-    }
-
-    /// A value from 0 to 1 as a height in a song's half.
-    fn y(side: Side, value: f32) -> f64 {
-        let (top, h) = Self::half(side);
-        top + h * 0.16 + (1.0 - value.clamp(0.0, 1.0) as f64) * h * 0.68
-    }
-
-    fn line(&self, side: Side, value: impl Fn(f64) -> Option<f32>) -> String {
-        let mut path = String::new();
-        // Across the mix only, as on the card.
-        for i in 0..=STEPS {
-            let t = self.plan.length * i as f64 / STEPS as f64;
-            let Some(v) = value(t) else {
-                return String::new();
-            };
-            let op = if path.is_empty() { 'M' } else { 'L' };
-            path.push_str(&format!("{op} {:.1} {:.1} ", self.x(t), Self::y(side, v)));
-        }
-        path
-    }
-
-    fn value(&self, side: Side, param: Param, t: f64) -> Option<f32> {
-        self.plan
-            .lanes
-            .iter()
-            .find(|l| l.side == side && l.param == param)?
-            .value(t)
-    }
-
-    /// Both songs' lines for one kind of lane.
-    fn lanes(&self, param: Param) -> String {
-        let out = self.line(Side::Out, |t| self.value(Side::Out, param, t));
-        let inn = self.line(Side::In, |t| self.value(Side::In, param, t));
-        or_nothing(format!("{out}{inn}"))
-    }
-
-    /// The filter sweeps, as how much each cuts away: low on the line is
-    /// open, high is closed.
-    fn filters(&self) -> String {
-        let span = (1000.0f32).ln();
-        let out = self.line(Side::Out, |t| {
-            let hz = self.value(Side::Out, Param::HighPass, t)?;
-            Some(1.0 - (hz.max(20.0) / 20.0).ln() / span)
-        });
-        let inn = self.line(Side::In, |t| {
-            let hz = self.value(Side::In, Param::LowPass, t)?;
-            Some((hz.clamp(20.0, 20_000.0) / 20.0).ln() / span)
-        });
-        or_nothing(format!("{out}{inn}"))
-    }
-
-    /// Lines down the picture, fixed to the transition: one each `step`
-    /// seconds from where the mix starts, every fourth stronger, as bars.
-    /// Songs snap to these when dragged.
-    fn grid(&self, step: f64) -> (String, String) {
-        let (mut bars, mut beats) = (String::new(), String::new());
-        if step > 0.0 {
-            let first = (self.from / step).ceil() as i64;
-            let last = (self.to / step).floor() as i64;
-            for n in first..=last {
-                let x = self.x(n as f64 * step);
-                let line = format!("M {x:.1} 0 L {x:.1} {PICTURE_HEIGHT} ");
-                if n.rem_euclid(4) == 0 { bars.push_str(&line) } else { beats.push_str(&line) }
-            }
-        }
-        (or_nothing(bars), or_nothing(beats))
-    }
-
-    /// A song's loudness over the picture, mirrored about its half's
-    /// middle, one column per pixel: all of it, and its bass alone. Each
-    /// column takes the loudest moment it covers, so hits stay sharp.
-    fn wave(&self, analysis: Option<&Analysis>, side: Side) -> (String, String) {
-        let nothing = || (or_nothing(String::new()), or_nothing(String::new()));
-        let Some(a) = analysis.filter(|a| a.waveform.len() >= 3 && a.length > 0.0) else {
-            return nothing();
-        };
-        let frames = a.waveform.len() / 3;
-        let rate = frames as f64 / a.length as f64;
-        let speed = self.in_speed();
-        let start = self.plan.out_at.unwrap_or(self.out_length - self.plan.length);
-        // The song's own seconds at a moment of the transition. Before and
-        // after the mix too, so a drag shows what else there is.
-        let at = |t: f64| match side {
-            Side::Out => Some(start + t),
-            Side::In => Some(self.plan.in_from + t * speed),
-        };
-        // Three pictures wide, the middle one on show, so a drag brings
-        // more of the song into view.
-        let columns = 3 * PICTURE_WIDTH as usize;
-        let step = (self.to - self.from) / PICTURE_WIDTH;
-        let left = self.from - (self.to - self.from);
-        let mut levels = Vec::with_capacity(columns);
-        for column in 0..columns {
-            let t = left + step * column as f64;
-            let (Some(a0), Some(a1)) = (at(t), at(t + step)) else {
-                continue;
-            };
-            let (f0, f1) = ((a0 * rate).floor() as isize, (a1 * rate).ceil() as isize);
-            if f1 <= 0 || f0 >= frames as isize {
-                continue;
-            }
-            let (mut all, mut low) = (0u8, 0u8);
-            for f in f0.max(0) as usize..(f1.max(f0 + 1) as usize).min(frames) {
-                let bands = &a.waveform[f * 3..f * 3 + 3];
-                all = all.max(*bands.iter().max().unwrap_or(&0));
-                low = low.max(bands[0]);
-            }
-            levels.push((self.x(t + step / 2.0) + PICTURE_WIDTH, all as f64 / 255.0, low as f64 / 255.0));
-        }
-        if levels.is_empty() {
-            return nothing();
-        }
-        let (top, h) = Self::half(side);
-        let middle = top + h / 2.0;
-        let reach = h * 0.44;
-        let shape = |pick: fn(&(f64, f64, f64)) -> f64| {
-            let mut path = String::new();
-            for (i, l) in levels.iter().enumerate() {
-                let op = if i == 0 { 'M' } else { 'L' };
-                path.push_str(&format!("{op} {:.1} {:.1} ", l.0, middle - pick(l) * reach));
-            }
-            for l in levels.iter().rev() {
-                path.push_str(&format!("L {:.1} {:.1} ", l.0, middle + pick(l) * reach));
-            }
-            path.push('Z');
-            path
-        };
-        // The bass, squared, so only real weight shows in it.
-        (shape(|l| l.1), shape(|l| l.2 * l.2))
-    }
-}
-
 /// A piece of the play button's rounded outline, `turn` of the way round
 /// from the top middle, a quarter of it long. The outline sits in a 52 by
 /// 40 box, one pixel in, with corners of 12.
@@ -1053,12 +878,6 @@ fn spinner(turn: f64) -> String {
     path
 }
 
-/// Slint wants a path to have something in it.
-#[cfg(test)]
-fn or_nothing(path: String) -> String {
-    if path.is_empty() { "M 0 0".into() } else { path }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1102,16 +921,5 @@ mod tests {
         assert_eq!(camelot_of(21), "8A");
         assert_eq!(camelot_of(0), "8B");
         assert_eq!(camelot_of(7), "9B");
-    }
-
-    #[test]
-    fn a_fade_draws_inside_the_box() {
-        let plan = Transition::fade(8.0);
-        let picture = Picture::new(&plan, 200.0);
-        let path = picture.lanes(Param::Volume);
-        for number in path.split_whitespace().filter_map(|w| w.parse::<f64>().ok()) {
-            assert!((0.0..=PICTURE_WIDTH).contains(&number), "{number} in {path}");
-        }
-        assert_eq!(picture.lanes(Param::Bass), "M 0 0");
     }
 }

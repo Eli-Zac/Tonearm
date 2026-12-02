@@ -452,6 +452,14 @@ pub fn remove(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Declines their request, if it still waits: one already accepted on
+/// another device (a notification left over) stays a friendship. How the
+/// two stand after.
+pub fn decline(account_id: &str) -> Result<Standing, String> {
+    let answer = call("DELETE", &format!("/v1/friends/{account_id}?decline=1"), None).map_err(sentence)?;
+    Ok(Standing::from(answer["friend"].as_str().unwrap_or_default()))
+}
+
 /// Invites a friend to the Party this account hosts.
 pub fn invite(account_id: &str) -> Result<(), String> {
     call("POST", &format!("/v1/friends/{account_id}/invite"), Some(json!({}))).map_err(sentence)?;
@@ -520,6 +528,21 @@ impl Book {
     /// A list just fetched: kept, with a notice for each request or ask not shown yet.
     pub fn set_list(&mut self, list: List) -> Vec<Notice> {
         let mut notices = Vec::new();
+        // Requests and asks answered elsewhere (another device, or they took
+        // them back): their popups go, and a new request later shows again.
+        if let Some(old) = &self.list {
+            for profile in &old.incoming {
+                if !list.incoming.iter().any(|p| p.account_id == profile.account_id) {
+                    self.shown.remove(&format!("r:{}", profile.account_id));
+                    notices.push(Notice::Gone(format!("r:{}", profile.account_id)));
+                }
+            }
+            for ask in &old.asks {
+                if !list.asks.iter().any(|a| a.id == ask.id) {
+                    notices.push(Notice::Gone(ask.id.clone()));
+                }
+            }
+        }
         for profile in &list.incoming {
             if self.shown.insert(format!("r:{}", profile.account_id)) {
                 notices.push(Notice::Request(profile.clone()));
@@ -577,6 +600,8 @@ impl Book {
 
     /// A request answered or an ask answered here: off the list at once.
     pub fn forget_request(&mut self, account_id: &str) {
+        // A new request from them later shows again.
+        self.shown.remove(&format!("r:{account_id}"));
         if let Some(list) = &mut self.list {
             list.incoming.retain(|p| p.account_id != account_id);
         }
@@ -733,6 +758,18 @@ mod tests {
         assert_eq!(book.apply(Update::AskGone("q1".into())), vec![Notice::Gone("q1".into())]);
         assert!(book.list.as_ref().unwrap().asks.is_empty());
         assert_eq!(book.apply(Update::Changed), vec![Notice::Refetch]);
+    }
+
+    #[test]
+    fn a_request_answered_elsewhere_takes_its_popup_away() {
+        let mut book = Book::default();
+        let waiting = list_from(&json!({ "friends": [], "incoming": [eli()], "outgoing": [], "asks": [] }));
+        assert_eq!(book.set_list(waiting.clone()).len(), 1);
+        // Accepted on the phone: the computer's next list has no request.
+        let answered = list_from(&json!({ "friends": [], "incoming": [], "outgoing": [], "asks": [] }));
+        assert_eq!(book.set_list(answered), vec![Notice::Gone("r:a1".into())]);
+        // A new request later shows again.
+        assert_eq!(book.set_list(waiting).len(), 1);
     }
 
     #[test]

@@ -69,6 +69,51 @@ pub fn known(video_id: &str) -> Option<Option<Item>> {
     cache().lock().unwrap().get(video_id).cloned()
 }
 
+/// The albums found for songs that came without one, by video id: None
+/// for one that has no album to find. Only answers that came back are kept.
+fn albums() -> &'static Mutex<HashMap<String, Option<(String, String)>>> {
+    static ALBUMS: OnceLock<Mutex<HashMap<String, Option<(String, String)>>>> = OnceLock::new();
+    ALBUMS.get_or_init(Default::default)
+}
+
+/// The album (name, browse id) of a song that came without one. Search
+/// rows and Home's cards name no album ("Song • Wisp • 3:48"), but the
+/// up-next list YouTube Music gives for a song has it, the song first
+/// ("Wisp • If Not Winter • 2025"). A music video has none of its own, so
+/// its song is found as `instead_of` finds it, and that song's album
+/// taken. Blocks on the network the first time a song is asked about.
+pub fn album_of(client: &Client, item: &Item) -> Option<(String, String)> {
+    if item.album.is_some() {
+        return item.album.clone();
+    }
+    let id = item.video_id.as_deref()?;
+    if let Some(known) = albums().lock().unwrap().get(id) {
+        return known.clone();
+    }
+    let in_up_next = |id: &str| -> Result<Option<(String, String)>, String> {
+        let (items, _) = client.queue(Some(id), None)?;
+        Ok(items.into_iter().find(|i| i.video_id.as_deref() == Some(id)).and_then(|i| i.album))
+    };
+    let mut found = in_up_next(id);
+    if matches!(found, Ok(None)) && crate::innertube::is_video(item) {
+        let song = match known(id) {
+            Some(song) => Ok(song),
+            None => client.song_version(item).inspect(|song| {
+                cache().lock().unwrap().insert(id.to_string(), song.clone());
+            }),
+        };
+        found = song.and_then(|song| match song {
+            Some(song) if song.album.is_some() => Ok(song.album),
+            Some(Item { video_id: Some(song_id), .. }) => in_up_next(&song_id),
+            _ => Ok(None),
+        });
+    }
+    // A failed lookup is tried again next time; an answer is kept.
+    let found = found.ok()?;
+    albums().lock().unwrap().insert(id.to_string(), found.clone());
+    found
+}
+
 /// Words in brackets that only describe the upload, not the recording.
 const NOISE: [&str; 13] = [
     "official", "video", "lyric", "audio", "visualizer", "visualiser", "hd", "4k", "mv", "m/v", "clip", "hq", "explicit",

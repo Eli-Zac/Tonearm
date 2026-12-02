@@ -54,6 +54,11 @@ strip = true
 [profile.dev.package."*"]
 opt-level = 2
 
+# The core makes the Now playing background's frames many times a second
+# (backdrop.rs), too slow unoptimised even in a debug build.
+[profile.dev.package.tonearm-core]
+opt-level = 2
+
 # Quick optimized builds for local work. Skips the slow whole program
 # optimization that the release profile does.
 [profile.fast]

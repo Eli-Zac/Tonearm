@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -359,7 +360,7 @@ private fun BottomBar(adjusting: Boolean, making: Boolean, onAdjust: () -> Unit,
         Spacer(Modifier.width(16.dp))
         // Stays in place while the mix is made, faded.
         Box(
-            Modifier.weight(1f).height(64.dp).alpha(if (making) 0.5f else 1f).clip(CircleShape)
+            Modifier.weight(1f).height(64.dp).alpha(if (making) 0.5f else 1f).clip(RoundedCornerShape(Tonearm.button))
                 .background(Color(0xFFF2F2F2)).clickable(onClick = onDone),
             contentAlignment = Alignment.Center,
         ) {

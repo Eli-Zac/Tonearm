@@ -52,6 +52,10 @@ pub struct Item {
     /// the All search tab's rows, where kinds are mixed. Empty elsewhere.
     #[uniffi(default = "")]
     pub label: String,
+    /// A video in search results: its row shows the thumbnail 16:9, as
+    /// the video is, rather than a square cut of it.
+    #[uniffi(default = false)]
+    pub wide: bool,
     /// On a collaborative playlist: who added the song (their avatars'
     /// links), and its vote while voting is on.
     #[uniffi(default = [])]
@@ -135,6 +139,8 @@ pub struct Header {
     /// Whether it is a playlist, which mix mode can be turned on for: any
     /// playlist, as on the desktop, the user's own or not (Replay Mix).
     pub can_mix: bool,
+    /// A Tonearm DJ mix, which always mixes: its Mix button stays on.
+    pub mix_locked: bool,
     /// What the play and shuffle buttons start, for an artist.
     pub shuffle: Option<Item>,
     pub radio: Option<Item>,
@@ -182,6 +188,11 @@ fn art(url: &str, px: u32) -> String {
     if url.is_empty() {
         return String::new();
     }
+    // A picture on the phone, as a Tonearm DJ cover: its path, which the
+    // image loader reads as it is.
+    if let Some(path) = url.strip_prefix("file:") {
+        return path.to_string();
+    }
     let url = innertube::sized(url, px);
     if url.starts_with("//") {
         format!("https:{url}")
@@ -228,6 +239,7 @@ pub fn item(i: &model::Item) -> Item {
         },
         set_video_id: i.set_video_id.clone(),
         label: String::new(),
+        wide: false,
         added_by: i.added_by.iter().map(|a| art(a, 88)).collect(),
         vote: i.vote.as_ref().map(crate::collab::song_vote),
     }
@@ -307,6 +319,7 @@ pub fn page(p: &model::Page) -> Page {
             banner: h.banner,
             editable: h.editable,
             can_mix: h.kind == model::PageKind::Playlist && h.playlist_id.is_some(),
+            mix_locked: h.playlist_id.as_deref().is_some_and(tonearm_core::dj::is_dj),
             shuffle: h.shuffle.as_ref().map(item),
             radio: h.radio.as_ref().map(item),
             playlist_id: h.playlist_id.clone(),

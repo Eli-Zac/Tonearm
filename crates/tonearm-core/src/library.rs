@@ -276,6 +276,129 @@ pub fn summaries(video_ids: &[String]) -> HashMap<String, Summary> {
     found
 }
 
+/// What Tonearm DJ picks songs by: tempo, key and how driving a song is.
+#[derive(Clone, Copy, Debug)]
+pub struct Feel {
+    pub bpm: f32,
+    pub steady: bool,
+    pub key: Option<u8>,
+    pub key_confidence: f32,
+    /// Seconds analysed.
+    pub length: f32,
+    /// How full the song stays, 0 to 1: the average of its loudness, each
+    /// band against its own loudest moment, the bass counting most. A song
+    /// that drives all the way through is near 1, a quiet one with a few
+    /// loud moments low. Only comparable between songs, as a rank.
+    pub fullness: f32,
+    /// What the song sounds like: its low, mid and high loudness on
+    /// average, then how much each moves, all 0 to 1. Songs far apart
+    /// here sound unlike each other: a bass heavy beat and a guitar.
+    pub sound: [f32; 6],
+    /// Its first and last half minute's low, mid and high loudness: where
+    /// a mix leaves one song and comes into the next.
+    pub intro: [f32; 3],
+    pub outro: [f32; 3],
+    /// How punchy the bass is: its sudden rises against its loudness. High
+    /// with a kick drum, low for a held bass line. Only comparable as a rank.
+    pub drums: f32,
+}
+
+/// The `Feel` of each of `video_ids` that has an analysis.
+pub fn feels(video_ids: &[String]) -> HashMap<String, Feel> {
+    let mut found = HashMap::new();
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return found;
+    };
+    let Ok(mut query) = db.prepare_cached(
+        "SELECT bpm, bpm_confidence, length(beats) / 4, key, key_confidence, length, waveform
+         FROM analysis WHERE video_id = ?1 AND analyzer_version >= ?2",
+    ) else {
+        return found;
+    };
+    for id in video_ids {
+        let row = query
+            .query_row(params![id, crate::analysis::OLDEST_USABLE], |row| {
+                let (bpm, confidence, beats): (f32, f32, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                let waveform: Vec<u8> = row.get(6)?;
+                let length: f32 = row.get(5)?;
+                let shape = shape(&waveform, length);
+                Ok(Feel {
+                    bpm,
+                    steady: bpm > 0.0 && confidence >= 0.6 && beats >= 32,
+                    key: row.get(3)?,
+                    key_confidence: row.get(4)?,
+                    length,
+                    fullness: fullness(&waveform),
+                    sound: shape.0,
+                    intro: shape.1,
+                    outro: shape.2,
+                    drums: shape.3,
+                })
+            })
+            .optional();
+        if let Ok(Some(feel)) = row {
+            found.insert(id.clone(), feel);
+        }
+    }
+    found
+}
+
+/// `Feel`'s sound, intro, outro and drums, from the waveform of a song
+/// `length` seconds long.
+fn shape(waveform: &[u8], length: f32) -> ([f32; 6], [f32; 3], [f32; 3], f32) {
+    let frames: Vec<[f32; 3]> = waveform
+        .chunks_exact(3)
+        .map(|f| [f[0] as f32 / 255.0, f[1] as f32 / 255.0, f[2] as f32 / 255.0])
+        .collect();
+    if frames.len() < 16 || length <= 0.0 {
+        return ([0.0; 6], [0.0; 3], [0.0; 3], 0.0);
+    }
+    let rate = frames.len() as f32 / length;
+    let mean = |part: &[[f32; 3]]| {
+        let mut m = [0.0f32; 3];
+        for f in part {
+            for b in 0..3 {
+                m[b] += f[b];
+            }
+        }
+        m.map(|v| v / part.len().max(1) as f32)
+    };
+    let all = mean(&frames);
+    let mut spread = [0.0f32; 3];
+    for f in &frames {
+        for b in 0..3 {
+            spread[b] += (f[b] - all[b]).powi(2);
+        }
+    }
+    let spread = spread.map(|v| (v / frames.len() as f32).sqrt());
+    let edge = ((30.0 * rate) as usize).clamp(1, frames.len() / 2);
+    let intro = mean(&frames[..edge]);
+    let outro = mean(&frames[frames.len() - edge..]);
+    // Drums: how sharply the bass jumps up from one moment to the next,
+    // against how loud it is. A kick drum is a run of sudden rises; a held
+    // bass line or a pad barely rises at all.
+    let rises: f32 = frames.windows(2).map(|w| (w[1][0] - w[0][0]).max(0.0)).sum::<f32>() / (frames.len() - 1) as f32;
+    let drums = if all[0] > 0.0 { rises / all[0] } else { 0.0 };
+    ([all[0], all[1], all[2], spread[0], spread[1], spread[2]], intro, outro, drums)
+}
+
+/// See `Feel::fullness`. The waveform is low, mid and high bytes in turn.
+fn fullness(waveform: &[u8]) -> f32 {
+    let frames = waveform.len() / 3;
+    if frames == 0 {
+        return 0.0;
+    }
+    let mut sums = [0u64; 3];
+    for frame in waveform.chunks_exact(3) {
+        for b in 0..3 {
+            sums[b] += frame[b] as u64;
+        }
+    }
+    let mean = |b: usize| sums[b] as f32 / frames as f32 / 255.0;
+    0.5 * mean(0) + 0.3 * mean(1) + 0.2 * mean(2)
+}
+
 /// The transition chosen by hand from one song into another.
 pub fn transition(from: &str, to: &str) -> Option<Settings> {
     let guard = db();

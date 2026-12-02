@@ -28,6 +28,9 @@ object Tonearm {
     val faint = Color(0x59FFFFFF)
     val accent = Color(0xFFFF4F6D)
     val radius = 14.dp
+    /** Every button with words on it, as the desktop's Theme.button-radius.
+     *  Icon-only buttons stay round. */
+    val button = 10.dp
     /** A panel's corners: cards, dialogs and the sheets' tops, as the
      *  desktop's cards and pop-ups. */
     val panel = 12.dp

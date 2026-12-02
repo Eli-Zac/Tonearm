@@ -569,6 +569,13 @@ impl App {
     }
 
     /// Play next or Add to queue while a remote: into the active device's queue.
+    /// Remove from queue while a remote: asks the active device to take out
+    /// the song at `index` in its songs, which the player shows in order.
+    /// Whether this computer is a remote.
+    pub(crate) fn connect_remove(&self, index: usize) -> bool {
+        self.with_remote(|link| link.remote_remove(index))
+    }
+
     pub(crate) fn connect_add(self: &Rc<Self>, item: &Item, next: bool) -> bool {
         let mut told = None;
         let sent = self.with_remote(|link| {

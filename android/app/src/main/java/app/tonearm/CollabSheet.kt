@@ -205,7 +205,7 @@ private fun MemberRow(member: uniffi.tonearm_android.CollabMember, onOpen: () ->
         // A row with nothing to offer keeps the room, so names line up.
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             if (member.actions.isNotEmpty()) {
-                Box(Modifier.matchParentSize().clip(CircleShape).clickable { menu = true }, contentAlignment = Alignment.Center) {
+                Box(Modifier.matchParentSize().clip(CircleShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
                     Icon(Icons.dots, size = 20.sp, color = Tonearm.dim, filled = true, modifier = Modifier.rotate(90f))
                 }
                 DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Tonearm.island) {

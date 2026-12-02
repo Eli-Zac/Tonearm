@@ -12,8 +12,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,10 +48,9 @@ private const val PER_PAGE = 9
 /**
  * Quick access at the top of Home: the pins the desktop's side menu
  * lists, then what you opened and played lately, three by three and
- * swiped page to page, as YouTube Music's app lays its own out. The rest
- * is the app's own: a shelf title, and cards as every shelf draws them,
- * art with the title under it. A tap opens or plays, a long press gives
- * the menu.
+ * swiped page to page, as YouTube Music's app lays its own out, with the
+ * titles on the covers (`QuickCard`). A tap opens or plays, a long press
+ * gives the menu.
  */
 @Composable
 fun QuickAccessShelf(core: Core, actions: Actions) {
@@ -67,13 +70,13 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         HorizontalPager(
             pager,
             contentPadding = PaddingValues(horizontal = 16.dp),
-            pageSpacing = 14.dp,
+            pageSpacing = 12.dp,
             verticalAlignment = Alignment.Top,
         ) { page ->
             val onPage = tiles.drop(page * PER_PAGE).take(PER_PAGE)
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 onPage.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { tile -> QuickCard(tile, actions, Modifier.weight(1f)) }
                         // A short last row keeps its cards the same size.
                         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -97,46 +100,58 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     }
 }
 
-/** A card as `ItemCard` draws one, sized to its column: the art with the
- *  card corners (round for an artist), the title under it, and a pin in
- *  the dark disc the cards' play button uses when it is pinned. */
+/** A square tile with the card corners, sized to its column: the art
+ *  filling it (an artist's round, on the tile), darkening toward the
+ *  bottom, where the title sits on it with an arrow, as YouTube Music's
+ *  own quick picks do. A pin at the top when it is pinned. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickCard(tile: QuickTile, actions: Actions, modifier: Modifier) {
     val item = tile.item
-    val shape = if (item.round()) CircleShape else RoundedCornerShape(Tonearm.radius)
-    Column(
-        modifier.combinedClickable(
-            onClick = { actions.tap(item) },
-            onLongClick = { actions.menu(item) },
-        ),
+    Box(
+        modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(Tonearm.radius))
+            .background(Tonearm.raised)
+            .combinedClickable(
+                onClick = { actions.tap(item) },
+                onLongClick = { actions.menu(item) },
+            ),
     ) {
-        Box {
-            AsyncImage(
-                model = item.thumb.ifEmpty { null },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(Tonearm.raised),
-            )
-            if (tile.pinned) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xCC08080A)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    // Regular: the fill font is cut down and has no pin.
-                    Icon(Icons.pin, size = 14.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Title(
-            item.title, size = 13.sp, lines = 1,
-            modifier = if (item.round()) Modifier.fillMaxWidth() else Modifier,
+        AsyncImage(
+            model = item.thumb.ifEmpty { null },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().then(if (item.round()) Modifier.clip(CircleShape) else Modifier),
         )
+        // Dark from about halfway down, so white words read on any cover.
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0.45f to Color.Transparent,
+                    1f to Color(0xD9000000),
+                ),
+            ),
+        )
+        if (tile.pinned) {
+            // Regular: the fill font is cut down and has no pin. A soft
+            // shadow keeps it seen on a pale cover.
+            Text(
+                Icons.pin,
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                style = TextStyle(
+                    fontFamily = Icons.regular, fontSize = 18.sp, lineHeight = 18.sp, color = Color.White,
+                    shadow = Shadow(Color(0x99000000), blurRadius = 6f),
+                ),
+            )
+        }
+        Row(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Title(item.title, size = 14.sp, color = Color.White, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            // The arrow says it opens a list; a song plays, so has none.
+            if (item.videoId == null) Icon(Icons.right, size = 16.sp, color = Color.White)
+        }
     }
 }

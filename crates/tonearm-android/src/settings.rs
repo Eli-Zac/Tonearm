@@ -24,6 +24,22 @@ pub struct VideoStream {
     pub user_agent: String,
 }
 
+/// Background style as last read or set: 0 not read yet, 1 Flowing, 2 Mesh.
+/// Asked for every frame of the background, so it is kept here rather than
+/// read from disk each time.
+static MESH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether Now Playing's background moves as a mesh.
+pub fn mesh_backdrop() -> bool {
+    let known = MESH.load(Ordering::Relaxed);
+    if known != 0 {
+        return known == 2;
+    }
+    let mesh = tonearm_core::store::load("backdrop-style").is_some_and(|text| text.trim() == "1");
+    MESH.store(if mesh { 2 } else { 1 }, Ordering::Relaxed);
+    mesh
+}
+
 fn choices(names: &[&str], selected: usize) -> Choices {
     Choices {
         names: names.iter().map(|n| n.to_string()).collect(),
@@ -242,6 +258,18 @@ impl Tonearm {
     }
 
     // ------------------------------------------------------- customization
+
+    /// How Now Playing's background moves: Flowing or Mesh. This phone's
+    /// own, as each computer's is, under the desktop's name for it.
+    pub fn backdrop_style_choices(&self) -> Choices {
+        choices(&["Flowing", "Mesh"], usize::from(mesh_backdrop()))
+    }
+
+    pub fn set_backdrop_style(&self, choice: u32) {
+        let mesh = choice == 1;
+        MESH.store(if mesh { 2 } else { 1 }, Ordering::Relaxed);
+        let _ = tonearm_core::store::save("backdrop-style", if mesh { "1" } else { "0" });
+    }
 
     /// What Now Playing shows for the cover: the desktop's choice for
     /// expanded Now playing, which a phone's Now Playing is.
@@ -524,6 +552,18 @@ impl Tonearm {
 
 impl Tonearm {
     /// Saves the services' settings and hands them to the services thread.
+    /// The Discord settings changed on another device: taken up here, from
+    /// what the sync saved.
+    pub(crate) fn discord_settings_synced(&self) {
+        let saved = services::Settings::load();
+        {
+            let mut s = self.service_settings.lock().unwrap();
+            s.discord_status = saved.discord_status;
+            s.discord_party_button = saved.discord_party_button;
+        }
+        self.apply_services();
+    }
+
     fn apply_services(&self) {
         let settings = self.service_settings.lock().unwrap().clone();
         if let Err(message) = settings.save() {
