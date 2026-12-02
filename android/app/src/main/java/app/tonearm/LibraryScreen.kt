@@ -45,6 +45,8 @@ private enum class Shown(val label: String, val kind: ItemKind?) {
  * every page of it read at once, so a filter or A to Z covers all of it
  * and not only the first page. Main thread only.
  */
+fun forgetLibrary() = LibraryStore.clear()
+
 private object LibraryStore {
     private const val FRESH_MS = 10 * 60_000L
     /** How many pages of the library to read at most. */
@@ -61,6 +63,16 @@ private object LibraryStore {
     var spotify: List<Item>? = null
 
     fun kept(epoch: Int): List<Item>? = items.takeIf { this.epoch == epoch }
+
+    /** All of it, so the app reopens as if started anew (`Reopen`). */
+    fun clear() {
+        epoch = -1
+        items = null
+        at = 0L
+        index = 0
+        offset = 0
+        spotify = null
+    }
 
     fun fresh(epoch: Int) = kept(epoch) != null && System.currentTimeMillis() - at < FRESH_MS
 

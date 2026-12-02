@@ -1236,6 +1236,13 @@ export struct MeshPatch {
     y: float,
 }
 
+// For measuring how fast the window draws (`TONEARM_FRAMES`, src/frames.rs):
+// while on, the window redraws without stop and counts each frame.
+export global Frames {
+    in-out property <bool> on;
+    callback frame();
+}
+
 export global Mesh {
     in-out property <bool> on;
     in-out property <color> ground;
@@ -1328,11 +1335,16 @@ component WashFade inherits Rectangle {
     // How much of the fade shows, for one that comes in gradually. Set
     // here, not as an opacity on this, for the reason Wash's amount says.
     in property <float> strength: 1;
-    property <length> step: 4px;
-    property <int> count: max(1, ceil(self.height / self.step));
+    // The height the strips are counted for. A fade that grows and shrinks
+    // as Now playing opens keeps its count and stretches its strips:
+    // counted afresh, strips came and went every frame, and each new one
+    // copied the wash to the graphics card, which made Flowing stutter.
+    in property <length> rest-height: self.height;
+    property <int> count: max(1, ceil(self.rest-height / 4px));
     for i in root.count: Wash {
-        y: i * root.step;
-        height: min(root.step, root.height - self.y);
+        // Edges on whole pixels, so neighbours neither overlap nor gap.
+        y: round(i * root.height / root.count / 1px) * 1px;
+        height: round((i + 1) * root.height / root.count / 1px) * 1px - self.y;
         // Eased in, as the panel colour's two stacked fades were.
         amount: root.strength * pow((i + 1) / root.count, 1.6);
         source: root.source;
@@ -1607,6 +1619,8 @@ component WideButton inherits Rectangle {
 
 // A release's notes as the phone draws them: headings with a red mark
 // before them, bullet points with a red dot, the opening a little larger.
+// Each text's width is set outright: left to the layout, wrapped lines
+// were measured too short and the notes stopped scrolling part way.
 component ReleaseNotes inherits VerticalLayout {
     in property <[NoteLine]> lines;
     spacing: 10px;
@@ -1626,6 +1640,7 @@ component ReleaseNotes inherits VerticalLayout {
                 }
             }
             StyledText {
+                width: root.width - 14px;
                 text: line.text;
                 default-color: Theme.text;
                 default-font-size: 17px;
@@ -1644,12 +1659,14 @@ component ReleaseNotes inherits VerticalLayout {
                 }
             }
             StyledText {
+                width: root.width - 18px;
                 text: line.text;
                 default-color: Theme.dim;
                 default-font-size: 14px;
             }
         }
         if line.kind == 0 || line.kind == 3: StyledText {
+            width: root.width;
             text: line.text;
             default-color: line.kind == 0 ? Theme.text : Theme.dim;
             default-font-size: line.kind == 0 ? 15px : 14px;
@@ -5947,8 +5964,10 @@ component DetailHeader inherits Rectangle {
 component Bar inherits Rectangle {
     in property <float> value;
     in property <bool> live;
-    // From here to the end is marked, as where the next song fades in.
+    // Where the next song mixes in, 0 to 1 along the bar, from `zone-from`
+    // to `zone-to`: a still band of light covers it. 1 or more for none.
     in property <float> zone-from: 1;
+    in property <float> zone-to: 1;
     // Off: greyed out, and takes no clicks.
     in property <bool> enabled: true;
     // The song's audio on its way. A band of light runs along the bar in
@@ -5992,12 +6011,6 @@ component Bar inherits Rectangle {
         border-radius: 2px;
         background: #ffffff24;
         clip: true;
-        if root.zone-from < 1: Rectangle {
-            x: parent.width * root.zone-from;
-            width: parent.width * (1 - root.zone-from);
-            border-radius: 2px;
-            background: @linear-gradient(90deg, Theme.accent.with-alpha(0.15) 0%, Theme.accent.with-alpha(0.7) 100%);
-        }
         Rectangle {
             x: 0;
             width: parent.width * root.shown;
@@ -6013,6 +6026,37 @@ component Bar inherits Rectangle {
             x: (root.at - floor(root.at)) * (parent.width + self.band) - self.band;
             width: self.band;
             background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text 50%, Theme.text.with-alpha(0) 100%);
+        }
+    }
+    // The mix: a band of white light standing on the bar over the stretch
+    // the two songs overlap, soft at both ends like the loading sweep, with
+    // a faint glow round it. Never narrower than `least`, so a short mix
+    // still shows. It comes in gently once the mix is planned and moves
+    // smoothly if the plan does.
+    if root.zone-from < 1: Rectangle {
+        property <length> least: 28px;
+        property <length> from: clamp(root.width * root.zone-from, 0px, root.width);
+        property <length> to: clamp(root.width * max(root.zone-to, root.zone-from), 0px, root.width);
+        property <length> span: max(self.to - self.from, self.least);
+        x: clamp((self.from + self.to - self.span) / 2, 0px, max(0px, root.width - self.span));
+        width: min(self.span, root.width);
+        animate x, width { duration: 400ms; easing: ease-in-out; }
+        y: (parent.height - self.height) / 2;
+        height: 12px;
+        opacity: 0;
+        init => { self.opacity = 1; }
+        animate opacity { duration: 500ms; easing: ease-out; }
+        // The glow round it.
+        Rectangle {
+            border-radius: 6px;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff30 30%, #ffffff30 70%, #ffffff00 100%);
+        }
+        // The band itself, on the track.
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 4px;
+            border-radius: 2px;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff 30%, #ffffff 70%, #ffffff00 100%);
         }
     }
     Rectangle {
@@ -6806,6 +6850,14 @@ component FriendActivityLine inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Tonearm";
+    // Counts frames while measuring (`Frames`); nothing otherwise.
+    if Frames.on: Rectangle {
+        width: 1px;
+        height: 1px;
+        property <duration> tick: animation-tick();
+        changed tick => { Frames.frame(); }
+        background: mod(self.tick / 1ms, 2) < 1 ? #00000001 : #00000002;
+    }
     // Takes the keys whenever no text box has the cursor. The app gives
     // it focus back when nothing else holds it.
     hotkeys := FocusScope {
@@ -7153,6 +7205,12 @@ export component AppWindow inherits Window {
     // A heavy blur of the still cover, waved slowly from the app while
     // the expanded view is open. Its background.
     in property <image> track-backdrop;
+    // The same wash for the fades under the cover (WashFade), changed less
+    // often: each of a fade's strips copies the picture to the graphics
+    // card on its own, and doing that for every new frame made the window
+    // stutter while Now playing moved. The flow is slow enough that a fade
+    // a frame or two behind can't be told from the wash beside it.
+    in property <image> fade-backdrop;
     in property <bool> track-motion-on;
     // A music video plays in the cover's place. It keeps its own shape
     // (16:9): the cover gives up height from the bottom, its top and width
@@ -7237,6 +7295,8 @@ export component AppWindow inherits Window {
     // Where on the timeline the crossfade into the next song starts, as a
     // share of the song. 1 when nothing will fade in.
     in property <float> fade-from: 1;
+    // Where that mix ends, as a share of the song.
+    in property <float> fade-to: 1;
     property <float> motion-t: track-motion-on ? 1 : 0;
     animate motion-t { duration: 450ms; easing: ease-in-out; }
     property <float> wide-motion-t: wide-motion-on ? 1 : 0;
@@ -8326,7 +8386,10 @@ export component AppWindow inherits Window {
                                 wide-number: root.chart;
                                 number: row.number;
                                 show-art: row.style != 1;
-                                show-album: row.style >= 2 && root.show-album && row.item.album != "";
+                                // A song with no album lets its title take the
+                                // room, except beside the tempo and key, which
+                                // stand before the album and would move right.
+                                show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
                                 mixing: root.header.mixing && row.style >= 2;
                                 addable: row.style == 3;
                                 added-by-column: root.header.collaborative;
@@ -10371,7 +10434,7 @@ export component AppWindow inherits Window {
                         // On a whole pixel, so its strips' edges fall between pixels.
                         y: round(parent.height * 0.4 / 1px) * 1px;
                         height: parent.height - self.y;
-                        source: root.track-backdrop;
+                        source: root.fade-backdrop;
                         canvas-width: root.width;
                         canvas-height: root.height;
                     }
@@ -12342,8 +12405,10 @@ export component AppWindow inherits Window {
             if root.performance-choice == 0 && root.track-backdrop.width > 0: WashFade {
                 y: round(parent.height * 0.4 / 1px) * 1px;
                 height: parent.height - self.y + 1px;
+                // Counted at the panel cover's size, where it sets out from.
+                rest-height: root.np-art-h * 0.6;
                 strength: 1 - root.expand-t;
-                source: root.track-backdrop;
+                source: root.fade-backdrop;
                 canvas-width: root.width;
                 canvas-height: root.height;
             }
@@ -13034,6 +13099,7 @@ export component AppWindow inherits Window {
             value: root.progress;
             loading: root.buffering;
             zone-from: root.fade-from;
+            zone-to: root.fade-to;
             picked(v) => { root.seek(v); }
         }
         Text {

@@ -7,6 +7,7 @@ mod casting;
 mod collab;
 mod detail;
 mod downloading;
+mod frames;
 mod friends;
 mod images;
 #[cfg(windows)]
@@ -1000,6 +1001,12 @@ impl App {
     // --------------------------------------------------------------- pages
 
     fn open(self: &Rc<Self>, route: Route, push: bool) {
+        // Going to a page, as from a linked name in the player bar, closes
+        // expanded Now playing so the page shows. A page loaded again on
+        // its own (not pushed) leaves it be.
+        if push {
+            self.ui.set_np_expanded(false);
+        }
         // Library's "Connect Spotify" card: the steps in Settings.
         if matches!(&route, Route::Browse { id, .. } if id == spotify::CONNECT) {
             self.ui.invoke_show_connections();
@@ -4115,12 +4122,12 @@ impl App {
         })
     }
 
-    /// Where the mix into the next song starts, in seconds of the playing
-    /// one. None when nothing will mix in.
-    fn mix_start(&self, duration: f32) -> Option<f32> {
+    /// Where the mix into the next song starts and ends, in seconds of the
+    /// playing one. None when nothing will mix in.
+    fn mix_span(&self, duration: f32) -> Option<(f32, f32)> {
         let (_, next_id) = self.crossfade_target()?;
         let (_, plan) = self.mix_plan(&next_id, duration)?;
-        next_song::mix_start(duration, &plan)
+        next_song::mix_span(duration, &plan)
     }
 
     /// Called each tick while a song plays. Opens the next song ahead of
@@ -4670,6 +4677,7 @@ impl App {
             }
             None => {
                 self.ui.set_track_backdrop(Image::default());
+                self.ui.set_fade_backdrop(Image::default());
                 *self.backdrop_base.borrow_mut() = None;
                 *self.backdrop_old.borrow_mut() = None;
             }
@@ -4718,11 +4726,27 @@ impl App {
             if self.ui.get_track_backdrop().size().width == 0 {
                 self.ui.set_track_backdrop(Image::from_rgba8(base.clone()));
             }
+            if self.ui.get_fade_backdrop().size().width == 0 {
+                self.ui.set_fade_backdrop(Image::from_rgba8(base.clone()));
+            }
             return;
         }
         let mut frame = blur::wave(base, t);
         if let Some((last, k)) = &fade {
             frame = blur::mix(&blur::wave(last, t), &frame, *k);
+        }
+        // The fades under the cover take every fourth frame at half size
+        // (see `fade-backdrop` in app.slint), and every one shown while
+        // the flow stands still.
+        thread_local! {
+            static FRAMES: Cell<u32> = const { Cell::new(0) };
+        }
+        let n = FRAMES.with(|n| {
+            n.set(n.get().wrapping_add(1));
+            n.get()
+        });
+        if n % 4 == 0 || !self.wave_timer.running() || self.ui.get_fade_backdrop().size().width == 0 {
+            self.ui.set_fade_backdrop(Image::from_rgba8(blur::half(&frame)));
         }
         self.ui.set_track_backdrop(Image::from_rgba8(frame));
     }
@@ -5347,11 +5371,12 @@ impl App {
             self.cast_now_playing(seconds, duration, playing);
             // Marks where the next song will start to mix in.
             // Only for mixes: a plain crossfade leaves the timeline alone.
-            let fade_from = self
-                .mix_start(duration)
-                .filter(|_| self.mixing().is_mix())
-                .map_or(1.0, |at| (at / duration).clamp(0.0, 1.0));
+            let (fade_from, fade_to) = self
+                .mix_span(duration)
+                .filter(|_| self.mixing().is_mix() && duration > 0.0)
+                .map_or((1.0, 1.0), |(from, to)| ((from / duration).clamp(0.0, 1.0), (to / duration).clamp(0.0, 1.0)));
             ui.set_fade_from(fade_from);
+            ui.set_fade_to(fade_to);
             ui.set_position_text(clock_text(seconds));
             ui.set_progress(if duration > 0.0 {
                 (seconds / duration).min(1.0)
@@ -5364,6 +5389,10 @@ impl App {
             time = at;
             remote_playing = self.ui.get_playing();
             remote = true;
+            // The shine where the device it controls will mix.
+            let (from, to) = self.connect_remote_mix().unwrap_or((1.0, 1.0));
+            ui.set_fade_from(from);
+            ui.set_fade_to(to);
         }
         *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
 
@@ -7195,6 +7224,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     update::clean_up();
     let ui = AppWindow::new()?;
+    frames::install(&ui);
     {
         let (weak, nav) = (ui.as_weak(), ui.as_weak());
         wheel::install(

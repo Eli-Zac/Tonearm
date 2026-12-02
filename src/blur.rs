@@ -245,6 +245,26 @@ pub fn backdrop(src: &SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8P
     SharedPixelBuffer::clone_from_slice(&out, n, n)
 }
 
+/// `src` at half its size, each pixel the average of four: for the fades
+/// under the cover, whose strips each copy their picture to the graphics
+/// card (`fade-backdrop` in app.slint), a quarter of the bytes to copy.
+pub fn half(src: &SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8Pixel> {
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let (hw, hh) = ((w / 2).max(1), (h / 2).max(1));
+    let px = src.as_bytes();
+    let mut out = vec![0u8; hw * hh * 4];
+    for y in 0..hh {
+        for x in 0..hw {
+            for c in 0..4 {
+                let at = |xx: usize, yy: usize| px[((yy.min(h - 1)) * w + xx.min(w - 1)) * 4 + c] as u32;
+                let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1);
+                out[(y * hw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    SharedPixelBuffer::clone_from_slice(&out, hw as u32, hh as u32)
+}
+
 /// `a` and `b`, the same size, mixed: all `a` at `k` 0, all `b` at 1.
 pub fn mix(a: &SharedPixelBuffer<Rgba8Pixel>, b: &SharedPixelBuffer<Rgba8Pixel>, k: f32) -> SharedPixelBuffer<Rgba8Pixel> {
     let k = (k.clamp(0.0, 1.0) * 256.0) as u32;

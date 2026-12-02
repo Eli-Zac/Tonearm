@@ -316,6 +316,14 @@ pub fn mix_start(duration: f32, plan: &Transition) -> Option<f32> {
     (start > duration * 0.25).then_some(start)
 }
 
+/// The stretch of the playing song the mix takes, start and end in its
+/// seconds, for the band of light on the seek bar: from `mix_start` for
+/// the length of the overlap, no further than the song's end.
+pub fn mix_span(duration: f32, plan: &Transition) -> Option<(f32, f32)> {
+    let start = mix_start(duration, plan)?;
+    Some((start, (start + plan.length as f32).min(duration).max(start)))
+}
+
 /// How long a song picked by hand crossfades from the playing one, or None
 /// when it should simply start: crossfading picked songs is off (`on`),
 /// the crossfade is off, nothing is playing, or too little of the playing

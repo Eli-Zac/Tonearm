@@ -110,6 +110,12 @@ impl App {
 
     /// What this computer plays, for the other devices.
     fn connect_state(&self) -> (Value, bool) {
+        // Where the mix into the next song starts, for a remote's seek bar
+        // shine. Worked out before the player is held: planning reads it.
+        let mix = {
+            let duration = self.player.borrow().duration;
+            self.mixing().is_mix().then(|| self.mix_span(duration)).flatten()
+        };
         let player = self.player.borrow();
         let status = &self.audio.status;
         let ours = status.generation.load(Ordering::SeqCst) == player.generation;
@@ -146,6 +152,10 @@ impl App {
             let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()));
             if !status.is_empty() {
                 state["status"] = status.into();
+            }
+            if let Some((from, to)) = mix {
+                state["mix_ms"] = ((from * 1000.0) as u64).into();
+                state["mix_end_ms"] = ((to * 1000.0) as u64).into();
             }
         }
         (state, playing)
@@ -493,6 +503,19 @@ impl App {
         let connect = self.connect.borrow();
         let remote = connect.as_ref()?.link.remote()?;
         Some(remote.state["status"].as_str().unwrap_or("").to_string())
+    }
+
+    /// While a remote, where the active device will start mixing into the
+    /// next song and where that ends, as shares of the song (1 for none or
+    /// an older device).
+    pub(crate) fn connect_remote_mix(&self) -> Option<(f32, f32)> {
+        let connect = self.connect.borrow();
+        let remote = connect.as_ref()?.link.remote()?;
+        let duration = remote.state["duration_ms"].as_u64().filter(|d| *d > 0)? as f32;
+        let Some(from) = remote.state["mix_ms"].as_u64() else { return Some((1.0, 1.0)) };
+        // A device that sends only the start: a mark of the least width.
+        let to = remote.state["mix_end_ms"].as_u64().unwrap_or(from);
+        Some(((from as f32 / duration).clamp(0.0, 1.0), (to as f32 / duration).clamp(0.0, 1.0)))
     }
 
     /// Whether the player shows another device's songs.

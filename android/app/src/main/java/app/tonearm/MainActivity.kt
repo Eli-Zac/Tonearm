@@ -158,6 +158,14 @@ class MainActivity : ComponentActivity() {
         controllerFuture = null
         super.onStop()
     }
+
+    /** Closed for good (swiped off the recent apps), not turned or
+     *  rebuilt: the next open starts anew, even with nothing playing, when
+     *  the service isn't there to hear of it. */
+    override fun onDestroy() {
+        if (isFinishing) Reopen.taskRemoved()
+        super.onDestroy()
+    }
 }
 
 private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"

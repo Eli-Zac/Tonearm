@@ -310,6 +310,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Swiped away from recents: the music stops only if it wasn't playing. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        Reopen.taskRemoved()
         val player = session?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()

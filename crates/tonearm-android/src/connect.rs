@@ -231,6 +231,13 @@ impl Tonearm {
         if !state.is_null() && !status.is_empty() {
             state["status"] = status.into();
         }
+        // Where the mix into the next song starts, for a remote's shine.
+        if let [from, to] = self.mix_span_ms()[..] {
+            if !state.is_null() {
+                state["mix_ms"] = from.into();
+                state["mix_end_ms"] = to.into();
+            }
+        }
         (state, playing)
     }
 
@@ -457,6 +464,16 @@ impl Tonearm {
         let link = LINK.lock().unwrap();
         let Some(remote) = link.as_ref().and_then(Link::remote) else { return String::new() };
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
+    }
+
+    /// Where the active device will mix into the next song, start and end
+    /// in milliseconds, from its state; empty for none or a device too old
+    /// to say. One that sends only the start gets a mark of the least width.
+    pub(crate) fn connect_remote_mix_ms(&self) -> Vec<i64> {
+        let link = LINK.lock().unwrap();
+        let Some(remote) = link.as_ref().and_then(Link::remote) else { return Vec::new() };
+        let Some(from) = remote.state["mix_ms"].as_i64() else { return Vec::new() };
+        vec![from, remote.state["mix_end_ms"].as_i64().unwrap_or(from)]
     }
 
     /// The song before the active device's, where Back goes there.

@@ -200,6 +200,10 @@ pub struct Tonearm {
     preview_mix: Mutex<Option<PreviewMix>>,
     /// The transition into the next song, worked out once per pair.
     plans: Mutex<tonearm_core::next_song::PlanCache>,
+    /// Where the mix into the next song starts, in seconds of the song
+    /// playing (by its video id), for the shine on the seek bar. Mixes
+    /// only, as on the computer.
+    mix_mark: Mutex<Option<(String, (f32, f32))>>,
     /// The playlist the current queue came from, if any.
     playlist_origin: Mutex<Option<String>>,
     levelling: AtomicI32,
@@ -317,6 +321,7 @@ impl Tonearm {
             mix_mode: AtomicBool::new(false),
             preview_mix: Mutex::new(None),
             plans: Mutex::new(Default::default()),
+            mix_mark: Mutex::new(None),
             playlist_origin: Mutex::new(None),
             levelling: AtomicI32::new(tonearm_core::settings::levelling()),
             loudness: Mutex::new(HashMap::new()),

@@ -1300,6 +1300,9 @@ object PageCache {
         entries[key] = Entry(old.page, old.at, index, offset)
     }
 
+    /** Every page, so the app reopens as if started anew (`Reopen`). */
+    fun clear() = entries.clear()
+
     /** A song went into playlist [playlistId] (with or without its "VL"):
      *  its kept page is out of date, so it loads again when next opened.
      *  Safe from any thread. */

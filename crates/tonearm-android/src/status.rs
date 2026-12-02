@@ -64,6 +64,24 @@ fn quality_of(video_id: &str, duration_ms: u64) -> Option<String> {
 
 #[uniffi::export]
 impl Tonearm {
+    /// Where the mix into the next song starts and ends, in milliseconds of
+    /// the song playing, for the band of light on the seek bar; empty for
+    /// none (not mixing, not planned yet, or a Party guest's view). A Tonearm
+    /// Connect remote's is the active device's, as its state says.
+    pub fn mix_span_ms(&self) -> Vec<i64> {
+        if self.party_remote_view().is_some() {
+            return Vec::new();
+        }
+        if self.connect_remote_view().is_some() {
+            return self.connect_remote_mix_ms();
+        }
+        let Some(song) = self.current_song() else { return Vec::new() };
+        match self.mix_mark.lock().unwrap().as_ref() {
+            Some((id, (from, to))) if *id == song.video_id => vec![(*from * 1000.0) as i64, (*to * 1000.0) as i64],
+            _ => Vec::new(),
+        }
+    }
+
     /// What the line under the seek bar says now; empty for nothing. A
     /// Tonearm Connect remote's is the active device's, as its state says
     /// (empty from a device too old to send it); a Party guest's is empty.

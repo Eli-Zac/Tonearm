@@ -257,6 +257,13 @@ impl Tonearm {
                 next_song::plan_next(m, &pair, duration)
             });
         }
+        // For the shine on the seek bar: where this mix starts.
+        *self.mix_mark.lock().unwrap() = planned
+            .as_ref()
+            .filter(|_| m.is_mix())
+            .and_then(|(_, plan)| next_song::mix_span(duration, plan))
+            .zip(self.current_song())
+            .map(|(at, song)| (song.video_id, at));
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
         let opened = target.as_ref().and_then(|(index, video_id)| {

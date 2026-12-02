@@ -520,6 +520,20 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         if (now.loading) delay(LOADING_AFTER_MS)
         waiting = now.loading
     }
+    // Where the mix into the next song starts and ends, from the core once
+    // it has planned it, as shares of the bar; null for none.
+    val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
+    var spanMs by remember { mutableStateOf<List<Long>>(emptyList()) }
+    LaunchedEffect(core) {
+        while (true) {
+            spanMs = withContext(Dispatchers.IO) { runCatching { core.mixSpanMs() }.getOrDefault(emptyList()) }
+            delay(500)
+        }
+    }
+    val mark = if (spanMs.size == 2 && duration > 0) {
+        val from = (spanMs[0].toFloat() / duration).coerceIn(0f, 1f)
+        from to (spanMs[1].toFloat() / duration).coerceIn(from, 1f)
+    } else null
     Column(Modifier.fillMaxWidth()) {
         Box(
             Modifier
@@ -551,6 +565,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
                     Box(Modifier.fillMaxWidth(shown.coerceIn(0f, 1f)).fillMaxHeight().background(Tonearm.text))
                 }
             }
+            MixMark(mark)
         }
         Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
@@ -558,6 +573,56 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
             PlayStatus(Modifier.align(Alignment.Center).padding(horizontal = 40.dp))
             Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
+    }
+}
+
+/**
+ * The mix into the next song, as the computer shows it: a band of white
+ * light standing on the seek bar over the stretch the two songs overlap,
+ * soft at both ends like the loading sweep, with a faint glow round it.
+ * Never narrower than 20 dp, so a short mix still shows. It comes in gently
+ * once the mix is planned and glides if the plan moves. [span] is the start
+ * and end as shares of the bar, null for none.
+ */
+@Composable
+private fun MixMark(span: Pair<Float, Float>?) {
+    val shown by androidx.compose.animation.core.animateFloatAsState(if (span != null) 1f else 0f, tween(500), label = "mix mark")
+    var last by remember { mutableStateOf(0f to 0f) }
+    if (span != null) last = span
+    val from by androidx.compose.animation.core.animateFloatAsState(last.first, tween(400), label = "mix mark from")
+    val to by androidx.compose.animation.core.animateFloatAsState(last.second, tween(400), label = "mix mark to")
+    if (shown <= 0f) return
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(28.dp)) {
+        val least = 20.dp.toPx()
+        val a = from * size.width
+        val b = maxOf(to, from) * size.width
+        val span = maxOf(b - a, least).coerceAtMost(size.width)
+        val left = ((a + b - span) / 2).coerceIn(0f, size.width - span)
+        val y = size.height / 2
+        fun band(alpha: Float) = Brush.horizontalGradient(
+            0f to Color.Transparent,
+            0.3f to Color.White.copy(alpha = alpha * shown),
+            0.7f to Color.White.copy(alpha = alpha * shown),
+            1f to Color.Transparent,
+            startX = left,
+            endX = left + span,
+        )
+        // The glow round it.
+        val glow = 12.dp.toPx()
+        drawRoundRect(
+            band(0.19f),
+            topLeft = androidx.compose.ui.geometry.Offset(left, y - glow / 2),
+            size = androidx.compose.ui.geometry.Size(span, glow),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(glow / 2),
+        )
+        // The band itself, on the track.
+        val h = 4.dp.toPx()
+        drawRoundRect(
+            band(1f),
+            topLeft = androidx.compose.ui.geometry.Offset(left, y - h / 2),
+            size = androidx.compose.ui.geometry.Size(span, h),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2),
+        )
     }
 }
 
