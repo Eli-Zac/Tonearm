@@ -58,22 +58,20 @@ class CoverPlayer(player: Player, private val context: Context, private val work
         })
     }
 
-    /** Each listener as handed on: told this player's device info, not the
-     *  wrapped player's, as the session takes it from the event. */
-    private val handedOn = HashMap<Player.Listener, Player.Listener>()
-
+    // Listeners go to the wrapped player as they are. The session takes the
+    // device info from the wrapped player's event; the listener in init
+    // follows it straight away with this player's (see changed()). Never
+    // wrap them with Kotlin's `by`: it doesn't hand on Java's default
+    // methods, and every Player.Listener method is one, so the session
+    // heard nothing (0.19.4: no playing state, frozen notification).
     override fun addListener(listener: Player.Listener) {
         listeners += listener
-        val wrapper = object : Player.Listener by listener {
-            override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) = listener.onDeviceInfoChanged(getDeviceInfo())
-        }
-        handedOn[listener] = wrapper
-        super.addListener(wrapper)
+        super.addListener(listener)
     }
 
     override fun removeListener(listener: Player.Listener) {
         listeners -= listener
-        super.removeListener(handedOn.remove(listener) ?: listener)
+        super.removeListener(listener)
     }
 
     /** The device the music plays on while this phone is its remote: the
