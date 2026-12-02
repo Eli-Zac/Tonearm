@@ -388,6 +388,58 @@ async function writeSettings(s: Session, env: Env, req: Request): Promise<Respon
   return json({ now, settings: stored });
 }
 
+const MAX_ANALYSIS = 128 * 1024; // one song's, as JSON
+const MAX_ANALYSES = 5000; // an account's; the oldest go past this
+const MAX_ANALYSIS_IDS = 50; // asked for at once
+
+const cleanVideoId = (value: unknown): string => {
+  const id = String(value ?? "");
+  if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) throw new Fail(400, "bad video id");
+  return id;
+};
+
+// PUT /v1/analysis/<video id> {version, data}  ->  {}
+// Kept unless a newer analyzer's is already there.
+async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string): Promise<Response> {
+  const input = await body(req);
+  const version = Math.floor(Number(input.version));
+  if (!(version > 0 && version < 1000)) throw new Fail(400, "bad version");
+  const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
+  if (data.length > MAX_ANALYSIS) throw new Fail(413, "analysis too large");
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO analyses (account_id, video_id, version, data, updated) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(account_id, video_id) DO UPDATE SET version = excluded.version,
+         data = excluded.data, updated = excluded.updated
+       WHERE excluded.version >= analyses.version`,
+    ).bind(s.account_id, videoId, version, data, now),
+    env.DB.prepare(
+      `DELETE FROM analyses WHERE account_id = ? AND video_id IN (
+         SELECT video_id FROM analyses WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)`,
+    ).bind(s.account_id, s.account_id, MAX_ANALYSES),
+  ]);
+  return json({});
+}
+
+// GET /v1/analysis?ids=a,b,c  ->  {analyses: {<id>: {version, data}}}, only those kept
+async function readAnalyses(s: Session, env: Env, url: URL): Promise<Response> {
+  const ids = [...new Set((url.searchParams.get("ids") ?? "").split(",").filter(Boolean))];
+  if (ids.length > MAX_ANALYSIS_IDS) throw new Fail(413, "too many songs at once");
+  ids.forEach(cleanVideoId);
+  const analyses: Record<string, { version: number; data: string }> = {};
+  if (ids.length) {
+    const { results } = await env.DB.prepare(
+      `SELECT video_id, version, data FROM analyses
+       WHERE account_id = ? AND video_id IN (${ids.map(() => "?").join(",")})`,
+    )
+      .bind(s.account_id, ...ids)
+      .all();
+    for (const row of results as any[]) analyses[row.video_id] = { version: row.version, data: row.data };
+  }
+  return json({ analyses });
+}
+
 const PARTY_FAILS_PER_MINUTE = 60; // lookups of codes that don't exist, across everyone
 
 const room = (env: Env, code: string) => env.PARTY.get(env.PARTY.idFromName(code));
@@ -527,6 +579,10 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path === "/v1/connect" && method === "GET") return connect(s, env, req);
     if (path === "/v1/settings" && method === "GET") return readSettings(s, env, url);
     if (path === "/v1/settings" && method === "PUT") return writeSettings(s, env, req);
+    if (path === "/v1/analysis" && method === "GET") return readAnalyses(s, env, url);
+    if (path.startsWith("/v1/analysis/") && method === "PUT") {
+      return writeAnalysis(s, env, req, cleanVideoId(decodeURIComponent(path.slice("/v1/analysis/".length))));
+    }
     if (path === "/v1/discord" && method === "GET") return discord.linkStatus(s, env);
     if (path === "/v1/discord" && method === "DELETE") return discord.unlink(s, env);
     if (path === "/v1/discord/link" && method === "POST") return discord.startLink(s, env, url);

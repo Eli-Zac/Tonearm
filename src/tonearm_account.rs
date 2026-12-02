@@ -166,6 +166,7 @@ impl App {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             check_discord_link(&services);
+            tonearm_core::analysis_share::share_backlog();
             if let Ok(changed) = tonearm_core::settings_sync::sync() {
                 if !changed.is_empty() {
                     on_ui(move |app| app.show_synced(&changed));
@@ -185,6 +186,7 @@ impl App {
             std::thread::sleep(Duration::from_millis(1500));
             if signed_in {
                 check_discord_link(&services);
+                tonearm_core::analysis_share::share_backlog();
                 if let Ok(changed) = tonearm_core::settings_sync::sync() {
                     if !changed.is_empty() {
                         on_ui(move |app| app.show_synced(&changed));

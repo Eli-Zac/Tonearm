@@ -406,6 +406,12 @@ fn worker() -> std::sync::MutexGuard<'static, Worker> {
                         }
                     };
                     let video_id = job.video_id;
+                    // Another device of the account may have done it better.
+                    if crate::analysis_share::fetch_now(&video_id) {
+                        worker().current = None;
+                        EVENTS.emit(Event::Ready(video_id));
+                        continue;
+                    }
                     STEP.store(0, std::sync::atomic::Ordering::Relaxed);
                     EVENTS.emit(Event::Started(video_id.clone()));
                     let result = match job.audio {
@@ -418,6 +424,7 @@ fn worker() -> std::sync::MutexGuard<'static, Worker> {
                     match result {
                         Ok(analysis) => {
                             crate::library::save_analysis(&video_id, &analysis);
+                            crate::analysis_share::upload(&video_id, &analysis);
                         }
                         Err(message) => eprintln!("analysis of {video_id}: {message}"),
                     }
@@ -459,8 +466,18 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// A song's analysis came from another device of the account: told as done.
+pub(crate) fn announce(video_id: &str) {
+    EVENTS.emit(Event::Ready(video_id.to_string()));
+}
+
 fn queue(video_id: &str, priority: Priority, audio: impl FnOnce() -> Option<Audio>) {
-    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) || crate::library::has_analysis(video_id) {
+    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if crate::library::has_analysis(video_id) {
+        // Done here, but maybe better on another device of the account.
+        crate::analysis_share::want(video_id);
         return;
     }
     let mut worker = worker();
@@ -479,7 +496,13 @@ fn queue(video_id: &str, priority: Priority, audio: impl FnOnce() -> Option<Audi
         Some(at) => std::mem::replace(&mut worker.pending[at].audio, Audio::Bytes(Vec::new())),
         None => match audio() {
             Some(audio) => audio,
-            None => return,
+            // Nothing to work it out from here, but another device of the
+            // account may have.
+            None => {
+                drop(worker);
+                crate::analysis_share::want(video_id);
+                return;
+            }
         },
     };
     worker.enqueue(Job { video_id: video_id.to_string(), audio, priority });

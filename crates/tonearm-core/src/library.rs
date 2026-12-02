@@ -160,18 +160,62 @@ pub fn has_analysis(video_id: &str) -> bool {
     .is_some()
 }
 
+/// The version of the analyzer that made a song's analysis, if it has one.
+pub fn analysis_version(video_id: &str) -> Option<u32> {
+    let guard = db();
+    guard
+        .as_ref()?
+        .query_row("SELECT analyzer_version FROM analysis WHERE video_id = ?1", params![video_id], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// Analyses from `version` on made after `after` (analyzed_at seconds,
+/// then video id), oldest first, at most `limit`: for sharing through the
+/// account the ones made before it did.
+pub fn analyses_after(version: u32, after: (i64, &str), limit: usize) -> Vec<(String, i64)> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(mut query) = db.prepare(
+        "SELECT video_id, analyzed_at FROM analysis
+         WHERE analyzer_version >= ?1 AND (analyzed_at > ?2 OR (analyzed_at = ?2 AND video_id > ?3))
+         ORDER BY analyzed_at, video_id LIMIT ?4",
+    ) else {
+        return Vec::new();
+    };
+    query
+        .query_map(params![version, after.0, after.1, limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
 pub fn save_analysis(video_id: &str, a: &Analysis) {
+    save_analysis_as(video_id, a, ANALYZER_VERSION);
+}
+
+/// Keeps an analysis made by `version` of the analyzer, here or on another
+/// device of the account. Never replaces one from a newer analyzer.
+pub fn save_analysis_as(video_id: &str, a: &Analysis, version: u32) {
     let guard = db();
     let Some(db) = guard.as_ref() else {
         return;
     };
     let saved = db.execute(
-        "INSERT OR REPLACE INTO analysis (video_id, analyzer_version, length, bpm,
+        "INSERT INTO analysis (video_id, analyzer_version, length, bpm,
             bpm_confidence, grid_start, beats, key, key_confidence, waveform, analyzed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(video_id) DO UPDATE SET analyzer_version = excluded.analyzer_version,
+            length = excluded.length, bpm = excluded.bpm, bpm_confidence = excluded.bpm_confidence,
+            grid_start = excluded.grid_start, beats = excluded.beats, key = excluded.key,
+            key_confidence = excluded.key_confidence, waveform = excluded.waveform,
+            analyzed_at = excluded.analyzed_at
+         WHERE excluded.analyzer_version >= analysis.analyzer_version",
         params![
             video_id,
-            ANALYZER_VERSION,
+            version,
             a.length,
             a.bpm,
             a.bpm_confidence,

@@ -1,0 +1,254 @@
+//! Song analyses shared through the Tonearm account. A build with the
+//! neural network for bar starts (the computer's) uploads each analysis it
+//! makes, and the ones it made before; a build without (the phone's) takes
+//! those instead of working out its own rougher one. Any number of
+//! computers can share: the latest analysis of a song replaces the last.
+
+use crate::analysis::Analysis;
+use crate::{account, library, store};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+/// The version a shared analysis has to be to be worth taking: one made
+/// with the neural network.
+const SHARED_VERSION: u32 = 4;
+
+fn round(x: f32) -> f64 {
+    ((x as f64) * 10_000.0).round() / 10_000.0
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn to_json(a: &Analysis) -> Value {
+    json!({
+        "length": round(a.length),
+        "bpm": round(a.bpm),
+        "bpm_confidence": round(a.bpm_confidence),
+        "grid_start": round(a.grid_start),
+        "beats": a.beats.iter().map(|&b| round(b)).collect::<Vec<_>>(),
+        "downbeats": a.downbeats.iter().map(|&b| round(b)).collect::<Vec<_>>(),
+        "key": a.key,
+        "key_confidence": round(a.key_confidence),
+        "waveform": hex(&a.waveform),
+    })
+}
+
+fn from_json(v: &Value) -> Option<Analysis> {
+    let float = |key: &str| v[key].as_f64().map(|x| x as f32);
+    let floats = |key: &str| -> Option<Vec<f32>> {
+        v[key].as_array()?.iter().map(|x| x.as_f64().map(|x| x as f32)).collect()
+    };
+    let analysis = Analysis {
+        length: float("length")?,
+        bpm: float("bpm")?,
+        bpm_confidence: float("bpm_confidence")?,
+        grid_start: float("grid_start")?,
+        beats: floats("beats")?,
+        downbeats: floats("downbeats").unwrap_or_default(),
+        key: v["key"].as_u64().filter(|&k| k < 24).map(|k| k as u8),
+        key_confidence: float("key_confidence").unwrap_or(0.0),
+        waveform: v["waveform"].as_str().and_then(unhex).unwrap_or_default(),
+    };
+    (analysis.length > 0.0 && analysis.bpm.is_finite()).then_some(analysis)
+}
+
+// ------------------------------------------------------------ uploading
+
+/// Shares an analysis just made, on its own thread. Only a build with the
+/// neural network shares, and only while signed in.
+pub(crate) fn upload(video_id: &str, a: &Analysis) {
+    if !cfg!(feature = "beat-model") || account::token().is_none() {
+        return;
+    }
+    let (video_id, body) = (video_id.to_string(), to_json(a));
+    let _ = std::thread::Builder::new().name("analysis share".into()).spawn(move || {
+        if let Err(e) = send(&video_id, body) {
+            eprintln!("sharing the analysis of {video_id}: {e}");
+        }
+    });
+}
+
+fn send(video_id: &str, data: Value) -> Result<(), String> {
+    let token = account::token().ok_or("Not signed in")?;
+    let body = json!({ "version": crate::analysis::ANALYZER_VERSION, "data": data.to_string() });
+    account::call("PUT", &format!("/v1/analysis/{video_id}"), Some(&token), Some(body)).map(|_| ())
+}
+
+/// Shares the analyses made before sharing began, or while signed out or
+/// offline, a song at a time on a thread of its own. Picks up where it
+/// stopped. Safe to call more than once.
+pub fn share_backlog() {
+    static RUNNING: Mutex<bool> = Mutex::new(false);
+    if !cfg!(feature = "beat-model") || account::token().is_none() {
+        return;
+    }
+    {
+        let mut running = RUNNING.lock().unwrap();
+        if *running {
+            return;
+        }
+        *running = true;
+    }
+    let _ = std::thread::Builder::new().name("analysis backlog".into()).spawn(|| {
+        // Where it got to: analyzed_at and video id of the last one shared.
+        let mut mark: (i64, String) = store::load("analysis-shared-upto")
+            .and_then(|text| {
+                let (at, id) = text.split_once(' ')?;
+                Some((at.parse().ok()?, id.to_string()))
+            })
+            .unwrap_or((0, String::new()));
+        'outer: loop {
+            let batch = library::analyses_after(SHARED_VERSION, (mark.0, &mark.1), 50);
+            if batch.is_empty() {
+                break;
+            }
+            for (video_id, at) in batch {
+                if let Some(a) = library::analysis(&video_id) {
+                    if library::analysis_version(&video_id).unwrap_or(0) >= SHARED_VERSION {
+                        if let Err(e) = send(&video_id, to_json(&a)) {
+                            // Offline or signed out: tried again next start.
+                            eprintln!("sharing old analyses: {e}");
+                            break 'outer;
+                        }
+                    }
+                }
+                mark = (at, video_id);
+                let _ = store::save("analysis-shared-upto", &format!("{} {}", mark.0, mark.1));
+                // Gently: it's in the background.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+        *RUNNING.lock().unwrap() = false;
+    });
+}
+
+// ------------------------------------------------------------ fetching
+
+/// Songs already asked of the account this run, found or not.
+static ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Until when the account isn't asked, after a request failed.
+static BACK_OFF: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Songs waiting to be asked about in the background.
+static WANTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether a build without the neural network should ask the account for
+/// a song's analysis: signed in, not asked yet, and nothing as good here.
+fn worth_asking(video_id: &str) -> bool {
+    if cfg!(feature = "beat-model") || account::token().is_none() {
+        return false;
+    }
+    if library::analysis_version(video_id).unwrap_or(0) >= SHARED_VERSION {
+        return false;
+    }
+    if BACK_OFF.lock().unwrap().is_some_and(|until| std::time::Instant::now() < until) {
+        return false;
+    }
+    !ASKED.lock().unwrap().get_or_insert_with(HashSet::new).contains(video_id)
+}
+
+/// Asks the account for these songs' analyses and keeps those better than
+/// what's here. Waits for the answer. The ids it found.
+fn fetch(ids: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(token) = account::token() else { return found };
+    for chunk in ids.chunks(50) {
+        let answer = match account::call("GET", &format!("/v1/analysis?ids={}", chunk.join(",")), Some(&token), None) {
+            Ok(answer) => answer,
+            Err(e) => {
+                eprintln!("fetching shared analyses: {e}");
+                // Offline, most likely: songs are worked out here for a while.
+                *BACK_OFF.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+                // Not marked as asked: tried again later.
+                return found;
+            }
+        };
+        ASKED.lock().unwrap().get_or_insert_with(HashSet::new).extend(chunk.iter().cloned());
+        let Some(analyses) = answer["analyses"].as_object() else { continue };
+        for (id, entry) in analyses {
+            let version = entry["version"].as_u64().unwrap_or(0) as u32;
+            if version < SHARED_VERSION || !chunk.contains(id) {
+                continue;
+            }
+            let data = entry["data"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if let Some(analysis) = data.as_ref().and_then(from_json) {
+                library::save_analysis_as(id, &analysis, version);
+                found.push(id.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Asks the account for one song's analysis before working it out here,
+/// waiting for the answer. Whether it came.
+pub(crate) fn fetch_now(video_id: &str) -> bool {
+    worth_asking(video_id) && !fetch(&[video_id.to_string()]).is_empty()
+}
+
+/// Asks the account for a song's analysis in the background, for a song
+/// that already has a rougher one here. Each found is announced as done.
+pub(crate) fn want(video_id: &str) {
+    if !worth_asking(video_id) {
+        return;
+    }
+    let start = {
+        let mut wanted = WANTED.lock().unwrap();
+        if wanted.iter().any(|id| id == video_id) {
+            return;
+        }
+        wanted.push(video_id.to_string());
+        wanted.len() == 1
+    };
+    if !start {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("analysis fetch".into()).spawn(|| loop {
+        // A moment, so songs asked for together go in one request.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let ids: Vec<String> = WANTED.lock().unwrap().clone();
+        for id in fetch(&ids) {
+            crate::analysis::announce(&id);
+        }
+        let mut wanted = WANTED.lock().unwrap();
+        wanted.retain(|id| !ids.contains(id));
+        if wanted.is_empty() {
+            break;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_analysis_survives_the_trip() {
+        let a = Analysis {
+            length: 201.5,
+            bpm: 174.0,
+            bpm_confidence: 0.91,
+            grid_start: 0.3125,
+            beats: vec![0.3125, 0.6573, 1.0021],
+            downbeats: vec![0.3125],
+            key: Some(21),
+            key_confidence: 0.62,
+            waveform: vec![0, 17, 255, 128],
+        };
+        let back = from_json(&serde_json::from_str(&to_json(&a).to_string()).unwrap()).unwrap();
+        assert_eq!(back.waveform, a.waveform);
+        assert_eq!(back.key, a.key);
+        assert_eq!(back.beats.len(), 3);
+        assert!((back.beats[1] - a.beats[1]).abs() < 1e-3);
+        assert!((back.bpm - a.bpm).abs() < 1e-3);
+    }
+}

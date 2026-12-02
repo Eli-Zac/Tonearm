@@ -7,6 +7,7 @@
 
 pub mod account;
 pub mod analysis;
+pub mod analysis_share;
 pub mod animated_art;
 pub mod audio;
 pub mod artist_mix;
