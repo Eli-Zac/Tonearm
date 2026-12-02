@@ -391,6 +391,29 @@ impl<T> Queue<T> {
         }
     }
 
+    /// Takes the song at `at` out of the queue: Remove from queue. Never the
+    /// song playing. With shuffle on it goes from the order put back after
+    /// too (`same` finds it there). Whether it went.
+    pub fn remove(&mut self, at: usize, same: impl Fn(&T, &T) -> bool) -> bool {
+        if at >= self.items.len() || at == self.index {
+            return false;
+        }
+        let end = self.queued_end();
+        let gone = self.items.remove(at);
+        if let Some(order) = self.unshuffled.as_mut() {
+            if let Some(i) = order.iter().position(|s| same(s, &gone)) {
+                order.remove(i);
+            }
+        }
+        if at < self.index {
+            self.index -= 1;
+        }
+        if at < end {
+            self.end = end - 1;
+        }
+        true
+    }
+
     /// Moves the song at `from` to `to`, the rest closing up behind it. The
     /// song playing stays the one playing, wherever it ends up. A song
     /// dragged among the ones the user queued becomes one of them, and one
@@ -490,6 +513,29 @@ pub fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_comes_out_of_the_queue() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2, 3, 4], 1);
+        q.add(9, |i| *i == 9);
+        assert_eq!(q.items(), &[1, 2, 9, 3, 4][..]);
+        assert_eq!(q.queued(), 1);
+        // Never the song playing.
+        assert!(!q.remove(1, |a, b| a == b));
+        // The one queued by hand: none left queued.
+        assert!(q.remove(2, |a, b| a == b));
+        assert_eq!((q.items(), q.queued()), (&[1, 2, 3, 4][..], 0));
+        // One already played: the song playing stays the one playing.
+        assert!(q.remove(0, |a, b| a == b));
+        assert_eq!((q.items(), q.current()), (&[2, 3, 4][..], Some(&2)));
+        // Shuffled, it is gone from the order put back too.
+        q.set_shuffle(true, |a, b| a == b);
+        let at = q.items().iter().position(|i| *i == 4).unwrap();
+        assert!(q.remove(at, |a, b| a == b));
+        q.set_shuffle(false, |a, b| a == b);
+        assert_eq!(q.items(), &[2, 3][..]);
+    }
 
     #[test]
     fn a_video_swaps_for_its_song_in_both_orders() {

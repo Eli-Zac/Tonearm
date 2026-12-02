@@ -381,8 +381,22 @@ fn build(
     Ok((url, pick.seconds))
 }
 
-/// For audio, M4A only, as the audio engine decodes AAC and not Opus:
-/// itag 140, then the best other AAC in an MP4. For video, the tallest
+/// The AAC format to play at `quality` (Settings' playback quality):
+/// Low the lightest, Normal itag 140 (128 kbps), High the best. Each falls
+/// back to the nearest there is.
+fn audio_at<'a, I: Iterator<Item = &'a Value>>(formats: impl Fn() -> I, quality: i32) -> Option<&'a Value> {
+    let bitrate = |f: &&Value| f["bitrate"].as_u64().unwrap_or(0);
+    match quality {
+        crate::settings::QUALITY_LOW => formats().min_by_key(bitrate),
+        crate::settings::QUALITY_NORMAL => formats()
+            .find(|f| f["itag"].as_u64() == Some(140))
+            .or_else(|| formats().max_by_key(bitrate)),
+        _ => formats().max_by_key(bitrate),
+    }
+}
+
+/// For audio, M4A only, as the audio engine decodes AAC and not Opus, at
+/// the playback quality Settings ask for. For video, the tallest
 /// H.264 MP4 picture within the height asked for, else the shortest.
 fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
     let status = &response["playabilityStatus"];
@@ -432,9 +446,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
     };
     let openable_ones = || candidates.iter().copied().filter(openable);
     let chosen = match want {
-        Want::Audio => openable_ones()
-            .find(|f| f["itag"].as_u64() == Some(140))
-            .or_else(|| openable_ones().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0))),
+        Want::Audio => audio_at(openable_ones, crate::settings::quality_now()),
         Want::Video { max_height } => openable_ones()
             .filter(|f| height(f) <= max_height as u64)
             .max_by_key(|f| (height(f), f["bitrate"].as_u64().unwrap_or(0)))

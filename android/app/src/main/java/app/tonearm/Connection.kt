@@ -33,6 +33,7 @@ object Connection {
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     online = capabilities.isUsable()
                     core.setMetered(!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                    core.setLinkSpeed(capabilities.linkDownstreamBandwidthKbps.coerceAtLeast(0).toUInt())
                 }
 
                 override fun onLost(network: Network) {

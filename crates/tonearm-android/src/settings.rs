@@ -177,6 +177,22 @@ impl Tonearm {
         core::videos_now(core::videos(), metered)
     }
 
+    /// Playback quality on Wi-Fi, or with `mobile` on mobile data: Low,
+    /// Normal, High, Always high. Kept on this phone only.
+    pub fn quality_choices(&self, mobile: bool) -> Choices {
+        choices(&core::QUALITY_NAMES, core::quality(mobile) as usize)
+    }
+
+    pub fn set_quality(&self, mobile: bool, choice: u32) {
+        core::set_quality(mobile, choice as i32);
+    }
+
+    /// Android's guess at how fast the connection is, in kbps (0 when it
+    /// has none): High drops to Normal on a slow one.
+    pub fn set_link_speed(&self, kbps: u32) {
+        core::set_link_speed(kbps);
+    }
+
     /// Android says whether the connection is metered (mobile data), so a
     /// music video that wouldn't show plays as its song.
     pub fn set_metered(&self, metered: bool) {

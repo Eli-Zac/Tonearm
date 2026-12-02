@@ -40,6 +40,8 @@ class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private var devices: AudioDeviceCallback? = null
     private var controls: CarControls? = null
+    /** Tonearm's route request, while the player lives (ConnectRoutes). */
+    private var routes: Any? = null
     private var party: (() -> Unit)? = null
 
     override fun onCreate() {
@@ -51,6 +53,9 @@ class PlaybackService : MediaLibraryService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Tonearm Connect's devices as media routes, named in the phone's
+        // media controls (ConnectRoutes).
+        routes = ConnectRoutes.watch(this)
         val player = TonearmPlayer(this, core)
         val work = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
         val car = CarControls(core, work)
@@ -314,6 +319,8 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         // Discord would keep showing the last song otherwise.
         runCatching { (application as TonearmApp).core.endPresence() }
+        ConnectRoutes.unwatch(this, routes)
+        routes = null
         devices?.let { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) }
         devices = null
         controls?.stop()

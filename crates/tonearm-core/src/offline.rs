@@ -161,6 +161,26 @@ pub fn saved_file(video_id: &str) -> Option<PathBuf> {
         .or_else(|| cache_file(video_id).filter(|p| p.is_file()))
 }
 
+/// The quality of a song's download or cached copy, from the file's size
+/// over the song's length: "Normal quality · AAC 128 kbps". Both are AAC
+/// (an M4A), at one of YouTube's few AAC rates. None with no whole file on
+/// the phone, or its length unknown. Doesn't count as a play.
+pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
+    if duration_ms < 1000 {
+        return None;
+    }
+    let bytes = std::fs::metadata(saved_file(video_id)?).ok()?.len();
+    // Bits per millisecond are kilobits per second.
+    let kbps = bytes * 8 / duration_ms;
+    let rate = [48u64, 128, 256].into_iter().min_by_key(|r| r.abs_diff(kbps))?;
+    let level = match rate {
+        256 => "High",
+        128 => "Normal",
+        _ => "Low",
+    };
+    Some(format!("{level} quality · AAC {rate} kbps"))
+}
+
 pub fn is_downloaded(video_id: &str) -> bool {
     state().downloads.contains_key(video_id)
 }

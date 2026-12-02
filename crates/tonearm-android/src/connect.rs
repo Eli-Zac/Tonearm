@@ -202,16 +202,23 @@ impl Tonearm {
     fn connect_state(&self) -> (Value, bool) {
         let playback = self.playback();
         let playing = matches!(playback.state, PlayState::Playing);
-        let (items, shuffle, repeat) = {
+        let (items, before, shuffle, repeat) = {
             let queue = self.queue.lock().unwrap();
             let items: Vec<_> = queue.items().iter().skip(queue.index()).take(31).map(resume::to_saved).collect();
-            (items, queue.shuffle(), queue.repeat)
+            // Where Back goes, so a remote can show it.
+            let before = match queue.previous(0) {
+                tonearm_core::queue::Step::Play(at) if at != queue.index() => queue.items().get(at).map(resume::to_saved),
+                _ => None,
+            };
+            (items, before, queue.shuffle(), queue.repeat)
         };
         let position = playback.position_ms + if playing { self.audio.status.position_age_ms() } else { 0 };
         let next = items.get(1..).unwrap_or_default();
         let heard = HEARD_MS.load(Ordering::Relaxed);
-        let state = connect_link::state(
+        let status = if items.is_empty() { String::new() } else { self.play_status() };
+        let mut state = connect_link::state(
             items.first(),
+            before.as_ref(),
             next,
             playing,
             position,
@@ -221,6 +228,9 @@ impl Tonearm {
             repeat,
             heard,
         );
+        if !state.is_null() && !status.is_empty() {
+            state["status"] = status.into();
+        }
         (state, playing)
     }
 
@@ -337,6 +347,9 @@ impl Tonearm {
             Command::Previous => {
                 let _ = self.previous();
             }
+            Command::Back => {
+                let _ = self.back();
+            }
             Command::Seek(ms) => self.seek(ms as f32 / 1000.0),
             // The phone keeps its own media volume.
             Command::Volume(_) => {}
@@ -357,6 +370,18 @@ impl Tonearm {
                     }
                 };
                 let _ = self.after_adding(added, String::new(), String::new());
+            }
+            // Remove from queue on a remote: still that song at that place.
+            Command::Remove { item, index } => {
+                let removed = {
+                    let mut queue = self.queue.lock().unwrap();
+                    let at = queue.index() + 1 + index;
+                    let same = queue.items().get(at).is_some_and(|s| item.video_id.as_deref() == Some(s.video_id.as_str()));
+                    same && queue.remove(at, |a, b| a.video_id == b.video_id)
+                };
+                if removed {
+                    self.changed();
+                }
             }
             Command::PlayList { items, index, start_ms, mix } => {
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
@@ -416,6 +441,28 @@ impl Tonearm {
             repeat: remote.repeat(),
             connect: true,
         })
+    }
+
+    /// Remove from queue while a remote: `index` is the song's place in the
+    /// remote's view (0 is the one playing).
+    pub(crate) fn connect_remote_remove(&self, index: usize) {
+        if let Some(link) = LINK.lock().unwrap().as_mut() {
+            link.remote_remove(index);
+        }
+    }
+
+    /// The active device's line for under the seek bar (Buffering, its
+    /// quality), from its state.
+    pub(crate) fn connect_remote_status(&self) -> String {
+        let link = LINK.lock().unwrap();
+        let Some(remote) = link.as_ref().and_then(Link::remote) else { return String::new() };
+        remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
+    }
+
+    /// The song before the active device's, where Back goes there.
+    pub(crate) fn connect_remote_before(&self) -> Option<Song> {
+        let link = LINK.lock().unwrap();
+        link.as_ref()?.remote()?.before.as_ref().and_then(song)
     }
 
     /// Runs `f` on the link while a remote; false otherwise, for the phone

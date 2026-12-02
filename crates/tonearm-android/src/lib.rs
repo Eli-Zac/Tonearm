@@ -38,6 +38,7 @@ mod search;
 mod settings;
 mod sleep;
 mod spotify_library;
+mod status;
 mod updates;
 pub use cast::{CastDevice, CastKind, CastState};
 pub use downloads::{DownloadMarks, DownloadProgress};
@@ -677,6 +678,8 @@ impl Tonearm {
 
     pub fn next(&self) -> Result<(), TonearmError> {
         if self.remote("next", serde_json::json!({})) {
+            // A remote shows the skip at once (see the core's Link).
+            self.changed();
             return Ok(());
         }
         let step = self.queue.lock().unwrap().next();
@@ -685,6 +688,7 @@ impl Tonearm {
 
     pub fn previous(&self) -> Result<(), TonearmError> {
         if self.remote("previous", serde_json::json!({})) {
+            self.changed();
             return Ok(());
         }
         let position = match self.waiting() {
@@ -699,6 +703,35 @@ impl Tonearm {
         self.step(step)
     }
 
+    /// The song before, however far into this one: a swipe back, where the
+    /// previous button would start this one again. A remote asks the
+    /// other device for the same (one too old to know does Previous).
+    pub fn back(&self) -> Result<(), TonearmError> {
+        if self.remote("previous", serde_json::json!({ "song": true })) {
+            self.changed();
+            return Ok(());
+        }
+        let step = self.queue.lock().unwrap().previous(0);
+        self.step(step)
+    }
+
+    /// The song Back goes to, for the covers and the mini player to show
+    /// beside the song playing. A Tonearm Connect remote's comes from the
+    /// active device; a Party guest's isn't known.
+    pub fn song_before(&self) -> Option<Song> {
+        if self.party_remote_view().is_some() {
+            return None;
+        }
+        if self.connect_remote_view().is_some() {
+            return self.connect_remote_before();
+        }
+        let queue = self.queue.lock().unwrap();
+        match queue.previous(0) {
+            Step::Play(at) if at != queue.index() => queue.items().get(at).cloned(),
+            _ => None,
+        }
+    }
+
     /// Moves the song at `from` in the queue to `to`, as a row dragged in
     /// the queue view. The song playing carries on.
     pub fn move_in_queue(&self, from: u32, to: u32) {
@@ -707,6 +740,23 @@ impl Tonearm {
         }
         self.queue.lock().unwrap().move_item(from as usize, to as usize);
         self.changed();
+    }
+
+    /// Remove from queue: the song at `index` in `queue()`, never the one
+    /// playing. A Tonearm Connect remote asks the active device; a Party
+    /// guest can't take songs out.
+    pub fn remove_from_queue(&self, index: u32) {
+        if self.party_remote_view().is_some() {
+            return;
+        }
+        if self.connect_remote_view().is_some() {
+            self.connect_remote_remove(index as usize);
+            self.changed();
+            return;
+        }
+        if self.queue.lock().unwrap().remove(index as usize, |a, b| a.video_id == b.video_id) {
+            self.changed();
+        }
     }
 
     // ------------------------------------------------------ a song's menu
@@ -1333,6 +1383,9 @@ impl Tonearm {
                 }
                 if self.request.load(Ordering::SeqCst) != request {
                     return Ok(());
+                }
+                if let Ok(stream) = &found {
+                    status::note_stream(&song.video_id, &stream.url);
                 }
                 match found {
                     Ok(stream) => audio::Input::Http {

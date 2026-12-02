@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Whether the phone is online, so a page that failed offline loads by itself once it is back. -->
@@ -109,6 +110,19 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+
+        <!-- Tonearm Connect's devices as media routes (Android 11 on), so
+             the phone's media controls name the device that plays. Only
+             scanned for Tonearm itself, as Spotify's is. -->
+        <service
+            android:name=".ConnectRoutes"
+            android:exported="true"
+            tools:targetApi="30">
+            <intent-filter>
+                <action android:name="android.media.MediaRoute2ProviderService" />
+                <category android:name="android.media.MediaRoute2ProviderService.SELF_SCAN_ONLY" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".DownloadService"

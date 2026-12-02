@@ -21,6 +21,27 @@ pub struct Stream {
     pub headers: Vec<(String, String)>,
 }
 
+/// What a stream link plays, from YouTube's format number (`itag`) in it:
+/// "High quality · Opus 160 kbps". None for a link without one.
+pub fn quality(url: &str) -> Option<String> {
+    let itag: u32 = url.split(['?', '&']).find_map(|p| p.strip_prefix("itag="))?.parse().ok()?;
+    let (level, format) = match itag {
+        774 => ("High", "Opus 256 kbps"),
+        141 => ("High", "AAC 256 kbps"),
+        251 => ("High", "Opus 160 kbps"),
+        140 => ("Normal", "AAC 128 kbps"),
+        250 => ("Normal", "Opus 70 kbps"),
+        249 => ("Low", "Opus 50 kbps"),
+        139 => ("Low", "AAC 48 kbps"),
+        599 => ("Low", "AAC 30 kbps"),
+        600 => ("Low", "Opus 35 kbps"),
+        // A video's own sound (a music video's single-file stream).
+        18 => ("Normal", "AAC 96 kbps"),
+        _ => return None,
+    };
+    Some(format!("{level} quality · {format}"))
+}
+
 /// The tallest music video picture asked for: plenty for the cover's place,
 /// and light on data.
 pub const VIDEO_HEIGHT: u32 = 720;
@@ -204,8 +225,11 @@ impl Cached {
         }
     }
 
+    /// A song's audio, kept apart for each playback quality, so a change of
+    /// setting or network takes effect from the next song.
     fn fetch(&self, video_id: &str) -> Result<Stream, String> {
-        self.fetch_as(video_id, video_id, |id| self.inner.resolve(id))
+        let key = format!("audio{}:{video_id}", crate::settings::quality_now());
+        self.fetch_as(&key, video_id, |id| self.inner.resolve(id))
     }
 
     /// As `fetch`, kept under `key` and found by `find`: a video's picture
@@ -276,7 +300,7 @@ impl Resolver for Cached {
 
     fn forget(&self, video_id: &str) {
         let mut state = self.state.lock().unwrap();
-        state.ready.remove(video_id);
+        state.ready.retain(|key, _| key.strip_prefix("audio").and_then(|k| k.split_once(':')).map_or(true, |(_, id)| id != video_id));
         state.ready.remove(&format!("video:{video_id}"));
         state.ready.remove(&format!("plain:{video_id}"));
     }

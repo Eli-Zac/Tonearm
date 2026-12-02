@@ -3,6 +3,7 @@ package app.tonearm
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -551,12 +552,87 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
-            Dim(clock(at), 12.sp)
-            Spacer(Modifier.weight(1f))
-            Dim(if (duration > 0) clock(duration) else "", 12.sp)
+            Dim(clock(at), 12.sp, modifier = Modifier.align(Alignment.CenterStart))
+            PlayStatus(Modifier.align(Alignment.Center).padding(horizontal = 40.dp))
+            Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
+    }
+}
+
+/**
+ * Between the times, under the seek bar: what the player is doing, from the
+ * core (Buffering, Mixing, Analysing, or the quality it streams at). It
+ * stays where it is: one status fades out on the spot, then the next fades
+ * in. The busy ones have a band of light running across the words.
+ */
+@Composable
+private fun PlayStatus(modifier: Modifier = Modifier) {
+    val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
+    var wanted by remember { mutableStateOf("") }
+    LaunchedEffect(core) {
+        var last = ""
+        while (true) {
+            val now = withContext(Dispatchers.IO) { runCatching { core.playStatus() }.getOrDefault("") }
+            // Held a moment before it shows, so a song found at once doesn't
+            // flash Buffering, nor a quick analysis Analysing.
+            if (now == last) wanted = now
+            last = now
+            delay(250)
+        }
+    }
+    // The words on show and how visible they are: out to nothing, the
+    // words swapped, then back in.
+    var shown by remember { mutableStateOf("") }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(wanted) {
+        if (wanted == shown && alpha.value > 0f) return@LaunchedEffect
+        if (shown.isNotEmpty()) alpha.animateTo(0f, tween(200))
+        shown = wanted
+        if (wanted.isNotEmpty()) alpha.animateTo(1f, tween(240))
+    }
+    if (shown.isEmpty()) return
+    val busy = shown == "Buffering" || shown == "Mixing" || shown == "Analysing"
+    // Where the band of light is, 0 to 1 across the words and a little past.
+    // Read only while drawing.
+    val sweep = if (busy) {
+        rememberInfiniteTransition(label = "status shine")
+            .animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "shine")
+    } else null
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Text(
+            shown,
+            color = Tonearm.dim,
+            fontFamily = Tonearm.font,
+            fontSize = 12.sp,
+            fontWeight = if (busy) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .graphicsLayer {
+                    this.alpha = alpha.value
+                    // Drawn on its own, so the light lands on the words only.
+                    if (sweep != null) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                }
+                .then(
+                    if (sweep == null) Modifier else Modifier.drawWithContent {
+                        drawContent()
+                        val band = size.width * 0.35f
+                        val x = sweep.value * size.width
+                        drawRect(
+                            Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                0.5f to Color.White,
+                                1f to Color.Transparent,
+                                startX = x - band,
+                                endX = x + band,
+                            ),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop,
+                        )
+                    },
+                ),
+        )
     }
 }
 

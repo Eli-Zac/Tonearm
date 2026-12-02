@@ -53,6 +53,9 @@ data class MenuRequest(
     val inLibrary: Boolean = false,
     val onPage: Boolean = false,
     val edit: Header? = null,
+    /** Its place in the queue, when opened on a song up next there: the
+     *  menu then offers Remove from queue. */
+    val queueIndex: Int? = null,
 )
 
 /** A song's menu "Save to file…": the song waiting for Android's save
@@ -128,6 +131,15 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
         if (picking) {
             PlaylistPicker(item, core, host, onClose)
         } else {
+            // A song up next in the queue: first of all, it can go.
+            request.queueIndex?.let { at ->
+                Column(Modifier.padding(top = 6.dp)) {
+                    Entry(Icons.trash, "Remove from queue") {
+                        onClose()
+                        host.run { core.removeFromQueue(at.toUInt()); null }
+                    }
+                }
+            }
             Entries(item, lines, core, host, onClose) { picking = true }
             // The user's own playlist: everything about it (title,
             // description, visibility, voting, Collaborate, delete) in one

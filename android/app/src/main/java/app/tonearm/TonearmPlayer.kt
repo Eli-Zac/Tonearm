@@ -205,6 +205,10 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                     DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE)
                         .setMinVolume(0)
                         .setMaxVolume(VOLUME_STEPS)
+                        // A Tonearm Connect device: its routing session
+                        // (ConnectRoutes), so the phone's media controls
+                        // name it instead of "Other device".
+                        .apply { if (connectVolume) setRoutingControllerId(ConnectRoutes.sessionId(context)) }
                         .build(),
                 )
                 .setDeviceVolume(volumeStep(castLevel))

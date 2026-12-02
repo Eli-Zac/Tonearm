@@ -228,8 +228,75 @@ pub fn videos_now(choice: i32, metered: bool) -> bool {
     choice == VIDEOS_ALWAYS || (choice == VIDEOS_WIFI && !metered)
 }
 
+/// Playback quality, in Settings, one for Wi-Fi and one for mobile data
+/// (on the computer: a connection that is or isn't metered). The stream is
+/// AAC: Low is 48 kbps, Normal 128 kbps, and High the best there is
+/// (256 kbps where YouTube offers it, else 128). High drops to Normal on a
+/// connection too slow for it; Always high never does.
+pub const QUALITY_LOW: i32 = 0;
+pub const QUALITY_NORMAL: i32 = 1;
+pub const QUALITY_HIGH: i32 = 2;
+pub const QUALITY_ALWAYS_HIGH: i32 = 3;
+pub const QUALITY_NAMES: [&str; 4] = ["Low", "Normal", "High", "Always high"];
+
+fn quality_key(metered: bool) -> &'static str {
+    if metered {
+        "quality-mobile"
+    } else {
+        "quality-wifi"
+    }
+}
+
+/// The playback quality chosen for Wi-Fi, or with `metered` for mobile
+/// data. High on Wi-Fi and Normal on mobile data when none is saved.
+pub fn quality(metered: bool) -> i32 {
+    store::load(quality_key(metered))
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|choice: &i32| (QUALITY_LOW..=QUALITY_ALWAYS_HIGH).contains(choice))
+        .unwrap_or(if metered { QUALITY_NORMAL } else { QUALITY_HIGH })
+}
+
+/// Saves a playback quality choice, giving it back in range.
+pub fn set_quality(metered: bool, choice: i32) -> i32 {
+    let choice = choice.clamp(QUALITY_LOW, QUALITY_ALWAYS_HIGH);
+    let _ = store::save(quality_key(metered), &choice.to_string());
+    choice
+}
+
+/// Whether the connection is too slow for High, as the app last said.
+static SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The app says how fast the connection is, in kbps as the system guesses
+/// (0 when it doesn't know).
+pub fn set_link_speed(kbps: u32) {
+    SLOW.store(kbps > 0 && kbps < 1_000, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The quality to stream at now: Low, Normal or High.
+pub fn quality_now() -> i32 {
+    let metered = crate::song_version::metered();
+    quality_for(quality(metered), SLOW.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn quality_for(choice: i32, slow: bool) -> i32 {
+    match choice {
+        QUALITY_ALWAYS_HIGH => QUALITY_HIGH,
+        QUALITY_HIGH if slow => QUALITY_NORMAL,
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn high_gives_way_on_a_slow_connection() {
+        use super::*;
+        assert_eq!(quality_for(QUALITY_HIGH, false), QUALITY_HIGH);
+        assert_eq!(quality_for(QUALITY_HIGH, true), QUALITY_NORMAL);
+        assert_eq!(quality_for(QUALITY_ALWAYS_HIGH, true), QUALITY_HIGH);
+        assert_eq!(quality_for(QUALITY_LOW, false), QUALITY_LOW);
+    }
+
     use super::*;
 
     #[test]

@@ -166,7 +166,7 @@ fn main() {
                     other => say(format!("hub: {other:?}")),
                 }
             }
-            let mine = connect_link::state(song.as_ref(), &[], playing, 0, 200_000, Some(1.0), false, Repeat::Off, 0);
+            let mine = connect_link::state(song.as_ref(), None, &[], playing, 0, 200_000, Some(1.0), false, Repeat::Off, 0);
             let free = here.as_ref().is_none_or(|h| h.ticket.host);
             let role = l.step(mine, playing, free);
             let role = match role {

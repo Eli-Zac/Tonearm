@@ -35,6 +35,11 @@ pub fn set_metered(metered: bool) {
     METERED.store(metered, Ordering::SeqCst);
 }
 
+/// Whether the connection is metered, as the app last said.
+pub fn metered() -> bool {
+    METERED.load(Ordering::SeqCst)
+}
+
 /// Whether a music video would show now, as Settings say on this
 /// connection.
 pub fn videos_show() -> bool {

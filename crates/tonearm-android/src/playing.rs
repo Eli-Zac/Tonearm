@@ -358,6 +358,9 @@ impl Tonearm {
                 }
             }
             let result = worker.resolver.resolve(&video_id);
+            if let Ok(stream) = &result {
+                crate::status::note_stream(&video_id, &stream.url);
+            }
             let still = worker.fade.lock().unwrap().as_ref().is_some_and(|n| n.token == token);
             match result {
                 Ok(stream) if still => worker.audio.prepare(

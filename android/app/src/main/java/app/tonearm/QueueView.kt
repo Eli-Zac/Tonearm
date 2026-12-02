@@ -64,7 +64,7 @@ fun QueueSheet(
     party: PartyUi,
     now: NowPlaying,
     controller: MediaController,
-    onMenu: (Song) -> Unit,
+    onMenu: (Song, Int?) -> Unit,
     onClose: () -> Unit,
 ) {
     // Now playing's own flowing backdrop under the queue, the same as on
@@ -84,7 +84,7 @@ private fun QueueSheetBody(
     party: PartyUi,
     now: NowPlaying,
     controller: MediaController,
-    onMenu: (Song) -> Unit,
+    onMenu: (Song, Int?) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -137,7 +137,7 @@ private const val LEAD = 4
  * bottom the list scrolls on.
  */
 @Composable
-private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song) -> Unit, modifier: Modifier = Modifier) {
+private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     // Read at once, so the sheet opens on the queue as it is rather than
     // on "Play something" for a moment. Both are only locks in the core.
@@ -154,6 +154,8 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song) -> Unit, modifi
     var from by remember { mutableIntStateOf(-1) }
     // A guest whose host only lets others add songs: the list is to look at.
     var locked by remember { mutableStateOf(core.party()?.let { !it.canControl } ?: false) }
+    // Only the Party's host takes songs out (or anyone, with no Party).
+    var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
     // Where the finger is down the list's view, and where on the row it
     // took hold.
     var fingerY by remember { mutableFloatStateOf(0f) }
@@ -182,7 +184,9 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song) -> Unit, modifi
                 val party = withContext(Dispatchers.IO) { core.partyVersion() }
                 if (read.third != null || party != seenParty) {
                     seenParty = party
-                    locked = withContext(Dispatchers.IO) { core.party()?.let { !it.canControl } ?: false }
+                    val info = withContext(Dispatchers.IO) { core.party() }
+                    locked = info?.let { !it.canControl } ?: false
+                    canRemove = info?.host ?: true
                     val list = songs
                     adders = withContext(Dispatchers.IO) {
                         list.mapNotNull { s -> core.partyAdder(s.videoId)?.let { s.videoId to it } }.toMap()
@@ -289,7 +293,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song) -> Unit, modifi
                 item(key = "party") { PartyHeader(core, party) }
                 item(key = "now-label") { SectionLabel("Now playing") }
                 item(key = "now") {
-                    QueueRow(songs[index], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index]) })
+                    QueueRow(songs[index], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })
                 }
                 item(key = "next-label") {
                     // Kept, empty, with nothing up next, so LEAD holds.
@@ -311,25 +315,39 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song) -> Unit, modifi
                         },
                         if (from < 0) snap() else tween(180, easing = slideEasing),
                     )
-                    QueueRow(
-                        song,
-                        current = false,
-                        handle = !locked,
-                        adder = adders[song.videoId],
-                        // The row picked up leaves a gap; its raised copy
-                        // is drawn over the list.
-                        modifier = Modifier.graphicsLayer {
-                            // Off at once when the drag ends: the animated
-                            // value lags a frame behind, which drew the
-                            // rows a row out of place over the new order.
-                            translationY = if (from < 0) 0f else shift
-                            alpha = if (lifted) 0f else 1f
+                    val place = index + 1 + i
+                    // Swiped right to left it goes, as Spotify's queue: gone
+                    // from the list at once, the core catching up off the
+                    // main thread. A Party guest can't take songs out.
+                    SwipeRow(
+                        onQueue = null,
+                        onRemove = if (!canRemove) null else {
+                            {
+                                songs = songs.toMutableList().also { if (place in it.indices) it.removeAt(place) }
+                                scope.launch(Dispatchers.IO) { runCatching { core.removeFromQueue(place.toUInt()) } }
+                            }
                         },
-                        onClick = if (locked) null else {
-                            { scope.launch(Dispatchers.IO) { runCatching { core.skipTo((index + 1 + i).toUInt()) } } }
-                        },
-                        onLongClick = { onMenu(song) },
-                    )
+                    ) {
+                        QueueRow(
+                            song,
+                            current = false,
+                            handle = !locked,
+                            adder = adders[song.videoId],
+                            // The row picked up leaves a gap; its raised copy
+                            // is drawn over the list.
+                            modifier = Modifier.graphicsLayer {
+                                // Off at once when the drag ends: the animated
+                                // value lags a frame behind, which drew the
+                                // rows a row out of place over the new order.
+                                translationY = if (from < 0) 0f else shift
+                                alpha = if (lifted) 0f else 1f
+                            },
+                            onClick = if (locked) null else {
+                                { scope.launch(Dispatchers.IO) { runCatching { core.skipTo(place.toUInt()) } } }
+                            },
+                            onLongClick = { onMenu(song, if (canRemove) place else null) },
+                        )
+                    }
                 }
             }
             // The raised copy, riding on the finger, kept within the view.

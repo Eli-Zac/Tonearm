@@ -1,0 +1,98 @@
+//! The line under Now playing's seek bar: what the player is doing, in a
+//! word or two. Buffering while the song opens, Mixing through a mix into
+//! it, Analysing while its beats (or the next song's) are being found for
+//! a mix, and otherwise the quality it streams at.
+
+use crate::{PlayState, Tonearm};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use tonearm_core::{analysis, offline};
+
+/// The quality of the songs resolved lately, by video id, newest last.
+static QUALITY: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
+
+/// A song's stream link was resolved: its quality is noted for the line.
+pub(crate) fn note_stream(video_id: &str, url: &str) {
+    let Some(label) = tonearm_core::resolver::quality(url) else { return };
+    let mut known = QUALITY.lock().unwrap();
+    known.retain(|(id, _)| id != video_id);
+    known.push_back((video_id.to_string(), label));
+    while known.len() > 16 {
+        known.pop_front();
+    }
+}
+
+/// The last downloaded song's quality worked out from its file, so the file
+/// isn't looked at four times a second.
+static DOWNLOADED: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+
+/// What the song streams at, or for a song the user downloaded, that it
+/// plays from the download and at what quality. A song streamed before
+/// plays from the phone's cache, which counts as streamed: its quality is
+/// the stream's.
+fn quality_of(video_id: &str, duration_ms: u64) -> Option<String> {
+    let streamed = QUALITY.lock().unwrap().iter().rev().find(|(id, _)| id == video_id).map(|(_, label)| label.clone());
+    let downloaded = offline::is_downloaded(video_id);
+    if streamed.is_some() && !downloaded {
+        return streamed;
+    }
+    // Not resolved this time (it plays from the download or the cache):
+    // worked out from the file.
+    let from_file = {
+        let mut known = DOWNLOADED.lock().unwrap();
+        match known.as_ref().filter(|(id, _)| id == video_id) {
+            Some((_, label)) => label.clone(),
+            None => {
+                let label = offline::file_quality(video_id, duration_ms);
+                // Kept once its length was known to work it out with.
+                if duration_ms > 0 {
+                    *known = Some((video_id.to_string(), label.clone()));
+                }
+                label
+            }
+        }
+    };
+    let quality = from_file.or(streamed);
+    if !downloaded {
+        return quality;
+    }
+    Some(match quality {
+        Some(quality) => format!("Downloaded · {quality}"),
+        None => "Downloaded".into(),
+    })
+}
+
+#[uniffi::export]
+impl Tonearm {
+    /// What the line under the seek bar says now; empty for nothing. A
+    /// Tonearm Connect remote's is the active device's, as its state says
+    /// (empty from a device too old to send it); a Party guest's is empty.
+    pub fn play_status(&self) -> String {
+        if self.party_remote_view().is_some() {
+            return String::new();
+        }
+        if self.connect_remote_view().is_some() {
+            return self.connect_remote_status();
+        }
+        let Some(song) = self.current_song() else { return String::new() };
+        let playback = self.playback();
+        if matches!(playback.state, PlayState::Loading) {
+            return "Buffering".into();
+        }
+        if self.mix_shown().length_ms > 0 {
+            return "Mixing".into();
+        }
+        let next = {
+            let queue = self.queue.lock().unwrap();
+            queue.follows().and_then(|i| queue.items().get(i).map(|s| s.video_id.clone()))
+        };
+        let working = |id: &str| analysis::progress(id) == analysis::Progress::Working;
+        if working(&song.video_id) || next.as_deref().is_some_and(working) {
+            return "Analysing".into();
+        }
+        match playback.state {
+            PlayState::Playing | PlayState::Paused => quality_of(&song.video_id, playback.duration_ms).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+}

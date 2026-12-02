@@ -124,8 +124,12 @@ fun CoverCarousel(
         // passed in can lag the song by a moment.
         val now = placeOf(core, song?.id)
         val swiped = pending != 0
+        // Back when it is the song that was before (a Tonearm Connect
+        // remote's queue starts at the song playing, so its places say
+        // nothing), or earlier in the queue.
         val dir = when {
             swiped -> pending
+            song != null && song.id == before?.id -> -1
             now in 0 until currentIndex -> -1
             else -> 1
         }
@@ -201,7 +205,8 @@ fun CoverCarousel(
                 val i = placeOf(core, id, queue)
                 Triple(
                     i,
-                    if (i > 0) queue.getOrNull(i - 1)?.let { CoverSong(it.videoId, it.cover) } else null,
+                    // From the core: a remote's comes from the device that plays.
+                    core.songBefore()?.let { CoverSong(it.videoId, it.cover) },
                     if (i >= 0) queue.getOrNull(i + 1)?.let { CoverSong(it.videoId, it.cover) } else null,
                 )
             }.getOrNull()
@@ -237,16 +242,16 @@ fun CoverCarousel(
                             pending != 0 -> settle(fling)
                             after != null && (x < -far || (fling < -900f && x < 0f)) -> {
                                 pending = 1
-                                val target = currentIndex + 1
-                                scope.launch(Dispatchers.IO) { runCatching { core.skipTo(target.toUInt()) } }
+                                // Next is the song beside it; a remote
+                                // shows it at once (see the core's Link).
+                                scope.launch(Dispatchers.IO) { runCatching { core.next() } }
                                 glide(-span, fling, swipeSpring)
                             }
                             before != null && (x > far || (fling > 900f && x > 0f)) -> {
                                 pending = -1
-                                val target = currentIndex - 1
                                 // The song before, even well into this one,
                                 // where the previous button would restart it.
-                                scope.launch(Dispatchers.IO) { runCatching { core.skipTo(target.toUInt()) } }
+                                scope.launch(Dispatchers.IO) { runCatching { core.back() } }
                                 glide(span, fling, swipeSpring)
                             }
                             else -> settle(fling)

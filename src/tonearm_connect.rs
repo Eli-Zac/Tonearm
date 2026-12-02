@@ -21,6 +21,25 @@ use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
 use tonearm_core::innertube::model::Item;
 use tonearm_core::{account, settings};
 
+thread_local! {
+    /// The song playing's stream quality ("Medium quality · AAC 128 kbps"),
+    /// by video id, noted as its link comes back. For a remote's status line.
+    static STREAM_QUALITY: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A song's stream link came back: its quality is noted for the status line.
+pub(crate) fn note_stream(video_id: &str, url: &str) {
+    let Some(label) = tonearm_core::resolver::quality(url) else { return };
+    STREAM_QUALITY.with(|q| {
+        let mut q = q.borrow_mut();
+        q.retain(|(id, _)| id != video_id);
+        q.push((video_id.to_string(), label));
+        if q.len() > 8 {
+            q.remove(0);
+        }
+    });
+}
+
 /// The link while signed in and on, with what the desktop keeps beside it.
 pub(crate) struct Linked {
     link: Link,
@@ -104,8 +123,14 @@ impl App {
             _ => 0,
         };
         let next = player.queue.items().get(player.queue.index() + 1..).unwrap_or_default();
+        // Where Back goes, so a remote can show it.
+        let before = match player.queue.previous(0) {
+            tonearm_core::queue::Step::Play(at) if at != player.queue.index() => player.queue.items().get(at),
+            _ => None,
+        };
         let state = connect_link::state(
             song,
+            before,
             next,
             playing,
             position,
@@ -116,7 +141,40 @@ impl App {
             // This computer's own lyrics run on the engine's place too.
             0,
         );
+        let mut state = state;
+        if !state.is_null() {
+            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()));
+            if !status.is_empty() {
+                state["status"] = status.into();
+            }
+        }
         (state, playing)
+    }
+
+    /// The line a remote shows under its seek bar: Buffering while the song
+    /// opens, then the quality it streams at.
+    fn connect_status(&self, video_id: Option<&str>) -> String {
+        let Some(id) = video_id else { return String::new() };
+        if self.ui.get_buffering() {
+            return "Buffering".into();
+        }
+        let streamed = STREAM_QUALITY.with(|q| q.borrow().iter().rev().find(|(at, _)| at == id).map(|(_, label)| label.clone()));
+        // A song the user downloaded plays from the download: said so, with
+        // its quality (a song streamed before plays from the cache, which
+        // counts as streamed).
+        let downloaded = tonearm_core::offline::is_downloaded(id);
+        if streamed.is_some() && !downloaded {
+            return streamed.unwrap_or_default();
+        }
+        let duration_ms = (self.player.borrow().duration * 1000.0) as u64;
+        let quality = tonearm_core::offline::file_quality(id, duration_ms).or(streamed);
+        if !downloaded {
+            return quality.unwrap_or_default();
+        }
+        match quality {
+            Some(quality) => format!("Downloaded · {quality}"),
+            None => "Downloaded".into(),
+        }
     }
 
     fn connect_tick(self: &Rc<Self>) {
@@ -227,6 +285,14 @@ impl App {
             Command::Play | Command::Pause => {}
             Command::Next => self.next(),
             Command::Previous => self.previous(),
+            // A swipe back on a remote: the song before, however far in.
+            Command::Back => {
+                let step = self.player.borrow().queue.previous(0);
+                match step {
+                    tonearm_core::queue::Step::Restart => self.audio.seek(0.0),
+                    step => self.take_step(step),
+                }
+            }
             Command::Seek(ms) => self.seek_to(ms as f32 / 1000.0),
             Command::Volume(level) => self.set_volume(level),
             Command::Shuffle(on) => {
@@ -255,6 +321,19 @@ impl App {
             }
             Command::Add { item, next: true } => self.play_next(item),
             Command::Add { item, next: false } => self.add_to_queue(item),
+            // Remove from queue on a remote: still that song at that place.
+            Command::Remove { item, index } => {
+                let removed = {
+                    let mut player = self.player.borrow_mut();
+                    let at = player.queue.index() + 1 + index;
+                    let same = player.queue.items().get(at).is_some_and(|i| i.video_id.is_some() && i.video_id == item.video_id);
+                    same && player.queue.remove(at, |a, b| a.video_id.is_some() && a.video_id == b.video_id)
+                };
+                if removed {
+                    self.rebuild_queue_model();
+                    self.prefetch_next();
+                }
+            }
             // A place to start from keeps the list in order, as a
             // transition's play button does here.
             Command::PlayList { items, index, start_ms, mix } => {

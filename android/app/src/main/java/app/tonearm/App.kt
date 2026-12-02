@@ -599,7 +599,7 @@ fun App(core: Core, controller: MediaController?) {
         ) {
             if (now != null && controller != null) {
                 DragToClose(queueOpen, { queueOpen = false }) {
-                    QueueSheet(core, partyUi, now, controller, onMenu = { menuItem = MenuRequest(it.asItem()) }) {
+                    QueueSheet(core, partyUi, now, controller, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }) {
                         queueOpen = false
                     }
                 }

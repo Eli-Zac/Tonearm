@@ -303,12 +303,18 @@ fun MiniPlayer(
         now.repeat == Player.REPEAT_MODE_ALL && count > 1 -> 0
         else -> null
     }
-    val previous = if (now.index > 0 && now.index - 1 < count) now.index - 1 else null
-    // The songs either side, from the core's queue: the player's playlist
-    // leaves out the songs already played.
+    // The songs either side, from the core: the player's playlist leaves
+    // out the songs already played, and a Tonearm Connect remote's queue
+    // starts at the song playing, so the one before comes from the core
+    // (from the device that plays, for a remote).
     val core = (LocalContext.current.applicationContext as TonearmApp).core
-    fun metaAt(index: Int?): MediaMetadata? =
-        index?.let { i -> runCatching { core.queue().getOrNull(i)?.let { TonearmPlayer.mediaItem(it).mediaMetadata } }.getOrNull() }
+    val before = remember(now.id, now.queueVersion) { runCatching { core.songBefore() }.getOrNull() }
+    val previous = if (before != null) now.index - 1 else null
+    fun songAt(index: Int?): uniffi.tonearm_android.Song? = when {
+        index == null -> null
+        index == previous -> before
+        else -> runCatching { core.queue().getOrNull(index) }.getOrNull()
+    }
     val hasNext by rememberUpdatedState(next != null)
     val previousIndex by rememberUpdatedState(previous)
     val spanNow by rememberUpdatedState(span)
@@ -374,8 +380,8 @@ fun MiniPlayer(
                                 if (toNext) controller.seekToNext()
                                 // Straight to the song before, not a restart
                                 // of this one, as Previous gives past three
-                                // seconds.
-                                else scope.launch(Dispatchers.IO) { runCatching { core.skipTo(back!!.toUInt()) } }
+                                // seconds (a remote's device too).
+                                else scope.launch(Dispatchers.IO) { runCatching { core.back() } }
                                 // The queue never moved (the end of it, say):
                                 // back it comes.
                                 delay(2500)
@@ -399,16 +405,19 @@ fun MiniPlayer(
             // The song on the side it is slid to, looked up only as the side
             // changes.
             val comingIndex = (if (side < 0) next else if (side > 0) previous else null)?.takeIf { it != now.index }
-            val coming = remember(comingIndex, count, now.queueVersion) { metaAt(comingIndex) }
-            // Each song drawn under its own key, its place in the queue: as
-            // the song changes, the cover and words that slid in carry on as
-            // the song playing, rather than the playing song's being handed
-            // the new one to load, which flashed the old one back first.
-            // `at` is which way it lies: 0 playing, -1 coming from the
-            // right (the next), 1 from the left (the one before).
+            val coming = remember(comingIndex, count, now.queueVersion, before) { songAt(comingIndex) }
+            // Each song drawn under its own key, its video id (a remote's
+            // place in the queue is always 0): as the song changes, the
+            // cover and words that slid in carry on as the song playing,
+            // rather than the playing song's being handed the new one to
+            // load, which flashed the old one back first. `at` is which way
+            // it lies: 0 playing, -1 coming from the right (the next), 1 from
+            // the left (the one before).
             val shown = buildList {
-                add(Triple(now.index, now.meta, 0))
-                if (comingIndex != null && coming != null) add(Triple(comingIndex, coming, side))
+                add(Triple(now.id ?: "", now.meta, 0))
+                if (coming != null && coming.videoId != now.id) {
+                    add(Triple(coming.videoId, TonearmPlayer.mediaItem(coming).mediaMetadata, side))
+                }
             }
             Box(Modifier.padding(start = 10.dp).size(44.dp)) {
                 for ((index, meta, at) in shown) key(index) {

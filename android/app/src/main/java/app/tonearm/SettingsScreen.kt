@@ -448,6 +448,26 @@ private fun PlaybackPage(core: Core) {
     }
     Card {
         ChoiceSetting(
+            "Playback quality on Wi-Fi",
+            "Low uses the least data, at 48 kbps. Normal is 128 kbps. High is the best YouTube has for the song (256 kbps for some), and drops to Normal on a slow connection; Always high never does. Downloads take the quality too.",
+            remember(Prefs.version) { core.qualityChoices(false) },
+            Modifier.padding(20.dp),
+        ) {
+            core.setQuality(false, it.toUInt())
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Playback quality on mobile data",
+            "The same, while the phone is on mobile data.",
+            remember(Prefs.version) { core.qualityChoices(true) },
+            Modifier.padding(20.dp),
+        ) {
+            core.setQuality(true, it.toUInt())
+        }
+    }
+    Card {
+        ChoiceSetting(
             "Volume levelling",
             "Plays every song at about the same loudness, using YouTube's own measure of each one. Loud also lifts quiet songs a little.",
             remember(Prefs.version) { core.levellingChoices() },

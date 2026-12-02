@@ -115,6 +115,10 @@ pub enum Command {
     Pause,
     Next,
     Previous,
+    /// The song before, however far into this one: a swipe back. Sent as
+    /// `previous` with `song: true`, so a device too old to know it does
+    /// Previous instead.
+    Back,
     Seek(u64),
     /// 0 to 1.
     Volume(f32),
@@ -129,6 +133,9 @@ pub enum Command {
     /// mixed, as a playlist with mix mode on.
     PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool },
     Add { item: Item, next: bool },
+    /// Remove from queue: the song at `index` among the next songs, taken
+    /// out when it is still that song there.
+    Remove { item: Item, index: usize },
 }
 
 impl Command {
@@ -148,6 +155,7 @@ impl Command {
             "play" => Command::Play,
             "pause" => Command::Pause,
             "next" => Command::Next,
+            "previous" if args["song"].as_bool() == Some(true) => Command::Back,
             "previous" => Command::Previous,
             "seek" => Command::Seek(args["ms"].as_f64()?.max(0.0) as u64),
             "volume" => Command::Volume(args["level"].as_f64()?.clamp(0.0, 1.0) as f32),
@@ -158,6 +166,7 @@ impl Command {
                 index: args["index"].as_u64().map(|i| i as usize),
             },
             "add" => Command::Add { item: party::song_from(&args["item"])?, next: args["next"].as_bool().unwrap_or(false) },
+            "remove" => Command::Remove { item: party::song_from(&args["item"])?, index: args["index"].as_u64()? as usize },
             _ => return None,
         })
     }
@@ -209,10 +218,13 @@ fn list_window(items: &[Item], index: usize) -> (Vec<Value>, usize) {
 /// is None for a device whose volume can't be set from elsewhere (a phone):
 /// its remotes then grey their volume out. `heard_ms` is how long after
 /// `position_ms` the sound is heard (a phone's speaker or Bluetooth), so a
-/// remote's lyrics keep to what is heard, not to the engine.
+/// remote's lyrics keep to what is heard, not to the engine. `before` is
+/// the song Back goes to, so a remote shows it beside the song (a swipe
+/// back) and knows a move to it is a step back.
 #[allow(clippy::too_many_arguments)]
 pub fn state(
     song: Option<&Item>,
+    before: Option<&Item>,
     next: &[Item],
     playing: bool,
     position_ms: u64,
@@ -225,6 +237,7 @@ pub fn state(
     let Some(song) = song else { return Value::Null };
     json!({
         "song": party::song_json(song),
+        "before": before.map(party::song_json),
         "playing": playing,
         "position_ms": position_ms,
         "duration_ms": duration_ms,
@@ -251,9 +264,51 @@ pub struct Remote {
     pub clock: Option<Clock>,
     /// Its song, then the next ones.
     pub songs: Vec<Item>,
+    /// The song before its song, where Back goes. None from a device too
+    /// old to send it, or at the top of its queue.
+    pub before: Option<Item>,
+    /// The state as the device sent it, before any skip or removal shown
+    /// here: what a new state is compared with.
+    seen: Value,
 }
 
 impl Remote {
+    /// Shows a skip at once, before the active device answers: its song
+    /// becomes `songs[0]`, from the top. The video id to wait for.
+    fn show_step(&mut self, songs: Vec<Item>, before: Option<Item>) -> Option<String> {
+        let want = songs.first()?.video_id.clone()?;
+        let mut state = self.state.clone();
+        state["song"] = party::song_json(&songs[0]);
+        state["next"] = songs[1..].iter().take(30).map(party::song_json).collect::<Vec<_>>().into();
+        state["before"] = before.as_ref().map(party::song_json).into();
+        state["position_ms"] = 0.into();
+        // Its length comes with the active device's answer.
+        state["duration_ms"] = 0.into();
+        self.clock = Some(Clock::of(&state, false));
+        self.state = state;
+        self.songs = songs;
+        self.before = before;
+        Some(want)
+    }
+
+    /// Next, shown at once (the next button moves on under repeat one too).
+    /// None at the end of what was sent, where the device decides.
+    fn show_next(&mut self) -> Option<String> {
+        if self.songs.len() < 2 {
+            return None;
+        }
+        let before = self.songs.first().cloned();
+        self.show_step(self.songs[1..].to_vec(), before)
+    }
+
+    /// Back, shown at once, when the song before is known. The one before
+    /// that isn't, until the device says.
+    fn show_back(&mut self) -> Option<String> {
+        let before = self.before.clone()?;
+        let songs: Vec<Item> = std::iter::once(before).chain(self.songs.iter().take(30).cloned()).collect();
+        self.show_step(songs, None)
+    }
+
     pub fn shuffle(&self) -> bool {
         self.state["shuffle"].as_bool().unwrap_or(false)
     }
@@ -352,7 +407,18 @@ pub struct Link {
     /// This device changed the Party while the hub couldn't hear it: it is
     /// sent once welcomed, in place of what the hub kept.
     party_unsent: bool,
+    /// A skip sent as a remote and shown at once: the song it went to, and
+    /// until when the active device's states that don't show it yet are
+    /// passed over (they came before it heard). Two quick skips then go
+    /// two songs on, without the first one's answer pulling the view back.
+    shown_skip: Option<(String, std::time::Instant)>,
+    /// A song removed from the queue as a remote: kept out of the view until
+    /// the active device's state has dropped it too, or the wait runs out.
+    shown_removed: Option<(String, std::time::Instant)>,
 }
+
+/// How long a skip shown at once waits for the active device to agree.
+const SKIP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Link {
     /// Connects as this device. None when it isn't signed in.
@@ -375,6 +441,8 @@ impl Link {
             giving_up: None,
             party: None,
             party_unsent: false,
+            shown_skip: None,
+            shown_removed: None,
         }
     }
 
@@ -549,9 +617,38 @@ impl Link {
             Some(id) => {
                 let state = self.states.get(&id).cloned().unwrap_or(Value::Null);
                 let became = self.remote.is_none();
-                let changed = self.remote.as_ref().is_none_or(|r| r.id != id || r.state != state);
+                let mut changed = self.remote.as_ref().is_none_or(|r| r.id != id || r.seen != state);
+                // A skip shown at once stays until the device's state has
+                // its song (or the wait runs out, or another device plays).
+                if let Some((want, until)) = &self.shown_skip {
+                    let same = self.remote.as_ref().is_some_and(|r| r.id == id);
+                    let there = party::song_from(&state["song"]).and_then(|s| s.video_id).as_deref() == Some(want.as_str());
+                    if there || !same || std::time::Instant::now() >= *until {
+                        self.shown_skip = None;
+                        // The device's own state again, even one unchanged
+                        // since the skip (it never heard it).
+                        changed = true;
+                    } else {
+                        changed = false;
+                    }
+                }
                 if changed {
-                    self.remote = Some(self.remote_of(id, state));
+                    let mut remote = self.remote_of(id, state);
+                    if let Some((gone, until)) = &self.shown_removed {
+                        let at = remote.songs.iter().skip(1).position(|s| s.video_id.as_deref() == Some(gone.as_str()));
+                        match at {
+                            Some(at) if std::time::Instant::now() < *until => {
+                                remote.songs.remove(at + 1);
+                                if let Some(next) = remote.state["next"].as_array_mut() {
+                                    if at < next.len() {
+                                        next.remove(at);
+                                    }
+                                }
+                            }
+                            _ => self.shown_removed = None,
+                        }
+                    }
+                    self.remote = Some(remote);
                 }
                 if became {
                     self.since = None;
@@ -580,6 +677,8 @@ impl Link {
             name: device.map_or_else(|| "Another device".into(), |d| d.name.clone()),
             kind: device.map(|d| d.kind.clone()).unwrap_or_default(),
             id,
+            before: party::song_from(&state["before"]),
+            seen: state.clone(),
             state,
             clock,
             songs,
@@ -606,10 +705,47 @@ impl Link {
             // A device that keeps its volume to itself gets none sent.
             "volume" if remote.volume().is_none() => return true,
             "volume" => remote.state["volume"] = args["level"].clone(),
+            // Skips show at once too, from what the device last said (see
+            // `shown_skip`). Previous past the first seconds starts the
+            // song again, as the device will.
+            "next" => {
+                if let Some(want) = remote.show_next() {
+                    self.shown_skip = Some((want, std::time::Instant::now() + SKIP_WAIT));
+                }
+            }
+            "previous" => {
+                let back = args["song"].as_bool() == Some(true)
+                    || remote.clock.as_ref().is_some_and(|c| c.position_ms() <= crate::queue::RESTART_AFTER_MS);
+                if !back {
+                    if let Some(clock) = remote.clock.as_mut() {
+                        clock.expect(Some(0), None);
+                    }
+                } else if let Some(want) = remote.show_back() {
+                    self.shown_skip = Some((want, std::time::Instant::now() + SKIP_WAIT));
+                }
+            }
             _ => {}
         }
+        let remote = self.remote.as_ref().expect("a remote");
         self.live.command(&remote.id, command, args);
         true
+    }
+
+    /// Remove from queue while a remote: the song at `index` in
+    /// [`Remote::songs`] (never 0, the one playing) goes from the view at
+    /// once, and the active device is asked to take it out.
+    pub fn remote_remove(&mut self, index: usize) -> bool {
+        let Some(remote) = self.remote.as_mut() else { return false };
+        if index == 0 || index >= remote.songs.len() {
+            return true;
+        }
+        let item = remote.songs.remove(index);
+        if let Some(next) = remote.state["next"].as_array_mut() {
+            if index - 1 < next.len() {
+                next.remove(index - 1);
+            }
+        }
+        self.remote_command("remove", json!({ "item": party::song_json(&item), "index": index - 1 }))
     }
 
     /// A remote's play/pause button: the opposite of what the active device does.
@@ -770,15 +906,46 @@ mod tests {
 
     #[test]
     fn a_state_is_null_with_nothing_queued() {
-        assert!(state(None, &[], false, 0, 0, Some(1.0), false, Repeat::Off, 0).is_null());
+        assert!(state(None, None, &[], false, 0, 0, Some(1.0), false, Repeat::Off, 0).is_null());
         let song = Item { title: "A".into(), video_id: Some("a".into()), ..Default::default() };
-        let s = state(Some(&song), &[song.clone()], true, 1000, 200_000, Some(0.5), true, Repeat::All, 0);
+        let s = state(Some(&song), None, &[song.clone()], true, 1000, 200_000, Some(0.5), true, Repeat::All, 0);
         assert_eq!((s["playing"].as_bool(), s["repeat"].as_i64(), s["next"].as_array().map(Vec::len)), (Some(true), Some(1), Some(1)));
         // A phone keeps its volume to itself: remotes grey theirs out.
-        let s = state(Some(&song), &[], true, 0, 200_000, None, false, Repeat::Off, 5000);
+        let s = state(Some(&song), None, &[], true, 0, 200_000, None, false, Repeat::Off, 5000);
         assert!(s["volume"].is_null());
         // A wild delay is not believed.
         assert_eq!(s["heard_ms"].as_u64(), Some(MAX_HEARD_MS));
+    }
+
+    #[test]
+    fn skips_show_at_once() {
+        assert!(matches!(Command::parse("previous", &json!({"song": true})), Some(Command::Back)));
+        assert!(matches!(Command::parse("previous", &json!({})), Some(Command::Previous)));
+        let song = |id: &str| Item { title: id.to_uppercase(), video_id: Some(id.into()), ..Default::default() };
+        let (a, b, c) = (song("a"), song("b"), song("c"));
+        let state = state(Some(&b), Some(&a), &[c.clone()], true, 90_000, 200_000, Some(1.0), false, Repeat::Off, 0);
+        let mut remote = Remote {
+            id: "pc".into(),
+            name: "PC".into(),
+            kind: "computer".into(),
+            clock: Some(Clock::of(&state, false)),
+            songs: party::state_songs(&state).into_iter().map(|(i, _)| i).collect(),
+            before: party::song_from(&state["before"]),
+            seen: Value::Null,
+            state,
+        };
+        assert_eq!(remote.before.as_ref().and_then(|s| s.video_id.as_deref()), Some("a"));
+        // Next: c plays from the top, with b before it.
+        assert_eq!(remote.show_next().as_deref(), Some("c"));
+        assert_eq!(remote.songs.len(), 1);
+        assert_eq!(remote.before.as_ref().and_then(|s| s.video_id.as_deref()), Some("b"));
+        assert!(remote.clock.as_ref().is_some_and(|c| c.position_ms() < 1000 && c.playing));
+        // Nothing after c: no guess.
+        assert!(remote.show_next().is_none());
+        // Back to b, then a is unknown until the device says.
+        assert_eq!(remote.show_back().as_deref(), Some("b"));
+        assert_eq!(remote.songs.iter().filter_map(|s| s.video_id.as_deref()).collect::<Vec<_>>(), ["b", "c"]);
+        assert!(remote.show_back().is_none());
     }
 
     #[test]

@@ -3081,6 +3081,7 @@ impl App {
                 }
                 match result {
                     Ok(stream) => {
+                        crate::tonearm_connect::note_stream(&video_id, &stream.url);
                         if stream.duration > 0.0 {
                             app.player.borrow_mut().duration = stream.duration;
                             app.ui.set_duration_text(clock_text(stream.duration));
@@ -3929,6 +3930,7 @@ impl App {
                 };
                 match result {
                     Ok(stream) => {
+                        crate::tonearm_connect::note_stream(&video_id, &stream.url);
                         next.duration = stream.duration;
                         app.audio.prepare(
                             audio::Input::Http {
