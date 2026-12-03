@@ -40,6 +40,9 @@ pub struct Settings {
     /// "1" to show a Listen along button on the status while this device
     /// hosts a Party, opening the Party's join link.
     pub discord_party_button: String,
+    /// "1" to add the user's Last.fm play count to the text shown on
+    /// hovering the cover on Discord. Off unless turned on.
+    pub discord_plays: String,
     pub lastfm_key: String,
     pub lastfm_secret: String,
     pub lastfm_session: String,
@@ -53,11 +56,12 @@ pub struct Settings {
     pub spotify_cookie: String,
 }
 
-const FIELDS: [&str; 12] = [
+const FIELDS: [&str; 13] = [
     "discord_on",
     "discord_app",
     "discord_status",
     "discord_party_button",
+    "discord_plays",
     "lastfm_key",
     "lastfm_secret",
     "lastfm_session",
@@ -90,12 +94,13 @@ impl Settings {
         }
     }
 
-    fn slots(&mut self) -> [&mut String; 12] {
+    fn slots(&mut self) -> [&mut String; 13] {
         [
             &mut self.discord_on,
             &mut self.discord_app,
             &mut self.discord_status,
             &mut self.discord_party_button,
+            &mut self.discord_plays,
             &mut self.lastfm_key,
             &mut self.lastfm_secret,
             &mut self.lastfm_session,
@@ -331,7 +336,8 @@ impl Worker {
             Event::Configure(settings) => {
                 let discord_changed = settings.discord_id() != self.settings.discord_id();
                 let status_changed = settings.discord_status != self.settings.discord_status
-                    || settings.discord_party_button != self.settings.discord_party_button;
+                    || settings.discord_party_button != self.settings.discord_party_button
+                    || settings.discord_plays != self.settings.discord_plays;
                 if discord_changed {
                     // Closing the pipe also clears the status on Discord.
                     self.discord = None;
@@ -540,7 +546,16 @@ impl Worker {
         if let (Some(count), Some(current)) = (count, &self.current) {
             if current.title == meta.title && current.lead == meta.lead {
                 *PLAYS.lock().unwrap() = Some((self.given_title.clone(), count));
+                self.show_plays_on_discord();
             }
+        }
+    }
+
+    /// The play count came or changed: Discord's hover text gets it, when
+    /// that is on and a song shows.
+    fn show_plays_on_discord(&mut self) {
+        if self.settings.discord_plays == "1" && self.showing.is_some() {
+            self.presence(self.showing);
         }
     }
 
@@ -550,11 +565,18 @@ impl Worker {
         if let Some((count, _)) = self.plays.get_mut(&key) {
             *count += 1;
         }
-        let mut plays = PLAYS.lock().unwrap();
-        if let Some((title, count)) = plays.as_mut() {
-            if *title == self.given_title {
-                *count += 1;
+        let counted = {
+            let mut plays = PLAYS.lock().unwrap();
+            match plays.as_mut() {
+                Some((title, count)) if *title == self.given_title => {
+                    *count += 1;
+                    true
+                }
+                _ => false,
             }
+        };
+        if counted {
+            self.show_plays_on_discord();
         }
     }
 
@@ -610,11 +632,21 @@ impl Worker {
             _ => 1,
         };
         let party = self.party_button();
+        // With the setting on, the user's Last.fm play count, as the hover
+        // text of a small Last.fm badge on the cover. (Discord shows the
+        // cover's own hover text, the album, as a line of the card.)
+        let plays = (self.settings.discord_plays == "1")
+            .then(|| lastfm_plays(&self.given_title))
+            .flatten()
+            .filter(|n| *n > 0)
+            .map(|n| if n == 1 { "1 scrobble on Last.fm".to_string() } else { format!("{n} scrobbles on Last.fm") });
         self.current.as_ref().zip(self.showing).map(|(m, start)| Presence {
             title: pad(&m.title),
             artist: pad(&m.artist),
             album: if m.album.is_empty() { String::new() } else { pad(&m.album) },
             art: if m.art.starts_with("https://") { m.art.clone() } else { String::new() },
+            // The badge sits on the cover, so only with one.
+            plays: plays.filter(|_| m.art.starts_with("https://")),
             start,
             end: (m.seconds > 0.0).then(|| start + m.seconds as u64),
             display,
@@ -699,7 +731,14 @@ pub(crate) struct Presence {
     pub display: u8,
     /// A Party join link, shown as a Listen along button, or None.
     pub party: Option<String>,
+    /// "481 scrobbles on Last.fm", the hover text of a small Last.fm badge
+    /// on the cover; None for no badge.
+    pub plays: Option<String>,
 }
+
+/// The Last.fm badge on the cover, from Tonearm's site (Discord takes an
+/// image by its address).
+pub(crate) const LASTFM_BADGE: &str = "https://tonearm.eli-zac.dev/lastfm.png";
 
 /// The Listen along button's label. The phone's Discord sets its own.
 #[cfg(not(target_os = "android"))]
@@ -1003,6 +1042,10 @@ impl Discord {
                 activity["assets"] = json!({"large_image": p.art});
                 if !p.album.is_empty() {
                     activity["assets"]["large_text"] = json!(p.album);
+                }
+                if let Some(plays) = &p.plays {
+                    activity["assets"]["small_image"] = json!(LASTFM_BADGE);
+                    activity["assets"]["small_text"] = json!(plays);
                 }
             }
             if let Some(link) = &p.party {

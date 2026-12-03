@@ -34,12 +34,17 @@ const KEYS: [&str; 11] = [
 ];
 /// Settings kept inside the services settings (with keys and sign-ins that
 /// never sync): the account key, and the field it is.
-const SERVICE_KEYS: [(&str, &str); 2] = [("discord-status", "discord_status"), ("discord-party-button", "discord_party_button")];
+const SERVICE_KEYS: [(&str, &str); 3] = [
+    ("discord-status", "discord_status"),
+    ("discord-party-button", "discord_party_button"),
+    ("discord-plays", "discord_plays"),
+];
 
 fn service_field<'a>(settings: &'a mut crate::services::Settings, field: &str) -> Option<&'a mut String> {
     match field {
         "discord_status" => Some(&mut settings.discord_status),
         "discord_party_button" => Some(&mut settings.discord_party_button),
+        "discord_plays" => Some(&mut settings.discord_plays),
         _ => None,
     }
 }

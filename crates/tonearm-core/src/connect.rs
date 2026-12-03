@@ -26,6 +26,9 @@ pub struct Device {
     pub version: String,
     /// False for a device that is only ever a remote.
     pub can_play: bool,
+    /// A computer's lossless library on the home network: its address
+    /// there, the key it asks for, and how many songs it has.
+    pub library: Option<(String, String, u64)>,
 }
 
 /// Playback handed over in a move: the queue, the song and the place.
@@ -134,6 +137,7 @@ fn devices(v: &Value) -> Vec<Device> {
                     model: text(d, "model"),
                     version: text(d, "version"),
                     can_play: d["can_play"].as_bool().unwrap_or(true),
+                    library: d["library"]["url"].as_str().filter(|u| !u.is_empty()).map(|u| (u.to_string(), text(&d["library"], "key"), d["library"]["count"].as_u64().unwrap_or(0))),
                 })
                 .filter(|d| !d.id.is_empty())
                 .collect()
@@ -227,7 +231,7 @@ impl Connect {
             token,
             name: "connect",
             hello: Some(json!({ "type": "hello", "version": version, "can_play": can_play })),
-            resend: &["state"],
+            resend: &["state", "library"],
             ends: &["removed"],
         });
         Connect { socket }
@@ -253,6 +257,12 @@ impl Connect {
             map.insert("at_srv".into(), json!(now));
         }
         self.socket.send(json!({ "type": "state", "state": state }));
+    }
+
+    /// This computer's lossless library on the home network, for the other
+    /// devices (null: none). Sent again on reconnecting.
+    pub fn send_library(&self, library: Value) {
+        self.socket.send(json!({ "type": "library", "library": library }));
     }
 
     /// Asks device `to` to do something: see [`Event::Command`] for the

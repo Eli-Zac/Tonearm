@@ -47,6 +47,8 @@ pub(crate) struct Friends {
     invited: HashSet<String>,
     /// A fetch is under way.
     fetching: bool,
+    /// The Last.fm name whose stats the friend overlay shows.
+    lastfm_user: String,
 }
 
 /// A QR code as a picture: black on white, a blank border of two modules,
@@ -407,6 +409,7 @@ impl App {
                     party: f.party.as_ref().map(|p| p.name.clone()).unwrap_or_default().into(),
                     asked: asked.contains(&f.profile.account_id),
                     invited: invited.contains(&f.profile.account_id),
+                    lastfm: f.lastfm.clone().unwrap_or_default().into(),
                 }
             })
             .collect();
@@ -478,6 +481,16 @@ impl App {
         self.ui.set_me_has_picture(has_picture);
         self.ui.set_me_link(me.link.clone().into());
         self.ui.set_me_sharing(me.sharing);
+        self.ui.set_lastfm_show_friends(me.show_lastfm);
+        // Shared under another Last.fm name than this computer links (it
+        // linked a new one since): friends read the new one's stats.
+        // Each name tried once, so a name the server won't take can't loop.
+        thread_local!(static TRIED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+        let linked = self.settings.borrow().lastfm_user.clone();
+        let fresh = TRIED.with(|tried| std::mem::replace(&mut *tried.borrow_mut(), linked.clone()) != linked);
+        if fresh && me.show_lastfm && !linked.is_empty() && me.lastfm_user.as_deref() != Some(linked.as_str()) {
+            self.friends_change(serde_json::json!({ "lastfm_user": linked }));
+        }
         let now = party::now_ms();
         self.ui.set_me_private(me.private_until.is_some_and(|until| until > now));
         // Said before a change is tried, not only as an error after.
@@ -607,6 +620,41 @@ impl App {
     }
 
     /// Declines a request, takes one back, or ends a friendship.
+    /// A friend's Last.fm stats, in their overlay: opens it on the period
+    /// last picked there, and reads them (from the last hour's if kept).
+    pub(crate) fn friends_lastfm(self: &Rc<Self>, id: String) {
+        let Some(friend) = self.friends.borrow().book.friend(&id).cloned() else { return };
+        let Some(user) = friend.lastfm.clone() else { return };
+        self.ui.set_friend_lastfm_name(friend.profile.display_name.as_str().into());
+        self.ui.set_friend_lastfm_about(format!("@{} · {} on Last.fm", friend.profile.username, user).into());
+        self.ui.set_friend_lastfm_view(LastfmView { busy: true, scrobbles: "".into(), since: "".into(), ..Default::default() });
+        self.friends.borrow_mut().lastfm_user = user;
+        self.ui.set_friend_lastfm_open(true);
+        self.load_friend_lastfm();
+    }
+
+    pub(crate) fn load_friend_lastfm(self: &Rc<Self>) {
+        let user = self.friends.borrow().lastfm_user.clone();
+        if user.is_empty() {
+            return;
+        }
+        let period = self.ui.get_friend_lastfm_period().max(0) as u32;
+        let mut view = self.ui.get_friend_lastfm_view();
+        view.busy = true;
+        view.error = "".into();
+        self.ui.set_friend_lastfm_view(view);
+        std::thread::spawn(move || {
+            let result = tonearm_core::lastfm_stats::stats(&user, tonearm_core::lastfm_stats::Period::from_index(period));
+            on_ui(move |app| {
+                // Another period, or another friend, picked meanwhile.
+                if app.ui.get_friend_lastfm_period().max(0) as u32 != period || app.friends.borrow().lastfm_user != user {
+                    return;
+                }
+                app.ui.set_friend_lastfm_view(crate::lastfm_view(result));
+            });
+        });
+    }
+
     pub(crate) fn friends_remove(self: &Rc<Self>, account_id: String) {
         std::thread::spawn(move || {
             let result = friends::remove(&account_id);
@@ -774,6 +822,18 @@ impl App {
                 }
             });
         });
+    }
+
+    /// The profile's Show to friends switch for the Last.fm stats: the
+    /// Last.fm name this computer links goes on the profile with it.
+    pub(crate) fn lastfm_set_show_friends(self: &Rc<Self>, on: bool) {
+        self.ui.set_lastfm_show_friends(on);
+        let linked = self.settings.borrow().lastfm_user.clone();
+        let mut changes = serde_json::json!({ "show_lastfm": on });
+        if !linked.is_empty() {
+            changes["lastfm_user"] = linked.into();
+        }
+        self.friends_change(changes);
     }
 
     pub(crate) fn friends_set_sharing(self: &Rc<Self>, on: bool) {

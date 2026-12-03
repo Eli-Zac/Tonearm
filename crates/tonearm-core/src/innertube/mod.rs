@@ -930,6 +930,37 @@ impl Client {
         Ok(None)
     }
 
+    /// The YouTube Music song a file on this computer is (its tags' title,
+    /// artist and length), kept only when surely the same recording, as
+    /// `song_version` judges. None when no song is that sure.
+    pub fn find_song(&self, title: &str, artist: &str, seconds: f32) -> Result<Option<Item>, String> {
+        use crate::song_version::{clean_title, same_artist, same_file_title};
+        // A rip keeps more silence at its ends than YouTube's copy.
+        const FILE_SLACK: f32 = 5.0;
+        let clean = clean_title(title, artist);
+        if clean.is_empty() || artist.trim().is_empty() || seconds <= 0.0 {
+            return Ok(None);
+        }
+        // The lead artist alone: tags list every artist ("Ariana Grande;
+        // Big Sean"), which only muddies the search.
+        let lead = artist.split([';', '/']).next().unwrap_or(artist).trim();
+        let page = self.search_in(&format!("{clean} {lead}"), 1)?;
+        // Ten deep: other artists' songs of the same name can come first.
+        for song in page.shelves.iter().flat_map(|s| s.items.iter()).take(10) {
+            if song.video_id.is_none() {
+                continue;
+            }
+            if !same_file_title(title, artist, &song.title) || !same_artist(artist, &crate::history::artist_of(song)) {
+                continue;
+            }
+            let length = self.length_of(song)?;
+            if length > 0.0 && (length - seconds).abs() <= FILE_SLACK {
+                return Ok(Some(song.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// How long an item runs, in seconds: from its details, or else from
     /// YouTube's player. 0 when neither says.
     fn length_of(&self, item: &Item) -> Result<f32, String> {

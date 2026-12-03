@@ -84,6 +84,8 @@ pub struct Connections {
     pub discord_status: u32,
     /// A Listen along button on the status while this phone hosts a Party.
     pub discord_party_button: bool,
+    /// The Last.fm play count in Discord's cover hover text.
+    pub discord_plays: bool,
     /// The Tonearm account has Discord linked: the status shows from any
     /// device, without the Discord app (as last heard; see `discord_link_refresh`).
     pub discord_account_linked: bool,
@@ -358,6 +360,7 @@ impl Tonearm {
                 _ => 0,
             },
             discord_party_button: s.discord_party_button == "1",
+            discord_plays: s.discord_plays == "1",
         }
     }
 
@@ -436,6 +439,12 @@ impl Tonearm {
     /// Turns the Listen along button for a hosted Party on or off.
     pub fn set_discord_party_button(&self, on: bool) {
         self.service_settings.lock().unwrap().discord_party_button = if on { "1" } else { "" }.to_string();
+        self.apply_services();
+    }
+
+    /// Turns the Last.fm play count in Discord's cover hover text on or off.
+    pub fn set_discord_plays(&self, on: bool) {
+        self.service_settings.lock().unwrap().discord_plays = if on { "1" } else { "" }.to_string();
         self.apply_services();
     }
 
@@ -570,6 +579,7 @@ impl Tonearm {
             let mut s = self.service_settings.lock().unwrap();
             s.discord_status = saved.discord_status;
             s.discord_party_button = saved.discord_party_button;
+            s.discord_plays = saved.discord_plays;
         }
         self.apply_services();
     }

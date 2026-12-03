@@ -159,7 +159,7 @@ impl Tonearm {
                     self.gained.store(0, std::sync::atomic::Ordering::SeqCst);
                 }
                 key if tonearm_core::settings::CAST_KEYS.contains(&key) => self.cast_parts_changed(),
-                "discord-status" | "discord-party-button" => self.discord_settings_synced(),
+                "discord-status" | "discord-party-button" | "discord-plays" => self.discord_settings_synced(),
                 _ => {}
             }
         }

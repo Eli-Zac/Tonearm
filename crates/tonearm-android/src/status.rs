@@ -13,6 +13,7 @@ static QUALITY: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
 
 /// A song's stream link was resolved: its quality is noted for the line.
 pub(crate) fn note_stream(video_id: &str, url: &str) {
+    tonearm_core::library_share::streamed(video_id);
     let Some(label) = tonearm_core::resolver::quality(url) else { return };
     let mut known = QUALITY.lock().unwrap();
     known.retain(|(id, _)| id != video_id);
@@ -31,8 +32,14 @@ static DOWNLOADED: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
 /// plays from the phone's cache, which counts as streamed: its quality is
 /// the stream's.
 fn quality_of(video_id: &str, duration_ms: u64) -> Option<String> {
-    let streamed = QUALITY.lock().unwrap().iter().rev().find(|(id, _)| id == video_id).map(|(_, label)| label.clone());
     let downloaded = offline::is_downloaded(video_id);
+    // From a computer's lossless library at home (a download plays first).
+    if !downloaded {
+        if let Some(label) = tonearm_core::library_share::label(video_id) {
+            return Some(label);
+        }
+    }
+    let streamed = QUALITY.lock().unwrap().iter().rev().find(|(id, _)| id == video_id).map(|(_, label)| label.clone());
     if streamed.is_some() && !downloaded {
         return streamed;
     }

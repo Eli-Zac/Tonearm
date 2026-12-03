@@ -94,7 +94,19 @@ const siteOrigin = (env: FriendsEnv) => new URL(env.PARTY_LINK).origin;
 const friendLink = (env: FriendsEnv, username: string) => `${siteOrigin(env)}/u/${username}`;
 const partyLink = (env: FriendsEnv, code: string) => `${env.PARTY_LINK}${code}`;
 
-const PROFILE_COLUMNS = "account_id, username, display_name, picture_hash, sharing, private_until, username_changed";
+const PROFILE_COLUMNS =
+  "account_id, username, display_name, picture_hash, sharing, private_until, username_changed, lastfm_user, show_lastfm";
+
+/** A Last.fm username as Last.fm allows them (2 to 15 letters, digits, _ and -), or null for none. */
+function cleanLastfmUser(name: unknown): string | null {
+  if (name === null || name === "") return null;
+  const value = String(name ?? "").trim();
+  if (!/^[A-Za-z][A-Za-z0-9_-]{1,14}$/.test(value)) throw new Oops(400, "that isn't a Last.fm username");
+  return value;
+}
+
+/** The Last.fm username friends may read stats for, or null. */
+const lastfmShown = (row: any) => (row.show_lastfm && row.lastfm_user ? row.lastfm_user : null);
 
 async function profileOf(env: FriendsEnv, accountId: string): Promise<any | null> {
   return env.DB.prepare(`SELECT ${PROFILE_COLUMNS} FROM profiles WHERE account_id = ?`).bind(accountId).first();
@@ -155,6 +167,8 @@ function friendView(env: FriendsEnv, profile: any, activity: any, hosting: any, 
     ...publicView(env, profile),
     activity: visible ? activityView(activity) : null,
     party: visible ? partyView(env, hosting) : null,
+    // Their Last.fm name, for their stats, when they share them.
+    lastfm: lastfmShown(profile),
   };
 }
 
@@ -283,13 +297,15 @@ async function getProfile(s: FriendsSession, env: FriendsEnv): Promise<Response>
     ...publicView(env, me),
     sharing: me.sharing !== 0,
     private_until: me.private_until ?? null,
+    lastfm_user: me.lastfm_user ?? null,
+    show_lastfm: me.show_lastfm !== 0,
     link: friendLink(env, me.username),
     // When the username may next change, if not now.
     username_change_at: me.username_changed ? me.username_changed + USERNAME_GAP_MS : null,
   });
 }
 
-// PUT /v1/profile {username?, display_name?, sharing?, private_until?}
+// PUT /v1/profile {username?, display_name?, sharing?, private_until?, lastfm_user?, show_lastfm?}
 async function putProfile(s: FriendsSession, env: FriendsEnv, req: Request): Promise<Response> {
   const input = await body(req);
   const now = Date.now();
@@ -328,6 +344,14 @@ async function putProfile(s: FriendsSession, env: FriendsEnv, req: Request): Pro
         const until = input.private_until === null ? null : Number(input.private_until);
         sets.push("private_until = ?");
         values.push(until && until > now ? Math.min(until, now + 7 * 24 * 3_600_000) : null);
+      }
+      if (input.lastfm_user !== undefined) {
+        sets.push("lastfm_user = ?");
+        values.push(cleanLastfmUser(input.lastfm_user));
+      }
+      if (input.show_lastfm !== undefined) {
+        sets.push("show_lastfm = ?");
+        values.push(input.show_lastfm ? 1 : 0);
       }
       if (sets.length) {
         await env.DB.prepare(`UPDATE profiles SET ${sets.join(", ")} WHERE account_id = ?`)

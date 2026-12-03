@@ -1040,7 +1040,10 @@ pub struct HttpSource {
 impl HttpSource {
     pub fn open(url: String, headers: Vec<(String, String)>, cache_as: Option<String>) -> Self {
         let shared = Arc::new(Shared {
-            patient: true,
+            // A song from a computer's library at home isn't waited out:
+            // gone from the home network (out the door mid song), it fails,
+            // and plays on from where it got to as streamed.
+            patient: !crate::library_share::is_home(&url),
             ..Shared::default()
         });
         let worker = shared.clone();

@@ -176,7 +176,7 @@ fn normal(text: &str) -> String {
 /// Each name in an artist credit such as "Luis Fonsi & Daddy Yankee".
 fn artist_names(credit: &str) -> Vec<String> {
     let mut text = credit.to_lowercase();
-    for mark in [" & ", ", ", " x ", " and ", " feat. ", " ft. ", " with "] {
+    for mark in [" & ", ", ", " x ", " and ", " feat. ", " ft. ", " with ", ";", " / "] {
         text = text.replace(mark, "|");
     }
     text.split('|').map(normal).filter(|n| !n.is_empty()).collect()
@@ -186,6 +186,54 @@ fn artist_names(credit: &str) -> Vec<String> {
 pub fn same_title(video_title: &str, artist: &str, song_title: &str) -> bool {
     let video = clean_title(video_title, artist);
     !video.is_empty() && video == clean_title(song_title, artist)
+}
+
+/// Words in brackets that only name an edition of the same recording: a
+/// file tagged "Mango Tree" is YouTube Music's "Mango Tree (US Version)".
+/// "Live", "acoustic", "remix" and the like aren't here: they're other
+/// recordings.
+const EDITION: [&str; 16] = [
+    "us", "uk", "version", "album", "single", "original", "remaster", "remastered", "deluxe", "edition", "bonus",
+    "track", "mono", "stereo", "clean", "expanded",
+];
+
+/// A title with its edition-only brackets gone and "&" read as "and", for
+/// matching a file's tags to a song.
+fn edition_free(title: &str, artist: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = title;
+    while let Some(open) = rest.find(['(', '[']) {
+        let close_char = if rest[open..].starts_with('(') { ')' } else { ']' };
+        let Some(close) = rest[open..].find(close_char).map(|c| open + c) else { break };
+        kept.push_str(&rest[..open]);
+        let inside = rest[open + 1..close].to_lowercase();
+        let words: Vec<&str> = inside.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        // A year counts as an edition too: "(2011 Remaster)".
+        let edition = !words.is_empty() && words.iter().all(|w| EDITION.contains(w) || (w.len() == 4 && w.chars().all(|c| c.is_ascii_digit())));
+        if !edition {
+            kept.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    kept.push_str(rest);
+    // " - 2011 Remaster" style tails.
+    if let Some((before, after)) = kept.rsplit_once(" - ") {
+        let words: Vec<String> = after.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+        if !words.is_empty() && words.iter().all(|w| EDITION.contains(&w.as_str()) || (w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()))) {
+            kept = before.to_string();
+        }
+    }
+    clean_title(&kept.replace('&', " and "), artist)
+}
+
+/// Whether a file's title and a song's name the same recording, allowing
+/// for edition labels and "&" against "and" (`same_title` and more).
+pub fn same_file_title(file_title: &str, artist: &str, song_title: &str) -> bool {
+    if same_title(file_title, artist, song_title) {
+        return true;
+    }
+    let file = edition_free(file_title, artist);
+    !file.is_empty() && file == edition_free(song_title, artist)
 }
 
 /// Whether the video's artist credit and the song's share their first
@@ -201,6 +249,23 @@ pub fn same_artist(video_artist: &str, song_artist: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_matches_its_song_across_edition_labels() {
+        let a = "Angus & Julia Stone";
+        assert!(same_file_title("Mango Tree", a, "Mango Tree (US Version)"));
+        assert!(same_file_title("Johnny and June", a, "Johnny & June"));
+        assert!(same_file_title("Heart Full of Wine", a, "Heart Full Of Wine"));
+        assert!(same_file_title("Everlong", "Foo Fighters", "Everlong (2011 Remaster)"));
+        assert!(same_file_title("Everlong - Remastered", "Foo Fighters", "Everlong"));
+        // Another recording stays another recording.
+        assert!(!same_file_title("Everlong", "Foo Fighters", "Everlong (Acoustic)"));
+        assert!(!same_file_title("Everlong", "Foo Fighters", "Everlong (Live)"));
+        assert!(!same_file_title("Johnny and June", a, "Johnny & June (Angus' Version Of Hollywood)"));
+        // Tags list artists with semicolons.
+        assert!(same_artist("Ariana Grande; Big Sean", "Ariana Grande"));
+        assert!(same_artist("Ariana Grande; Big Sean", "Ariana Grande & Big Sean"));
+    }
 
     #[test]
     fn titles_lose_what_only_describes_the_upload() {

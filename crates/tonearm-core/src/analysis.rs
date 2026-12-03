@@ -517,7 +517,7 @@ pub fn request(video_id: &str) {
 
 /// As `request`, and moves a song already waiting up to `priority`.
 pub fn request_at(video_id: &str, priority: Priority) {
-    queue(video_id, priority, || crate::offline::saved_file(video_id).map(Audio::File));
+    queue(video_id, priority, || crate::local_library::file_for(video_id).or_else(|| crate::offline::saved_file(video_id)).map(Audio::File));
 }
 
 /// Analyzes a song from a whole copy of its file just fetched, if it has

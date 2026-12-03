@@ -1401,6 +1401,11 @@ impl Tonearm {
                     Some(_) => return Ok(()),
                     None => song,
                 };
+                // A lossless file on a computer at home, when one has it
+                // and answers now.
+                if let Some((url, headers, _)) = tonearm_core::library_share::song(&song.video_id) {
+                    audio::Input::Http { url, headers, cache_as: None }
+                } else {
                 let mut found = self.resolver.resolve(&song.video_id);
                 // No connection: still loading, the song waits for one and
                 // then plays, as on Spotify, rather than failing at once.
@@ -1435,6 +1440,7 @@ impl Tonearm {
                         self.loading.store(false, Ordering::SeqCst);
                         return Err(message.into());
                     }
+                }
                 }
             }
         };
@@ -1547,6 +1553,22 @@ fn watch(tonearm: Weak<Tonearm>) {
                     audio::ENDED if generation == played && generation != handled => {
                         handled = generation;
                         tonearm.song_ended();
+                    }
+                    // A song from a computer at home that stopped coming
+                    // (out the door mid song): played on from where it got
+                    // to, streamed, as the computer no longer answers.
+                    audio::FAILED if generation == played && generation != handled => {
+                        handled = generation;
+                        let Some(song) = tonearm.current_song() else { continue };
+                        if tonearm_core::library_share::played_from_home(&song.video_id) {
+                            tonearm_core::library_share::streamed(&song.video_id);
+                            let at = status.position_ms.load(Ordering::SeqCst);
+                            *tonearm.resume_at.lock().unwrap() = Some((song.video_id, at));
+                            let worker = tonearm.clone();
+                            std::thread::spawn(move || {
+                                let _ = worker.play_current();
+                            });
+                        }
                     }
                     _ => {}
                 }

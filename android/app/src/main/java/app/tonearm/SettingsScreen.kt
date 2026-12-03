@@ -806,6 +806,19 @@ private fun DiscordPage(core: Core) {
             shown = core.connections()
         }
     }
+    Card {
+        SwitchSetting(
+            "Last.fm plays",
+            c.discordPlays,
+            Modifier.padding(20.dp),
+            subtitle = "A Last.fm badge on your status's cover shows how many times you've played the song when hovered" +
+                if (c.lastfmUser.isNotEmpty()) "." else ". Link Last.fm first.",
+        ) {
+            core.setDiscordPlays(it)
+            Prefs.syncSoon(core)
+            shown = core.connections()
+        }
+    }
     // Through the Tonearm account: any device, no Discord app.
     if (c.discordBuiltin && c.tonearmSignedIn) Card {
         Column(Modifier.padding(20.dp)) {

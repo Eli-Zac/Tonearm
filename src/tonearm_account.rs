@@ -214,12 +214,13 @@ impl App {
         use tonearm_core::settings;
         for key in keys {
             match key.as_str() {
-                "discord-status" | "discord-party-button" => {
+                "discord-status" | "discord-party-button" | "discord-plays" => {
                     let saved = tonearm_core::services::Settings::load();
                     {
                         let mut s = self.settings.borrow_mut();
                         s.discord_status = saved.discord_status;
                         s.discord_party_button = saved.discord_party_button;
+                        s.discord_plays = saved.discord_plays;
                     }
                     self.apply_services("");
                 }

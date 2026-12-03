@@ -349,6 +349,8 @@ private fun PartyCard(onClose: () -> Unit, onStart: () -> Unit) {
 @Composable
 private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScope, core: Core, actions: Actions, onToast: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    var stats by remember { mutableStateOf(false) }
+    if (stats) FriendLastfmDialog(core, friend) { stats = false }
     val song = friend.song
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -392,6 +394,15 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
                 onDismissRequest = { menu = false },
                 containerColor = Tonearm.raised,
             ) {
+                if (friend.lastfm.isNotEmpty()) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Last.fm stats", color = Tonearm.text, fontFamily = Tonearm.font) },
+                        onClick = {
+                            menu = false
+                            stats = true
+                        },
+                    )
+                }
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text("Remove friend", color = Color(0xFFFF8095), fontFamily = Tonearm.font) },
                     onClick = {
@@ -400,6 +411,34 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
                     },
                 )
             }
+        }
+    }
+}
+
+/** A friend's Last.fm stats, from their menu: who they are, then the
+ *  profile's own Last.fm section with their name. Scrolls when it's taller
+ *  than the screen. */
+@Composable
+private fun FriendLastfmDialog(core: Core, friend: FriendLine, onDismiss: () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp)
+                .clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+                .verticalScroll(rememberScrollState()).padding(vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Face(friend.person, 48.dp)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Title(friend.person.name, size = 18.sp, weight = FontWeight.Bold)
+                    Dim("@${friend.person.username} · ${friend.lastfm} on Last.fm", 13.sp)
+                }
+            }
+            LastfmSection(core, friend.lastfm, mine = false)
         }
     }
 }
@@ -597,6 +636,12 @@ internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: 
             }
             SwitchSetting("Private session", me.privateSession, subtitle = "Hides what you play from friends until the end of today.") { on ->
                 scope.call(onToast) { core.friendsSetPrivate(on, utcOffsetSeconds()); null }
+            }
+            val lastfm = remember(Prefs.version) { core.connections().lastfmUser }
+            if (lastfm.isNotEmpty()) {
+                SwitchSetting("Show my Last.fm stats", me.showLastfm, subtitle = "Friends see your scrobbles and top artists, songs and albums from $lastfm.") { on ->
+                    scope.call(onToast) { core.friendsSetLastfmShow(on); null }
+                }
             }
         }
     }

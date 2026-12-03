@@ -43,6 +43,10 @@ pub struct Me {
     pub link: String,
     /// When the username may change again, if it can't now (ms since 1970).
     pub username_change_at: Option<u64>,
+    /// The Last.fm username kept on the profile, for friends to read stats.
+    pub lastfm_user: Option<String>,
+    /// Friends may see the Last.fm stats.
+    pub show_lastfm: bool,
 }
 
 impl Me {
@@ -103,6 +107,8 @@ pub struct Friend {
     pub activity: Option<Activity>,
     /// The Party they host, when they share.
     pub party: Option<Party>,
+    /// Their Last.fm username, when they share their stats.
+    pub lastfm: Option<String>,
 }
 
 /// How this account stands with another.
@@ -228,7 +234,12 @@ fn activity(v: &Value) -> Option<Activity> {
 }
 
 fn friend(v: &Value) -> Option<Friend> {
-    Some(Friend { profile: profile(v)?, activity: activity(&v["activity"]), party: party(&v["party"]) })
+    Some(Friend {
+        profile: profile(v)?,
+        activity: activity(&v["activity"]),
+        party: party(&v["party"]),
+        lastfm: v["lastfm"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
+    })
 }
 
 fn ask(v: &Value) -> Option<Ask> {
@@ -275,6 +286,8 @@ fn me_from(v: &Value) -> Option<Me> {
             l => l,
         },
         username_change_at: v["username_change_at"].as_u64(),
+        lastfm_user: v["lastfm_user"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
+        show_lastfm: v["show_lastfm"].as_bool().unwrap_or(false),
     })
 }
 
@@ -738,6 +751,8 @@ mod tests {
             private_until: Some(1000),
             link: link("eli"),
             username_change_at: None,
+            lastfm_user: None,
+            show_lastfm: false,
         };
         assert!(!me.shown(999));
         assert!(me.shown(1000));

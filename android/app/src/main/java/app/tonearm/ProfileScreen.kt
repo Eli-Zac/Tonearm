@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Connections
 import uniffi.tonearm_android.ItemKind
+import uniffi.tonearm_android.LastfmRow
+import uniffi.tonearm_android.LastfmStats
 import uniffi.tonearm_android.Profile
 import uniffi.tonearm_android.TopArtist
 import uniffi.tonearm_android.Tonearm as Core
@@ -145,6 +148,9 @@ fun ProfileScreen(
                 }
             }
 
+            // Last.fm's own counts, when it is linked.
+            if (connections != null && connections.lastfmUser.isNotEmpty()) LastfmSection(core, connections.lastfmUser)
+
             // Last.fm and Spotify, opening their settings page.
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Title("Connections", size = 22.sp, weight = FontWeight.ExtraBold)
@@ -221,6 +227,80 @@ private fun ProfileHeader(account: AccountState, core: Core, onOpenSettings: (St
                 AccountState.SignedOut -> PillButton("Sign in", primary = true) { onOpenSettings(SettingsPages.signIn) }
             }
         }
+    }
+}
+
+/** What Last.fm counted: totals, then top artists, songs and albums over a
+ *  period. The lists keep five rows' height while loading, so nothing moves. */
+@Composable
+internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
+    var period by rememberSaveable { mutableStateOf(1) }
+    val result by produceState<Result<LastfmStats>?>(null, period, user) {
+        value = null
+        value = withContext(Dispatchers.IO) { runCatching { if (mine) core.lastfmStats(period.toUInt()) else core.lastfmStatsOf(user, period.toUInt()) } }
+    }
+    val stats = result?.getOrNull()
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Title("On Last.fm", size = 22.sp, weight = FontWeight.ExtraBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Week", "Month", "Year", "All time").forEachIndexed { i, label ->
+                Chip(label, selected = period == i) { period = i }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile(stats?.scrobbles ?: result?.let { "–" }, "Scrobbles, all time", Modifier.weight(1f))
+            StatTile(stats?.since?.ifEmpty { "–" } ?: result?.let { "–" }, "On Last.fm since", Modifier.weight(1f))
+        }
+        result?.exceptionOrNull()?.let { Dim(it.message ?: "Couldn't reach Last.fm", 14.sp, lines = 3) }
+        LastfmTop("Top artists", stats?.artists, result != null)
+        LastfmTop("Top songs", stats?.songs, result != null)
+        LastfmTop("Top albums", stats?.albums, result != null)
+    }
+}
+
+/** One top list: always five rows tall, bones while it loads. */
+@Composable
+private fun LastfmTop(title: String, rows: List<LastfmRow>?, done: Boolean) {
+    Column {
+        Title(title, size = 17.sp, weight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Box(Modifier.height(240.dp)) {
+            when {
+                rows == null && !done -> Column { repeat(5) { ArtistRankSkeleton(it) } }
+                rows.isNullOrEmpty() -> Dim("Nothing played in this time", 14.sp, modifier = Modifier.padding(top = 12.dp))
+                else -> Column {
+                    rows.forEachIndexed { i, row ->
+                        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (i + 1).toString(), modifier = Modifier.width(22.dp), textAlign = TextAlign.End,
+                                color = if (i < 3) Tonearm.accent else Tonearm.dim,
+                                fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1,
+                            )
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Title(row.name, size = 15.sp)
+                                if (row.detail.isNotEmpty()) Dim(row.detail, 13.sp)
+                            }
+                            Dim(row.plays, 13.sp, modifier = Modifier.padding(start = 10.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A count already written out, as "12,345"; a bone until it is known. */
+@Composable
+private fun StatTile(value: String?, label: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier.height(84.dp).clip(RoundedCornerShape(Tonearm.panel)).background(Color(0x0AFFFFFF))
+            .padding(horizontal = 14.dp).padding(top = 12.dp),
+    ) {
+        Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
+            if (value == null) Bone(Modifier.width(64.dp).height(26.dp))
+            else Title(value, size = 28.sp, weight = FontWeight.ExtraBold)
+        }
+        Dim(label, 13.sp, lines = 2)
     }
 }
 

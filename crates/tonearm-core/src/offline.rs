@@ -141,6 +141,10 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
 /// The file to play instead of streaming: a download, or a cached copy.
 /// A cache hit counts as a play, so it is the last to be evicted.
 pub fn local_file(video_id: &str) -> Option<PathBuf> {
+    // A lossless file of the song, in the folder picked, comes first.
+    if let Some(path) = crate::local_library::file_for(video_id) {
+        return Some(path);
+    }
     if is_downloaded(video_id) {
         if let Some(path) = download_file(video_id).filter(|p| p.is_file()) {
             return Some(path);
@@ -327,7 +331,8 @@ pub fn online() -> bool {
 
 /// Whether a track can play from disk, without counting it as a play.
 pub fn has_local(video_id: &str) -> bool {
-    (is_downloaded(video_id) && download_file(video_id).is_some_and(|p| p.is_file()))
+    crate::local_library::file_for(video_id).is_some()
+        || (is_downloaded(video_id) && download_file(video_id).is_some_and(|p| p.is_file()))
         || cache_file(video_id).is_some_and(|p| p.is_file())
 }
 

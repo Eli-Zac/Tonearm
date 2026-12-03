@@ -36,6 +36,11 @@ interface Info {
   model: string;
   version: string;
   can_play: boolean;
+  /**
+   * A computer's lossless library, for the account's other devices to play
+   * from on the home network: its address there and the key it asks for.
+   */
+  library?: { url: string; key: string; count: number };
   /** When the hub last heard from the socket, other than a ping. */
   seen?: number;
   /** Dropped by the hub for being silent; no longer counts as online. */
@@ -383,6 +388,20 @@ export class ConnectHub extends DurableObject {
           version: String(message.version ?? "").slice(0, 40),
           can_play: message.can_play !== false,
         });
+        this.broadcastDevices();
+        return;
+      }
+
+      // A computer's lossless library on the home network (null: none),
+      // passed on with the device list.
+      case "library": {
+        const lib = message.library;
+        const url = String(lib?.url ?? "");
+        const library =
+          lib && /^http:\/\/[0-9a-f.:\[\]]+:\d{1,5}$/i.test(url)
+            ? { url, key: String(lib.key ?? "").slice(0, 80), count: Math.max(0, Math.floor(Number(lib.count) || 0)) }
+            : undefined;
+        ws.serializeAttachment({ ...me, library });
         this.broadcastDevices();
         return;
       }

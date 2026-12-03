@@ -370,6 +370,13 @@ impl Tonearm {
                     }
                 }
             }
+            // A lossless file on a computer at home, when one has it.
+            if let Some((url, headers, _)) = tonearm_core::library_share::song(&video_id) {
+                if worker.fade.lock().unwrap().as_ref().is_some_and(|n| n.token == token) {
+                    worker.audio.prepare(audio::Input::Http { url, headers, cache_as: None }, token);
+                }
+                return;
+            }
             let result = worker.resolver.resolve(&video_id);
             if let Ok(stream) = &result {
                 crate::status::note_stream(&video_id, &stream.url);

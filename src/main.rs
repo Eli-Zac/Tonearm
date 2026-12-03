@@ -10,6 +10,7 @@ mod downloading;
 mod frames;
 mod friends;
 mod images;
+mod local_files;
 #[cfg(windows)]
 mod media_keys;
 mod menu;
@@ -5646,7 +5647,10 @@ impl App {
                         self.remember(&item, 0.75);
                         // And in the account's YouTube Music history, as a
                         // play in YouTube Music's own player would be.
-                        if let Some(video_id) = item.video_id.clone().filter(|_| self.client.signed_in()) {
+                        // A play from a lossless file counts only with its
+                        // setting on.
+                        let from_file = |id: &String| tonearm_core::local_library::file_for(id).is_some() && !tonearm_core::local_library::counts_in_history();
+                        if let Some(video_id) = item.video_id.clone().filter(|id| self.client.signed_in() && !from_file(id)) {
                             let client = self.client.clone();
                             self.api.run(move || {
                                 if let Err(message) = client.add_to_history(&video_id) {
@@ -5733,6 +5737,7 @@ impl App {
         });
         self.ui.set_discord_party_button(s.discord_party_button == "1");
         self.ui.set_lastfm_love(s.lastfm_love == "1");
+        self.ui.set_discord_plays(s.discord_plays == "1");
         self.ui
             .set_discord_builtin(!services::DISCORD_APP.is_empty());
         self.ui.set_lastfm_builtin(
@@ -5900,6 +5905,14 @@ impl App {
     /// Turns the Listen along button for a hosted Party on or off.
     fn discord_party_button(self: &Rc<Self>, on: bool) {
         self.settings.borrow_mut().discord_party_button = if on { "1" } else { "" }.to_string();
+        self.apply_services("");
+        self.sync_settings_soon();
+    }
+
+    /// Discord's Last.fm plays switch: the play count in the cover's hover
+    /// text. Shared with the account's other devices.
+    fn discord_plays(self: &Rc<Self>, on: bool) {
+        self.settings.borrow_mut().discord_plays = if on { "1" } else { "" }.to_string();
         self.apply_services("");
         self.sync_settings_soon();
     }
@@ -6234,6 +6247,32 @@ impl App {
         *self.profile.borrow_mut() = Profile { generation, played, artists, model: Some(model) };
         self.show_profile_photo();
         ui.set_nav(5);
+        self.load_lastfm_stats();
+    }
+
+    /// The profile's Last.fm stats for the period picked, from Last.fm (or
+    /// the last hour's). The totals and lists keep their room while they
+    /// load; one asked for since wins.
+    fn load_lastfm_stats(self: &Rc<Self>) {
+        let user = self.settings.borrow().lastfm_user.clone();
+        if user.is_empty() {
+            return;
+        }
+        let period = self.ui.get_lastfm_period().max(0) as u32;
+        let mut view = self.ui.get_lastfm_view();
+        view.busy = true;
+        view.error = "".into();
+        self.ui.set_lastfm_view(view);
+        std::thread::spawn(move || {
+            let result = tonearm_core::lastfm_stats::stats(&user, tonearm_core::lastfm_stats::Period::from_index(period));
+            on_ui(move |app| {
+                // Another period picked, or another Last.fm linked, meanwhile.
+                if app.ui.get_lastfm_period().max(0) as u32 != period || app.settings.borrow().lastfm_user != user {
+                    return;
+                }
+                app.ui.set_lastfm_view(lastfm_view(result));
+            });
+        });
     }
 
     fn show_profile_photo(self: &Rc<Self>) {
@@ -6917,6 +6956,52 @@ fn probe(args: &[String]) {
             }
             println!("downloaded {} local {:?}", offline::is_downloaded(arg(1)), offline::local_file(arg(1)));
             println!("{} songs on the Downloads page", offline::downloads().len());
+            return;
+        }
+        "local" => {
+            // `--probe local <folder>` picks the folder as the lossless
+            // library, scans and matches it, and prints what each file
+            // matched. Run with TONEARM_PROFILE so the real library is left
+            // alone.
+            tonearm_core::local_library::set_folder(Some(std::path::PathBuf::from(arg(1))));
+            let started = Instant::now();
+            tonearm_core::local_library::scan(&client, true, |_| {});
+            let status = tonearm_core::local_library::status();
+            println!("{status:?} in {:?}", started.elapsed());
+            for miss in tonearm_core::local_library::unmatched() {
+                println!("not matched: {} ({})", miss.name(), miss.reason);
+            }
+            return;
+        }
+        "share" => {
+            // `--probe share` serves the library already scanned (see
+            // `--probe local`) on the home network for a minute and prints
+            // what the other devices would be told.
+            tonearm_core::library_share::serve();
+            println!("{}", tonearm_core::library_share::advert());
+            std::thread::sleep(Duration::from_secs(arg(1).parse().unwrap_or(60)));
+            return;
+        }
+        "devices" => {
+            // `--probe devices` joins Tonearm Connect as a remote for a few
+            // seconds and prints who is online and their libraries (keys
+            // left out).
+            let Some(connect) = tonearm_core::connect::Connect::start(update::VERSION, false) else {
+                return println!("not signed in");
+            };
+            let until = std::time::Instant::now() + Duration::from_secs(8);
+            while std::time::Instant::now() < until {
+                let devices = match connect.next_event(Duration::from_secs(1)) {
+                    Some(tonearm_core::connect::Event::Welcome { devices, .. }) => devices,
+                    Some(tonearm_core::connect::Event::Devices(devices)) => devices,
+                    _ => continue,
+                };
+                for d in &devices {
+                    let library = d.library.as_ref().map(|(url, key, count)| format!("{url} ({count} songs, key {} chars)", key.len()));
+                    println!("{} [{}]: {}", d.name, d.id, library.unwrap_or_else(|| "no library".into()));
+                }
+                println!("--");
+            }
             return;
         }
         "decode" => {
@@ -7614,6 +7699,11 @@ translate: Cell::new(load_translate()),
     on!(on_discord_status_changed, |app, choice| app.discord_status(choice));
     on!(on_discord_party_button_changed, |app, on| app.discord_party_button(on));
     on!(on_lastfm_love_changed, |app, on| app.lastfm_love(on));
+    on!(on_discord_plays_changed, |app, on| app.discord_plays(on));
+    on!(on_lastfm_period_changed, |app, _period| app.load_lastfm_stats());
+    on!(on_friend_lastfm_period_changed, |app, _period| app.load_friend_lastfm());
+    on!(on_friends_lastfm, |app, id| app.friends_lastfm(id.to_string()));
+    on!(on_lastfm_show_friends_changed, |app, on| app.lastfm_set_show_friends(on));
     on!(on_check_update, |app| app.check_update(false, false));
     on!(on_show_update, |app| {
         app.ui.set_update_error("".into());
@@ -7623,6 +7713,11 @@ translate: Cell::new(load_translate()),
     on!(on_toast_clicked, |app| app.toast_clicked());
     on!(on_cache_choice_changed, |app, choice| app.set_cache_choice(choice));
     on!(on_clear_cache, |app| app.clear_cache());
+    on!(on_local_folder_choose, |app| app.local_folder_choose());
+    on!(on_local_folder_remove, |app| app.local_folder_remove());
+    on!(on_local_scan, |app| app.local_scan(true));
+    on!(on_local_unmatched_open, |app| app.local_unmatched_open());
+    on!(on_local_history_changed, |_app, on| tonearm_core::local_library::set_counts_in_history(on));
     on!(on_crossfade_choice_changed, |app, choice| app.set_crossfade_choice(choice));
     on!(on_crossfade_manual_choice_changed, |app, choice| app.set_crossfade_manual_choice(choice));
     on!(on_crossfade_mode_choice_changed, |app, choice| app.set_crossfade_mode_choice(choice));
@@ -7698,6 +7793,17 @@ translate: Cell::new(load_translate()),
     app.ui.set_close_choice(if app.close_to_tray.get() { 0 } else { 1 });
     // The side menu as it was left: folded to its icons, or open.
     app.ui.set_menu_collapsed(store::load("menu-collapsed").is_some_and(|v| v.trim() == "1"));
+    // Lossless files: the card at once, a scan for new files once started up.
+    app.ui.set_local_history(tonearm_core::local_library::counts_in_history());
+    app.show_local(&tonearm_core::local_library::status());
+    {
+        let weak = Rc::downgrade(&app);
+        slint::Timer::single_shot(Duration::from_secs(8), move || {
+            if let Some(app) = weak.upgrade() {
+                app.start_local_files();
+            }
+        });
+    }
     {
         let weak = Rc::downgrade(&app);
         app.ui.window().on_close_requested(move || {
@@ -7974,5 +8080,31 @@ mod tests {
         assert_eq!(artist, "Don Toliver");
         assert_eq!(album, "");
         assert_eq!(seconds, 158.0);
+    }
+}
+
+/// Last.fm stats as the profile and a friend's overlay show them; an error
+/// shows with empty lists.
+fn lastfm_view(result: Result<tonearm_core::lastfm_stats::Stats, String>) -> LastfmView {
+    use tonearm_core::lastfm_stats::{plays_text, thousands, year_of, Stats, Top};
+    let (stats, error) = match result {
+        Ok(stats) => (stats, String::new()),
+        Err(message) => (Stats::default(), message),
+    };
+    let rows = |tops: &[Top]| {
+        let rows: Vec<LastfmRow> = tops
+            .iter()
+            .map(|top| LastfmRow { name: top.name.as_str().into(), detail: top.artist.as_str().into(), plays: plays_text(top.plays).into() })
+            .collect();
+        ModelRc::new(VecModel::from(rows))
+    };
+    LastfmView {
+        busy: false,
+        error: error.into(),
+        scrobbles: if stats.scrobbles > 0 { thousands(stats.scrobbles).into() } else { "–".into() },
+        since: year_of(stats.since).map_or("–".into(), |y| y.to_string().into()),
+        artists: rows(&stats.artists),
+        songs: rows(&stats.songs),
+        albums: rows(&stats.albums),
     }
 }

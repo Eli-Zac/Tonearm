@@ -376,6 +376,12 @@ function activity(p: any, app: string, kind: string): unknown | null {
     out.assets = { large_image: art };
     const album = String(p.album ?? "").trim();
     if (album) out.assets.large_text = line(album);
+    // The user's Last.fm play count, on a small Last.fm badge's hover text.
+    const plays = String(p.plays ?? "").trim();
+    if (plays) {
+      out.assets.small_image = "https://tonearm.eli-zac.dev/lastfm.png";
+      out.assets.small_text = line(plays);
+    }
   }
   return out;
 }

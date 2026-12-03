@@ -85,6 +85,18 @@ impl App {
         });
     }
 
+    /// Tells the account's other devices about this computer's lossless
+    /// library on the home network. False when not connected.
+    pub(crate) fn connect_send_library(&self, library: serde_json::Value) -> bool {
+        match self.connect.borrow().as_ref() {
+            Some(linked) => {
+                linked.link.send_library(library);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Disconnects, on signing out or turning Tonearm Connect off. A remote
     /// gets its own queue back.
     pub(crate) fn connect_end(self: &Rc<Self>) {
@@ -180,6 +192,10 @@ impl App {
         let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
         if self.mixing().uses_analysis() && (working(id) || next.as_deref().is_some_and(working)) {
             return "Analysing".into();
+        }
+        // A song with a lossless file in the library plays from it.
+        if let Some(format) = tonearm_core::local_library::format_for(id).filter(|_| tonearm_core::local_library::file_for(id).is_some()) {
+            return format!("Lossless · {format}");
         }
         let streamed = STREAM_QUALITY.with(|q| q.borrow().iter().rev().find(|(at, _)| at == id).map(|(_, label)| label.clone()));
         // A song the user downloaded plays from the download: said so, with

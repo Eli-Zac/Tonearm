@@ -157,6 +157,8 @@ api! {
     ActivityAssets_Drop: unsafe extern "C" fn(Obj),
     ActivityAssets_SetLargeImage: unsafe extern "C" fn(Obj, Str),
     ActivityAssets_SetLargeText: unsafe extern "C" fn(Obj, Str),
+    ActivityAssets_SetSmallImage: unsafe extern "C" fn(Obj, Str),
+    ActivityAssets_SetSmallText: unsafe extern "C" fn(Obj, Str),
     ActivityTimestamps_Init: unsafe extern "C" fn(Obj),
     ActivityTimestamps_Drop: unsafe extern "C" fn(Obj),
     ActivityTimestamps_SetStart: unsafe extern "C" fn(Obj, u64),
@@ -234,6 +236,12 @@ impl Discord {
                 if !p.album.is_empty() {
                     let mut album = Text::of(&p.album);
                     (api.ActivityAssets_SetLargeText)(&mut assets, &mut album);
+                }
+                if let Some(plays) = &p.plays {
+                    let mut badge = Text::of(crate::services::LASTFM_BADGE);
+                    (api.ActivityAssets_SetSmallImage)(&mut assets, &mut badge);
+                    let mut text = Text::of(plays);
+                    (api.ActivityAssets_SetSmallText)(&mut assets, &mut text);
                 }
                 (api.Activity_SetAssets)(&mut activity, &mut assets);
                 (api.ActivityAssets_Drop)(&mut assets);

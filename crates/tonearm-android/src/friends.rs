@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tonearm_core::friends::{self, Ask, AskKind, Book, Notice, Profile, Standing};
-use tonearm_core::{account, party};
+use tonearm_core::{account, lastfm_stats, party};
 
 /// Someone in Friends: a friend, a request, a search result, a popup's sender.
 #[derive(uniffi::Record, Clone)]
@@ -50,6 +50,8 @@ pub struct FriendLine {
     pub asked: bool,
     /// This phone invited them to its own.
     pub invited: bool,
+    /// Their Last.fm name, when they show their stats to friends; empty otherwise.
+    pub lastfm: String,
 }
 
 /// Someone in a search or a request list. standing: 0 none, 1 friends,
@@ -79,8 +81,34 @@ pub struct MyProfile {
     pub link: String,
     pub sharing: bool,
     pub private_session: bool,
+    /// Friends can see my Last.fm stats.
+    pub show_lastfm: bool,
     /// "You can change it once a week.", or when it can change again.
     pub username_note: String,
+}
+
+/// One row of a Last.fm top list.
+#[derive(uniffi::Record, Clone)]
+pub struct LastfmRow {
+    pub name: String,
+    /// The artist, for a song or an album.
+    pub detail: String,
+    /// "1,204 plays".
+    pub plays: String,
+    /// An album cover; empty otherwise.
+    pub image: String,
+}
+
+/// Last.fm stats for a profile.
+#[derive(uniffi::Record, Clone)]
+pub struct LastfmStats {
+    /// "12,345".
+    pub scrobbles: String,
+    /// The year they joined; empty when not known.
+    pub since: String,
+    pub artists: Vec<LastfmRow>,
+    pub songs: Vec<LastfmRow>,
+    pub albums: Vec<LastfmRow>,
 }
 
 /// Everything Friends shows.
@@ -311,6 +339,7 @@ impl Tonearm {
                 link: me.link.clone(),
                 sharing: me.sharing,
                 private_session: me.private_until.is_some_and(|until| until > now),
+                show_lastfm: me.show_lastfm,
                 username_note: match me.username_change_at.filter(|&at| at > now) {
                     Some(at) => match (at - now).div_ceil(86_400_000) {
                         1 => "You can change your username again tomorrow.".into(),
@@ -344,6 +373,7 @@ impl Tonearm {
                             party: f.party.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
                             asked: state.asked.contains(&f.profile.account_id),
                             invited: state.invited.contains(&f.profile.account_id),
+                            lastfm: f.lastfm.clone().unwrap_or_default(),
                         }
                     })
                     .collect(),
@@ -429,6 +459,48 @@ impl Tonearm {
         with(|state| state.book.me = Some(me));
         bump();
         Ok(())
+    }
+
+    /// Let friends see my Last.fm stats, with the Last.fm account linked
+    /// now (the server only keeps the name). Blocks.
+    pub fn friends_set_lastfm_show(&self, on: bool) -> Result<(), TonearmError> {
+        let linked = self.service_settings.lock().unwrap().lastfm_user.clone();
+        let mut changes = serde_json::json!({ "show_lastfm": on });
+        if on && !linked.is_empty() {
+            changes["lastfm_user"] = linked.into();
+        }
+        let me = friends::change(changes).map_err(failed)?;
+        with(|state| state.book.me = Some(me));
+        bump();
+        Ok(())
+    }
+
+    /// My Last.fm stats over a period (0 week, 1 month, 2 year, 3 all
+    /// time). Blocks for a few calls to Last.fm; kept for an hour.
+    pub fn lastfm_stats(&self, period: u32) -> Result<LastfmStats, TonearmError> {
+        let user = self.service_settings.lock().unwrap().lastfm_user.clone();
+        if user.is_empty() {
+            return Err(failed("Link Last.fm in Settings to see your stats".into()));
+        }
+        self.lastfm_stats_of(user, period)
+    }
+
+    /// Anyone's Last.fm stats by their Last.fm name: a friend's, from
+    /// `FriendLine::lastfm`. Blocks, as `lastfm_stats`.
+    pub fn lastfm_stats_of(&self, user: String, period: u32) -> Result<LastfmStats, TonearmError> {
+        let stats = lastfm_stats::stats(&user, lastfm_stats::Period::from_index(period)).map_err(failed)?;
+        let rows = |list: &[lastfm_stats::Top]| {
+            list.iter()
+                .map(|top| LastfmRow { name: top.name.clone(), detail: top.artist.clone(), plays: lastfm_stats::plays_text(top.plays), image: top.image.clone() })
+                .collect()
+        };
+        Ok(LastfmStats {
+            scrobbles: lastfm_stats::thousands(stats.scrobbles),
+            since: lastfm_stats::year_of(stats.since).map(|y| y.to_string()).unwrap_or_default(),
+            artists: rows(&stats.artists),
+            songs: rows(&stats.songs),
+            albums: rows(&stats.albums),
+        })
     }
 
     /// A private session until the end of today (`offset_s`: the phone's

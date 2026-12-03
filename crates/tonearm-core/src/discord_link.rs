@@ -94,6 +94,7 @@ pub(crate) fn presence_json(p: &crate::services::Presence) -> Value {
         "end": p.end,
         "display": p.display,
         "party": p.party,
+        "plays": p.plays,
     })
 }
 

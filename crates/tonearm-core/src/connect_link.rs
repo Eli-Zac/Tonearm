@@ -480,6 +480,12 @@ impl Link {
 
     /// This device started, joined, left or ended a Party (or was removed,
     /// or found it over): the account's other devices follow.
+    /// This computer's lossless library on the home network, for the other
+    /// devices (`library_share::advert`).
+    pub fn send_library(&self, library: Value) {
+        self.live.send_library(library);
+    }
+
     pub fn set_party(&mut self, ticket: Option<&Ticket>) {
         let seat = ticket.map(|t| Seat { ticket: t.clone(), device: self.you.clone() });
         if self.party == seat {
@@ -548,6 +554,7 @@ impl Link {
                     self.states = states.into_iter().filter(|(id, _)| *id != you).collect();
                     self.you = you;
                     self.devices = devices;
+                    crate::library_share::learn(&self.devices, &self.you);
                     self.live_now = true;
                     self.pacer.reset();
                     if self.party_unsent {
@@ -564,6 +571,7 @@ impl Link {
                 Event::Devices(devices) => {
                     self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));
                     self.devices = devices;
+                    crate::library_share::learn(&self.devices, &self.you);
                 }
                 Event::State { from, state } if from != self.you => {
                     if state.is_object() {
@@ -1014,6 +1022,7 @@ mod tests {
             model: String::new(),
             version: String::new(),
             can_play,
+            library: None,
         };
         let online = [device("b", true), device("c", true), device("a", false)];
         // The one that played it last, while it is online.
