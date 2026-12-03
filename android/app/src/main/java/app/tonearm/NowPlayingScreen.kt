@@ -276,7 +276,7 @@ fun NowPlayingScreen(
                         Spacer(Modifier.height(20.dp))
                         when (val state = lyrics) {
                             is LyricsState.Found ->
-                                LyricsPreview(state.lyrics, time, height = lyricsHeight, onOpen = { onPanel(Panel.Lyrics) })
+                                LyricsPreview(state.lyrics, time, height = lyricsHeight, felt = panel == Panel.Cover, onOpen = { onPanel(Panel.Lyrics) })
                             LyricsState.Loading -> LyricsSkeleton(lyricsHeight)
                             else -> Spacer(Modifier.height(lyricsHeight))
                         }

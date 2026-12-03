@@ -40,7 +40,10 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import uniffi.tonearm_android.LyricLine
 import uniffi.tonearm_android.Lyrics
@@ -292,6 +296,15 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
         }
     }
 
+    // Felt: each line snapping into place, and each line passing the sung
+    // line's place under a finger (and as a flick coasts on).
+    val tick = rememberLyricTick()
+    LaunchedEffect(list) {
+        snapshotFlow { list.firstVisibleItemIndex }.drop(1).collect {
+            if (free && list.isScrollInProgress) tick(true)
+        }
+    }
+
     BoxWithConstraints(modifier) {
         val top = maxHeight * 0.2f
         // The first placing jumps, so the lyrics open on the sung line.
@@ -303,6 +316,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
                 // Too far to ripple to: go straight there.
                 moves.clear()
                 list.scrollToItem(target)
+                if (placed) tick(false)
                 placed = true
                 return@LaunchedEffect
             }
@@ -310,6 +324,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
             // from where it was, so the move is drawn by the rows' ripple.
             val delta = now.offset.toFloat()
             if (delta == 0f) return@LaunchedEffect
+            tick(false)
             val line = rows[target].line
             Snapshot.withMutableSnapshot {
                 moves.add(Move(delta, clock.longValue, if (rows[target] is LyricRow.Gap) line + 1 else line))
@@ -359,6 +374,44 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
                 Box(Modifier.graphicsLayer { translationY = shiftOf(lyrics.lines.size, moves, clock.longValue) }) {
                     Credit(lyrics.source)
                 }
+            }
+        }
+    }
+}
+
+/** Lyrics you can feel: a tick as each line snaps into place, and a lighter
+ *  one for each line passing the sung line's place as you scroll them. This
+ *  phone's own setting (Settings > Lyrics), off at first; never synced. */
+object LyricHaptics {
+    private const val PREFS = "lyrics"
+    private const val KEY = "haptics"
+    var on by mutableStateOf(false)
+        private set
+    private var loaded = false
+
+    fun load(context: android.content.Context) {
+        if (loaded) return
+        loaded = true
+        on = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(KEY, false)
+    }
+
+    fun set(context: android.content.Context, value: Boolean) {
+        on = value
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/** A tick for a line snapping into place, when Settings say so. `light` for
+ *  lines passing under a finger. */
+@Composable
+private fun rememberLyricTick(): (light: Boolean) -> Unit {
+    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    remember { LyricHaptics.load(context) }
+    return remember(haptics) {
+        { light ->
+            if (LyricHaptics.on) {
+                haptics.performHapticFeedback(if (light) HapticFeedbackType.SegmentFrequentTick else HapticFeedbackType.SegmentTick)
             }
         }
     }
@@ -600,7 +653,7 @@ private fun Interlude(gap: LyricRow.Gap, active: Boolean, time: LongState, modif
  * it to open the lyrics.
  */
 @Composable
-fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val current by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue).coerceAtLeast(0) } }
     val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
     val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
@@ -616,6 +669,13 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, onOpen: () -> Uni
         }
     }
     var shown by remember(lyrics) { mutableIntStateOf(current) }
+    // Felt as each line rides up, while the lines show (not under the
+    // full lyrics, which have their own).
+    val tick = rememberLyricTick()
+    val feel by rememberUpdatedState(felt)
+    LaunchedEffect(lyrics) {
+        snapshotFlow { current }.drop(1).collect { if (lyrics.synced && feel) tick(false) }
+    }
     if (shown != current) {
         // The window jumps to the new line; the lines start from where
         // they were and ride up.

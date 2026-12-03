@@ -78,6 +78,50 @@
         </activity>
 
         <!-- A Friends notification's Accept, Decline, Let in or Not now. -->
+        <!-- Audio files: Tonearm is offered to open them, and plays them in
+             a popup of its own on this phone (FilePlayerActivity.kt). -->
+        <activity
+            android:name=".FilePlayerActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="Tonearm"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.tonearm.file"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+            </intent-filter>
+        </activity>
+        <!-- The Now playing widget (NowPlayingWidget.kt), and its settings,
+             opened from the launcher's Customize on it. -->
+        <receiver
+            android:name=".NowPlayingWidget"
+            android:exported="false"
+            android:label="Now playing">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/now_playing_widget" />
+        </receiver>
+        <activity
+            android:name=".WidgetSettingsActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="Now playing widget"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <receiver
             android:name=".FriendsActionReceiver"
             android:exported="false" />

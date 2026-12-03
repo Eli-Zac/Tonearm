@@ -40,6 +40,10 @@ object QuickAccess {
      *  once instead of nothing until they are read again, which made what
      *  is under them jump. Main thread only. */
     var shown: List<QuickTile> = emptyList()
+    /** The changes `shown` was read after (`version`, `Prefs.version`):
+     *  scrolled away and back with nothing changed, it isn't read again,
+     *  so the tiles don't reshuffle under you. Main thread only. */
+    var shownAt: Pair<Int, Int>? = null
 }
 
 /** Tiles on a page: three rows of three. */
@@ -55,8 +59,11 @@ private const val PER_PAGE = 9
 @Composable
 fun QuickAccessShelf(core: Core, actions: Actions) {
     val tiles by produceState(QuickAccess.shown, QuickAccess.version, Prefs.version) {
+        val at = QuickAccess.version to Prefs.version
+        if (QuickAccess.shownAt == at && QuickAccess.shown.isNotEmpty()) return@produceState
         value = withContext(Dispatchers.IO) { runCatching { core.quickAccessTiles() }.getOrDefault(emptyList()) }
         QuickAccess.shown = value
+        QuickAccess.shownAt = at
     }
     if (tiles.isEmpty()) return
     val pages = (tiles.size + PER_PAGE - 1) / PER_PAGE

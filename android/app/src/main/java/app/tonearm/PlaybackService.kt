@@ -43,6 +43,7 @@ class PlaybackService : MediaLibraryService() {
     /** Tonearm's route request, while the player lives (ConnectRoutes). */
     private var routes: Any? = null
     private var party: (() -> Unit)? = null
+    private var screenOn: android.content.BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -94,6 +95,19 @@ class PlaybackService : MediaLibraryService() {
         }
         CarParty.watch(partyChanged)
         party = partyChanged
+        // The Now playing widget follows the player, and moves on again as
+        // the screen comes on (it rests while the screen is off).
+        player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onEvents(p: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                WidgetUpdater.player(this@PlaybackService, p)
+            }
+        })
+        WidgetUpdater.player(this, player)
+        screenOn = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: Intent) {
+                WidgetUpdater.screenOn(this@PlaybackService)
+            }
+        }.also { registerReceiver(it, android.content.IntentFilter(Intent.ACTION_SCREEN_ON)) }
         // A car, earbuds or headphones coming or going: the core's output
         // stays on the device it opened, which on Android may have left
         // (Android Auto's stream goes silent rather than following), so it
@@ -320,6 +334,9 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         // Discord would keep showing the last song otherwise.
         runCatching { (application as TonearmApp).core.endPresence() }
+        screenOn?.let { runCatching { unregisterReceiver(it) } }
+        screenOn = null
+        WidgetUpdater.stopped(this)
         ConnectRoutes.unwatch(this, routes)
         routes = null
         devices?.let { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) }

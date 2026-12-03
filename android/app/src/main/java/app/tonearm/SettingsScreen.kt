@@ -532,15 +532,26 @@ private fun CustomizationPage(core: Core) {
     }
     SettingsHeading("Lyrics")
     Card {
-        ChoiceSetting(
-            "Translate lyrics",
-            "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.",
-            remember(Prefs.version) { core.translateChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setTranslate(it.toUInt())
-            Prefs.changed()
-            Prefs.syncSoon(core)
+        Column {
+            ChoiceSetting(
+                "Translate lyrics",
+                "Shows a translation under each line of lyrics. The lyrics' own translation is used when they have one, and Google Translate otherwise.",
+                remember(Prefs.version) { core.translateChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setTranslate(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            val context = LocalContext.current
+            remember { LyricHaptics.load(context) }
+            SwitchSetting(
+                "Feel the lyrics",
+                LyricHaptics.on,
+                Modifier.padding(20.dp),
+                subtitle = "A tick as each line snaps into place, and a lighter one for each line you scroll past. On this phone only.",
+            ) { LyricHaptics.set(context, it) }
         }
     }
     SettingsHeading("Cast screen", "What the TV shows when you cast to it.")
@@ -576,7 +587,7 @@ private fun SettingsHeading(title: String, about: String? = null) {
 
 /** A thin line between two settings in a card, short of its edges. */
 @Composable
-private fun SettingsDivider() {
+internal fun SettingsDivider() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Color(0x0FFFFFFF)))
 }
 

@@ -1087,6 +1087,9 @@ fun Toast(text: String, modifier: Modifier = Modifier) {
 fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: () -> Unit, onFriends: () -> Unit) {
     val account = rememberAccount(core)
     val friends = rememberFriends(core)
+    // Back on Home: Quick access is read again, with what you played since
+    // (not as it scrolls out of sight and back, which reshuffled it).
+    LaunchedEffect(Unit) { QuickAccess.changed() }
     // A mood chip shows Home again, picked for that mood.
     var chip by remember { mutableStateOf<Pair<String, String?>?>(null) }
     // The chips last shown: they stay up while a chip's page loads, with
