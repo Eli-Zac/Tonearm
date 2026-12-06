@@ -1,0 +1,28 @@
+name: Change or idea
+description: Something you want changed, added, or tweaked
+labels: ["enhancement"]
+body:
+  - type: input
+    id: summary
+    attributes:
+      label: What you want
+      description: One line is enough. You can add detail below.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Phone app
+        - Desktop app
+        - Tonearm Connect remote
+        - Party
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Why you want it, and how it should work. Optional.

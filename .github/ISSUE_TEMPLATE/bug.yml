@@ -1,0 +1,33 @@
+name: Bug
+description: Something in Tonearm is broken or acts wrong
+labels: ["bug"]
+body:
+  - type: input
+    id: summary
+    attributes:
+      label: What went wrong
+      description: One line is enough. You can add detail below.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Phone app
+        - Desktop app
+        - Tonearm Connect remote
+        - Party
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Found in Settings, for example 0.21.0
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      description: What you did, what you expected, what happened instead. Add a screenshot if you have one.
