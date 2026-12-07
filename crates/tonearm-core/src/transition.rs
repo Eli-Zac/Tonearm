@@ -53,7 +53,8 @@ pub enum Volume {
 pub enum Eq {
     None,
     /// The new song's bass stays out until the middle, then takes over
-    /// from the old song's in one beat. Two kick drums never play at once.
+    /// from the old song's over one bar, as its dipped treble opens up.
+    /// Two kick drums never play at once.
     BassSwap,
     /// The same, at the start of the mix.
     StartBassSwap,
@@ -147,10 +148,15 @@ pub enum Looping {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// Chosen from the songs: Blend when they beat match, Fade otherwise.
+    /// Chosen from the songs: Blend when they beat match, Sweep when their
+    /// keys clash, Fade otherwise.
     Auto,
     Fade,
     Blend,
+    /// A blend under filters: the new song opens up from muffled as the old
+    /// one thins out from the bottom, so two songs in clashing keys never
+    /// sound in full together.
+    Sweep,
     Rise,
     Cut,
     /// Changed by hand from a preset.
@@ -159,13 +165,14 @@ pub enum Preset {
 
 impl Preset {
     /// The presets offered, in order. Custom is not picked, it happens.
-    pub const OFFERED: [Preset; 5] = [Preset::Auto, Preset::Fade, Preset::Blend, Preset::Rise, Preset::Cut];
+    pub const OFFERED: [Preset; 6] = [Preset::Auto, Preset::Fade, Preset::Blend, Preset::Sweep, Preset::Rise, Preset::Cut];
 
     pub fn name(self) -> &'static str {
         match self {
             Preset::Auto => "Auto",
             Preset::Fade => "Fade",
             Preset::Blend => "Blend",
+            Preset::Sweep => "Sweep",
             Preset::Rise => "Rise",
             Preset::Cut => "Cut",
             Preset::Custom => "Custom",
@@ -177,6 +184,7 @@ impl Preset {
             Preset::Auto => "auto",
             Preset::Fade => "fade",
             Preset::Blend => "blend",
+            Preset::Sweep => "sweep",
             Preset::Rise => "rise",
             Preset::Cut => "cut",
             Preset::Custom => "custom",
@@ -184,7 +192,7 @@ impl Preset {
     }
 
     fn from_key(key: &str) -> Option<Preset> {
-        [Preset::Auto, Preset::Fade, Preset::Blend, Preset::Rise, Preset::Cut, Preset::Custom]
+        [Preset::Auto, Preset::Fade, Preset::Blend, Preset::Sweep, Preset::Rise, Preset::Cut, Preset::Custom]
             .into_iter()
             .find(|p| p.key() == key)
     }
@@ -214,10 +222,41 @@ pub struct Settings {
     /// songs are beat matched, as in a mix, else as long as the crossfade
     /// setting says.
     pub bars: u32,
+    /// Which way of finding the mix point the shifts above are counted
+    /// from. A transition dragged by hand keeps the one it was dragged in,
+    /// so a better way of finding mix points never moves it.
+    pub timing: u8,
+    /// Ride the tempo, as Automix's Experimental style does: songs further
+    /// apart than a beat match stretches (`MOST_STRETCH`), up to
+    /// `RIDE_STRETCH`, still match, both changing speed together through
+    /// the mix, key locked, from the old song's tempo to the new one's.
+    pub ride: bool,
 }
 
-/// How many bars an Auto length mix lasts.
+/// The newest way of finding mix points: as 4, on the downbeat of the
+/// part of the song where the mix is (a song drifting off its overall
+/// tempo is off its own grid there), the new song's groups counted from
+/// its music's first bar (`music_downbeat`), and a mix starting on a
+/// section suiting as well as one ending on one. 4 counted phrases in
+/// 4-bar groups on each song's grid (`GROUP`), so both songs meet on a
+/// group start. 3 was an Auto length mix as long as the songs let it be
+/// (`AUTO_LENGTHS`), on a phrase; 2 the same always `AUTO_BARS` long, and
+/// 1 the latest steady downbeat.
+pub const TIMING: u8 = 5;
+
+/// How many bars an Auto length mix lasts at the least, and always by
+/// the older ways of timing.
 pub const AUTO_BARS: u32 = 4;
+
+/// The lengths an Auto mix tries, longest first, as a DJ takes their time
+/// over a blend: 16 bars where the old song's outro and the new song's
+/// intro keep a steady beat that long, without the two singing over each
+/// other or the old song looping, else 8, else `AUTO_BARS`.
+const AUTO_LENGTHS: [u32; 2] = [16, 8];
+
+/// The most of a long mix the two songs may sing over each other (see
+/// `Voices::clash`) before a shorter one is tried.
+const LONG_CLASH: f64 = 0.15;
 
 /// The lengths in the editor's menu.
 pub const LENGTH_CHOICES: [(u32, &str); 5] = [
@@ -294,6 +333,7 @@ impl Settings {
         let (volume, eq, filter) = match preset {
             Preset::Fade => (Volume::Smooth, Eq::None, Filter::None),
             Preset::Rise => (Volume::Overlap, Eq::BassSwap, Filter::HighOut),
+            Preset::Sweep => (Volume::Overlap, Eq::BassSwap, Filter::LowInHighOut),
             Preset::Cut => (Volume::Cut, Eq::None, Filter::None),
             Preset::Auto | Preset::Blend | Preset::Custom => (Volume::Overlap, Eq::BassSwap, Filter::None),
         };
@@ -309,32 +349,78 @@ impl Settings {
             out_shift: 0.0,
             in_shift: 0.0,
             bars: 0,
+            timing: TIMING,
+            ride: false,
         }
     }
 
-    /// What Auto becomes for these two songs. Songs that beat match get a
-    /// blend with a bass swap. Others get a smooth fade, since a bass swap
-    /// on drums that do not line up sounds like a mistake.
+    /// What Auto becomes for these two songs, as a DJ would pick:
+    /// - songs that beat match blend with a bass swap;
+    /// - songs that beat match but whose keys clash sweep, under filters, so
+    ///   the two never sound in full together;
+    /// - songs whose beats are too far apart in tempo to match fade, with
+    ///   the old song echoing out, so its beat dissolves rather than
+    ///   stumbling against the new one;
+    /// - anything else fades smoothly, since a bass swap on drums that do
+    ///   not line up sounds like a mistake.
+    ///
+    /// The Automix style in Settings picks how hard it tries (`auto_as`).
     pub fn auto(out: Option<&Analysis>, inn: Option<&Analysis>, beat_match: bool) -> Settings {
+        Settings::auto_as(out, inn, beat_match, crate::settings::automix_experimental())
+    }
+
+    /// `auto`, in the Default style, or with `experimental` the heavier one:
+    /// the tempo ridden for songs too far apart to beat match otherwise, and
+    /// songs that can't be matched at all echoed and filtered out, their
+    /// beat dissolving and dulling as the new song rises, not just faded.
+    pub fn auto_as(out: Option<&Analysis>, inn: Option<&Analysis>, beat_match: bool, experimental: bool) -> Settings {
+        let stretch = most_stretch(experimental);
         let timing = match (out, inn) {
-            (Some(a), Some(b)) if beat_match => timing(a, f64::MAX, b, 8.0, 0).ok(),
+            (Some(a), Some(b)) if beat_match => Some(timing_as(TIMING, a, f64::MAX, b, 8.0, 0, None, stretch)),
             _ => None,
         };
-        let mut settings = if let Some(t) = timing {
-            let mut blend = Settings::preset(Preset::Blend);
-            // The new song plays at a different speed to match, which on its
-            // own changes its pitch. Past a percent or so that puts it out of
-            // tune with the old song through the mix (4% is most of a
-            // semitone), so it keeps its key.
-            blend.key_lock = (t.speed - 1.0).abs() > KEY_LOCK_ABOVE;
-            blend
-        } else {
-            let mut fade = Settings::preset(Preset::Fade);
-            fade.beatmatch = beat_match;
-            fade
+        let mut settings = match timing {
+            Some(Ok(t)) => {
+                let clash = matches!((out, inn), (Some(a), Some(b)) if keys_clash(a, b));
+                let mut blend = Settings::preset(if clash { Preset::Sweep } else { Preset::Blend });
+                // The new song plays at a different speed to match, which on
+                // its own changes its pitch. Past a percent or so that puts it
+                // out of tune with the old song through the mix (4% is most of
+                // a semitone), so it keeps its key.
+                blend.key_lock = (t.speed - 1.0).abs() > KEY_LOCK_ABOVE;
+                blend.ride = experimental;
+                blend
+            }
+            Some(Err(Unmatched::TempoApart(_))) => {
+                let mut fade = Settings::preset(Preset::Fade);
+                fade.effect = Fx::Echo(Fraction::One, Ending::Out);
+                if experimental {
+                    fade.filter = Filter::LowOut;
+                }
+                fade.beatmatch = beat_match;
+                fade
+            }
+            Some(Err(_)) if experimental => {
+                let mut fade = Settings::preset(Preset::Fade);
+                fade.effect = Fx::Echo(Fraction::One, Ending::Out);
+                fade.filter = Filter::LowOut;
+                fade.beatmatch = beat_match;
+                fade
+            }
+            _ => {
+                let mut fade = Settings::preset(Preset::Fade);
+                fade.beatmatch = beat_match;
+                fade
+            }
         };
         settings.preset = Preset::Auto;
         settings
+    }
+
+    /// The way of timing the shifts count from. Without shifts there is
+    /// nothing to keep, so the newest.
+    pub fn anchor(&self) -> u8 {
+        if self.out_shift == 0.0 && self.in_shift == 0.0 { TIMING } else { self.timing }
     }
 
     /// The label on the chip between two songs.
@@ -355,6 +441,8 @@ impl Settings {
             "out_shift": self.out_shift,
             "in_shift": self.in_shift,
             "bars": self.bars,
+            "v": self.timing,
+            "ride": self.ride,
         })
         .to_string()
     }
@@ -369,15 +457,25 @@ impl Settings {
                 _ => None,
             }
         }
+        // Field by field: a name this version does not know, saved by a
+        // newer one on another device, falls back to its preset's choice
+        // rather than losing the whole saved transition.
+        let preset = v["preset"].as_str().and_then(Preset::from_key)?;
+        let base = Settings::preset(preset);
         Some(Settings {
-            preset: Preset::from_key(v["preset"].as_str()?)?,
-            volume: pick(&v["volume"], &VOLUME_CHOICES, &[Volume::Smooth, Volume::Overlap, Volume::Cut])?,
-            eq: pick(&v["eq"], &EQ_CHOICES, &[Eq::None, Eq::BassSwap])?,
-            filter: pick(&v["filter"], &FILTER_CHOICES, &[Filter::None, Filter::HighOut, Filter::LowIn])?,
+            preset,
+            volume: pick(&v["volume"], &VOLUME_CHOICES, &[Volume::Smooth, Volume::Overlap, Volume::Cut])
+                .unwrap_or(base.volume),
+            eq: pick(&v["eq"], &EQ_CHOICES, &[Eq::None, Eq::BassSwap]).unwrap_or(base.eq),
+            filter: pick(&v["filter"], &FILTER_CHOICES, &[Filter::None, Filter::HighOut, Filter::LowIn])
+                .unwrap_or(base.filter),
             effect: pick(&v["effect"], &EFFECT_CHOICES, &[]).unwrap_or(Fx::None),
             looping: pick(&v["looping"], &LOOP_CHOICES, &[]).unwrap_or(Looping::None),
-            beatmatch: v["beatmatch"].as_bool()?,
+            beatmatch: v["beatmatch"].as_bool().unwrap_or(base.beatmatch),
             key_lock: v["key_lock"].as_bool().unwrap_or(false),
+            // Saved before timing had versions: the first, so a mix dragged
+            // by hand stays where it was dragged to.
+            timing: v["v"].as_u64().map_or(1, |n| n as u8),
             // Saved before they could be dragged: none.
             out_shift: v["out_shift"].as_f64().unwrap_or(0.0),
             in_shift: v["in_shift"].as_f64().unwrap_or(0.0),
@@ -387,8 +485,30 @@ impl Settings {
                 .map(|n| n as u32)
                 .filter(|n| LENGTH_CHOICES.iter().any(|(b, _)| b == n))
                 .unwrap_or(0),
+            // Saved before tempo rides: none.
+            ride: v["ride"].as_bool().unwrap_or(false),
         })
     }
+}
+
+/// How sure a key must be (`key_confidence`, -1 to 1) to count as a clash.
+const SURE_KEY: f32 = 0.5;
+
+/// Whether two songs' keys clash: both known for sure, and not neighbours
+/// on the Camelot wheel (the same number, either letter, or one number
+/// apart with the same letter), which DJs mix in key.
+fn keys_clash(a: &Analysis, b: &Analysis) -> bool {
+    if a.key_confidence < SURE_KEY || b.key_confidence < SURE_KEY {
+        return false;
+    }
+    let (Some(x), Some(y)) = (a.camelot(), b.camelot()) else { return false };
+    let split = |c: &str| -> Option<(u32, char)> {
+        let letter = c.chars().last()?;
+        Some((c[..c.len() - 1].parse().ok()?, letter))
+    };
+    let (Some((n, l)), Some((m, k))) = (split(&x), split(&y)) else { return false };
+    let apart = (n as i32 - m as i32).rem_euclid(12).min((m as i32 - n as i32).rem_euclid(12));
+    !(apart == 0 || (apart == 1 && l == k))
 }
 
 pub fn index_of<T: PartialEq + Copy>(choices: &[(T, &str)], value: T) -> usize {
@@ -404,6 +524,16 @@ fn name_of<T: PartialEq + Copy>(choices: &[(T, &'static str)], value: T) -> &'st
 /// The most a song is sped up or slowed down to match the other, as a
 /// share. Past about 6% the change of pitch starts to stand out.
 const MOST_STRETCH: f64 = 0.06;
+/// The most when the tempo is ridden (`Settings::ride`): both songs move,
+/// key locked, so each is furthest from its own tempo only where it is
+/// quiet, the new song at the start and the old one at the end. With half
+/// and double time, a quarter covers nearly any two songs.
+pub const RIDE_STRETCH: f64 = 0.25;
+
+/// The stretch a match may need: wider when the tempo is ridden.
+fn most_stretch(ride: bool) -> f64 {
+    if ride { RIDE_STRETCH } else { MOST_STRETCH }
+}
 /// A song whose beat starts later than this has a long intro with no beat.
 /// Skipping all of it would lose too much, so it fades in instead.
 const LATEST_FIRST_BEAT: f64 = 30.0;
@@ -434,7 +564,62 @@ struct Timing {
     /// where the mix is.
     speed: f64,
     beat: f64,
+    /// The old song's first beats from `out_at` looped through the mix, in
+    /// seconds, when its music ends too soon after a phrase to play on.
+    out_loop: Option<f64>,
 }
+
+/// When someone sings in each song, from synced lyrics, for the mix to keep
+/// two voices apart. Either may be unknown.
+#[derive(Clone, Debug, Default)]
+pub struct Voices {
+    pub out: Option<crate::vocals::Sung>,
+    pub inn: Option<crate::vocals::Sung>,
+}
+
+impl Voices {
+    /// The voices of two songs, as far as their lyrics are known.
+    pub fn of(out_id: &str, inn_id: &str) -> Voices {
+        Voices { out: crate::vocals::sung(out_id), inn: crate::vocals::sung(inn_id) }
+    }
+
+    fn known(&self) -> bool {
+        self.out.is_some()
+    }
+
+    /// The share of a mix, 0 to 1, where the two songs sing over each other.
+    /// The old song's material repeats through a loop. Where the new song's
+    /// singing is not known, the old one singing counts half.
+    fn clash(&self, t: &Timing) -> f64 {
+        let Some(out) = self.out.as_deref() else { return 0.0 };
+        let step = 0.25;
+        let steps = (t.length / step).ceil().max(1.0) as usize;
+        let sings = |spans: &[(f64, f64)], at: f64| spans.iter().any(|&(a, b)| (a..b).contains(&at));
+        let mut clash = 0.0;
+        for i in 0..steps {
+            let x = i as f64 * step;
+            let old = t.out_at + t.out_loop.map_or(x, |l| x % l);
+            if !sings(out, old) {
+                continue;
+            }
+            clash += match self.inn.as_deref() {
+                Some(inn) if sings(inn, t.in_from + x * t.speed) => 1.0,
+                Some(_) => 0.0,
+                None => 0.5,
+            };
+        }
+        clash / steps as f64
+    }
+}
+
+/// How much a mix point loses for its whole length sung over: more than
+/// the difference between a section start and a half phrase, so two
+/// voices clashing are worth a less tidy place.
+const VOCAL_COST: f64 = 1.5;
+
+/// How much a looped end loses against playing the song on: a loop is
+/// for a song whose music runs out after its last phrase, not a habit.
+const LOOP_COST: f64 = 1.2;
 
 /// Why two songs cannot be beat matched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -472,21 +657,369 @@ fn steady_part(a: &Analysis, from: f64, to: f64) -> Option<LocalGrid> {
 /// finish before that song's beat stops, and where its beat is steady. The
 /// song coming in starts from its first downbeat, at the old song's tempo
 /// there, so beats and bars land together.
-fn timing(out: &Analysis, out_length: f64, inn: &Analysis, seconds: f64, bars: u32) -> Result<Timing, Unmatched> {
+///
+/// Found by way `version` of finding it (see `TIMING`), keeping the
+/// songs' `voices` apart where they are known, and the new song's speed
+/// within `stretch` of its own (`most_stretch`).
+#[allow(clippy::too_many_arguments)]
+fn timing_as(
+    version: u8,
+    out: &Analysis,
+    out_length: f64,
+    inn: &Analysis,
+    seconds: f64,
+    bars: u32,
+    voices: Option<&Voices>,
+    stretch: f64,
+) -> Result<Timing, Unmatched> {
+    // Auto: the longest length that suits, by the newest way.
+    if version >= 3 && bars == 0 {
+        let known = voices.filter(|v| v.known());
+        for n in AUTO_LENGTHS {
+            let way = if version >= 4 { version } else { 2 };
+            let Ok(t) = timing_at(way, out, out_length, inn, seconds, n, voices, stretch) else {
+                continue;
+            };
+            if t.out_loop.is_none() && known.is_none_or(|v| v.clash(&t) <= LONG_CLASH) {
+                return Ok(t);
+            }
+        }
+    }
+    timing_at(version, out, out_length, inn, seconds, bars, voices, stretch)
+}
+
+/// The timing exactly `bars` long (`AUTO_BARS` when 0), by way `version`.
+#[allow(clippy::too_many_arguments)]
+fn timing_at(
+    version: u8,
+    out: &Analysis,
+    out_length: f64,
+    inn: &Analysis,
+    seconds: f64,
+    bars: u32,
+    voices: Option<&Voices>,
+    stretch: f64,
+) -> Result<Timing, Unmatched> {
+    let first = timing_v1(out, out_length, inn, seconds, bars, stretch)?;
+    if version < 2 {
+        return Ok(first);
+    }
+    let t = on_a_phrase(out, out_length, first, voices, stretch, version).unwrap_or(first);
+    Ok(if version >= 4 { grouped(out, out_length, inn, t, version) } else { t })
+}
+
+/// The latest the mix can finish in the song going out: before its beat
+/// stops, and before a slow fade out or a silent end, so it finishes while
+/// the song is still at full strength.
+fn latest_end(out: &Analysis, out_length: f64) -> f64 {
+    let room = out_length.min(out.length as f64);
+    let last = out.beats.last().map_or(0.0, |&b| b as f64);
+    let last_beat = steady_part(out, last - 8.0, last).map_or(out.beat(), |g| g.beat);
+    let mut end = (last + last_beat).min(out_length);
+    if let Some(tail) = structure::edges(out).tail.filter(|&t| t > room * 0.5) {
+        end = end.min(tail);
+    }
+    end
+}
+
+/// Beats in a phrase: sections of a song run 8 or 16 bars, and DJs count
+/// them 8 bars at a time.
+const PHRASE: usize = 32;
+
+/// The places a mix can finish, from `from` to `to` seconds of `a`, each
+/// with how well it suits: a section starting there suits best, then the
+/// start of a phrase, then of half of one. Phrases are counted from the
+/// song's strongest section start, by bars as found, so a bar of two
+/// beats or a missed beat does not throw the count.
+fn phrase_ends(a: &Analysis, from: f64, to: f64, version: u8) -> Vec<(f64, f64)> {
+    if version >= 4 && a.steady() {
+        return grid_phrase_ends(a, from, to);
+    }
+    let mut ends: Vec<(f64, f64)> = structure::boundaries(a)
+        .into_iter()
+        .filter(|b| b.strength >= SECTION_FIRM)
+        .map(|b| (structure::on_a_bar(a, b.time, 1.5 * a.beat()), 2.0 * b.strength as f64))
+        .filter(|(t, _)| (from..=to).contains(t))
+        .collect();
+    let bars_in = |beats: usize| beats / 4;
+    if let Some(anchor) = phrase_anchor(a) {
+        for (i, &d) in a.downbeats.iter().enumerate() {
+            let d = d as f64;
+            if !(from..=to).contains(&d) {
+                continue;
+            }
+            let apart = i.abs_diff(anchor);
+            if apart % bars_in(PHRASE) == 0 {
+                ends.push((d, 1.0));
+            } else if apart % bars_in(PHRASE / 2) == 0 {
+                ends.push((d, 0.4));
+            }
+        }
+    } else if a.steady() {
+        // No bars found: phrases on the song's one grid.
+        let phrase = PHRASE as f64 * a.beat();
+        let mut t = a.grid_start as f64 + ((from - a.grid_start as f64) / phrase).ceil() * phrase;
+        while t <= to {
+            ends.push((t, 1.0));
+            t += phrase;
+        }
+    }
+    ends
+}
+
+/// Beats in a group of four bars, as songs run their phrases. Counted on a
+/// song's one grid from its first downbeat: the bars found one by one
+/// slip (one in seven is not four beats), and section starts found by
+/// loudness land two bars early or late often enough to be heard, while
+/// counted this way they fall on a group start far more often than off it.
+const GROUP: f64 = 16.0;
+
+/// `t` moved to the nearest start of a 4-bar group of `a` (the later on a
+/// tie), counted on its one grid from its first downbeat. As it was where
+/// that grid does not hold.
+fn on_a_group(a: &Analysis, t: f64) -> f64 {
+    if !a.steady() {
+        return t;
+    }
+    let n = (t - a.grid_start as f64) / a.beat();
+    a.grid_start as f64 + (n / GROUP + 0.5).floor() * GROUP * a.beat()
+}
+
+/// The places a mix can finish by the newest way: each group start of
+/// `a` from `from` to `to` seconds, an 8-bar phrase's suiting better than
+/// half of one's, and best where a section starts on it too. A section
+/// start found off the grid is not taken.
+fn grid_phrase_ends(a: &Analysis, from: f64, to: f64) -> Vec<(f64, f64)> {
+    let (beat, first) = (a.beat(), a.grid_start as f64);
+    let sections: Vec<(f64, f64)> = structure::boundaries(a)
+        .into_iter()
+        .filter(|b| b.strength >= SECTION_FIRM)
+        .map(|b| (b.time, b.strength as f64))
+        .collect();
+    let mut ends = Vec::new();
+    let mut n = ((from - first) / (GROUP * beat)).ceil() as i64;
+    loop {
+        let t = first + n as f64 * GROUP * beat;
+        if t > to {
+            break;
+        }
+        let mut suits = if n.rem_euclid(2) == 0 { 1.0 } else { 0.4 };
+        for &(s, strength) in &sections {
+            if (s - t).abs() <= 1.5 * beat {
+                suits = f64::max(suits, 2.0 * strength);
+            }
+        }
+        ends.push((t, suits));
+        n += 1;
+    }
+    ends
+}
+
+/// How well a section of `a` starting within `reach` seconds of `t` suits
+/// a mix to start there, as `grid_phrase_ends` counts one; 0 without one.
+fn section_at(a: &Analysis, t: f64, reach: f64) -> f64 {
+    structure::boundaries(a)
+        .into_iter()
+        .filter(|b| b.strength >= SECTION_FIRM && (b.time - t).abs() <= reach)
+        .map(|b| 2.0 * b.strength as f64)
+        .fold(0.0, f64::max)
+}
+
+/// The first downbeat of a song's music, its 4-bar groups counted from
+/// there: the bar on the local grid that starts with or after the first
+/// tracked beat on that grid, once the music has started. Beats tracked in
+/// the quiet before it, or ragged ones as it fades in, can put the song's
+/// own first downbeat a beat or two off its bars.
+fn music_downbeat(a: &Analysis) -> Option<f64> {
+    let start = (a.grid_start as f64).max(structure::edges(a).start);
+    let part = steady_part(a, start, start + 30.0)?;
+    let first = a
+        .beats
+        .iter()
+        .map(|&t| t as f64)
+        .filter(|&t| t >= start - 0.1)
+        .find(|&t| (t - part.nearest_beat(t)).abs() < 0.07)?;
+    let mut d = part.nearest_downbeat(first);
+    if d < first - 0.25 * part.beat {
+        d += 4.0 * part.beat;
+    }
+    Some(d)
+}
+
+/// The timing with both songs on a group start (`on_a_group`): the mix
+/// starting on one of the old song's, so it finishes on one too, and the
+/// new song coming in on its own, not before its music starts. Each moves
+/// only where its beat stays steady there and the mix still fits.
+fn grouped(out: &Analysis, out_length: f64, inn: &Analysis, mut t: Timing, version: u8) -> Timing {
+    let beats = (t.length / t.beat).round();
+    if t.out_loop.is_none() && beats % GROUP == 0.0 {
+        let room = out_length.min(out.length as f64);
+        let to = latest_end(out, out_length) + 0.5 * t.beat;
+        let mut at = on_a_group(out, t.out_at);
+        if at + t.length > to {
+            at -= GROUP * out.beat();
+        }
+        // On the downbeat there: a song whose tempo drifts a little from
+        // its overall one can be half a beat off its grid by then, and the
+        // nearest beat would start the mix on the second beat of a bar.
+        if at >= room * 0.5 && at + t.length <= to {
+            if let Some(part) = steady_part(out, at, at + t.length) {
+                // Way 4 took the nearest beat, and keeps doing so for the
+                // mixes dragged in it.
+                let at = if version >= 5 { part.nearest_downbeat(at) } else { part.nearest_beat(at) };
+                if at >= room * 0.5 && at + t.length <= to {
+                    t.out_at = at;
+                }
+            }
+        }
+    }
+    let first = (inn.grid_start as f64).max(structure::edges(inn).start);
+    let music = if version >= 5 { music_downbeat(inn) } else { None };
+    let mut from = match music {
+        // Groups from the music's first bar, at the nearest one.
+        Some(d) => {
+            let group = GROUP * inn.beat();
+            d + ((t.in_from - d) / group).round().max(0.0) * group
+        }
+        None => on_a_group(inn, t.in_from),
+    };
+    while from < first - 0.25 * inn.beat() {
+        from += GROUP * inn.beat();
+    }
+    if let Some(part) = steady_part(inn, from, from + t.length) {
+        if version >= 5 {
+            let mut at = part.nearest_downbeat(from);
+            if at < first - 0.25 * part.beat {
+                at += 4.0 * part.beat;
+            }
+            t.in_from = at;
+        } else {
+            t.in_from = part.nearest_beat(from);
+        }
+    }
+    t
+}
+
+/// The found bar a song's phrases are counted from: its strongest section
+/// start's, or its first. None without enough bars found.
+fn phrase_anchor(a: &Analysis) -> Option<usize> {
+    if a.downbeats.len() < 8 {
+        return None;
+    }
+    Some(
+        structure::boundaries(a)
+            .into_iter()
+            .max_by(|x, y| x.strength.total_cmp(&y.strength))
+            .map(|b| structure::on_a_bar(a, b.time, 1.5 * a.beat()))
+            .and_then(|t| a.downbeats.iter().position(|&d| (d as f64 - t).abs() < 0.05))
+            .unwrap_or(0),
+    )
+}
+
+/// The timing moved, when a better place suits, to finish on a phrase or a
+/// section start of the song going out: the best scored of the places in
+/// reach of its end, later ones ahead of earlier, where its beat stays
+/// steady through the mix and the new song still matches it in tempo.
+///
+/// A song whose music runs out a few bars after a phrase can instead mix
+/// from that phrase with its first beats looped, as a DJ loops a short
+/// outro. And where the songs' `voices` are known, a place where the two
+/// sing over each other scores lower.
+fn on_a_phrase(
+    out: &Analysis,
+    out_length: f64,
+    first: Timing,
+    voices: Option<&Voices>,
+    stretch: f64,
+    version: u8,
+) -> Option<Timing> {
+    let room = out_length.min(out.length as f64);
+    let beats = (first.length / first.beat).round();
+    let in_beat = first.beat * first.speed;
+    let to = latest_end(out, out_length) + 0.5 * first.beat;
+    let from = (to - SECTION_REACH).max(room * 0.5 + first.length);
+    let voices = voices.filter(|v| v.known());
+    let sung = |t: &Timing| voices.map_or(0.0, |v| VOCAL_COST * v.clash(t));
+    let mut best: Option<(f64, Timing)> = None;
+    let mut consider = |score: f64, t: Timing| {
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, t));
+        }
+    };
+    if to > from {
+        for (end, suits) in phrase_ends(out, from, to, version) {
+            let at = end - first.length;
+            let Some(part) = steady_part(out, at, end) else {
+                continue;
+            };
+            let at = if version >= 5 { part.nearest_downbeat(at) } else { part.nearest_beat(at) };
+            let length = beats * part.beat;
+            if at < room * 0.5 || at + length > to {
+                continue;
+            }
+            let speed = speed_for(part.beat, in_beat);
+            if (speed - 1.0).abs() > stretch {
+                continue;
+            }
+            let late = (end - from) / (to - from);
+            // A mix starting as a section does suits as well as one ending
+            // as one: the old song's last part played through the mix.
+            let suits = if version >= 5 { suits.max(section_at(out, at, 0.5 * part.beat)) } else { suits };
+            let t = Timing { out_at: at, in_from: first.in_from, length, speed, beat: part.beat, out_loop: None };
+            consider(suits + late + 0.5 * part.confidence as f64 - sung(&t), t);
+        }
+    }
+    // Looped from a phrase too near the end for the whole mix to follow.
+    let loop_from = (to - first.length).max(room * 0.5);
+    let loop_to = to - 4.0 * first.beat;
+    if loop_to > loop_from {
+        for (at, suits) in phrase_ends(out, loop_from, loop_to, version) {
+            let Some(part) = steady_part(out, (to - 8.0).min(at), to) else {
+                continue;
+            };
+            let at = if version >= 5 { part.nearest_downbeat(at) } else { part.nearest_beat(at) };
+            let Some(n) = [16.0, 8.0, 4.0].into_iter().find(|n| at + n * part.beat <= to) else {
+                continue;
+            };
+            let speed = speed_for(part.beat, in_beat);
+            if (speed - 1.0).abs() > MOST_STRETCH {
+                continue;
+            }
+            let end = at + n * part.beat;
+            let late = if to > from { ((end - from) / (to - from)).clamp(0.0, 1.0) } else { 1.0 };
+            let t = Timing {
+                out_at: at,
+                in_from: first.in_from,
+                length: beats * part.beat,
+                speed,
+                beat: part.beat,
+                out_loop: Some(n * part.beat),
+            };
+            consider(suits + late + 0.5 * part.confidence as f64 - LOOP_COST - sung(&t), t);
+        }
+    }
+    // Where voices are known, the first way's place competes too, scored as
+    // a plain section end would be, so a clash there can lose to one that
+    // keeps the voices apart.
+    if let Some(v) = voices {
+        let score = 1.0 + 0.5 - VOCAL_COST * v.clash(&first);
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, first));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+/// The first way of finding the timing: the latest steady section start
+/// or downbeat. Kept for transitions dragged by hand from it.
+fn timing_v1(out: &Analysis, out_length: f64, inn: &Analysis, seconds: f64, bars: u32, stretch: f64) -> Result<Timing, Unmatched> {
     if out.beats.len() < 16 || inn.beats.len() < 16 {
         return Err(Unmatched::NoBeat);
     }
     let room = out_length.min(out.length as f64);
-    let last = *out.beats.last().unwrap() as f64;
-    let last_beat = steady_part(out, last - 8.0, last).map_or(out.beat(), |g| g.beat);
     // From the end of the beat back, the last stretch that keeps a steady
     // beat for the whole mix.
-    let mut end = (last + last_beat).min(out_length);
-    // Not into a slow fade out or a silent end: the mix finishes while the
-    // song is still at full strength.
-    if let Some(tail) = structure::edges(out).tail.filter(|&t| t > room * 0.5) {
-        end = end.min(tail);
-    }
+    let mut end = latest_end(out, out_length);
     let mut steady_somewhere = false;
     let mut found = None;
     while end > room * 0.5 {
@@ -567,22 +1100,36 @@ fn timing(out: &Analysis, out_length: f64, inn: &Analysis, seconds: f64, bars: u
         in_from += bar;
     }
     let speed = speed_for(beat, start.beat);
-    if (speed - 1.0).abs() > MOST_STRETCH {
+    if (speed - 1.0).abs() > stretch {
         return Err(Unmatched::TempoApart(speed));
     }
-    Ok(Timing { out_at, in_from, length, speed, beat })
+    Ok(Timing { out_at, in_from, length, speed, beat, out_loop: None })
 }
 
 /// The timing with the songs moved by hand as `settings` say. Each song's
 /// tempo is measured again where it was moved to, and the move lands on
 /// the nearest beat there.
-fn matched(settings: &Settings, out: &Analysis, out_length: f64, inn: &Analysis, seconds: f64) -> Option<Timing> {
+///
+/// `voices` move only a mix not moved by hand: a drag counts from the mix
+/// as found without them, which the editor shows.
+fn matched(
+    settings: &Settings,
+    out: &Analysis,
+    out_length: f64,
+    inn: &Analysis,
+    seconds: f64,
+    voices: Option<&Voices>,
+) -> Option<Timing> {
     if !settings.beatmatch {
         return None;
     }
-    let mut t = timing(out, out_length, inn, seconds, settings.bars).ok()?;
+    let moved = settings.out_shift != 0.0 || settings.in_shift != 0.0;
+    let voices = voices.filter(|_| !moved);
+    let mut t = timing_as(settings.anchor(), out, out_length, inn, seconds, settings.bars, voices, most_stretch(settings.ride)).ok()?;
     let beats = (t.length / t.beat).round();
     if settings.out_shift != 0.0 {
+        // Moved by hand, the old song plays on rather than looping.
+        t.out_loop = None;
         let mut at = t.out_at + settings.out_shift;
         if let Some(part) = steady_part(out, at, at + t.length) {
             t.beat = part.beat;
@@ -605,7 +1152,7 @@ fn matched(settings: &Settings, out: &Analysis, out_length: f64, inn: &Analysis,
     let mut in_beat = t.beat * t.speed;
     if let Some(part) = steady_part(inn, from.max(0.0), from.max(0.0) + t.length) {
         let speed = speed_for(t.beat, part.beat);
-        if (speed - 1.0).abs() <= MOST_STRETCH {
+        if (speed - 1.0).abs() <= most_stretch(settings.ride) {
             t.speed = speed;
             in_beat = t.beat * speed;
         }
@@ -632,7 +1179,7 @@ pub fn drag_step(
     let (Some(a), Some(b)) = (out, inn) else {
         return 0.0;
     };
-    match matched(settings, a, out_length, b, seconds) {
+    match matched(settings, a, out_length, b, seconds, None) {
         Some(t) if inn_side => t.beat * t.speed,
         Some(t) => t.beat,
         None => 0.0,
@@ -653,10 +1200,24 @@ pub fn why_unmatched(
     seconds: f64,
     bars: u32,
 ) -> Option<String> {
+    why_unmatched_riding(out, out_length, inn, seconds, bars, false)
+}
+
+/// `why_unmatched`, for a transition that may `ride` the tempo, which
+/// matches songs further apart.
+pub fn why_unmatched_riding(
+    out: Option<&Analysis>,
+    out_length: f64,
+    inn: Option<&Analysis>,
+    seconds: f64,
+    bars: u32,
+    ride: bool,
+) -> Option<String> {
     let (Some(a), Some(b)) = (out, inn) else {
         return Some("Beat matching waits until both songs are analyzed".into());
     };
-    let why = match timing(a, out_length, b, seconds, bars).err()? {
+    let found = timing_as(TIMING, a, out_length, b, seconds, bars, None, most_stretch(ride));
+    let why = match found.err()? {
         Unmatched::NoBeat => "neither keeps a steady beat where they meet".to_string(),
         Unmatched::TempoApart(speed) => {
             format!("their tempos where they meet are {:.0}% apart", (speed - 1.0).abs() * 100.0)
@@ -685,8 +1246,21 @@ pub fn plan(
     inn: Option<&Analysis>,
     seconds: f64,
 ) -> Transition {
+    plan_with(settings, out, out_length, inn, seconds, None)
+}
+
+/// `plan`, keeping the songs' `voices` from singing over each other where
+/// the mix is found rather than moved by hand.
+pub fn plan_with(
+    settings: Settings,
+    out: Option<&Analysis>,
+    out_length: f64,
+    inn: Option<&Analysis>,
+    seconds: f64,
+    voices: Option<&Voices>,
+) -> Transition {
     let matched = match (out, inn) {
-        (Some(a), Some(b)) => matched(&settings, a, out_length, b, seconds),
+        (Some(a), Some(b)) => matched(&settings, a, out_length, b, seconds, voices),
         _ => None,
     };
     // A cut swaps in an instant: on the downbeat where a blend would have
@@ -696,7 +1270,9 @@ pub fn plan(
     // silence, and the old one is left before a slow fade or silent end.
     let unmatched_in = || inn.map_or(0.0, |a| structure::edges(a).start) + settings.in_shift.max(0.0);
     let (mut out_at, in_from, length, beat) = match matched {
-        Some(t) if cut => (Some(t.out_at + t.length), t.in_from, CUT, t.beat),
+        // A looped end cuts where its loop would have turned, while the
+        // song still plays.
+        Some(t) if cut => (Some(t.out_at + t.out_loop.unwrap_or(t.length)), t.in_from, CUT, t.beat),
         Some(t) => (Some(t.out_at), t.in_from, t.length, t.beat),
         None if cut => (unmatched_out_at(out, out_length, CUT), unmatched_in(), CUT, 0.5),
         None => {
@@ -724,7 +1300,38 @@ pub fn plan(
     lanes.extend(filter_lanes(settings.filter, length));
     let effect = effect_lanes(settings.effect, length, beat, &mut lanes);
     let mut key_lock = false;
-    if let Some(t) = matched {
+    // A loop chosen in the settings, or one the timing found for a short
+    // outro.
+    let out_loop = match settings.looping {
+        Looping::Beats(n) if !cut => Some(n as f64 * beat),
+        _ if !cut => matched.and_then(|t| t.out_loop),
+        _ => None,
+    };
+    // Further apart than a plain match stretches: the tempo ridden. Both
+    // songs change speed together, so their beats stay lined up all the
+    // way, from the old song's tempo at the start (the new one sped up or
+    // slowed to it, while it is still quiet) to the new song's own at the
+    // end (the old one at it, by then fading out). Not over a loop, whose
+    // length is in the old song's seconds.
+    let ride = matched.filter(|t| settings.ride && !cut && out_loop.is_none() && (t.speed - 1.0).abs() > MOST_STRETCH);
+    let mut length = length;
+    if let Some(t) = ride {
+        let end = 1.0 / t.speed;
+        // The old song plays its bars faster or slower on the way, so the
+        // mix takes as long as its bars do at the average speed, and still
+        // ends on the downbeat it was planned to.
+        let real = 2.0 * length / (1.0 + end);
+        for lane in &mut lanes {
+            for key in &mut lane.keys {
+                key.at = ridden(key.at, length, real, end);
+            }
+        }
+        lanes.push(Lane::new(Side::Out, Param::Speed, &[(0.0, 1.0, Curve::Linear), (real, end as f32, Curve::Linear)]));
+        lanes.push(Lane::new(Side::In, Param::Speed, &[(0.0, t.speed as f32, Curve::Linear), (real, 1.0, Curve::Linear)]));
+        // So far from their own tempos, both keep their pitch.
+        key_lock = true;
+        length = real;
+    } else if let Some(t) = matched {
         if (t.speed - 1.0).abs() > 0.001 {
             // Back to its own tempo over two bars once the old song is gone.
             let settle = length + 8.0 * t.beat;
@@ -736,11 +1343,26 @@ pub fn plan(
             key_lock = settings.key_lock;
         }
     }
-    let out_loop = match settings.looping {
-        Looping::Beats(n) if !cut => Some(n as f64 * beat),
-        _ => None,
-    };
     Transition { out_at, in_from, length, lanes, effect, out_loop, key_lock }
+}
+
+/// When, in a ridden mix `real` seconds long, the old song reaches `at`
+/// seconds of what would have been a `nominal` mix at its own speed, its
+/// speed going evenly from 1 to `end`. It has played `t + (end - 1) t² / 2
+/// real` seconds of itself by `t`; this solves that for `t`. Past the mix,
+/// as an echo's tail, seconds are seconds.
+fn ridden(at: f64, nominal: f64, real: f64, end: f64) -> f64 {
+    if at <= 0.0 {
+        return at;
+    }
+    if at >= nominal {
+        return real + (at - nominal);
+    }
+    let a = (end - 1.0) / (2.0 * real);
+    if a.abs() < 1e-12 {
+        return at;
+    }
+    (-1.0 + (1.0 + 4.0 * a * at).sqrt()) / (2.0 * a)
 }
 
 /// Where a mix `length` seconds long starts in a song that is not beat
@@ -841,10 +1463,25 @@ fn bass_swap_at(at: f64, swap: f64) -> [Lane; 2] {
     ]
 }
 
-/// The bass of the two songs trades places in the middle, over one beat.
-fn bass_swap(length: f64, beat: f64) -> [Lane; 2] {
-    let swap = beat.min(length / 4.0);
-    bass_swap_at(length / 2.0 - swap / 2.0, swap)
+/// How far the song coming in has its treble down until the bass swap:
+/// 8 dB, so its hats and vocals sit under the old song's rather than
+/// fighting them, then open up as it takes over.
+const TREBLE_DIP: f32 = 0.398;
+
+/// The bass of the two songs trades places in the middle, over one bar,
+/// as a DJ turns two knobs across a bar. The song coming in has its
+/// treble dipped until then, and it opens up over the same bar.
+fn bass_swap(length: f64, beat: f64) -> Vec<Lane> {
+    use Curve::*;
+    let swap = (4.0 * beat).min(length / 4.0);
+    let at = length / 2.0 - swap / 2.0;
+    let mut lanes = bass_swap_at(at, swap).to_vec();
+    lanes.push(lane(
+        Side::In,
+        Param::Treble,
+        &[(0.0, TREBLE_DIP, Linear), (at, TREBLE_DIP, Linear), (at + swap, 1.0, Smooth)],
+    ));
+    lanes
 }
 
 fn eq_lanes(style: Eq, length: f64, beat: f64) -> Vec<Lane> {
@@ -853,7 +1490,7 @@ fn eq_lanes(style: Eq, length: f64, beat: f64) -> Vec<Lane> {
     let swap = beat.min(l / 4.0);
     match style {
         Eq::None => Vec::new(),
-        Eq::BassSwap => bass_swap(l, beat).to_vec(),
+        Eq::BassSwap => bass_swap(l, beat),
         Eq::StartBassSwap => bass_swap_at(0.0, swap).to_vec(),
         Eq::EndBassSwap => bass_swap_at(l - swap, swap).to_vec(),
         Eq::ThreeBand => {
@@ -989,11 +1626,56 @@ mod tests {
         // Beats are kept to f32, so lined up to a fraction of a millisecond.
         assert!((bars - bars.round()).abs() < 1e-4);
         assert!(at + plan.length <= *out.beats.last().unwrap() as f64 + beat + 1e-4);
-        assert!((plan.length - 16.0 * beat).abs() < 1e-4);
+        assert!((plan.length - 64.0 * beat).abs() < 1e-4);
         assert!((plan.in_from - 1.1).abs() < 1e-4);
         let speed = plan.lanes.iter().find(|l| l.param == Param::Speed).unwrap();
         assert!((speed.value(1.0).unwrap() as f64 - 128.0 / 124.0).abs() < 1e-4);
         assert_eq!(speed.value(1000.0), Some(1.0));
+    }
+
+    #[test]
+    fn both_songs_meet_on_a_group_of_four_bars() {
+        let (out, inn) = (steady(128.0, 0.4, 200.0), steady(124.0, 1.1, 180.0));
+        let (ob, ib) = (out.beat(), inn.beat());
+        // Two bars off on each side, as a section start found by loudness
+        // can be: both move onto a group start, counted from the first
+        // downbeat.
+        let off = Timing {
+            out_at: 0.4 + (16.0 * 16.0 + 8.0) * ob,
+            in_from: 1.1 + (16.0 + 8.0) * ib,
+            length: 32.0 * ob,
+            speed: 1.0,
+            beat: ob,
+            out_loop: None,
+        };
+        let t = grouped(&out, 200.0, &inn, off, TIMING);
+        let groups = |a: f64, from: f64, beat: f64| (a - from) / (GROUP * beat);
+        let (o, i) = (groups(t.out_at, 0.4, ob), groups(t.in_from, 1.1, ib));
+        assert!((o - o.round()).abs() < 1e-3, "{o}");
+        assert!((i - i.round()).abs() < 1e-3, "{i}");
+        // And the mix as found starts on one, its end on one too.
+        let found = timing_as(TIMING, &out, 200.0, &inn, 8.0, 0, None, MOST_STRETCH).unwrap();
+        let o = groups(found.out_at, 0.4, ob);
+        let e = groups(found.out_at + found.length, 0.4, ob);
+        assert!((o - o.round()).abs() < 1e-3 && (e - e.round()).abs() < 1e-3, "{o} {e}");
+    }
+
+    #[test]
+    fn a_song_drifting_off_its_grid_still_mixes_on_a_downbeat() {
+        // Played a little faster than its overall tempo says, as a song
+        // can be: by its last minute its bars are half a beat or more off
+        // the song's own grid.
+        let real = 60.0 / 113.8;
+        let beats: Vec<f32> = (0..).map(|n| 0.07 + n as f32 * real).take_while(|&t| t < 230.0).collect();
+        let mut out = song(beats.clone(), 113.0, 0.07, 240.0);
+        out.downbeats = beats.iter().step_by(4).copied().collect();
+        let inn = steady(114.0, 1.1, 180.0);
+        let t = timing_as(TIMING, &out, 240.0, &inn, 8.0, 0, None, MOST_STRETCH).unwrap();
+        let off = out.downbeats.iter().map(|&d| (d as f64 - t.out_at).abs()).fold(f64::MAX, f64::min);
+        assert!(off < 0.3 * real as f64, "{} is {off:.3} s off a bar", t.out_at);
+        let ib = inn.beat();
+        let i = (t.in_from - 1.1) / (4.0 * ib);
+        assert!((i - i.round()).abs() < 1e-3, "{i}");
     }
 
     #[test]
@@ -1067,17 +1749,44 @@ mod tests {
     }
 
     #[test]
-    fn an_auto_length_mix_is_four_bars_whatever_the_crossfade_setting() {
+    fn an_auto_length_mix_takes_its_time_whatever_the_crossfade_setting() {
         let (a, b) = (steady(128.0, 0.0, 200.0), steady(126.0, 0.0, 200.0));
         let auto = Settings::auto(Some(&a), Some(&b), true);
         assert_eq!(auto.bars, 0);
+        // Sixteen bars where both songs keep a steady beat that long.
         for seconds in [4.0, 8.0, 30.0] {
             let p = plan(auto, Some(&a), 200.0, Some(&b), seconds);
-            assert!((p.length - 16.0 * a.beat()).abs() < 0.2, "{seconds}: {}", p.length);
+            assert!((p.length - 64.0 * a.beat()).abs() < 0.2, "{seconds}: {}", p.length);
         }
         // Not analysed, in a mix: four bars at 120 bpm.
         let blind = plan(Settings::auto(None, None, true), None, 200.0, None, 30.0);
         assert_eq!(blind.length, 8.0);
+    }
+
+    #[test]
+    fn an_auto_mix_shortens_where_a_long_one_does_not_fit() {
+        // A short song: sixteen bars (30 s) would start in its first half.
+        let (short, b) = (steady(128.0, 0.0, 70.0), steady(128.0, 0.0, 200.0));
+        let p = plan(Settings::preset(Preset::Blend), Some(&short), 70.0, Some(&b), 8.0);
+        assert!((p.length - 32.0 * short.beat()).abs() < 0.2, "{}", p.length);
+        // Two voices over most of a long mix: a shorter one that keeps them
+        // apart instead.
+        let a = steady(128.0, 0.0, 200.0);
+        let long = timing_as(TIMING, &a, 200.0, &b, 8.0, 0, None, MOST_STRETCH).unwrap();
+        let voices = Voices {
+            out: sung(&[(0.0, long.out_at + long.length - 4.0)]),
+            inn: sung(&[(0.0, 100.0)]),
+        };
+        let t = timing_as(TIMING, &a, 200.0, &b, 8.0, 0, Some(&voices), MOST_STRETCH).unwrap();
+        assert!(t.length < long.length);
+        assert!(voices.clash(&t) <= LONG_CLASH);
+        // A transition dragged by hand under the older timing keeps its
+        // four bars, so nothing moves under it.
+        let mut dragged = Settings::preset(Preset::Blend);
+        dragged.timing = 2;
+        dragged.out_shift = -4.0 * a.beat();
+        let p = plan(dragged, Some(&a), 200.0, Some(&b), 8.0);
+        assert!((p.length - 16.0 * a.beat()).abs() < 1e-3);
     }
 
     #[test]
@@ -1137,6 +1846,204 @@ mod tests {
         s.looping = Looping::Beats(4);
         let plan = plan(s, Some(&out), 200.0, Some(&inn), 8.0);
         assert!((plan.out_loop.unwrap() - 2.0).abs() < 1e-6);
+    }
+
+    fn keyed(key: u8, confidence: f32) -> Analysis {
+        let mut a = steady(128.0, 0.0, 200.0);
+        a.key = Some(key);
+        a.key_confidence = confidence;
+        a
+    }
+
+    #[test]
+    fn keys_clash_only_off_their_neighbours_on_the_wheel() {
+        // C major is 8B: itself, A minor (8A), G major (9B) and F major
+        // (7B) mix in key; F sharp major (2B) and E flat minor (2A) do not.
+        let c = keyed(0, 0.9);
+        for (key, clash) in [(0, false), (21, false), (7, false), (5, false), (6, true), (15, true)] {
+            assert_eq!(keys_clash(&c, &keyed(key, 0.9)), clash, "C major and key {key}");
+        }
+        // A key not known for sure never counts as a clash.
+        assert!(!keys_clash(&c, &keyed(6, 0.3)));
+        assert!(!keys_clash(&keyed(0, 0.2), &keyed(6, 0.9)));
+    }
+
+    #[test]
+    fn auto_sweeps_songs_whose_keys_clash() {
+        let auto = Settings::auto(Some(&keyed(0, 0.9)), Some(&keyed(6, 0.9)), true);
+        let sweep = Settings::preset(Preset::Sweep);
+        assert_eq!(auto.preset, Preset::Auto);
+        assert_eq!((auto.volume, auto.eq, auto.filter, auto.effect), (sweep.volume, sweep.eq, sweep.filter, sweep.effect));
+        // In key: the plain blend.
+        let auto = Settings::auto(Some(&keyed(0, 0.9)), Some(&keyed(7, 0.9)), true);
+        assert_eq!(auto.filter, Settings::preset(Preset::Blend).filter);
+    }
+
+    #[test]
+    fn auto_echoes_out_songs_too_far_apart_in_tempo() {
+        let auto = Settings::auto(Some(&steady(128.0, 0.0, 200.0)), Some(&steady(100.0, 0.0, 200.0)), true);
+        assert_eq!(auto.effect, Fx::Echo(Fraction::One, Ending::Out));
+        // Nothing analysed: a plain fade, no echo.
+        assert_eq!(Settings::auto(None, None, true).effect, Fx::None);
+    }
+
+    fn sung(spans: &[(f64, f64)]) -> Option<crate::vocals::Sung> {
+        Some(std::sync::Arc::new(spans.to_vec()))
+    }
+
+    fn at(out_at: f64, length: f64, out_loop: Option<f64>) -> Timing {
+        Timing { out_at, in_from: 0.0, length, speed: 1.0, beat: 0.5, out_loop }
+    }
+
+    #[test]
+    fn a_vocal_clash_is_the_share_of_the_mix_both_sing() {
+        let t = at(100.0, 8.0, None);
+        let out = sung(&[(100.0, 104.0)]);
+        // The old song sings the first half, the new one throughout.
+        let both = Voices { out: out.clone(), inn: sung(&[(0.0, 50.0)]) };
+        assert!((both.clash(&t) - 0.5).abs() < 0.05);
+        // The new one only sings once the old one has stopped.
+        let apart = Voices { out: out.clone(), inn: sung(&[(4.0, 50.0)]) };
+        assert!(apart.clash(&t) < 0.05);
+        // The new song's singing unknown: the old one singing counts half.
+        let half = Voices { out: out.clone(), inn: None };
+        assert!((half.clash(&t) - 0.25).abs() < 0.05);
+        // Nothing known about the old song: no clash to avoid.
+        assert_eq!(Voices { out: None, inn: sung(&[(0.0, 50.0)]) }.clash(&t), 0.0);
+        // A loop repeats its first two seconds, sung, all through the mix.
+        let looped = at(100.0, 8.0, Some(2.0));
+        assert!((both.clash(&looped) - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_mix_moves_off_two_voices_singing_together() {
+        let (out, inn) = (steady(128.0, 0.0, 200.0), steady(128.0, 0.0, 200.0));
+        let plain = timing_as(TIMING, &out, 200.0, &inn, 8.0, 0, None, MOST_STRETCH).unwrap();
+        // The old song sings right through where the mix would be, and the
+        // new one sings from its start.
+        let voices = Voices {
+            out: sung(&[(plain.out_at - 1.0, plain.out_at + plain.length + 1.0)]),
+            inn: sung(&[(0.0, 100.0)]),
+        };
+        let moved = timing_as(TIMING, &out, 200.0, &inn, 8.0, 0, Some(&voices), MOST_STRETCH).unwrap();
+        assert!(voices.clash(&moved) < voices.clash(&plain), "{} at {}", voices.clash(&moved), moved.out_at);
+        // Still on the beat.
+        let beats = moved.out_at / (60.0 / 128.0);
+        assert!((beats - beats.round()).abs() < 1e-3);
+        // Dragged by hand, the voices move nothing: the editor's place holds.
+        let mut dragged = Settings::preset(Preset::Blend);
+        dragged.out_shift = 60.0 / 128.0 * 4.0;
+        let with = plan_with(dragged, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
+        let without = plan(dragged, Some(&out), 200.0, Some(&inn), 8.0);
+        assert_eq!(with.out_at, without.out_at);
+    }
+
+    #[test]
+    fn a_short_sung_outro_loops_its_quiet_bars_rather_than_sing_over() {
+        // 120 BPM, its beat stopping at 181.5 s, a phrase at 176 s, and
+        // singing everywhere but the bars from 176 to 180.
+        let out = steady(120.0, 0.0, 191.6);
+        let inn = steady(120.0, 0.0, 200.0);
+        let voices = Voices { out: sung(&[(0.0, 176.0), (180.0, 200.0)]), inn: sung(&[(0.0, 100.0)]) };
+        let t = timing_as(TIMING, &out, 191.6, &inn, 8.0, 0, Some(&voices), MOST_STRETCH).unwrap();
+        assert_eq!(t.out_loop, Some(4.0), "at {} looping {:?}", t.out_at, t.out_loop);
+        assert!((t.out_at - 176.0).abs() < 1e-3);
+        assert!(voices.clash(&t) < 0.05);
+        // The plan loops it, and a cut swaps where the loop would turn.
+        let p = plan_with(Settings::preset(Preset::Blend), Some(&out), 191.6, Some(&inn), 8.0, Some(&voices));
+        assert_eq!(p.out_loop, Some(4.0));
+        let mut cut = Settings::preset(Preset::Blend);
+        cut.volume = Volume::Cut;
+        let p = plan_with(cut, Some(&out), 191.6, Some(&inn), 8.0, Some(&voices));
+        assert!((p.out_at.unwrap() - 180.0).abs() < 1e-3);
+        assert_eq!(p.out_loop, None);
+    }
+
+    fn speed_lane(plan: &Transition, side: Side) -> Option<&Lane> {
+        plan.lanes.iter().find(|l| l.side == side && l.param == Param::Speed)
+    }
+
+    #[test]
+    fn a_ridden_tempo_matches_songs_a_plain_mix_cannot() {
+        // 128 and 104 BPM: 23% apart.
+        let (out, inn) = (steady(128.0, 0.4, 200.0), steady(104.0, 0.9, 200.0));
+        let blend = Settings::preset(Preset::Blend);
+        assert!(plan(blend, Some(&out), 200.0, Some(&inn), 8.0).out_at.is_none());
+        assert!(why_unmatched_riding(Some(&out), 200.0, Some(&inn), 8.0, 0, false).is_some());
+        assert!(why_unmatched_riding(Some(&out), 200.0, Some(&inn), 8.0, 0, true).is_none());
+        let riding = Settings { ride: true, ..blend };
+        let p = plan(riding, Some(&out), 200.0, Some(&inn), 8.0);
+        assert!(p.out_at.is_some());
+        assert!(p.key_lock);
+        let s = 128.0 / 104.0;
+        // The new song starts at the old one's tempo and ends at its own;
+        // the old one starts at its own and ends at the new one's.
+        let inn_speed = speed_lane(&p, Side::In).unwrap();
+        let out_speed = speed_lane(&p, Side::Out).unwrap();
+        assert!((inn_speed.value(0.0).unwrap() as f64 - s).abs() < 1e-3);
+        assert!((inn_speed.value(p.length).unwrap() - 1.0).abs() < 1e-6);
+        assert!((out_speed.value(0.0).unwrap() - 1.0).abs() < 1e-6);
+        assert!((out_speed.value(p.length).unwrap() as f64 - 1.0 / s).abs() < 1e-3);
+        // Songs close enough for a plain match aren't ridden.
+        let near = plan(riding, Some(&out), 200.0, Some(&steady(126.0, 0.9, 200.0)), 8.0);
+        assert!(speed_lane(&near, Side::Out).is_none());
+    }
+
+    #[test]
+    fn a_ridden_mix_keeps_the_beats_together_and_ends_on_the_downbeat() {
+        let (out, inn) = (steady(128.0, 0.4, 200.0), steady(104.0, 0.9, 200.0));
+        let p = plan(Settings { ride: true, ..Settings::preset(Preset::Blend) }, Some(&out), 200.0, Some(&inn), 8.0);
+        let (out_speed, inn_speed) = (speed_lane(&p, Side::Out).unwrap(), speed_lane(&p, Side::In).unwrap());
+        let (out_beat, in_beat) = (60.0 / 128.0, 60.0 / 104.0);
+        // Each song's beats played so far, step by step through the mix.
+        let (mut out_played, mut in_played) = (0.0, 0.0);
+        let dt = 0.001;
+        let steps = (p.length / dt).round() as usize;
+        for i in 0..steps {
+            let t = (i as f64 + 0.5) * dt;
+            out_played += out_speed.value(t).unwrap() as f64 * dt / out_beat;
+            in_played += inn_speed.value(t).unwrap() as f64 * dt / in_beat;
+            assert!((out_played - in_played).abs() < 0.01, "apart by {} beats at {t}", out_played - in_played);
+        }
+        // Sixteen bars of the old song, as planned, so it ends on a downbeat.
+        assert!((out_played - 64.0).abs() < 0.02, "{out_played} beats");
+        // The bass swap still lands halfway through those bars.
+        let bass = p.lanes.iter().find(|l| l.side == Side::Out && l.param == Param::Bass).unwrap();
+        let swap = bass.keys.iter().map(|k| k.at).find(|&at| at > 0.0 && at < p.length).unwrap();
+        let mut played = 0.0;
+        for i in 0..(swap / dt).round() as usize {
+            played += out_speed.value((i as f64 + 0.5) * dt).unwrap() as f64 * dt / out_beat;
+        }
+        let nominal = bass_swap(64.0 * out_beat, out_beat)
+            .iter()
+            .find(|l| l.side == Side::Out)
+            .and_then(|l| l.keys.iter().map(|k| k.at).find(|&at| at > 0.0))
+            .unwrap();
+        assert!((played - nominal / out_beat).abs() < 0.02, "swap {played} beats in, planned {}", nominal / out_beat);
+    }
+
+    #[test]
+    fn experimental_auto_rides_the_tempo_and_echoes_out_what_cannot_match() {
+        let (a, far) = (steady(128.0, 0.0, 200.0), steady(104.0, 0.0, 200.0));
+        let default = Settings::auto_as(Some(&a), Some(&far), true, false);
+        assert_eq!((default.eq, default.effect, default.ride), (Eq::None, Fx::Echo(Fraction::One, Ending::Out), false));
+        let experimental = Settings::auto_as(Some(&a), Some(&far), true, true);
+        assert_eq!((experimental.eq, experimental.ride), (Eq::BassSwap, true));
+        assert!(experimental.key_lock);
+        // Beats all over the place: echoed and filtered out, not just faded.
+        let mut seed = 3u32;
+        let wobbly: Vec<f32> = (0..300)
+            .map(|n| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                n as f32 * 0.47 + (seed >> 16) as f32 / 65_536.0 * 0.2
+            })
+            .collect();
+        let wobbly = song(wobbly, 128.0, 0.0, 200.0);
+        let lost = Settings::auto_as(Some(&a), Some(&wobbly), true, true);
+        assert_eq!((lost.effect, lost.filter), (Fx::Echo(Fraction::One, Ending::Out), Filter::LowOut));
+        assert_eq!(Settings::auto_as(Some(&a), Some(&wobbly), true, false).effect, Fx::None);
+        // Kept when saved.
+        assert!(Settings::from_json(&experimental.to_json()).unwrap().ride);
     }
 
     #[test]
@@ -1220,7 +2127,187 @@ mod tests {
         assert_eq!(Settings::from_json("{}"), None);
         // Saved by an older version, by place in the menus.
         let old = r#"{"preset":"rise","volume":1,"eq":1,"filter":1,"beatmatch":true}"#;
-        assert_eq!(Settings::from_json(old), Some(Settings::preset(Preset::Rise)));
+        // Saved before timing had versions: the first.
+        let mut rise = Settings::preset(Preset::Rise);
+        rise.timing = 1;
+        assert_eq!(Settings::from_json(old), Some(rise));
+        // A name from a newer version falls back to its preset's choice,
+        // and keeps the rest.
+        let newer = r#"{"preset":"blend","volume":"Spin back","eq":"None","beatmatch":true,"v":2,"out_shift":4.0}"#;
+        let got = Settings::from_json(newer).unwrap();
+        assert_eq!((got.volume, got.eq, got.out_shift, got.timing), (Volume::Overlap, Eq::None, 4.0, 2));
+    }
+
+    #[test]
+    fn a_dragged_mix_keeps_its_timing() {
+        let mut s = Settings::preset(Preset::Blend);
+        s.timing = 1;
+        // Not dragged: nothing to keep, so the newest.
+        assert_eq!(s.anchor(), TIMING);
+        s.out_shift = -2.0;
+        assert_eq!(s.anchor(), 1);
+    }
+
+    /// How far off a 4-bar group, counted from each song's strongest
+    /// section start, the section starts and the mixes between songs in
+    /// this computer's library land. Run with
+    /// `cargo test probe_phrases -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe_phrases() {
+        let ids: Vec<String> =
+            crate::library::analyses_after(0, (0, ""), 100_000).into_iter().map(|(id, _)| id).collect();
+        let songs: Vec<(String, Analysis)> = ids
+            .iter()
+            .filter_map(|id| crate::library::analysis(id).map(|a| (id.clone(), a)))
+            .filter(|(_, a)| a.downbeats.len() >= 16 && a.steady())
+            .collect();
+        println!("{} songs with bars of {}", songs.len(), ids.len());
+        // Off a group by -1, 0, 1 or 2 bars, or not on a found bar at all.
+        let off = |a: &Analysis, t: f64| -> Option<i64> {
+            let anchor = phrase_anchor(a)? as i64;
+            let i = a.downbeats.iter().position(|&d| (d as f64 - t).abs() < 0.3 * a.beat())? as i64;
+            Some(((i - anchor).rem_euclid(4) + 1) % 4 - 1)
+        };
+        let mut sections = std::collections::BTreeMap::new();
+        let mut odd_bars = 0;
+        let mut bars = 0;
+        for (_, a) in &songs {
+            for w in a.downbeats.windows(2) {
+                bars += 1;
+                let n = a.beats.iter().filter(|&&b| b >= w[0] - 0.05 && b < w[1] - 0.05).count();
+                if n != 4 {
+                    odd_bars += 1;
+                }
+            }
+            for b in structure::boundaries(a).into_iter().filter(|b| b.strength >= SECTION_FIRM) {
+                let t = structure::on_a_bar(a, b.time, 1.5 * a.beat());
+                *sections.entry(off(a, t).map_or("none".to_string(), |o| o.to_string())).or_insert(0) += 1;
+            }
+        }
+        println!("bars not of 4 beats: {odd_bars} of {bars}");
+        println!("section starts off a group by bars: {sections:?}");
+        let (mut outs, mut ins) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+        let mut matched = 0;
+        for pair in songs.windows(2) {
+            let ((_, a), (_, b)) = (&pair[0], &pair[1]);
+            let settings = Settings::auto(Some(a), Some(b), true);
+            let p = plan(settings, Some(a), a.length as f64, Some(b), 8.0);
+            let Some(at) = p.out_at.filter(|_| speed_of(&p) != 1.0 || p.in_from > 0.0) else {
+                continue;
+            };
+            matched += 1;
+            *outs.entry(off(a, at).map_or("none".to_string(), |o| o.to_string())).or_insert(0) += 1;
+            *ins.entry(off(b, p.in_from).map_or("none".to_string(), |o| o.to_string())).or_insert(0) += 1;
+        }
+        println!("{matched} mixes; old song's bar the mix starts on, off a group: {outs:?}");
+        println!("new song's first bar, off a group: {ins:?}");
+        // By beats on the song's one grid, from its first downbeat and from
+        // its strongest section start: beats off a 4-bar group, -8 to 7.
+        let by_beats = |a: &Analysis, from: f64, t: f64| -> i64 {
+            let n = ((t - from) / a.beat()).round() as i64;
+            (n + 8).rem_euclid(16) - 8
+        };
+        let strongest = |a: &Analysis| {
+            structure::boundaries(a)
+                .into_iter()
+                .max_by(|x, y| x.strength.total_cmp(&y.strength))
+                .map(|b| structure::on_a_bar(a, b.time, 1.5 * a.beat()))
+        };
+        let (mut from_first, mut from_strongest, mut strongest_vs_first) =
+            (std::collections::BTreeMap::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+        for (_, a) in &songs {
+            let first = a.grid_start as f64;
+            let top = strongest(a);
+            if let Some(s) = top {
+                *strongest_vs_first.entry(by_beats(a, first, s)).or_insert(0) += 1;
+            }
+            for b in structure::boundaries(a).into_iter().filter(|b| b.strength >= SECTION_FIRM) {
+                let t = structure::on_a_bar(a, b.time, 1.5 * a.beat());
+                *from_first.entry(by_beats(a, first, t)).or_insert(0) += 1;
+                if let Some(s) = top {
+                    *from_strongest.entry(by_beats(a, s, t)).or_insert(0) += 1;
+                }
+            }
+        }
+        println!("strongest section start, beats off a group from the first downbeat: {strongest_vs_first:?}");
+        println!("section starts, beats off a group from the first downbeat: {from_first:?}");
+        println!("section starts, beats off a group from the strongest: {from_strongest:?}");
+        for version in [3, TIMING] {
+            let (mut outs, mut ins) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+            for pair in songs.windows(2) {
+                let ((_, a), (_, b)) = (&pair[0], &pair[1]);
+                let Ok(t) = timing_as(version, a, a.length as f64, b, 8.0, 0, None, MOST_STRETCH) else {
+                    continue;
+                };
+                *outs.entry(by_beats(a, a.grid_start as f64, t.out_at)).or_insert(0) += 1;
+                *ins.entry(by_beats(b, b.grid_start as f64, t.in_from)).or_insert(0) += 1;
+            }
+            println!("way {version}: old song's mix start, beats off a group: {outs:?}");
+            println!("way {version}: new song's first beat, beats off a group: {ins:?}");
+        }
+    }
+
+    /// Every mix saved by hand against Auto's, in beats on each song's grid,
+    /// newest saved first. `PROBE_LATEST=<n>` shows only the newest n. Run
+    /// with `cargo test -p tonearm-core --lib probe_saved -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe_saved() {
+        let by_beats = |a: &Analysis, t: f64| (t - a.grid_start as f64) / a.beat();
+        let latest = std::env::var("PROBE_LATEST").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
+        for (from, to, json) in crate::library::transitions().into_iter().take(latest) {
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else {
+                continue;
+            };
+            let Some(saved) = Settings::from_json(&json) else { continue };
+            let auto = Settings::auto(Some(&a), Some(&b), true);
+            let length = a.length as f64;
+            let (ps, pa) = (plan(saved, Some(&a), length, Some(&b), 8.0), plan(auto, Some(&a), length, Some(&b), 8.0));
+            println!(
+                "{from} {:.0}bpm -> {to} {:.0}bpm  timing {} bars {} shifts {:.2}/{:.2}",
+                a.bpm, b.bpm, saved.timing, saved.bars, saved.out_shift, saved.in_shift
+            );
+            for (name, p) in [("saved", &ps), ("auto ", &pa)] {
+                println!(
+                    "  {name} out_at {:?} ({:?} beats) in_from {:.2} ({:.2} beats) length {:.2} ({:.1} old beats)",
+                    p.out_at,
+                    p.out_at.map(|t| (by_beats(&a, t) * 100.0).round() / 100.0),
+                    p.in_from,
+                    by_beats(&b, p.in_from),
+                    p.length,
+                    p.length / a.beat()
+                );
+            }
+            if let (Some(s), Some(t)) = (ps.out_at, pa.out_at) {
+                if (s - t).abs() > 0.05 || (ps.in_from - pa.in_from).abs() > 0.05 || (ps.length - pa.length).abs() > 0.05 {
+                    let near = |v: &[f32], c: f64| -> Vec<String> {
+                        v.iter().filter(|&&d| (d as f64 - c).abs() < 4.0).map(|d| format!("{d:.2}")).collect()
+                    };
+                    println!("  old downbeats near: {:?}", near(&a.downbeats, s));
+                    println!("  old beats near: {:?}", near(&a.beats, s));
+                    println!("  new downbeats from top: {:?}", b.downbeats.iter().take(6).map(|d| format!("{d:.2}")).collect::<Vec<_>>());
+                    println!("  new grid_start {:.2} edges start {:.2}", b.grid_start, structure::edges(&b).start);
+                    let span = |v: &[f32], x: f64, y: f64| -> Vec<String> {
+                        v.iter().filter(|&&d| (d as f64) >= x && (d as f64) <= y).map(|d| format!("{d:.2}")).collect()
+                    };
+                    println!("  old downbeats {s:.0}..{:.0}: {:?}", s + 40.0, span(&a.downbeats, s - 6.0, s + 40.0));
+                    println!("  old beats: {:?}", span(&a.beats, s + 28.0, s + 40.0));
+                    for (x, y) in [(s - 4.0, s + 4.0), (s, s + 34.0), (s + 30.0, s + 36.0)] {
+                        println!("  old local {x:.1}..{y:.1}: {:?}", a.local(x, y));
+                    }
+                    println!("  steady part: {:?}", steady_part(&a, t, t + 34.0).map(|p| (p.nearest_beat(t), p.nearest_beat(s), p.beat)));
+                    println!("  new beats: {:?}", span(&b.beats, 0.0, 6.0));
+                    let e = structure::edges(&b).start;
+                    println!("  new local from music start: {:?}", b.local(e, e + 30.0));
+                    println!("  new beats after start: {:?}", span(&b.beats, e, e + 12.0));
+                    println!("  new downbeats after start: {:?}", span(&b.downbeats, e, e + 30.0));
+                    println!("  old latest_end {:.2} edges {:?}", latest_end(&a, length), structure::edges(&a));
+                    println!("  old grid_start {:.2} beat {:.4} sections {:?}", a.grid_start, a.beat(),
+                        structure::boundaries(&a).iter().filter(|x| (x.time as f64 - s).abs() < 40.0).map(|x| format!("{:.2}@{:.2}", x.time, x.strength)).collect::<Vec<_>>());
+                }
+            }
+        }
     }
 
     /// Looks at the mix between two songs in this computer's library. Run

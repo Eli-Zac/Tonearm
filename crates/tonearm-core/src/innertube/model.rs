@@ -43,7 +43,18 @@ pub struct Item {
     /// On a collaborative playlist: who added the song (their avatars'
     /// links), and its vote while voting is on.
     pub added_by: Vec<String>,
+    /// Their names, in the same order (empty where none came).
+    pub added_by_names: Vec<String>,
+    /// What each did, as the service words it ("Listened to this
+    /// artist" in a Spotify Blend); empty where it didn't say.
+    pub added_by_notes: Vec<String>,
     pub vote: Option<Vote>,
+    /// A song on an upcoming release that isn't out yet: shown greyed,
+    /// and nothing to play.
+    pub unreleased: bool,
+    /// Why it was picked for you, as YouTube Music's app words it under a
+    /// daily discover card: "Sounds like Rendezvous by Don Toliver".
+    pub because: String,
 }
 
 /// A song's vote on a collaborative playlist: its count, how this user
@@ -262,6 +273,10 @@ pub struct Header {
     /// A collaborative playlist: its members' avatars, in place of the
     /// owner's name. Empty for any other page.
     pub members: Vec<String>,
+    /// Who a playlist made for some people is for: a Spotify Blend's
+    /// listeners, or the faces on a YouTube Music Taste match. Their
+    /// avatars, shown under the title. Empty for any other page.
+    pub listeners: Vec<String>,
     /// The owner may change who votes: 1 everyone, 2 collaborators only,
     /// 3 no one. None when the playlist has no voting to set.
     pub vote_permission: Option<u8>,
@@ -271,6 +286,9 @@ pub struct Header {
     /// Who can see the user's own playlist, from its edit header: 0 public,
     /// 1 unlisted, 2 private. None for any other page.
     pub privacy: Option<u8>,
+    /// A release not out yet: when it comes out here, in milliseconds
+    /// since 1970, which the page counts down to (see `upcoming`).
+    pub release_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -323,6 +341,9 @@ pub struct Page {
     pub shelves: Vec<Shelf>,
     /// Home's mood chips. Empty on other pages.
     pub chips: Vec<Chip>,
+    /// The picture behind the top of Home, one for each chip, as YouTube
+    /// Music's own app shows it. Empty elsewhere.
+    pub background: String,
     pub continuation: Option<String>,
     /// Only artist, album and playlist pages have one.
     pub header: Option<Header>,

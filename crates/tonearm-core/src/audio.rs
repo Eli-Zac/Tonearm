@@ -99,6 +99,11 @@ pub struct Status {
     /// casting, else zero. The position stays the mixer's own, which mixes
     /// are timed by. Only what is shown takes this off.
     pub lag_ms: AtomicU64,
+    /// The mix under way in the engine: how long it lasts and how far it
+    /// has got, in milliseconds. Zero length when none is. It only starts
+    /// once the old song reaches the mix, and stands still while paused.
+    pub mix_length_ms: AtomicU64,
+    pub mix_elapsed_ms: AtomicU64,
     pub error: Mutex<String>,
 }
 
@@ -660,6 +665,25 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 }
             }
             Ok(Command::Play) => {
+                // Closed while paused (see Pause): the output opens as it is
+                // now and the song moves onto it, still paused.
+                if playing.is_some() && output.is_none() && cast.is_none() {
+                    match open_output() {
+                        Ok(opened) => {
+                            if let Some(p) = &mut playing {
+                                if let Err(e) = p.move_to(Target::Device(&opened.handle), volume) {
+                                    eprintln!("audio output: {e}");
+                                }
+                            }
+                            output = Some(opened);
+                            checked = Instant::now();
+                        }
+                        Err(e) => {
+                            playing = None;
+                            fail(&status, format!("No audio output: {e}"));
+                        }
+                    }
+                }
                 if let Some(p) = &playing {
                     // Paused, nothing pulled; that wasn't a dead output.
                     p.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
@@ -671,6 +695,14 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 if let Some(p) = &playing {
                     p.out.pause();
                     status.state.store(PAUSED, Ordering::SeqCst);
+                    // On a phone the output closes while paused. A paused
+                    // song still kept its stream running, in silence, and
+                    // Bluetooth earbuds go by the stream: they took it as
+                    // still playing, so their next press sent pause again
+                    // and only the one after it played.
+                    if CLOSE_WHEN_PAUSED && cast.is_none() {
+                        output = None;
+                    }
                 }
             }
             Ok(Command::Speed(speed)) => {
@@ -682,7 +714,17 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 // A seek during a crossfade cuts the old song off. The new
                 // one plays on at full volume.
                 if let Some(p) = &playing {
-                    p.out.seek(Duration::from_secs_f32(seconds.max(0.0)));
+                    let to = Duration::from_secs_f32(seconds.max(0.0));
+                    if output.is_none() && cast.is_none() {
+                        // Paused with the output closed: nothing pulls the
+                        // sink to carry a seek out (it would wait forever),
+                        // so the mixer is moved itself. The sink it gets on
+                        // play starts from there.
+                        let mut mix = p.mixer.mix.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = rodio::Source::try_seek(&mut *mix, to);
+                    } else {
+                        p.out.seek(to);
+                    }
                 }
             }
             Ok(Command::Route(Some(pipe))) => {
@@ -859,6 +901,12 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
         status
             .lag_ms
             .store(p.out.lag().as_millis() as u64, Ordering::SeqCst);
+        status
+            .mix_length_ms
+            .store(p.monitor.mix_length_ms.load(Ordering::Relaxed), Ordering::SeqCst);
+        status
+            .mix_elapsed_ms
+            .store(p.monitor.mix_elapsed_ms.load(Ordering::Relaxed), Ordering::SeqCst);
         if p.out.empty() && status.state.load(Ordering::SeqCst) == PLAYING {
             status.state.store(ENDED, Ordering::SeqCst);
         }
@@ -953,6 +1001,10 @@ fn open_output() -> Result<Output, String> {
         name,
     })
 }
+
+/// Whether the output device closes while paused (see `Command::Pause`):
+/// on Android, where a running stream keeps Bluetooth earbuds "playing".
+const CLOSE_WHEN_PAUSED: bool = cfg!(target_os = "android");
 
 /// An open output device.
 struct Output {

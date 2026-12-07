@@ -69,4 +69,7 @@ pub mod suggest;
 pub mod sync;
 pub mod syncing;
 pub mod transition;
+pub mod upcoming;
+pub mod vocals;
 pub mod words;
+pub mod youtube_songs;

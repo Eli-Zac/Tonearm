@@ -31,6 +31,7 @@ mod menu;
 mod pages;
 mod party;
 mod playing;
+mod playing_from;
 mod profile;
 mod quick;
 mod resume;
@@ -173,6 +174,9 @@ pub struct Tonearm {
     topping: AtomicBool,
     /// The last song whose radio was asked for, so it is asked once.
     topped_for: Mutex<String>,
+    /// Songs `top_up` added past the end of the list played, so Now playing
+    /// says "Based on" the list once one of them plays, not "Playing from".
+    topped: Mutex<std::collections::HashSet<String>>,
     /// Lyrics found, by video id, so going back to a song doesn't ask again.
     lyrics: Mutex<HashMap<String, tonearm_core::lyrics::Lyrics>>,
     /// Lyrics machine translated, by video id and language.
@@ -204,8 +208,19 @@ pub struct Tonearm {
     /// playing (by its video id), for the shine on the seek bar. Mixes
     /// only, as on the computer.
     mix_mark: Mutex<Option<(String, (f32, f32))>>,
+    /// The stretch of the song coming in that its mix takes (by its video
+    /// id), so the shine carries on over it once that song has the bar.
+    mix_in: Mutex<Option<(String, (f32, f32))>>,
+    /// The song the engine plays now, by video id. The queue moves on to a
+    /// song picked by hand before it sounds, so a quick mix into it needs
+    /// to know what is still playing.
+    sounding: Mutex<Option<String>>,
     /// The playlist the current queue came from, if any.
     playlist_origin: Mutex<Option<String>>,
+    /// Where the queue came from, for Now playing's top line, and the
+    /// line said for the next play (see `playing_from`).
+    from: Mutex<Option<playing_from::PlayingFrom>>,
+    from_next: Mutex<Option<playing_from::PlayingFrom>>,
     levelling: AtomicI32,
     /// Songs' loudness as YouTube measures it, by video id. None once
     /// asked for and not known.
@@ -252,6 +267,9 @@ pub(crate) struct MixShown {
     pub generation: u64,
     pub started: std::time::Instant,
     pub length_ms: u64,
+    /// A mix proper, with Now playing's mix animation; else an Automix
+    /// crossfade, which only says Mixing.
+    pub animate: bool,
 }
 
 /// A mix under way, as `mix_shown` reports it.
@@ -308,6 +326,7 @@ impl Tonearm {
             topping: AtomicBool::new(false),
             spotify: Default::default(),
             topped_for: Mutex::new(String::new()),
+            topped: Mutex::default(),
             lyrics: Mutex::new(HashMap::new()),
             liked: Mutex::new(HashMap::new()),
             seek_hold: audio::SeekHold::default(),
@@ -322,7 +341,11 @@ impl Tonearm {
             preview_mix: Mutex::new(None),
             plans: Mutex::new(Default::default()),
             mix_mark: Mutex::new(None),
+            mix_in: Mutex::new(None),
+            sounding: Mutex::new(None),
             playlist_origin: Mutex::new(None),
+            from: Mutex::new(None),
+            from_next: Mutex::new(None),
             levelling: AtomicI32::new(tonearm_core::settings::levelling()),
             loudness: Mutex::new(HashMap::new()),
             gained: AtomicU64::new(0),
@@ -466,7 +489,8 @@ impl Tonearm {
         if tonearm_core::dj::is_dj(&id) {
             return Ok(pages::page(&tonearm_core::dj::page(&id)?));
         }
-        Ok(pages::page(&self.client.browse(&id, params.as_deref())?))
+        // With an artist's next release, and its own page.
+        Ok(pages::page(&tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?))
     }
 
     /// The shelves after a page's `continuation`, as it is scrolled.
@@ -660,12 +684,15 @@ impl Tonearm {
     ) -> Result<(), TonearmError> {
         // A guest's pick plays in the Party, or joins its queue when the
         // host only lets others add songs. Their own queue stays as it is.
+        // Anything else played ends a preview, here or on a remote's device.
+        self.preview_mix.lock().unwrap().take();
         if let Some(song) = songs.get(index as usize) {
-            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize, None, mix) {
+            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize, None, mix, None) {
+                self.drop_playing_from(true);
                 return Ok(());
             }
         }
-        self.preview_mix.lock().unwrap().take();
+        self.take_playing_from();
         self.plans.lock().unwrap().forget();
         self.stop_spotify_filling();
         self.mix_mode.store(mix, Ordering::SeqCst);
@@ -942,8 +969,11 @@ impl Tonearm {
         Ok(self.client.create_seen_by(&name, "", privacy, &[])?)
     }
 
-    pub fn add_to_playlist(&self, playlist_id: String, video_id: String) -> Result<(), TonearmError> {
-        Ok(self.client.add_to_playlist(&playlist_id, &video_id)?)
+    /// Adds a song to one of the user's playlists, giving its place there
+    /// (`set_video_id`, for taking it out again), or None when it was in
+    /// the playlist already.
+    pub fn add_to_playlist(&self, playlist_id: String, video_id: String) -> Result<Option<String>, TonearmError> {
+        Ok(self.client.add_to_playlist_placed(&playlist_id, &video_id)?)
     }
 
     /// "Recommended" under a playlist of the user's own, as the desktop's:
@@ -952,6 +982,13 @@ impl Tonearm {
     /// thread.
     pub fn recommended(&self, songs: Vec<String>, shown: Vec<String>) -> Vec<Item> {
         let shown: std::collections::HashSet<String> = shown.into_iter().collect();
+        // An empty playlist: songs like what was played lately instead.
+        let songs = if songs.is_empty() {
+            let taste = self.taste.lock().unwrap();
+            taste.recent(true, 8).into_iter().filter_map(|i| i.video_id).collect()
+        } else {
+            songs
+        };
         tonearm_core::recommend::pick(&self.client, &songs, &shown).iter().map(pages::item).collect()
     }
 
@@ -1057,17 +1094,31 @@ impl Tonearm {
     /// runs and how far in it is, both in milliseconds. Zero length when
     /// the song didn't come in by a mix, or another has come on since.
     pub fn mix_shown(&self) -> MixState {
+        // A Tonearm Connect remote: the active device's mix, as it says.
+        if let Some(mix) = self.connect_remote_mix_in() {
+            return mix;
+        }
+        self.mix_under_way(true)
+    }
+
+    /// `mix_shown`, or with `animated` false any mix or Automix crossfade
+    /// under way, for the status line's Mixing.
+    pub(crate) fn mix_under_way(&self, animated: bool) -> MixState {
         let shown = self.mixing.lock().unwrap();
-        match shown.as_ref().filter(|m| m.generation == self.generation.load(Ordering::SeqCst)) {
-            Some(m) => {
-                let elapsed_ms = m.started.elapsed().as_millis() as u64;
-                if elapsed_ms >= m.length_ms {
-                    MixState { length_ms: 0, elapsed_ms: 0 }
-                } else {
-                    MixState { length_ms: m.length_ms, elapsed_ms }
-                }
+        // How far the engine has got through the mix: none until the old
+        // song reaches it, standing still while paused.
+        let status = &self.audio.status;
+        let length_ms = status.mix_length_ms.load(Ordering::SeqCst);
+        let elapsed_ms = status.mix_elapsed_ms.load(Ordering::SeqCst);
+        let ours = |m: &&MixShown| m.generation == self.generation.load(Ordering::SeqCst) && (m.animate || !animated);
+        match shown.as_ref().filter(ours) {
+            Some(_) if length_ms > 0 && elapsed_ms < length_ms => MixState { length_ms, elapsed_ms },
+            // Handed over, the engine waiting for the old song's downbeat
+            // (a second or so at most): as good as begun.
+            Some(m) if length_ms == 0 && m.started.elapsed() < std::time::Duration::from_millis(2500) => {
+                MixState { length_ms: m.length_ms, elapsed_ms: 0 }
             }
-            None => MixState { length_ms: 0, elapsed_ms: 0 },
+            _ => MixState { length_ms: 0, elapsed_ms: 0 },
         }
     }
 
@@ -1314,6 +1365,7 @@ impl Tonearm {
         let known: std::collections::HashSet<String> = queue.items().iter().map(|s| s.video_id.clone()).collect();
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| !known.contains(&s.video_id)).collect();
         if !more.is_empty() {
+            self.topped.lock().unwrap().extend(more.iter().map(|s| s.video_id.clone()));
             queue.extend(more);
             drop(queue);
             self.changed();
@@ -1459,6 +1511,8 @@ impl Tonearm {
         // Any song opened ahead was for the last one.
         self.fade.lock().unwrap().take();
         self.audio.load(input, generation);
+        // The queue's song: a video swapped for its song is that song.
+        *self.sounding.lock().unwrap() = self.queue.lock().unwrap().current().map(|s| s.video_id.clone());
         // Commands run in order, so the seek lands once the song is open.
         if let Some(ms) = start.filter(|ms| *ms > 0) {
             self.seek_hold.set(ms);

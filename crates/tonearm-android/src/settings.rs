@@ -159,6 +159,18 @@ impl Tonearm {
         self.analyze_when_needed();
     }
 
+    /// Default or Experimental: how hard Automix and mix mode work to mix
+    /// songs that don't go together (`AUTOMIX_STYLE_NAMES`).
+    pub fn automix_style_choices(&self) -> Choices {
+        choices(&core::AUTOMIX_STYLE_NAMES, usize::from(core::automix_experimental()))
+    }
+
+    pub fn set_automix_style(&self, choice: u32) {
+        core::set_automix_experimental(choice == 1);
+        // The next mix is planned again in the new style.
+        self.forget_fade();
+    }
+
     /// Whether a song changed by hand (skip, previous, another picked to
     /// play) crossfades with the length above, rather than cutting.
     pub fn crossfade_manual(&self) -> bool {

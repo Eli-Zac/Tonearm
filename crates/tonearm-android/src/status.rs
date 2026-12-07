@@ -119,13 +119,25 @@ impl Tonearm {
         if matches!(playback.state, PlayState::Loading) {
             return "Buffering".into();
         }
-        if self.mix_shown().length_ms > 0 {
+        if self.mix_under_way(false).length_ms > 0 {
             return "Mixing".into();
         }
         let next = {
             let queue = self.queue.lock().unwrap();
             queue.follows().and_then(|i| queue.items().get(i).map(|s| s.video_id.clone()))
         };
+        // A mix waiting on either song's analysis (the next one downloads
+        // and is analyzed early in the song): the mix is being got ready.
+        if self.mixing().uses_analysis() && next.is_some() {
+            let videos = {
+                let queue = self.queue.lock().unwrap();
+                queue.items().iter().filter(|s| s.is_video).map(|s| s.video_id.clone()).collect::<Vec<_>>()
+            };
+            let outstanding = |id: &str| !videos.iter().any(|v| v == id) && analysis::outstanding(id);
+            if outstanding(&song.video_id) || next.as_deref().is_some_and(outstanding) {
+                return "Preparing mix".into();
+            }
+        }
         let working = |id: &str| analysis::progress(id) == analysis::Progress::Working;
         if working(&song.video_id) || next.as_deref().is_some_and(working) {
             return "Analysing".into();

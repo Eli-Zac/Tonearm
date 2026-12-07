@@ -893,7 +893,14 @@ impl Client {
             .into_iter()
             .flat_map(|s| s.items)
             .filter(|i| i.video_id.is_some())
-            .collect();
+            .collect::<Vec<Item>>();
+        // Whose each album is, for when its page comes back empty (out on
+        // YouTube but not yet on YouTube Music).
+        for item in &items {
+            if let (Some((name, id)), Some((artist, artist_id))) = (&item.album, item.artists.first()) {
+                crate::upcoming::note_album(id, name, artist, artist_id.as_deref());
+            }
+        }
         Ok((items, lyrics))
     }
 
@@ -1226,14 +1233,39 @@ impl Client {
     }
 
     fn edit_playlist(&self, playlist_id: &str, actions: Value) -> Result<(), String> {
+        self.edit_playlist_response(playlist_id, actions).map(|_| ())
+    }
+
+    fn edit_playlist_response(&self, playlist_id: &str, actions: Value) -> Result<Value, String> {
         let response = self.post(
             "browse/edit_playlist",
             json!({"playlistId": playlist_id, "actions": actions}),
         )?;
         match response.get("status").and_then(Value::as_str) {
-            Some("STATUS_SUCCEEDED") | None => Ok(()),
+            Some("STATUS_SUCCEEDED") | None => Ok(response),
             Some(_) => Err("YouTube Music did not change the playlist".into()),
         }
+    }
+
+    /// `add_to_playlist`, giving the song's place in the playlist (its
+    /// `setVideoId`, which removing or moving it needs), or None when it
+    /// was in the playlist already and so not added.
+    pub fn add_to_playlist_placed(&self, playlist_id: &str, video_id: &str) -> Result<Option<String>, String> {
+        let response = self.edit_playlist_response(
+            playlist_id,
+            json!([{
+                "action": "ACTION_ADD_VIDEO",
+                "addedVideoId": video_id,
+                "dedupeOption": "DEDUPE_OPTION_SKIP"
+            }]),
+        )?;
+        Ok(response
+            .get("playlistEditResults")
+            .and_then(Value::as_array)
+            .and_then(|results| results.first())
+            .and_then(|r| r.pointer("/playlistEditVideoAddedResultData/setVideoId"))
+            .and_then(Value::as_str)
+            .map(str::to_string))
     }
 
     /// The signed in account's name, picture and handle.

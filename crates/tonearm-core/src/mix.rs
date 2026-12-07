@@ -244,9 +244,49 @@ impl Biquad {
         y
     }
 
+    /// An all pass: every frequency at full strength, its phase turned as
+    /// a Linkwitz-Riley split at `hz` turns it.
+    fn set_all_pass(&mut self, hz: f32, rate: f32) {
+        let w = 2.0 * std::f32::consts::PI * (hz / rate).clamp(1e-5, 0.49);
+        let (cos, alpha) = (w.cos(), w.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2));
+        let a0 = 1.0 + alpha;
+        self.b = [(1.0 - alpha) / a0, -2.0 * cos / a0, 1.0];
+        self.a = [-2.0 * cos / a0, (1.0 - alpha) / a0];
+    }
+
     fn clear(&mut self) {
         self.x = [[0.0; 2]; 2];
         self.y = [[0.0; 2]; 2];
+    }
+}
+
+/// A Linkwitz-Riley split at one frequency: two filters in a row each
+/// side, so the two halves add back to the whole at full strength, and
+/// either can be taken out cleanly (a 4th order slope, -48 dB two octaves
+/// past the split).
+#[derive(Clone, Copy, Default)]
+struct Split {
+    low: [Biquad; 2],
+    high: [Biquad; 2],
+}
+
+impl Split {
+    fn new(hz: f32, rate: f32) -> Split {
+        let mut s = Split::default();
+        for f in &mut s.low {
+            f.set(false, hz, rate);
+        }
+        for f in &mut s.high {
+            f.set(true, hz, rate);
+        }
+        s
+    }
+
+    /// The part below the split, and the part above.
+    fn run(&mut self, channel: usize, x: f32) -> (f32, f32) {
+        let low = self.low[0].run(channel, x);
+        let high = self.high[0].run(channel, x);
+        (self.low[1].run(channel, low), self.high[1].run(channel, high))
     }
 }
 
@@ -254,6 +294,9 @@ impl Biquad {
 const BASS_HZ: f32 = 200.0;
 /// Where the treble gain splits it.
 const TREBLE_HZ: f32 = 2500.0;
+/// Frames the sound takes to move between the song as it is and its three
+/// bands added back, which differ in phase: about 10 ms, so it never clicks.
+const BAND_FADE: f32 = 512.0;
 
 /// The EQ and filters a transition moves on one song.
 #[derive(Clone, Copy)]
@@ -261,11 +304,15 @@ struct Tone {
     bass: f32,
     mid: f32,
     treble: f32,
-    /// The bass and treble, split off and always running, so turning them
-    /// down never starts from a cold filter and clicks. The mids are what
-    /// is left.
-    low: Biquad,
-    high: Biquad,
+    /// The three bands, split off and always running, so turning one down
+    /// never starts from a cold filter and clicks. The bass is turned in
+    /// phase by an all pass, as the treble split turns the other two.
+    bass_split: Split,
+    treble_split: Split,
+    bass_phase: Biquad,
+    /// 0 plays the song as it is, 1 the bands at their gains. Moves to 1
+    /// while any band is turned down, and back once all are full.
+    banded: f32,
     high_pass: f32,
     hp: Biquad,
     low_pass: f32,
@@ -276,16 +323,16 @@ struct Tone {
 
 impl Tone {
     fn new(rate: f32) -> Tone {
-        let mut low = Biquad::default();
-        low.set(false, BASS_HZ, rate);
-        let mut high = Biquad::default();
-        high.set(true, TREBLE_HZ, rate);
+        let mut bass_phase = Biquad::default();
+        bass_phase.set_all_pass(TREBLE_HZ, rate);
         Tone {
             bass: 1.0,
             mid: 1.0,
             treble: 1.0,
-            low,
-            high,
+            bass_split: Split::new(BASS_HZ, rate),
+            treble_split: Split::new(TREBLE_HZ, rate),
+            bass_phase,
+            banded: 0.0,
             high_pass: 0.0,
             hp: Biquad::default(),
             low_pass: f32::MAX,
@@ -313,12 +360,19 @@ impl Tone {
             self.lp.set(false, self.low_pass, rate);
             self.set.1 = self.low_pass;
         }
+        let turned = self.bass < 1.0 || self.mid < 1.0 || self.treble < 1.0;
+        self.banded = if turned {
+            (self.banded + 1.0 / BAND_FADE).min(1.0)
+        } else {
+            (self.banded - 1.0 / BAND_FADE).max(0.0)
+        };
         for (c, sample) in frame.iter_mut().enumerate() {
-            let low = self.low.run(c, *sample);
-            let high = self.high.run(c, *sample);
-            if self.bass < 1.0 || self.mid < 1.0 || self.treble < 1.0 {
-                let mid = *sample - low - high;
-                *sample += (self.bass - 1.0) * low + (self.mid - 1.0) * mid + (self.treble - 1.0) * high;
+            let (low, rest) = self.bass_split.run(c, *sample);
+            let low = self.bass_phase.run(c, low);
+            let (mid, high) = self.treble_split.run(c, rest);
+            if self.banded > 0.0 {
+                let bands = self.bass * low + self.mid * mid + self.treble * high;
+                *sample += (bands - *sample) * self.banded;
             }
             if hp_on {
                 *sample = self.hp.run(c, *sample);
@@ -901,6 +955,10 @@ pub struct Monitor {
     pub position_at_ms: AtomicU64,
     /// The token of a song that just started through `Follow`.
     pub followed: AtomicU64,
+    /// The transition under way: its length and how far it has got, in
+    /// milliseconds. Zero length when none is.
+    pub mix_length_ms: AtomicU64,
+    pub mix_elapsed_ms: AtomicU64,
 }
 
 pub struct Mix {
@@ -1005,6 +1063,13 @@ impl Mix {
         if let Some(out) = self.outgoing.as_mut() {
             out.fx = extras.fx;
             out.looper = extras.looper;
+            // A ridden tempo moves the old song's speed too: under key lock
+            // it keeps its pitch as well. It starts at its own speed, so the
+            // stretch picks up exactly where the song is.
+            let rides = plan.lanes.iter().any(|l| l.side == Side::Out && l.param == Param::Speed);
+            if plan.key_lock && rides && out.stretch.is_none() {
+                out.lock_key();
+            }
         }
         self.active = Some((plan, 0));
         self.automate();
@@ -1050,6 +1115,12 @@ impl Mix {
                 self.monitor.position_at_ms.store(crate::audio::clock_ms(), Ordering::Relaxed);
                 self.monitor.position_ms.store(ms, Ordering::Relaxed);
             }
+            let (length, elapsed) = match &self.active {
+                Some((plan, frames)) => ((plan.length * 1000.0) as u64, *frames * 1000 / self.rate as u64),
+                None => (0, 0),
+            };
+            self.monitor.mix_length_ms.store(length, Ordering::Relaxed);
+            self.monitor.mix_elapsed_ms.store(elapsed, Ordering::Relaxed);
         }
         self.until_block -= 1;
         self.start_due(false);
@@ -1162,6 +1233,52 @@ impl rodio::Source for Mix {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// How loud a sine at `hz` comes out of a tone set by `setup`, in dB
+    /// against how loud it went in, measured after the filters settle.
+    fn tone_gain(hz: f32, setup: impl Fn(&mut Tone)) -> f32 {
+        let rate = 48_000.0;
+        let mut tone = Tone::new(rate);
+        setup(&mut tone);
+        // By power rather than peaks: a few samples a cycle miss the peaks.
+        let (mut power_in, mut power_out) = (0.0f64, 0.0f64);
+        for n in 0..(rate as usize) {
+            let x = (2.0 * std::f64::consts::PI * hz as f64 * n as f64 / rate as f64).sin() as f32;
+            let mut frame = [x, x];
+            tone.run(&mut frame, rate);
+            if n > rate as usize / 2 {
+                power_in += (x * x) as f64;
+                power_out += (frame[0] * frame[0]) as f64;
+            }
+        }
+        10.0 * (power_out / power_in).log10() as f32
+    }
+
+    #[test]
+    fn bass_goes_all_the_way() {
+        // Kick drums sit around 50 Hz: two of them must never double.
+        let (kick, mids, highs) =
+            (tone_gain(50.0, |t| t.bass = 0.0), tone_gain(1000.0, |t| t.bass = 0.0), tone_gain(8000.0, |t| t.bass = 0.0));
+        assert!(kick < -35.0, "50 Hz came out at {kick} dB");
+        // The mids and highs are untouched.
+        assert!(mids.abs() < 0.5, "1 kHz came out at {mids} dB");
+        assert!(highs.abs() < 0.5, "8 kHz came out at {highs} dB");
+    }
+
+    #[test]
+    fn bands_add_back_flat() {
+        // Banded with every band at full is the song at full strength.
+        for hz in [40.0, 200.0, 700.0, 2500.0, 10_000.0] {
+            let db = tone_gain(hz, |t| {
+                t.mid = 0.9999;
+            });
+            assert!(db.abs() < 0.3, "{hz} Hz came out at {db} dB");
+        }
+        // An 8 dB treble dip takes the highs down and leaves the bass.
+        let dip = 10f32.powf(-8.0 / 20.0);
+        assert!((tone_gain(10_000.0, |t| t.treble = dip) + 8.0).abs() < 0.5);
+        assert!(tone_gain(60.0, |t| t.treble = dip).abs() < 0.5);
+    }
 
     /// A mono song where every sample is `level`, `frames` long.
     struct Flat {
@@ -1321,6 +1438,53 @@ mod tests {
         assert!((again[0] - 1001.0).abs() < 1e-3);
         let third = looper.next(&mut ramp).unwrap();
         assert!(!third.1);
+    }
+
+    #[test]
+    fn a_looped_old_song_plays_on_past_its_own_end() {
+        // 100 frames a second: the old song has 7 s left, the mix lasts 10,
+        // looping its first 6 s, so its last 3 s come after its real end.
+        let (mut mix, tx, _) = mixer(flat(1.0, 700));
+        let mut plan = Transition::fade(10.0);
+        plan.out_loop = Some(6.0);
+        tx.send(Command::start(flat(0.0, 2000), plan, 100)).unwrap();
+        let out = frames(&mut mix, 1100);
+        assert_eq!(out.len(), 1100);
+        // The new song is silent, so all that is heard is the old one: still
+        // there after frame 700, fading with the mix, never dropping out.
+        assert!(out[700..950].iter().all(|&s| s > 0.01), "dropped out: {:?}", out[700..950].iter().position(|&s| s <= 0.01));
+        // Gone once the mix is over.
+        assert!(out[1010..].iter().all(|&s| s.abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_ridden_tempo_locks_the_old_songs_key_too() {
+        let (mut mix, tx, _) = mixer(flat(1.0, 1000));
+        let mut plan = Transition::fade(2.0);
+        plan.key_lock = true;
+        plan.lanes.push(Lane::new(Side::Out, Param::Speed, &[(0.0, 1.0, Curve::Linear), (2.0, 0.8, Curve::Linear)]));
+        tx.send(Command::start(flat(0.5, 1000), plan, 100)).unwrap();
+        let _ = frames(&mut mix, 50);
+        assert!(mix.outgoing.as_ref().is_some_and(|d| d.stretch.is_some()));
+        // Without its speed moving, the old song plays as it was.
+        let (mut mix, tx, _) = mixer(flat(1.0, 1000));
+        let mut plan = Transition::fade(2.0);
+        plan.key_lock = true;
+        tx.send(Command::start(flat(0.5, 1000), plan, 100)).unwrap();
+        let _ = frames(&mut mix, 50);
+        assert!(mix.outgoing.as_ref().is_some_and(|d| d.stretch.is_none()));
+    }
+
+    #[test]
+    fn the_monitor_tells_how_far_the_mix_has_got() {
+        let (mut mix, tx, monitor) = mixer(flat(1.0, 1000));
+        tx.send(Command::start(flat(0.5, 1000), Transition::fade(2.0), 100)).unwrap();
+        let _ = frames(&mut mix, 100);
+        assert_eq!(monitor.mix_length_ms.load(Ordering::Relaxed), 2000);
+        let elapsed = monitor.mix_elapsed_ms.load(Ordering::Relaxed);
+        assert!(elapsed > 0 && elapsed < 2000, "{elapsed}");
+        let _ = frames(&mut mix, 300);
+        assert_eq!(monitor.mix_length_ms.load(Ordering::Relaxed), 0);
     }
 
     #[test]

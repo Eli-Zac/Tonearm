@@ -97,18 +97,39 @@ pub enum Event {
     SignedOut,
 }
 
-/// The account's active device, as Spotify has one: among the devices that
-/// report a state (not null), the one that started playing last, by
-/// `since` (the server's time it did, in its state; 0 when it hasn't played
-/// since it opened), then by id so every device picks the same one.
-/// `states` are (device id, state), this device's own among them.
+/// How long a device keeps playback after it stops playing (paused, or the
+/// app quit): long enough for a call or a cup of tea, after which nothing
+/// owns playback and whichever device plays first takes it.
+pub const HOLD_MS: u64 = 10 * 60 * 1000;
+
+/// Whether a device's state still holds playback at server time `now`: it
+/// plays, or stopped (`paused_at`, the server's time it did) less than
+/// [`HOLD_MS`] ago. A device that opened and hasn't played holds nothing,
+/// so opening an app never takes playback from another device. A state from
+/// an older version without `paused_at` counts from when it started playing.
+pub fn holds(state: &Value, now: u64) -> bool {
+    if state["playing"].as_bool() == Some(true) {
+        return true;
+    }
+    match state["paused_at"].as_u64().or_else(|| state["since"].as_u64()) {
+        Some(at) if at > 0 => now.saturating_sub(at) < HOLD_MS,
+        _ => false,
+    }
+}
+
+/// The account's active device, as Spotify has one: among the devices whose
+/// state still holds playback ([`holds`] at server time `now`), the one that
+/// started playing last, by `since` (the server's time it did, in its
+/// state), then by id so every device picks the same one. None when no
+/// device holds it: each is on its own until one plays. `states` are
+/// (device id, state), this device's own among them.
 ///
 /// Every other device is a remote for it. A device that plays and finds
 /// another active pauses and becomes a remote.
-pub fn active<'a>(states: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Option<&'a str> {
+pub fn active<'a>(states: impl IntoIterator<Item = (&'a str, &'a Value)>, now: u64) -> Option<&'a str> {
     states
         .into_iter()
-        .filter(|(_, state)| state.is_object())
+        .filter(|(_, state)| state.is_object() && holds(state, now))
         .max_by(|a, b| (a.1["since"].as_u64().unwrap_or(0), a.0).cmp(&(b.1["since"].as_u64().unwrap_or(0), b.0)))
         .map(|(id, _)| id)
 }
@@ -198,6 +219,7 @@ fn session_from_state(state: &Value) -> Option<Session> {
         volume: state["volume"].as_f64().map_or(1.0, |v| v.clamp(0.0, 1.0) as f32),
         shuffle: state["shuffle"].as_bool().unwrap_or(false),
         repeat: crate::session::Repeat::from_number(state["repeat"].as_i64().unwrap_or(0)),
+        ..Default::default()
     })
 }
 
@@ -352,20 +374,39 @@ mod tests {
 
     #[test]
     fn the_device_that_started_last_is_active() {
+        let now = 1_000_000;
         let laptop = json!({"playing": true, "since": 100});
-        let phone = json!({"playing": false, "since": 200});
+        let phone = json!({"playing": false, "since": 200, "paused_at": now - 60_000});
         let fresh = json!({"playing": false});
         let none = Value::Null;
-        // The phone started later, so it is active though paused now.
-        assert_eq!(active([("laptop", &laptop), ("phone", &phone)]), Some("phone"));
+        // The phone started later, so it is active though paused a minute.
+        assert_eq!(active([("laptop", &laptop), ("phone", &phone)], now), Some("phone"));
         // Nothing reported: no active device.
-        assert_eq!(active([("laptop", &none), ("phone", &none)]), None);
-        assert_eq!(active([("laptop", &none), ("phone", &fresh)]), Some("phone"));
-        // Two that never played: the same one for everyone, by id.
-        assert_eq!(active([("b", &fresh), ("a", &fresh)]), Some("b"));
-        assert_eq!(active([("a", &fresh), ("b", &fresh)]), Some("b"));
-        // One that played beats one that only opened.
-        assert_eq!(active([("z", &fresh), ("a", &laptop)]), Some("a"));
+        assert_eq!(active([("laptop", &none), ("phone", &none)], now), None);
+        // One that only opened holds nothing: opening an app never takes over.
+        assert_eq!(active([("laptop", &none), ("phone", &fresh)], now), None);
+        assert_eq!(active([("b", &fresh), ("a", &fresh)], now), None);
+        // One that plays beats one that only opened.
+        assert_eq!(active([("z", &fresh), ("a", &laptop)], now), Some("a"));
+        // Two the same: the same one for everyone, by id.
+        assert_eq!(active([("b", &laptop), ("a", &laptop)], now), Some("b"));
+        assert_eq!(active([("a", &laptop), ("b", &laptop)], now), Some("b"));
+    }
+
+    #[test]
+    fn a_device_lets_go_of_playback_after_a_while_paused() {
+        let now = 50_000_000;
+        let paused = |ago: u64| json!({"playing": false, "since": 1, "paused_at": now - ago});
+        assert!(holds(&paused(HOLD_MS - 1000), now));
+        assert!(!holds(&paused(HOLD_MS + 1000), now));
+        // Paused long ago on the laptop, the phone opened again: nobody
+        // holds it, so the laptop doesn't take over the phone.
+        let laptop = paused(3 * HOLD_MS);
+        let phone = json!({"playing": false});
+        assert_eq!(active([("laptop", &laptop), ("phone", &phone)], now), None);
+        // A state from an older version counts from when it started playing.
+        assert!(holds(&json!({"playing": false, "since": now - 1000}), now));
+        assert!(!holds(&json!({"playing": false, "since": now - HOLD_MS - 1}), now));
     }
 
     #[test]

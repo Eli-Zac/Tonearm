@@ -93,7 +93,17 @@ pub struct Query<'a> {
     pub seconds: f32,
 }
 
+/// The song's lyrics from the first source that has them. Synced ones also
+/// tell automix when someone sings (`vocals::learn`), so mixes keep off it.
 pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
+    let found = fetch_from_sources(client, q);
+    if let Some(lyrics) = &found {
+        crate::vocals::learn(q.video_id, lyrics);
+    }
+    found
+}
+
+fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
     let http = agent(Duration::from_secs(6));
     let wrap = |lines: Vec<Line>, source| Lyrics {
         lines,

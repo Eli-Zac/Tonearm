@@ -187,9 +187,34 @@ fun NowPlayingScreen(
                     Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.down, size = 24.sp) }
-                Spacer(Modifier.weight(1f))
-                Dim("Now playing", 13.sp)
-                Spacer(Modifier.weight(1f))
+                // Where the queue came from, as Spotify's top line: "PLAYING
+                // FROM PLAYLIST" over its name. Read now and then, so a new
+                // play shows its own while this is open. The row's height is
+                // fixed, so the line changing moves nothing else.
+                val from by produceState<uniffi.tonearm_android.PlayingFrom?>(null, core) {
+                    while (true) {
+                        value = withContext(Dispatchers.IO) { runCatching { core.playingFrom() }.getOrNull() }
+                        delay(1000)
+                    }
+                }
+                Column(
+                    Modifier.weight(1f).padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val shown = from
+                    if (shown == null) {
+                        Dim("Now playing", 13.sp)
+                    } else {
+                        Text(
+                            shown.label, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 10.sp,
+                            letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            shown.name, color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 // Opposite the arrow: on the cover, the song's menu, as a long
                 // press in the queue opens it; with the lyrics or queue up, an
                 // X that goes back to the cover. One fades into the other in
@@ -555,13 +580,17 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
     // Where the mix into the next song starts and ends, from the core once
     // it has planned it, as shares of the bar; null for none.
     val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
-    var spanMs by remember { mutableStateOf<List<Long>>(emptyList()) }
-    LaunchedEffect(core) {
+    // Read again at once when the song changes, and kept with the song it
+    // was read for, so the last song's times never land on the new one.
+    var spanOf by remember { mutableStateOf<Pair<String?, List<Long>>>(null to emptyList()) }
+    LaunchedEffect(core, now.id) {
+        val id = now.id
         while (true) {
-            spanMs = withContext(Dispatchers.IO) { runCatching { core.mixSpanMs() }.getOrDefault(emptyList()) }
+            spanOf = id to withContext(Dispatchers.IO) { runCatching { core.mixSpanMs() }.getOrDefault(emptyList()) }
             delay(500)
         }
     }
+    val spanMs = spanOf.second.takeIf { spanOf.first == now.id }.orEmpty()
     val mark = if (spanMs.size == 2 && duration > 0) {
         val from = (spanMs[0].toFloat() / duration).coerceIn(0f, 1f)
         from to (spanMs[1].toFloat() / duration).coerceIn(from, 1f)
@@ -597,7 +626,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
                     Box(Modifier.fillMaxWidth(shown.coerceIn(0f, 1f)).fillMaxHeight().background(Tonearm.text))
                 }
             }
-            MixMark(mark)
+            MixMarks(now.id, mark)
         }
         Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
@@ -605,6 +634,40 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
             PlayStatus(Modifier.align(Alignment.Center).padding(horizontal = 40.dp))
             Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
+    }
+}
+
+/**
+ * The mix bands of [song], crossfading rather than sliding when the band
+ * starts somewhere else: when the next song takes over the bar mid mix,
+ * the old song's band fades out where it stood at the end while the new
+ * song's, what is left of the mix at its start, fades in, the playhead
+ * eating into it; and when that has run out, it fades over to the mix out
+ * of the new song near its end, rather than racing across the bar.
+ */
+@Composable
+private fun MixMarks(song: String?, span: Pair<Float, Float>?) {
+    // Each band's place, latched, so one fading out stays where it was.
+    val spans = remember { mutableStateMapOf<Pair<String?, Int>, Pair<Float, Float>>() }
+    var turn by remember { mutableIntStateOf(0) }
+    var lastSong by remember { mutableStateOf(song) }
+    var lastFrom by remember { mutableStateOf<Float?>(null) }
+    if (song != lastSong) {
+        lastSong = song
+        lastFrom = null
+    }
+    if (span != null) {
+        val before = lastFrom
+        if (before != null && kotlin.math.abs(span.first - before) > 0.25f) turn++
+        lastFrom = span.first
+    }
+    val key = song to turn
+    if (span != null) spans[key] = span
+    SideEffect {
+        if (spans.size > 4) spans.keys.filter { it != key }.take(spans.size - 2).forEach { spans.remove(it) }
+    }
+    androidx.compose.animation.Crossfade(key, animationSpec = tween(500), label = "mix marks") { shownKey ->
+        MixMark(if (shownKey == key) span else spans[shownKey])
     }
 }
 
@@ -619,10 +682,14 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
 @Composable
 private fun MixMark(span: Pair<Float, Float>?) {
     val shown by androidx.compose.animation.core.animateFloatAsState(if (span != null) 1f else 0f, tween(500), label = "mix mark")
-    var last by remember { mutableStateOf(0f to 0f) }
-    if (span != null) last = span
-    val from by androidx.compose.animation.core.animateFloatAsState(last.first, tween(400), label = "mix mark from")
-    val to by androidx.compose.animation.core.animateFloatAsState(last.second, tween(400), label = "mix mark to")
+    // Starts where it first shows, never sliding in from the left; moves
+    // steadily between reads, every half second, as the playhead eats it.
+    var latched by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    if (span != null) latched = span
+    val last = latched ?: return
+    val glide = tween<Float>(500, easing = androidx.compose.animation.core.LinearEasing)
+    val from by androidx.compose.animation.core.animateFloatAsState(last.first, glide, label = "mix mark from")
+    val to by androidx.compose.animation.core.animateFloatAsState(last.second, glide, label = "mix mark to")
     if (shown <= 0f) return
     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(28.dp)) {
         val least = 20.dp.toPx()
@@ -690,7 +757,7 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
         if (wanted.isNotEmpty()) alpha.animateTo(1f, tween(240))
     }
     if (shown.isEmpty()) return
-    val busy = shown == "Buffering" || shown == "Mixing" || shown == "Analysing"
+    val busy = shown == "Buffering" || shown == "Mixing" || shown == "Analysing" || shown == "Preparing mix"
     // Where the band of light is, 0 to 1 across the words and a little past.
     // Read only while drawing.
     val sweep = if (busy) {

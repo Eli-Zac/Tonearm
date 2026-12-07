@@ -14,6 +14,8 @@ use crate::Tonearm;
 
 /// The grid is pages of nine, three by three, and holds this many.
 const MOST: usize = 27;
+/// Tiles on a page.
+const PAGE: usize = 9;
 
 /// One tile of Quick access.
 #[derive(uniffi::Record)]
@@ -41,16 +43,43 @@ impl Tonearm {
         for pin in pins.items() {
             add(pin, true, &mut out);
         }
-        // Then songs played and pages opened, newest first, mixed as
-        // YouTube Music's speed dial does. Pages alone used to come first
-        // and fill every place, so no song ever showed.
+        // Then YouTube Music's own picks, in its order, as its app's Speed
+        // dial has them: its home's "Listen again".
+        let suggested = quick_access::suggested();
+        for pick in &suggested {
+            add(pick, false, &mut out);
+        }
+        // Then songs played and pages opened here, newest first, mixed: all
+        // of it when signed out or before home was first read, otherwise
+        // only enough to fill the last page of nine, which YouTube Music's
+        // picks alone left part empty (issue #9).
+        let pages = out.len().div_ceil(PAGE).max(1);
+        let want = if suggested.is_empty() { MOST } else { (pages * PAGE).min(MOST) };
         let taste = self.taste.lock().unwrap();
-        for recent in taste.recent_all(MOST * 2) {
+        for recent in taste.recent_all(MOST * 3) {
+            if out.len() >= want {
+                break;
+            }
             if quick_access::can_pin(&recent) {
                 add(&recent, false, &mut out);
             }
         }
         out
+    }
+
+    /// Home as the phone lays it out: as `home`, less YouTube Music's
+    /// "Listen again", which fills Quick access above it instead, as its
+    /// app's Speed dial does.
+    pub fn home_page(&self) -> Result<pages::Page, crate::TonearmError> {
+        let mut page = self.home()?;
+        page.shelves.retain(|s| !s.title.eq_ignore_ascii_case("Listen again"));
+        Ok(page)
+    }
+
+    /// True once after home brought new picks for Quick access, so it is
+    /// read again.
+    pub fn take_quick_access_change(&self) -> bool {
+        quick_access::take_suggested_change()
     }
 
     /// Opens each pinned page again for its cover and title as they are now,

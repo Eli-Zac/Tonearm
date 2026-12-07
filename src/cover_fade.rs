@@ -1,0 +1,125 @@
+//! Flowing's fades over Now playing's cover: the cover's foot going into
+//! the wash behind it. Slint has no alpha mask, so this draws each fade as
+//! one picture of just the wash where it sits, solid at the foot and clear
+//! at the top, from every frame of the wash as it is made. Strips of the
+//! wash at rising strengths did it before, but each copied the whole wash
+//! to the graphics card, so they took only every fourth frame and lagged
+//! behind the wash beside them.
+
+use crate::{AppWindow, CoverFade};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use std::cell::RefCell;
+
+/// Where a fade sits, in the window's logical pixels, and how strongly it
+/// shows.
+#[derive(Clone, Copy, PartialEq)]
+struct Spot {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    strength: f32,
+}
+
+thread_local! {
+    static SPOTS: RefCell<[Option<Spot>; 2]> = const { RefCell::new([None, None]) };
+    /// The wash's latest frame, to draw a fade that moves between frames.
+    static FRAME: RefCell<Option<SharedPixelBuffer<Rgba8Pixel>>> = const { RefCell::new(None) };
+}
+
+pub fn install(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    ui.global::<CoverFade>().on_place(move |slot, x, y, w, h, strength| {
+        let Some(ui) = weak.upgrade() else { return };
+        let slot = slot.clamp(0, 1) as usize;
+        let spot = Spot { x, y, w, h, strength };
+        let changed = SPOTS.with(|s| {
+            let mut s = s.borrow_mut();
+            let changed = s[slot] != Some(spot);
+            s[slot] = Some(spot);
+            changed
+        });
+        if changed {
+            FRAME.with(|f| {
+                if let Some(frame) = f.borrow().as_ref() {
+                    draw(&ui, slot, frame);
+                }
+            });
+        }
+    });
+}
+
+/// A new frame of the wash: the fades are drawn again from it.
+pub fn frame(ui: &AppWindow, frame: &SharedPixelBuffer<Rgba8Pixel>) {
+    FRAME.with(|f| *f.borrow_mut() = Some(frame.clone()));
+    for slot in 0..2 {
+        draw(ui, slot, frame);
+    }
+}
+
+/// The wash has gone (no song, or Best performance).
+pub fn clear() {
+    FRAME.with(|f| *f.borrow_mut() = None);
+}
+
+fn draw(ui: &AppWindow, slot: usize, frame: &SharedPixelBuffer<Rgba8Pixel>) {
+    let Some(spot) = SPOTS.with(|s| s.borrow()[slot]) else { return };
+    // Not showing: nothing to make. (A fade taken off the window leaves its
+    // last place behind, at the strength it had.)
+    if spot.strength <= 0.0 || spot.w < 1.0 || spot.h < 1.0 {
+        return;
+    }
+    let scale = ui.window().scale_factor();
+    let window = ui.window().size().to_logical(scale);
+    let (cw, ch) = (window.width, window.height);
+    let (fw, fh) = (frame.width() as f32, frame.height() as f32);
+    if fw < 2.0 || fh < 2.0 || cw < 1.0 || ch < 1.0 {
+        return;
+    }
+    // The wash covers the window, as `Wash` lays it: scaled to fill both
+    // ways, centred, the rest cut off.
+    let k = (cw / fw).max(ch / fh);
+    let (ox, oy) = ((fw * k - cw) / 2.0, (fh * k - ch) / 2.0);
+    let (w, h) = ((spot.w * scale).round().max(1.0) as u32, (spot.h * scale).round().max(1.0) as u32);
+    let src = frame.as_slice();
+    let stride = frame.width() as usize;
+    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let data = out.make_mut_slice();
+    // Where each column falls in the frame, worked out once.
+    let columns: Vec<(usize, usize, f32)> = (0..w)
+        .map(|i| {
+            let x = spot.x + (i as f32 + 0.5) / scale;
+            let sx = ((x + ox) / k - 0.5).clamp(0.0, fw - 1.0);
+            let x0 = sx.floor() as usize;
+            (x0, (x0 + 1).min(stride - 1), sx - x0 as f32)
+        })
+        .collect();
+    let rows = frame.height() as usize;
+    for j in 0..h {
+        let y = spot.y + (j as f32 + 0.5) / scale;
+        let sy = ((y + oy) / k - 0.5).clamp(0.0, fh - 1.0);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(rows - 1);
+        let ty = sy - y0 as f32;
+        // As the strips had it: eased in down the fade.
+        let alpha = (spot.strength * ((j as f32 + 1.0) / h as f32).powf(1.6)).clamp(0.0, 1.0);
+        let a = (alpha * 255.0).round() as u8;
+        let (top, bottom) = (&src[y0 * stride..(y0 + 1) * stride], &src[y1 * stride..(y1 + 1) * stride]);
+        let line = &mut data[(j * w) as usize..((j + 1) * w) as usize];
+        for (p, &(x0, x1, tx)) in line.iter_mut().zip(&columns) {
+            let mix = |c: fn(&Rgba8Pixel) -> u8| {
+                let up = c(&top[x0]) as f32 * (1.0 - tx) + c(&top[x1]) as f32 * tx;
+                let down = c(&bottom[x0]) as f32 * (1.0 - tx) + c(&bottom[x1]) as f32 * tx;
+                (up * (1.0 - ty) + down * ty).round() as u8
+            };
+            *p = Rgba8Pixel { r: mix(|p| p.r), g: mix(|p| p.g), b: mix(|p| p.b), a };
+        }
+    }
+    let fade = ui.global::<CoverFade>();
+    let image = Image::from_rgba8(out);
+    if slot == 0 {
+        fade.set_a(image);
+    } else {
+        fade.set_b(image);
+    }
+}

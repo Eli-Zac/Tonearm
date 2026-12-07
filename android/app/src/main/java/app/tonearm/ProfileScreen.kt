@@ -83,7 +83,7 @@ fun ProfileScreen(
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding()
-                .padding(top = 56.dp, bottom = 24.dp),
+                .padding(top = 56.dp, bottom = 24.dp + LocalUnderPlayer.current),
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             ProfileHeader(account, core, onOpenSettings)

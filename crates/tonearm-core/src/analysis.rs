@@ -471,10 +471,60 @@ pub(crate) fn announce(video_id: &str) {
     EVENTS.emit(Event::Ready(video_id.to_string()));
 }
 
+/// Songs wanted sooner than whenever their audio turns up: the song
+/// playing and the next one in a mix, which are streamed, so only analyzed
+/// once their whole file has come in. They then go ahead of the rest.
+static SOON: Mutex<Option<std::collections::HashMap<String, Priority>>> = Mutex::new(None);
+
+/// The song `video_id` is wanted at `priority`: moved up if it is waiting,
+/// analyzed now from a file it has, and otherwise taken at that priority
+/// when its audio comes (`submit`), not behind the songs asked for later.
+pub fn want_soon(video_id: &str, priority: Priority) {
+    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) || crate::library::has_analysis(video_id) {
+        return;
+    }
+    {
+        let mut soon = SOON.lock().unwrap_or_else(|e| e.into_inner());
+        let soon = soon.get_or_insert_with(Default::default);
+        if soon.len() > 50 {
+            soon.clear();
+        }
+        let wanted = soon.entry(video_id.to_string()).or_insert(priority);
+        *wanted = (*wanted).min(priority);
+    }
+    let mut worker = worker();
+    if worker.current.as_deref() == Some(video_id) || worker.failed.contains(video_id) {
+        return;
+    }
+    if let Some(at) = worker.pending.iter().position(|j| j.video_id == video_id) {
+        if worker.pending[at].priority > priority {
+            let mut job = worker.pending.remove(at).expect("found above");
+            job.priority = priority;
+            worker.enqueue(job);
+        }
+        return;
+    }
+    drop(worker);
+    let file = crate::local_library::file_for(video_id).or_else(|| crate::offline::saved_file(video_id));
+    if let Some(file) = file {
+        queue(video_id, priority, || Some(Audio::File(file)));
+    }
+}
+
+/// Whether `video_id` is still to be analyzed here: not done, not failed,
+/// and analysis on. For "Preparing mix" while a mix waits on it.
+pub fn outstanding(video_id: &str) -> bool {
+    ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+        && !crate::library::has_analysis(video_id)
+        && !worker().failed.contains(video_id)
+}
+
 fn queue(video_id: &str, priority: Priority, audio: impl FnOnce() -> Option<Audio>) {
     if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    let soon = SOON.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(video_id).copied());
+    let priority = soon.map_or(priority, |s| s.min(priority));
     if crate::library::has_analysis(video_id) {
         // Done here, but maybe better on another device of the account.
         crate::analysis_share::want(video_id);

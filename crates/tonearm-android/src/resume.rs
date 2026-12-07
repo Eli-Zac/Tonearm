@@ -51,6 +51,8 @@ impl Tonearm {
     pub(crate) fn restore(&self) {
         let Some(saved) = Session::load() else { return };
         self.apply_session(saved);
+        // The line saved with it, which `apply_session` clears.
+        self.load_playing_from();
     }
 
     /// Puts a session in the queue, paused at its place, in place of what
@@ -63,12 +65,22 @@ impl Tonearm {
         let length = (crate::lyrics::seconds_of(&current.duration) * 1000.0) as u64;
         let ms = if length > 0 && ms + NEAR_END_MS > length { 0 } else { ms };
         self.stop_spotify_filling();
+        self.drop_playing_from(false);
         {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(songs, start, saved.shuffle);
             queue.repeat = saved.repeat;
         }
         *self.resume_at.lock().unwrap() = Some((current.video_id, ms));
+        // Still a mix if it was one, after a restart or a move from another
+        // device: mixing as the playlist says now, else as saved.
+        let from = Some(saved.from.clone()).filter(|f| !f.is_empty());
+        let mixed = from.as_ref().is_some_and(|id| tonearm_core::dj::mixed_playlists().contains(id)) || saved.mix;
+        *self.playlist_origin.lock().unwrap() = from;
+        self.mix_mode.store(mixed, Ordering::SeqCst);
+        self.preview_mix.lock().unwrap().take();
+        self.plans.lock().unwrap().forget();
+        self.analyze_when_needed();
         self.changed();
     }
 
@@ -141,6 +153,8 @@ impl Tonearm {
                 volume: 1.0,
                 shuffle: queue.shuffle(),
                 repeat: queue.repeat,
+                from: self.playlist_origin.lock().unwrap().clone().unwrap_or_default(),
+                mix: self.mix_mode.load(Ordering::SeqCst),
             })
         }
     }
@@ -218,6 +232,7 @@ impl Tonearm {
         }
         let id = top.video_id.clone();
         self.stop_spotify_filling();
+        self.drop_playing_from(false);
         {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(vec![top], 0, false);

@@ -371,7 +371,10 @@ impl Tonearm {
             (ready.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), at, placed)
         };
         let chosen = songs.get(at).map(|s| s.video_id.clone()).unwrap_or_default();
-        self.set_queue(songs, at as u32)?;
+        // Mix mode is kept under the page's own id ("spotify:..."), as a
+        // YouTube Music playlist's is under its id.
+        let mixed = tonearm_core::dj::mixed_playlists().contains(&id);
+        self.start_list(songs, at as u32, Some(id.clone()), false, mixed)?;
         // A Party guest's or a remote's pick went to the other device.
         let here = self.remote_view().is_none()
             && self.current_song().is_some_and(|s| s.video_id == chosen);

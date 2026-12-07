@@ -422,7 +422,7 @@ pub fn transitions() -> Vec<(String, String, String)> {
     let Some(db) = guard.as_ref() else {
         return Vec::new();
     };
-    let Ok(mut query) = db.prepare("SELECT from_id, to_id, settings FROM transitions") else {
+    let Ok(mut query) = db.prepare("SELECT from_id, to_id, settings FROM transitions ORDER BY edited_at DESC") else {
         return Vec::new();
     };
     query

@@ -96,7 +96,7 @@ impl Tonearm {
         let mut page = match cached.filter(|f| !f.page.shelves.is_empty()) {
             Some(found) => found.page.clone(),
             None => {
-                let mut page = self.client.search(&query)?;
+                let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, 0)?;
                 self.tailor(&query, &mut page, true);
                 page
             }
@@ -114,7 +114,7 @@ impl Tonearm {
         if tab == 0 {
             return self.search_page(query);
         }
-        let mut page = self.client.search_in(&query, tab as usize)?;
+        let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, tab as usize)?;
         // A song from your history goes on top of All only: on Videos,
         // say, it would be the song where the videos are wanted.
         self.tailor(&query, &mut page, false);

@@ -109,28 +109,32 @@ enum class PageSkeleton {
 }
 
 /** The skeleton for a page, filling the room it is given. It doesn't
- *  scroll: it is gone as soon as the page is there. */
+ *  scroll: it is gone as soon as the page is there. `long` runs it on
+ *  well past the screen, for a page's list to scroll through while it
+ *  loads. */
 @Composable
-fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().clipToBounds()) {
+fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Boolean = false) {
+    val shelves = if (long) 8 else 3
+    val rows = if (long) 24 else 10
+    Column(if (long) modifier.fillMaxWidth() else modifier.fillMaxSize().clipToBounds()) {
         when (kind) {
             PageSkeleton.Chips -> {
                 ChipsSkeleton()
-                repeat(3) { ShelfSkeleton(it * 3) }
+                repeat(shelves) { ShelfSkeleton(it * 3) }
             }
-            PageSkeleton.Shelves -> repeat(3) { ShelfSkeleton(it * 3) }
+            PageSkeleton.Shelves -> repeat(shelves) { ShelfSkeleton(it * 3) }
             PageSkeleton.Explore -> {
                 // New releases, Charts, Moods & genres, where the shelf of
                 // buttons puts them (`ShelfView`'s button row).
                 ChipsSkeleton(widths = listOf(118, 73, 137), modifier = Modifier.padding(bottom = 4.dp))
-                repeat(3) { ShelfSkeleton(it * 3) }
+                repeat(shelves) { ShelfSkeleton(it * 3) }
             }
             PageSkeleton.Rows -> {
                 Bone(
                     Modifier.padding(start = 16.dp, top = 22.dp, bottom = 10.dp).width(130.dp).height(20.dp),
                     RoundedCornerShape(7.dp),
                 )
-                repeat(10) { RowSkeleton(it + 2) }
+                repeat(rows) { RowSkeleton(it + 2) }
             }
             PageSkeleton.Detail, PageSkeleton.Artist, PageSkeleton.Spotify -> {
                 // Laid out as PageHeader, piece for piece, so nothing moves
@@ -178,7 +182,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier) {
                         RoundedCornerShape(7.dp),
                     )
                 }
-                repeat(8) { RowSkeleton(it + 2) }
+                repeat(if (long) rows else 8) { RowSkeleton(it + 2) }
             }
         }
     }

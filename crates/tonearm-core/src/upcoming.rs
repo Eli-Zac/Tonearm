@@ -1,0 +1,485 @@
+//! An artist's next album before it is out, as Apple Music shows one: a
+//! card on the artist's page, and a page of its own with the day it comes
+//! out, a countdown, and its songs, those already out as singles playing
+//! from YouTube Music and the rest waiting for release day.
+//!
+//! YouTube Music only counts down to the few releases an artist sets up a
+//! countdown for, and not to its web player, which Tonearm speaks as.
+//! Apple's public catalogue lists every release ahead of its day, with its
+//! date, cover and songs, and says which songs are out already. Nothing
+//! about the user is sent: only the artist's name, or a release's id.
+//!
+//! An artist's answer is kept for a few hours, so their page opens at once
+//! the next time; once the day comes the card goes and YouTube Music's own
+//! album takes over.
+
+use crate::innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Shelf};
+use crate::innertube::Client;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// What an upcoming release's browse id starts with; the rest is Apple's
+/// id for it, then the artist's YouTube Music page after a `|`.
+pub const PREFIX: &str = "upcoming:";
+
+const SEARCH: &str = "https://itunes.apple.com/search";
+const LOOKUP: &str = "https://itunes.apple.com/lookup";
+/// Apple's US catalogue: releases are listed there first, and widest.
+const COUNTRY: &str = "us";
+/// How long an artist's answer is kept, found or not.
+const KEEP: Duration = Duration::from_secs(6 * 3600);
+
+/// A release not out yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Upcoming {
+    /// Apple's id for it.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    /// "Album" or "EP".
+    pub kind: &'static str,
+    /// The day it comes out, "2027-01-08".
+    pub date: String,
+    /// When that day starts here, in milliseconds since 1970.
+    pub release_ms: i64,
+    /// Its cover, large.
+    pub art: String,
+    pub songs: u32,
+}
+
+/// One of its songs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub title: String,
+    pub seconds: f32,
+    /// Out already, as a single.
+    pub out: bool,
+}
+
+fn http() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| crate::innertube::agent(Duration::from_secs(6)))
+}
+
+fn get(url: &str, query: &[(&str, &str)]) -> Option<Value> {
+    let mut request = http().get(url).set("User-Agent", "Tonearm");
+    for (key, value) in query {
+        request = request.query(key, value);
+    }
+    request.call().ok()?.into_json().ok()
+}
+
+fn results(v: &Value) -> &[Value] {
+    v["results"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// Letters and digits only, lower case, for comparing names.
+fn fold(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// When `date` ("2027-01-08") starts here, in milliseconds.
+fn local_midnight(date: &str) -> Option<i64> {
+    use chrono::{Local, NaiveDate, TimeZone};
+    let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let start = Local.from_local_datetime(&day.and_hms_opt(0, 0, 0)?).earliest()?;
+    Some(start.timestamp_millis())
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// A release from Apple's answer, if it is an album or EP not out yet.
+fn release(v: &Value, now: i64) -> Option<Upcoming> {
+    collection(v).filter(|u| u.release_ms > now)
+}
+
+/// A release from Apple's answer, out or not.
+fn collection(v: &Value) -> Option<Upcoming> {
+    let name = v["collectionName"].as_str()?;
+    let date = v["releaseDate"].as_str()?.get(..10)?.to_string();
+    let release_ms = local_midnight(&date)?;
+    let (title, kind) = if let Some(t) = name.strip_suffix(" - Single") {
+        // A single counts down too only when it is all there is; see
+        // `for_artist`.
+        (t, "Single")
+    } else if let Some(t) = name.strip_suffix(" - EP") {
+        (t, "EP")
+    } else {
+        (name, "Album")
+    };
+    let art = v["artworkUrl100"].as_str().unwrap_or("").replace("100x100bb", "1000x1000bb");
+    Some(Upcoming {
+        id: v["collectionId"].as_u64()?.to_string(),
+        title: title.to_string(),
+        artist: v["artistName"].as_str().unwrap_or("").to_string(),
+        kind,
+        date,
+        release_ms,
+        art,
+        songs: v["trackCount"].as_u64().unwrap_or(0) as u32,
+    })
+}
+
+fn kept() -> &'static Mutex<HashMap<String, (Instant, Option<Upcoming>)>> {
+    static KEPT: OnceLock<Mutex<HashMap<String, (Instant, Option<Upcoming>)>>> = OnceLock::new();
+    KEPT.get_or_init(Default::default)
+}
+
+/// The artist named `name`'s next album or EP, if Apple lists one not out
+/// yet. Blocks on the network the first time in a while.
+pub fn for_artist(name: &str) -> Option<Upcoming> {
+    let key = fold(name);
+    if key.is_empty() {
+        return None;
+    }
+    if let Some((at, found)) = kept().lock().unwrap().get(&key) {
+        if at.elapsed() < KEEP {
+            return found.clone().filter(|u| u.release_ms > now_ms());
+        }
+    }
+    let found = look_up(name, &key);
+    // A failed request is kept too, so the page doesn't wait on it again.
+    kept().lock().unwrap().insert(key, (Instant::now(), found.clone()));
+    found
+}
+
+fn look_up(name: &str, key: &str) -> Option<Upcoming> {
+    let artists = get(SEARCH, &[("term", name), ("entity", "musicArtist"), ("limit", "5"), ("country", COUNTRY)])?;
+    let artist = results(&artists).iter().find(|a| a["artistName"].as_str().is_some_and(|n| fold(n) == key))?;
+    let id = artist["artistId"].as_u64()?.to_string();
+    let albums = get(LOOKUP, &[("id", &id), ("entity", "album"), ("sort", "recent"), ("limit", "20"), ("country", COUNTRY)])?;
+    let now = now_ms();
+    let mut coming: Vec<Upcoming> = results(&albums)
+        .iter()
+        .filter(|v| v["wrapperType"] == "collection")
+        .filter_map(|v| release(v, now))
+        // Their own, not a compilation they are on.
+        .filter(|u| fold(&u.artist).contains(key))
+        .collect();
+    coming.sort_by_key(|u| u.release_ms);
+    // An album or EP first; a single only when nothing bigger is coming.
+    coming.iter().find(|u| u.kind != "Single").cloned()
+}
+
+/// An upcoming release's songs, in order. Blocks.
+pub fn tracks(id: &str) -> Vec<Track> {
+    let Some(v) = get(LOOKUP, &[("id", id), ("entity", "song"), ("country", COUNTRY)]) else { return Vec::new() };
+    let mut songs: Vec<(u64, Track)> = results(&v)
+        .iter()
+        .filter(|t| t["wrapperType"] == "track")
+        .filter_map(|t| {
+            Some((
+                t["discNumber"].as_u64().unwrap_or(1) * 1000 + t["trackNumber"].as_u64().unwrap_or(0),
+                Track {
+                    title: t["trackName"].as_str()?.to_string(),
+                    seconds: t["trackTimeMillis"].as_f64().unwrap_or(0.0) as f32 / 1000.0,
+                    out: t["isStreamable"].as_bool().unwrap_or(false),
+                },
+            ))
+        })
+        .collect();
+    songs.sort_by_key(|(n, _)| *n);
+    songs.into_iter().map(|(_, t)| t).collect()
+}
+
+/// "Fri 8 Jan", for the card.
+fn short_day(u: &Upcoming) -> String {
+    chrono::DateTime::from_timestamp_millis(u.release_ms)
+        .map(|t| t.with_timezone(&chrono::Local).format("%a %-d %b").to_string())
+        .unwrap_or_else(|| u.date.clone())
+}
+
+/// The countdown to `release_ms` from `now_ms`: "35 days 04:12:08", or
+/// "04:12:08" on the last day, and "Out now" once it is out.
+pub fn countdown(release_ms: i64, now_ms: i64) -> String {
+    let left = (release_ms - now_ms) / 1000;
+    if left <= 0 {
+        return "Out now".into();
+    }
+    let (days, rest) = (left / 86_400, left % 86_400);
+    let clock = format!("{:02}:{:02}:{:02}", rest / 3600, rest % 3600 / 60, rest % 60);
+    match days {
+        0 => clock,
+        1 => format!("1 day {clock}"),
+        d => format!("{d} days {clock}"),
+    }
+}
+
+/// The countdown to `release_ms` from now.
+pub fn countdown_now(release_ms: i64) -> String {
+    countdown(release_ms, now_ms())
+}
+
+/// The time left to `release_ms` from now as days, hours, minutes and
+/// seconds, for the countdown's tiles. All zero once it is out.
+pub fn countdown_parts(release_ms: i64) -> [i64; 4] {
+    let left = ((release_ms - now_ms()) / 1000).max(0);
+    [left / 86_400, left % 86_400 / 3600, left % 3600 / 60, left % 60]
+}
+
+/// "OUT FRIDAY 8 JANUARY 2027", over the countdown.
+pub fn countdown_day(release_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(release_ms)
+        .map(|t| format!("Out {}", t.with_timezone(&chrono::Local).format("%A %-d %B %Y")).to_uppercase())
+        .unwrap_or_default()
+}
+
+fn browse_id(u: &Upcoming, artist_page: &str) -> String {
+    format!("{PREFIX}{}|{artist_page}", u.id)
+}
+
+/// The card for the artist's page.
+pub fn card(u: &Upcoming, artist_page: &str) -> Item {
+    Item {
+        kind: Kind::Album,
+        title: u.title.clone(),
+        subtitle: format!("{} • Out {}", u.kind, short_day(u)),
+        thumb: u.art.replace("1000x1000bb", "544x544bb"),
+        browse_id: Some(browse_id(u, artist_page)),
+        ..Item::default()
+    }
+}
+
+/// An artist's page with their next release on it, first, when one is
+/// coming. Blocks on the network the first time in a while.
+pub fn add_to_artist(page: &mut Page, artist_page: &str) {
+    let Some(header) = page.header.as_ref().filter(|h| h.kind == PageKind::Artist) else { return };
+    let Some(u) = for_artist(&header.title) else { return };
+    page.shelves.insert(
+        0,
+        Shelf {
+            title: "Upcoming".into(),
+            carousel: true,
+            layout: Layout::Cards,
+            items: vec![card(&u, artist_page)],
+            more: None,
+        },
+    );
+}
+
+fn page_cache() -> &'static Mutex<HashMap<String, Page>> {
+    static KEPT: OnceLock<Mutex<HashMap<String, Page>>> = OnceLock::new();
+    KEPT.get_or_init(Default::default)
+}
+
+/// An upcoming release's own page, from its browse id: its cover, the day
+/// it comes out (`Header::release_at`, which the apps count down to), and
+/// its songs. Those out already are YouTube Music's, to play; the rest are
+/// listed without a song to play until the day. Blocks.
+pub fn page(client: &Client, browse_id: &str) -> Result<Page, String> {
+    if let Some(kept) = page_cache().lock().unwrap().get(browse_id) {
+        if kept.header.as_ref().and_then(|h| h.release_at).is_some_and(|at| at > now_ms()) {
+            return Ok(kept.clone());
+        }
+    }
+    let rest = browse_id.strip_prefix(PREFIX).ok_or("Not an upcoming release")?;
+    let (id, artist_page) = rest.split_once('|').unwrap_or((rest, ""));
+    let v = get(LOOKUP, &[("id", id), ("country", COUNTRY)]).ok_or("Apple's catalogue didn't answer")?;
+    let first = results(&v).first().ok_or("That release isn't listed any more")?;
+    let Some(u) = release(first, now_ms()) else {
+        // Out now. YouTube Music's own album, when it has it, is on the
+        // artist's page; until then, Apple's list with what plays found.
+        let u = collection(first).ok_or("That release isn't listed any more")?;
+        return Ok(built(client, &u, artist_page, false));
+    };
+    let page = built(client, &u, artist_page, true);
+    page_cache().lock().unwrap().insert(browse_id.to_string(), page.clone());
+    Ok(page)
+}
+
+/// A release's page from Apple's list: its cover, its songs, those found
+/// on YouTube Music (or YouTube) playable, and when `upcoming` the day it
+/// comes out to count down to. Blocks.
+fn built(client: &Client, u: &Upcoming, artist_page: &str, upcoming: bool) -> Page {
+    let u = u.clone();
+    let mut songs = tracks(&u.id);
+    if !upcoming {
+        // Out: every song is, whatever Apple says of each.
+        for t in &mut songs {
+            t.out = true;
+        }
+    }
+    let matched = match_out(client, &u, &songs);
+    let items: Vec<Item> = songs
+        .iter()
+        .zip(matched)
+        .map(|(t, found)| match found {
+            Some(mut item) => {
+                // Apple's name for it, as the rest of the list.
+                item.title = t.title.clone();
+                item
+            }
+            None => Item {
+                kind: Kind::Song,
+                title: t.title.clone(),
+                subtitle: if t.out { format!("{} • Not on YouTube Music yet", u.artist) } else { format!("{} • Out {}", u.artist, short_day(&u)) },
+                duration: crate::words::clock((t.seconds * 1000.0) as i64),
+                unreleased: !t.out,
+                ..Item::default()
+            },
+        })
+        .collect();
+    // Short, so it stays on one line: the day is on the countdown.
+    let out = songs.iter().filter(|t| t.out).count();
+    let count = if u.songs > 0 { u.songs as usize } else { songs.len() };
+    let mut meta = format!("{count} songs");
+    if !upcoming {
+        let year = u.date.get(..4).unwrap_or_default();
+        meta = format!("{year} • {meta} • Not on YouTube Music yet");
+    } else if out > 0 {
+        meta.push_str(&format!(" • {out} out now"));
+    }
+    Page {
+        title: u.title.clone(),
+        thumb: u.art.clone(),
+        shelves: vec![Shelf { title: String::new(), carousel: false, items, ..Shelf::default() }],
+        header: Some(Header {
+            kind: PageKind::Album,
+            label: if upcoming { format!("Upcoming {}", u.kind.to_lowercase()) } else { u.kind.to_string() },
+            title: u.title.clone(),
+            byline: u.artist.clone(),
+            byline_browse_id: (!artist_page.is_empty()).then(|| artist_page.to_string()),
+            meta,
+            thumb: u.art.clone(),
+            release_at: upcoming.then_some(u.release_ms),
+            ..Header::default()
+        }),
+        ..Page::default()
+    }
+}
+
+/// Albums seen in up-next lists, by their YouTube Music id: its name, and
+/// its artist's name and page. YouTube can have an album's songs days
+/// before YouTube Music shows the album, whose page then comes back empty.
+fn noted() -> &'static Mutex<HashMap<String, (String, String, Option<String>)>> {
+    static NOTED: OnceLock<Mutex<HashMap<String, (String, String, Option<String>)>>> = OnceLock::new();
+    NOTED.get_or_init(Default::default)
+}
+
+/// Keeps whose album `id` is, from a song on it.
+pub fn note_album(id: &str, name: &str, artist: &str, artist_page: Option<&str>) {
+    let mut noted = noted().lock().unwrap();
+    if noted.len() > 2000 {
+        noted.clear();
+    }
+    noted.entry(id.to_string()).or_insert_with(|| (name.to_string(), artist.to_string(), artist_page.map(str::to_string)));
+}
+
+/// An album YouTube Music gives an empty page for, built from Apple's list
+/// as an upcoming one's: the cover, the songs, and those found playable.
+/// None when it was never seen in an up-next list or Apple hasn't it.
+fn stand_in(client: &Client, id: &str) -> Option<Page> {
+    let (name, artist, artist_page) = noted().lock().unwrap().get(id).cloned()?;
+    let key = fold(&artist);
+    // By the artist's own list, newest first: Apple's search is days
+    // behind on new releases.
+    let artists = get(SEARCH, &[("term", &artist), ("entity", "musicArtist"), ("limit", "5"), ("country", COUNTRY)])?;
+    let found = results(&artists).iter().find(|a| a["artistName"].as_str().is_some_and(|n| fold(n) == key))?;
+    let artist_id = found["artistId"].as_u64()?.to_string();
+    let found = get(LOOKUP, &[("id", &artist_id), ("entity", "album"), ("sort", "recent"), ("limit", "50"), ("country", COUNTRY)])?;
+    // The edition with the most songs, when there are several (a deluxe).
+    let u = results(&found)
+        .iter()
+        .filter_map(collection)
+        .filter(|u| fold(&u.title) == fold(&name) && fold(&u.artist).contains(&key))
+        .max_by_key(|u| u.songs)?;
+    Some(built(client, &u, artist_page.as_deref().unwrap_or(""), u.release_ms > now_ms()))
+}
+
+/// The YouTube Music song for each song out already, found at once.
+fn match_out(client: &Client, u: &Upcoming, songs: &[Track]) -> Vec<Option<Item>> {
+    std::thread::scope(|scope| {
+        let found: Vec<_> = songs
+            .iter()
+            .map(|t| {
+                t.out.then(|| {
+                    scope.spawn(move || {
+                        client.find_song(&t.title, &u.artist, t.seconds).ok().flatten().or_else(|| {
+                            // Out today: YouTube's own search has it first.
+                            let query = format!("{} {}", t.title, u.artist);
+                            crate::youtube_songs::search(client, &query).ok()?.into_iter().find(|i| {
+                                crate::youtube_songs::names(&t.title, i)
+                                    && (i.duration_secs() - t.seconds).abs() <= 5.0
+                            })
+                        })
+                    })
+                })
+            })
+            .collect();
+        found.into_iter().map(|h| h.and_then(|h| h.join().ok().flatten())).collect()
+    })
+}
+
+/// Any page by its browse id, as `Client::browse` gives it, with what this
+/// module adds: an upcoming release's own page, and an artist's next
+/// release on their page.
+pub fn browse(client: &Client, id: &str, params: Option<&str>) -> Result<Page, String> {
+    if id.starts_with(PREFIX) {
+        return page(client, id);
+    }
+    let mut page = client.browse(id, params)?;
+    // A playlist made a moment ago comes back as nothing at all for a few
+    // seconds (issue #11): asked again until it has its header.
+    if id.starts_with("VL") {
+        for _ in 0..4 {
+            if page.header.is_some() || !page.shelves.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            page = client.browse(id, params)?;
+        }
+    }
+    // An album YouTube Music has a link to but nothing on yet.
+    if page.header.is_none() && page.shelves.is_empty() && id.starts_with("MPREb") {
+        return stand_in(client, id).ok_or_else(|| "This album isn't on YouTube Music yet".to_string());
+    }
+    if params.is_none() {
+        add_to_artist(&mut page, id);
+    }
+    Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn album(name: &str, date: &str) -> Value {
+        serde_json::json!({
+            "wrapperType": "collection", "collectionId": 1, "collectionName": name,
+            "artistName": "DIAMANTE", "releaseDate": format!("{date}T08:00:00Z"), "trackCount": 14,
+            "artworkUrl100": "https://x/100x100bb.jpg",
+        })
+    }
+
+    #[test]
+    fn only_releases_not_out_count() {
+        let now = local_midnight("2026-12-04").unwrap();
+        let u = release(&album("SUPERNOVA", "2027-01-08"), now).unwrap();
+        assert_eq!((u.title.as_str(), u.kind, u.date.as_str()), ("SUPERNOVA", "Album", "2027-01-08"));
+        assert_eq!(u.art, "https://x/1000x1000bb.jpg");
+        assert!(release(&album("Cry Wolf - Single", "2026-11-12"), now).is_none());
+        assert_eq!(release(&album("Soon - EP", "2027-02-01"), now).unwrap().kind, "EP");
+    }
+
+    #[test]
+    fn the_countdown_reads_as_days_and_a_clock() {
+        let day = 86_400_000;
+        assert_eq!(countdown(35 * day + 4 * 3_600_000 + 12 * 60_000 + 8_000, 0), "35 days 04:12:08");
+        assert_eq!(countdown(day + 1000, 0), "1 day 00:00:01");
+        assert_eq!(countdown(59_000, 0), "00:00:59");
+        assert_eq!(countdown(0, 5), "Out now");
+    }
+
+    #[test]
+    fn an_upcoming_id_carries_the_artist_page() {
+        let now = local_midnight("2026-12-04").unwrap();
+        let u = release(&album("SUPERNOVA", "2027-01-08"), now).unwrap();
+        let card = card(&u, "UCartist");
+        assert_eq!(card.browse_id.as_deref(), Some("upcoming:1|UCartist"));
+        assert!(card.subtitle.starts_with("Album • Out "));
+    }
+}

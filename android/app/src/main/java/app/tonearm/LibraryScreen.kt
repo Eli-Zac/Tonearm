@@ -168,7 +168,7 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
     }
     val scrolled by remember { derivedStateOf { state.scrolledDown() } }
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp)) {
+    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp + LocalUnderPlayer.current)) {
         item(contentType = "heading") { Box(Modifier.statusBarsPadding()) { TabHeading("Library") } }
         item(contentType = "chips") {
             LazyRow(
@@ -231,7 +231,7 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
         }
     }
     StatusBar(scrolled)
-    FloatingButton("New", compact = scrollingDown(state), Modifier.align(Alignment.BottomEnd).padding(16.dp), onNew)
+    FloatingButton("New", compact = scrollingDown(state), Modifier.align(Alignment.BottomEnd).padding(16.dp).padding(bottom = LocalUnderPlayer.current), onNew)
     }
 }
 

@@ -81,7 +81,11 @@ object Icons {
     const val download = ""
     const val recent = ""
     const val settings = "\ue270"
+    /** Edit playlist: Phosphor's pencil-simple, added to the cut-down font. */
+    const val edit = "\ue3b4"
     const val right = "\ue13a"
+    /** A page's back button: a thin chevron. */
+    const val chevronLeft = "\ue138"
     const val speakerHigh = "\ue44a"
     const val connections = "\ueb5a"
     const val sparkle = "\ue6a2"

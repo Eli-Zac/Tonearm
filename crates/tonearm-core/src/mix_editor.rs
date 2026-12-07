@@ -56,8 +56,15 @@ pub struct Picture {
     pub left: f64,
     pub right: f64,
     pub in_speed: f64,
+    /// Seconds of the transition between the beat lines a dragged song
+    /// snaps to.
+    pub step: f64,
     pub out_start: f64,
     pub in_from: f64,
+    /// Each song's own beats as drawn, x in picture units and the beat's
+    /// number from a bar's start: the marks shown while it is dragged.
+    pub out_marks: Vec<(f32, i32)>,
+    pub in_marks: Vec<(f32, i32)>,
     pub palette: Palette,
 }
 
@@ -150,10 +157,13 @@ pub fn editor_data(
     inn: Option<&Analysis>,
     seconds: f64,
     snap_step: f64,
+    voices: Option<&transition::Voices>,
 ) -> EditorData {
     use transition::*;
-    let why_unmatched = transition::why_unmatched(out, out_length, inn, seconds, settings.bars).unwrap_or_default();
-    let plan = transition::plan(settings, out, out_length, inn, seconds);
+    let why_unmatched =
+        transition::why_unmatched_riding(out, out_length, inn, seconds, settings.bars, settings.ride).unwrap_or_default();
+    // As it will play: a mix not dragged keeps the voices apart.
+    let plan = transition::plan_with(settings, out, out_length, inn, seconds, voices);
     let picture = Picture::new(&plan, out_length, out, inn, snap_step);
     let choices = vec![
         choice("Length", &LENGTH_CHOICES, settings.bars, 0xff8a_8a92),
@@ -259,11 +269,25 @@ pub fn drag(
     out_length: f64,
     inn: Option<&Analysis>,
     seconds: f64,
+    voices: Option<&transition::Voices>,
 ) -> Result<Settings, String> {
     if side > 1 {
         return Err("Unknown transition side".into());
     }
-    let plan = transition::plan(settings, out, out_length, inn, seconds);
+    let plan = transition::plan_with(settings, out, out_length, inn, seconds, voices);
+    // Dragged from where it was shown: counted from that way of timing.
+    settings.timing = settings.anchor();
+    // The first drag of a mix the voices moved: counted from where it was
+    // shown, not from where it would be without them, so it doesn't jump.
+    // Shifts always count from the mix found without voices, so lyrics
+    // learned later never move a mix dragged by hand.
+    if settings.out_shift == 0.0 && settings.in_shift == 0.0 && plan.out_at.is_some() {
+        let plain = transition::plan(settings, out, out_length, inn, seconds);
+        if let (Some(shown), Some(bare)) = (plan.out_at, plain.out_at) {
+            settings.out_shift = shown - bare;
+            settings.in_shift = plan.in_from - plain.in_from;
+        }
+    }
     let speed = plan
         .lanes
         .iter()
@@ -271,10 +295,12 @@ pub fn drag(
         .and_then(|lane| lane.value(0.0))
         .unwrap_or(1.0) as f64;
     let step = if exact { 0.0 } else { drag_step(&settings, out, out_length, inn, seconds, side == 1) };
+    // By whole beats from where it was, as the editor shows it snapping to
+    // the beat lines while dragged, so it stays where it was let go.
     if side == 0 {
-        settings.out_shift = transition::snap(settings.out_shift + delta, step);
+        settings.out_shift += transition::snap(delta, step);
     } else {
-        settings.in_shift = transition::snap(settings.in_shift + delta * speed, step);
+        settings.in_shift += transition::snap(delta * speed, step);
     }
     settings.preset = Preset::Custom;
     Ok(settings)
@@ -296,6 +322,13 @@ pub fn toggle_key_lock(mut settings: Settings, can_beatmatch: bool) -> Settings 
     settings
 }
 
+/// Seconds shown either side of the transition, as Spotify's editor has it:
+/// the transition fills nearly the whole picture (about 15 of 350 pixels
+/// each side), so its beat and bar lines sit where Spotify's do.
+fn margin(length: f64) -> f64 {
+    (length * 0.046).max(0.25)
+}
+
 impl Picture {
     fn new(
         plan: &Transition,
@@ -304,7 +337,7 @@ impl Picture {
         inn: Option<&Analysis>,
         snap_step: f64,
     ) -> Self {
-        let pad = (plan.length * 0.3).max(2.0);
+        let pad = margin(plan.length);
         let from = -pad;
         let to = plan.length + pad;
         let x = |t: f64| (t - from) / (to - from) * PICTURE_WIDTH;
@@ -312,6 +345,8 @@ impl Picture {
         let out_start = plan.out_at.unwrap_or(out_length - plan.length);
         let (out_wave, out_low) = wave(plan, out_length, from, to, speed, out, Side::Out);
         let (in_wave, in_low) = wave(plan, out_length, from, to, speed, inn, Side::In);
+        let out_marks = marks(plan, out_length, from, to, speed, out, Side::Out);
+        let in_marks = marks(plan, out_length, from, to, speed, inn, Side::In);
         let (bars, beats) = grid(from, to, snap_step);
         Self {
             card_from: (x(0.0) / PICTURE_WIDTH) as f32,
@@ -330,8 +365,11 @@ impl Picture {
             left: from,
             right: to,
             in_speed: speed,
+            step: snap_step,
             out_start,
             in_from: plan.in_from,
+            out_marks,
+            in_marks,
             palette: Palette {
                 out_wave: 0xffef_e6dc,
                 in_wave: 0xff2f_62e0,
@@ -405,15 +443,44 @@ fn filters(plan: &Transition, from: f64, to: f64) -> String {
     nonempty(format!("{out}{inn}"))
 }
 
+/// The closest the grid's lines come, in picture pixels, before it thins:
+/// Spotify's are a beat apart over a four-bar mix, about 20 of its 340,
+/// so the picture always holds about 16 of them.
+pub const GRID_GAP: f64 = 18.0;
+
+/// How many beats apart the grid's lines are drawn, beats `beat_px` apart:
+/// as Spotify's, a long mix's lines don't crowd together but thin out, to
+/// every second beat, then each bar, two bars, four, and so on, keeping the
+/// ones that start a bar or phrase.
+pub fn grid_every(beat_px: f64) -> i64 {
+    let mut every = 1;
+    while beat_px > 0.0 && beat_px * (every as f64) < GRID_GAP && every < 1024 {
+        every *= 2;
+    }
+    every
+}
+
+/// Which of the grid's lines are drawn brighter, lines `every` beats apart:
+/// each bar, or once those are the lines, each four bars, then sixteen.
+pub fn grid_major(every: i64) -> i64 {
+    let mut major = 4;
+    while major <= every {
+        major *= 4;
+    }
+    major
+}
+
 fn grid(from: f64, to: f64, step: f64) -> (String, String) {
     let (mut bars, mut beats) = (String::new(), String::new());
-    if step > 0.0 {
+    if step > 0.0 && to > from {
+        let every = grid_every(step / (to - from) * PICTURE_WIDTH);
+        let major = grid_major(every);
         let first = (from / step).ceil() as i64;
         let last = (to / step).floor() as i64;
-        for n in first..=last {
+        for n in (first..=last).filter(|n| n.rem_euclid(every) == 0) {
             let x = (n as f64 * step - from) / (to - from) * PICTURE_WIDTH;
             let path = format!("M {x:.1} 0 L {x:.1} {PICTURE_HEIGHT} ");
-            if n.rem_euclid(4) == 0 { bars.push_str(&path) } else { beats.push_str(&path) }
+            if n.rem_euclid(major) == 0 { bars.push_str(&path) } else { beats.push_str(&path) }
         }
     }
     (nonempty(bars), nonempty(beats))
@@ -437,13 +504,22 @@ fn wave(
         Side::Out => start + t,
         Side::In => plan.in_from + t * speed,
     };
-    let columns = 3 * PICTURE_WIDTH as usize;
     let step = (to - from) / PICTURE_WIDTH;
     let left = from - (to - from);
-    let mut levels = Vec::with_capacity(columns);
-    for column in 0..columns {
-        let t = left + step * column as f64;
-        let (a0, a1) = (at(t), at(t + step));
+    // A column each picture unit, cut on the song's own timeline (every
+    // `width` seconds of the song from its start) rather than the picture's,
+    // so a song dragged along keeps its shape: the same columns of it, only
+    // moved. Cut on the picture's, each move took slightly different pieces
+    // of the song into each column, and the peaks changed.
+    let (base, factor) = match side {
+        Side::Out => (start, 1.0),
+        Side::In => (plan.in_from, if speed > 0.0 { speed } else { 1.0 }),
+    };
+    let width = step * factor;
+    let (first, last) = ((at(left) / width).floor() as i64, (at(left + 3.0 * (to - from)) / width).ceil() as i64);
+    let mut levels = Vec::with_capacity((last - first).max(0) as usize);
+    for k in first..last {
+        let (a0, a1) = (k as f64 * width, (k + 1) as f64 * width);
         let (f0, f1) = ((a0 * rate).floor() as isize, (a1 * rate).ceil() as isize);
         if f1 <= 0 || f0 >= frames as isize { continue; }
         let (mut all, mut low) = (0u8, 0u8);
@@ -452,13 +528,17 @@ fn wave(
             all = all.max(*bands.iter().max().unwrap_or(&0));
             low = low.max(bands[0]);
         }
-        let x = ((t + step / 2.0 - from) / (to - from) * PICTURE_WIDTH) + PICTURE_WIDTH;
+        let t = ((a0 + a1) / 2.0 - base) / factor;
+        let x = ((t - from) / (to - from) * PICTURE_WIDTH) + PICTURE_WIDTH;
+        if !(0.0..=3.0 * PICTURE_WIDTH).contains(&x) { continue; }
         levels.push((x, all as f64 / 255.0, low as f64 / 255.0));
     }
     if levels.is_empty() { return nothing(); }
     let (top, h) = half(side);
     let middle = top + h / 2.0;
-    let reach = h * 0.44;
+    // Thin, as Spotify draws them: the loudest reaches a sixth of its half
+    // either way.
+    let reach = h * 0.17;
     let shape = |pick: fn(&(f64, f64, f64)) -> f64| {
         let mut path = String::new();
         for (i, level) in levels.iter().enumerate() {
@@ -473,6 +553,43 @@ fn wave(
     (shape(|level| level.1), shape(|level| level.2 * level.2))
 }
 
+/// One song's own beats where the picture shows them, for the marks drawn
+/// on it while it is dragged: across the three pictures its waveform is
+/// drawn over (x in picture units, so from -340 to 680), each with its
+/// number counted from a bar's first beat near where the transition starts,
+/// so a bar falls every 4. They move with the song, so they stay on its
+/// beats however it is dragged.
+fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, analysis: Option<&Analysis>, side: Side) -> Vec<(f32, i32)> {
+    let Some(a) = analysis.filter(|a| !a.beats.is_empty()) else { return Vec::new() };
+    let start = plan.out_at.unwrap_or(out_length - plan.length);
+    let speed = if speed > 0.0 { speed } else { 1.0 };
+    // Song seconds to picture units.
+    let x = |s: f64| {
+        let t = match side {
+            Side::Out => s - start,
+            Side::In => (s - plan.in_from) / speed,
+        };
+        (t - from) / (to - from) * PICTURE_WIDTH
+    };
+    let zero = match side {
+        Side::Out => start,
+        Side::In => plan.in_from,
+    };
+    // The bar's first beat nearest where the transition starts, or the
+    // nearest beat when the bars aren't known.
+    let nearest = |list: &[f32]| list.iter().copied().min_by(|p, q| (*p as f64 - zero).abs().total_cmp(&(*q as f64 - zero).abs()));
+    let anchor = nearest(&a.downbeats).or_else(|| nearest(&a.beats)).unwrap_or(0.0);
+    let first = a.beats.iter().position(|&b| (b - anchor).abs() < 0.02).unwrap_or_else(|| {
+        a.beats.iter().enumerate().min_by(|p, q| (p.1 - anchor).abs().total_cmp(&(q.1 - anchor).abs())).map_or(0, |(i, _)| i)
+    });
+    a.beats
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| (x(b as f64) as f32, i as i32 - first as i32))
+        .filter(|(x, _)| (-PICTURE_WIDTH as f32..=2.0 * PICTURE_WIDTH as f32).contains(x))
+        .collect()
+}
+
 fn nonempty(path: String) -> String {
     if path.is_empty() { "M 0 0".into() } else { path }
 }
@@ -482,9 +599,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_mix_thins_its_grid_to_bars_and_phrases() {
+        // Wide apart: every beat, each bar brighter.
+        assert_eq!((grid_every(20.0), grid_major(1)), (1, 4));
+        // Crowded: every second beat, then each bar, the four-bar
+        // phrases brighter.
+        assert_eq!(grid_every(10.0), 2);
+        assert_eq!(grid_every(5.0), 4);
+        assert_eq!(grid_major(4), 16);
+        assert_eq!(grid_every(2.0), 16);
+        assert_eq!(grid_major(16), 64);
+        // As busy as Spotify's whatever the mix's length: a four-bar mix
+        // a line each beat, a long one no more lines than that.
+        let lines = |s: &str| s.matches('M').count();
+        for beats_long in [16.0, 32.0, 64.0, 128.0, 256.0] {
+            let (bars, beats) = grid(0.0, beats_long * 0.5 * 1.09, 0.5);
+            let n = lines(&bars) + lines(&beats);
+            assert!((8..=19).contains(&n), "{beats_long} beats: {n} lines");
+        }
+    }
+
+    #[test]
     fn a_fade_draws_inside_the_box() {
         let plan = Transition::fade(8.0);
-        let pad = (plan.length * 0.3).max(2.0);
+        let pad = margin(plan.length);
         let (from, to) = (-pad, plan.length + pad);
         let path = lanes(&plan, from, to, Param::Volume);
         for number in path.split_whitespace().filter_map(|w| w.parse::<f64>().ok()) {
@@ -498,7 +636,7 @@ mod tests {
         let settings = Settings::preset(Preset::Auto);
         let mut saved = settings;
         saved.bars = 4;
-        let view = editor_data(settings, saved, None, 180.0, None, 8.0, 0.5);
+        let view = editor_data(settings, saved, None, 180.0, None, 8.0, 0.5, None);
         assert_eq!(view.preset_selected, 0);
         assert!(view.changed);
         assert!(!view.can_beatmatch);
@@ -543,7 +681,7 @@ mod tests {
         assert_eq!(looping.looping, LOOP_CHOICES[1].0);
         assert_eq!((looping.bars, looping.volume, looping.eq, looping.filter, looping.effect), (base.bars, base.volume, base.eq, base.filter, base.effect));
         // And they are listed in this order, so a menu's row is its part.
-        let view = editor_data(base, base, None, 180.0, None, 8.0, 0.5);
+        let view = editor_data(base, base, None, 180.0, None, 8.0, 0.5, None);
         let titles: Vec<&str> = view.choices.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(&titles[..2], ["Length", "Volume"]);
     }
@@ -556,5 +694,86 @@ mod tests {
         assert_eq!(picked.bars, 8);
         // Not Auto, so saving keeps it.
         assert_eq!(picked.preset, Preset::Custom);
+    }
+
+    fn steady(bpm: f32) -> Analysis {
+        let beat = 60.0 / bpm;
+        Analysis {
+            length: 200.0,
+            bpm,
+            bpm_confidence: 0.9,
+            grid_start: 0.0,
+            beats: (0..).map(|n| n as f32 * beat).take_while(|&t| t < 190.0).collect(),
+            downbeats: Vec::new(),
+            key: None,
+            key_confidence: 0.0,
+            waveform: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_moved_song_keeps_its_shape() {
+        let mut song = steady(128.0);
+        // A waveform with plenty of detail: 100 frames a second.
+        song.waveform = (0..20_000u32).map(|i| ((i * 7919) % 251) as u8).collect();
+        let heights = |out_at: f64| -> Vec<String> {
+            let mut plan = Transition::fade(8.0);
+            plan.out_at = Some(out_at);
+            let pad = margin(plan.length);
+            let (path, _) = wave(&plan, 200.0, -pad, plan.length + pad, 1.0, Some(&song), Side::Out);
+            // The top edge's heights, in order, without where they are.
+            path.split(['M', 'L']).filter_map(|p| p.split_whitespace().nth(1).map(str::to_string)).collect()
+        };
+        let before = heights(100.0);
+        // A third of a column later: the same columns, only moved.
+        let step = (8.0 + 2.0 * margin(8.0)) / PICTURE_WIDTH;
+        let after = heights(100.0 + step / 3.0);
+        let middle = &before[200..800];
+        assert!(after.windows(middle.len()).any(|w| w == middle), "the song's shape changed when it moved");
+    }
+
+    #[test]
+    fn a_nudge_keeps_the_picture_zoomed_as_it_opened() {
+        let (out, inn) = (steady(128.0), steady(126.0));
+        let beat = 60.0 / 128.0;
+        for preset in [Preset::Auto, Preset::Blend, Preset::Fade] {
+            for seconds in [8.0, 16.0] {
+                let settings = Settings::preset(preset);
+                let before = editor_data(settings, settings, Some(&out), 200.0, Some(&inn), seconds, beat, None).picture.span;
+                for side in [0, 1] {
+                    let nudged = drag(settings, side, beat, false, Some(&out), 200.0, Some(&inn), seconds, None).unwrap();
+                    let after = editor_data(nudged, settings, Some(&out), 200.0, Some(&inn), seconds, beat, None).picture.span;
+                    assert!((after - before).abs() < 1e-3, "{preset:?} {seconds}s side {side}: {before} then {after}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_editor_shows_the_mix_as_it_plays_and_a_first_drag_starts_from_there() {
+        let (out, inn) = (steady(128.0), steady(128.0));
+        let blend = Settings::preset(Preset::Blend);
+        let bare = transition::plan(blend, Some(&out), 200.0, Some(&inn), 8.0);
+        let at = bare.out_at.unwrap();
+        // The old song sings right where the mix would be.
+        let voices = transition::Voices {
+            out: Some(std::sync::Arc::new(vec![(at - 1.0, at + bare.length + 1.0)])),
+            inn: Some(std::sync::Arc::new(vec![(0.0, 100.0)])),
+        };
+        let shown = transition::plan_with(blend, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
+        let moved = shown.out_at.unwrap();
+        assert!((moved - at).abs() > 1.0, "the voices moved nothing");
+        // The picture is the plan as it plays.
+        let view = editor_data(blend, blend, Some(&out), 200.0, Some(&inn), 8.0, 0.5, Some(&voices));
+        let bare_view = editor_data(blend, blend, Some(&out), 200.0, Some(&inn), 8.0, 0.5, None);
+        assert_ne!(view.picture.out_start, bare_view.picture.out_start);
+        // Dragged a beat later: a beat later than where it was shown.
+        let beat = 60.0 / 128.0;
+        let dragged = drag(blend, 0, beat, false, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices)).unwrap();
+        let now = transition::plan(dragged, Some(&out), 200.0, Some(&inn), 8.0).out_at.unwrap();
+        assert!((now - (moved + beat)).abs() < 1e-3, "{now} after {moved}");
+        // And voices learned later leave the dragged mix where it is.
+        let later = transition::plan_with(dragged, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
+        assert_eq!(later.out_at, Some(now));
     }
 }

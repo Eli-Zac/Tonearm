@@ -27,6 +27,14 @@ export struct Run {
 }
 
 // One line of a song's credits: the role, then the names under it.
+// One of a song's own beats in the transition editor's picture: x as a
+// share of its width (-1 to 2, as the song is drawn three pictures wide),
+// and the beat's number from a bar's start, so a bar falls every 4.
+export struct MixMark {
+    x: float,
+    n: int,
+}
+
 // A song at one end of a transition, for the transition editor.
 export struct MixSong {
     title: string,
@@ -97,6 +105,9 @@ export struct ItemData {
     // voting is on (votes, and mine: 0 none, 1 up, 2 down).
     added-by: image,
     has-added-by: bool,
+    // Everyone on the song, up to three, overlapping: who added it, or a
+    // Blend's listeners it is there for. A click shows who they are.
+    faces: [image],
     can-vote: bool,
     votes: int,
     vote-mine: int,
@@ -104,6 +115,14 @@ export struct ItemData {
 
 // A member of a collaborative playlist, on its Collaborate panel: what
 // their menu offers besides View channel, such as Remove.
+// Someone on a playlist's song, for its people card: their face, name,
+// and what they did ("Added this song", "Listened to this artist").
+export struct SongPerson {
+    face: image,
+    name: string,
+    note: string,
+}
+
 export struct CollabMember {
     name: string,
     role: string,
@@ -253,8 +272,18 @@ export struct PageHeader {
     // owner's name and open Collaborate.
     collaborative: bool,
     members: [image],
+    // A Blend or Taste match: who it is for, beside the owner's name.
+    listeners: [image],
+    // Its songs have people on them (who added each, or who it's for):
+    // the list keeps a column for their faces.
+    people: bool,
     // Its songs can be voted on: the list has a votes column.
     voting: bool,
+    // A release not out yet: the day it comes out ("OUT FRIDAY 8 JANUARY
+    // 2027"), and the time left to it, ticking: days, then hours, minutes
+    // and seconds as two digits. The day is empty for any other page.
+    countdown-day: string,
+    countdown: [string],
 }
 
 // A playlist's service as its official logo, in full colour: 1 YouTube
@@ -538,6 +567,8 @@ export global Icons {
     out property <string> library: "\u{e758}";
     out property <string> download: "\u{e028}";
     out property <string> settings: "\u{e270}";
+    // Edit playlist: Phosphor's pencil-simple, added to the cut-down font.
+    out property <string> edit: "\u{e3b4}";
     // Regular only from here, apart from dots.
     out property <string> search: "\u{e30c}";
     out property <string> back: "\u{e058}";
@@ -799,6 +830,8 @@ component SkeletonShelf inherits Rectangle {
 //   style 1: a page of shelves, such as Explore and Library, whose title
 //            only arrives with the page, so a bone holds its 52 pixel band
 //   style 2: search results: the top result, then songs
+// Style 0 Home, 1 a titled page, 2 search results, 3 Home's shelves alone
+// under its chips, which stay up.
 component SkeletonPage inherits Rectangle {
     in property <int> style;
     clip: true;
@@ -1342,8 +1375,10 @@ component Wash inherits Rectangle {
         canvas-height: root.canvas-height;
         amount: root.amount;
     }
-    // The shade, across the window too.
-    Rectangle {
+    // The shade, across the window too: for the mesh only. The picture has
+    // it baked in (`blur::shade`), as a second layer clipped at a rounded
+    // corner let the picture show there as a bright rim.
+    if Mesh.on: Rectangle {
         x: -root.absolute-position.x;
         y: -root.absolute-position.y;
         width: root.canvas-width;
@@ -1358,6 +1393,19 @@ component Wash inherits Rectangle {
 // more opaque than the one above, so every pixel has one layer at its own
 // strength. 4 px apart the steps don't show; a few wide strips did, and
 // strips that overlapped drew seams.
+// Flowing's fades over a cover, made in Rust (`cover_fade.rs`) as one
+// picture each of just the wash behind them, solid at the foot and clear
+// at the top, so they keep up with the wash frame by frame. Strips of the
+// wash each copied the whole of it to the graphics card, so they could only
+// take every fourth frame, and lagged behind the wash beside them.
+export global CoverFade {
+    in property <image> a;
+    in property <image> b;
+    // Where fade `slot` (0 or 1) sits on the window, how big, and how
+    // strongly it shows.
+    callback place(int, length, length, length, length, float);
+}
+
 component WashFade inherits Rectangle {
     in property <image> source;
     in property <length> canvas-width;
@@ -1365,21 +1413,54 @@ component WashFade inherits Rectangle {
     // How much of the fade shows, for one that comes in gradually. Set
     // here, not as an opacity on this, for the reason Wash's amount says.
     in property <float> strength: 1;
+    // Which of `CoverFade`'s pictures is this one's.
+    in property <int> slot: 0;
     // The height the strips are counted for. A fade that grows and shrinks
     // as Now playing opens keeps its count and stretches its strips:
     // counted afresh, strips came and went every frame, and each new one
     // copied the wash to the graphics card, which made Flowing stutter.
     in property <length> rest-height: self.height;
     property <int> count: max(1, ceil(self.rest-height / 4px));
+    // Where this is on the screen, for the strips' edges below.
+    property <length> top: self.absolute-position.y;
+    property <length> left: self.absolute-position.x;
+    // Flowing's picture: the fade comes from Rust, told where it is.
+    property <bool> picture: !Mesh.on;
+    function report() {
+        if root.picture {
+            CoverFade.place(root.slot, root.left, root.top, root.width, root.height, root.strength);
+        }
+    }
+    init => { self.report(); }
+    changed top => { self.report(); }
+    changed left => { self.report(); }
+    changed width => { self.report(); }
+    changed height => { self.report(); }
+    changed strength => { self.report(); }
+    changed picture => { self.report(); }
+    if root.picture && root.strength > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.slot == 0 ? CoverFade.a : CoverFade.b;
+        image-fit: fill;
+    }
+    // Mesh draws itself: strips of it, as before.
+    if !root.picture: Rectangle {
+        width: 100%;
+        height: 100%;
     for i in root.count: Wash {
-        // Edges on whole pixels, so neighbours neither overlap nor gap.
-        y: round(i * root.height / root.count / 1px) * 1px;
-        height: round((i + 1) * root.height / root.count / 1px) * 1px - self.y;
+        // Edges on whole pixels of the screen, so neighbours neither overlap
+        // nor gap. Whole pixels of this alone were not enough: scrolled, it
+        // sits part way through a pixel, every edge was smoothed across
+        // two, and the strips showed as light and dark lines.
+        y: round((root.top + i * root.height / root.count) / 1phx) * 1phx - root.top;
+        height: round((root.top + (i + 1) * root.height / root.count) / 1phx) * 1phx - root.top - self.y;
         // Eased in, as the panel colour's two stacked fades were.
         amount: root.strength * pow((i + 1) / root.count, 1.6);
         source: root.source;
         canvas-width: root.canvas-width;
         canvas-height: root.canvas-height;
+    }
     }
 }
 
@@ -3608,10 +3689,13 @@ component SongRow inherits Rectangle {
     property <bool> sub-hot;
     property <bool> album-hot;
     property <bool> vote-hot;
+    property <bool> people-hot;
     // A vote on a collaborative playlist: up (true) or down.
     callback vote(bool);
+    // The faces on the song were clicked.
+    callback people();
     // Held while scrolling: see Scroll.
-    property <bool> hovered: !Scroll.active && ((touch.has-hover && !Scroll.active) || root.num-hot || root.art-hot || root.sub-hot || root.album-hot || root.vote-hot);
+    property <bool> hovered: !Scroll.active && ((touch.has-hover && !Scroll.active) || root.num-hot || root.art-hot || root.sub-hot || root.album-hot || root.vote-hot || root.people-hot);
     // A row reused for another song starts clean: a part removed while under
     // the mouse never says it left.
     property <string> key: item.key;
@@ -3620,6 +3704,7 @@ component SongRow inherits Rectangle {
         root.art-hot = false;
         root.sub-hot = false;
         root.album-hot = false;
+        root.people-hot = false;
     }
     property <length> base: number > 0 && !show-art ? 48px : 56px;
     // Keep the gap in step with the row heights the page list reserves.
@@ -3852,23 +3937,6 @@ component SongRow inherits Rectangle {
                 }
             }
         }
-        // On a collaborative playlist: who added it.
-        if root.added-by-column || item.has-added-by: VerticalLayout {
-            width: 22px;
-            alignment: center;
-            if item.has-added-by: Rectangle {
-                width: 22px;
-                height: 22px;
-                border-radius: 11px;
-                clip: true;
-                Image {
-                    width: 100%;
-                    height: 100%;
-                    source: item.added-by;
-                    image-fit: cover;
-                }
-            }
-        }
         // Its vote while voting is on: up, the count, down. The one cast
         // is lit; pressing it again takes it back.
         if root.vote-column || item.can-vote: HorizontalLayout {
@@ -3919,6 +3987,38 @@ component SongRow inherits Rectangle {
             changed hovered => { root.album-hot = self.hovered; }
             open(b) => { root.open(b); }
             menu(x, y) => { root.menu(x, y); }
+        }
+        // Added by: who added it, or who a Blend has it for, as Spotify's
+        // column after the album: their faces, each a little over the
+        // last. A click says who they are.
+        if root.added-by-column || item.has-added-by: VerticalLayout {
+            width: 96px;
+            alignment: center;
+            if item.has-added-by: Rectangle {
+                height: 24px;
+                for face[i] in item.faces: Rectangle {
+                    visible: i < 3;
+                    x: i * 16px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: #404047;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: face;
+                        image-fit: cover;
+                    }
+                }
+                TouchArea {
+                    x: 0;
+                    width: (min(item.faces.length, 3) - 1) * 16px + 24px;
+                    mouse-cursor: pointer;
+                    changed has-hover => { root.people-hot = self.has-hover; }
+                    clicked => { root.people(); }
+                }
+            }
         }
         // As wide as the download slot and the length, so the columns
         // before it line up with the list above.
@@ -5099,27 +5199,56 @@ component Card inherits Rectangle {
     }
 }
 
-// Home's soft glows of colour at the top of the page, behind the shelves.
-// Placed with its top where the page's top is; it has no height, the
-// glows reaching up past it. Each fades out well inside its square, so no
-// edge shows.
+// Home's picture from YouTube Music, a new one for each mood chip, in two
+// layers that take turns: the new picture goes in the one behind, which
+// then fades to the front (see `show_home_backdrop`). Both start empty with
+// `b` in front, so the first picture fades in from nothing.
+export global HomeBackdrop {
+    in property <image> a;
+    in property <image> b;
+    in property <bool> b-front: true;
+    // The top fade over the picture, drawn by Rust as the picture is there,
+    // darkened, going from solid to clear down its 32 pixels: Slint fades
+    // no picture itself. Asked for with the row of the picture at the
+    // fade's top and the page's width, whenever they change.
+    in property <image> fade;
+    callback fade-at(length, length);
+}
+
+// Home's picture at the top of the page, behind the shelves, darkened
+// under the chips and fading into the page colour below. Placed with its
+// top where the page's top is; it has no height of its own, so nothing
+// moves when it comes or changes. (Named for the glows of colour it
+// replaced, which the edge fades still draw it as.)
 component HomeGlows inherits Rectangle {
     height: 0px;
-    property <length> pink: self.width * 0.75;
-    property <length> violet: self.width * 0.95;
-    Rectangle {
-        x: -root.pink * 0.3;
-        y: -root.pink * 0.5;
-        width: root.pink;
-        height: root.pink;
-        background: @radial-gradient(circle, Theme.accent.with-alpha(0.3) 0%, Theme.accent.with-alpha(0) 50%);
+    property <length> tall: min(self.width * 844 / 1500 * 0.8, 440px);
+    property <float> b-t: HomeBackdrop.b-front ? 1 : 0;
+    animate b-t { duration: 400ms; easing: ease-in-out; }
+    for layer in 2: Image {
+        y: 0;
+        width: root.width;
+        height: root.tall;
+        source: layer == 0 ? HomeBackdrop.a : HomeBackdrop.b;
+        image-fit: cover;
+        // Only the picture in front draws, and only see-through while the
+        // two fade: the edge fades draw this many times over, and every
+        // see-through picture costs a layer of its own.
+        opacity: layer == 0 ? 1 - root.b-t : root.b-t;
+        visible: self.opacity > 0.001;
     }
+    // Its darkening is in the picture itself (`home_fade::smooth`): a dark
+    // layer over it, clipped at the island's rounded corners, let the
+    // picture show as a bright rim there. That darkening reaches the page
+    // colour only when the picture is cut as it expects, though, and a wide
+    // window (its height held at 440px) cuts it shorter: so its last part
+    // fades into the page colour here too, wherever it ends. Nowhere near the
+    // corners, so no rim. `home_fade::draw` takes it into its top fade.
     Rectangle {
-        x: root.width - root.violet * 0.65;
-        y: -root.violet * 0.55;
-        width: root.violet;
-        height: root.violet;
-        background: @radial-gradient(circle, #7a5cff.with-alpha(0.26) 0%, #7a5cff.with-alpha(0) 50%);
+        y: root.tall - self.height;
+        width: root.width;
+        height: root.tall * 0.45;
+        background: @linear-gradient(180deg, Theme.island.transparentize(1) 0%, Theme.island 100%);
     }
 }
 
@@ -5152,31 +5281,17 @@ component EdgeFades inherits Rectangle {
         y: !root.down || !self.last ? 0 : parent.height - self.height;
         opacity: self.last ? root.after-t : root.before-t;
         visible: self.opacity > 0;
-        if !root.glows: Rectangle {
+        // Over Home's picture there is no fade: content is cut off at the
+        // edge, as on YouTube Music's own site. Slint fades no picture, and
+        // faking it in thin strips of the picture showed as stripes and
+        // made scrolling lag. Below the picture the page is plain again,
+        // so the plain fade is right there.
+        property <bool> over-picture: root.glows
+            && self.absolute-position.y < root.glow-y + min(root.glow-width * 844 / 1500 * 0.8, 440px);
+        if !self.over-picture: Rectangle {
             background: root.down
                 ? @linear-gradient(parent.last ? 0deg : 180deg, root.tint 0%, root.tint.with-alpha(0) 100%)
                 : @linear-gradient(parent.last ? 270deg : 90deg, root.tint 0%, root.tint.with-alpha(0) 100%);
-        }
-        // Slint fades no picture, so in thin bands, from solid at the
-        // edge to clear, each the page colour with the glows on it.
-        if root.glows: Rectangle {
-            property <length> step: root.size / 16;
-            property <bool> last: parent.last;
-            for band[i] in 16: Rectangle {
-                property <length> from: (parent.last ? 15 - i : i) * parent.step;
-                x: root.down ? 0 : self.from;
-                y: root.down ? self.from : 0;
-                width: root.down ? parent.width : parent.step;
-                height: root.down ? parent.step : parent.height;
-                clip: true;
-                opacity: 1 - (i + 0.5) / 16;
-                background: root.tint;
-                HomeGlows {
-                    x: root.glow-x - parent.absolute-position.x;
-                    y: root.glow-y - parent.absolute-position.y;
-                    width: root.glow-width;
-                }
-            }
         }
     }
 }
@@ -5745,11 +5860,12 @@ component TrackColumns inherits Rectangle {
     property <length> num-w: root.wide-number ? 46px : 28px;
     in property <bool> show-album;
     in property <bool> mixing;
-    // A collaborative playlist's columns, as SongRow keeps them: who added
-    // the song (22px) and its votes (82px), each with the row's 12px gap.
+    // A collaborative playlist's columns, as SongRow keeps them: its votes
+    // (82px, before the album) and Added by (96px, after it), each with
+    // the row's 12px gap.
     in property <bool> added-by;
     in property <bool> voting;
-    property <length> added-w: root.added-by ? 22px + 12px : 0px;
+    property <length> added-w: root.added-by ? 96px + 12px : 0px;
     property <length> votes-w: root.voting ? 82px + 12px : 0px;
     // Where the BPM and key columns start: before the collaborative ones
     // and the album, or before the download slot and the length.
@@ -5794,7 +5910,7 @@ component TrackColumns inherits Rectangle {
         clicked => { root.sort(4); }
     }
     if root.voting: ColumnTitle {
-        x: root.key-x + 44px + 12px + root.added-w;
+        x: root.key-x + 44px + 12px;
         width: 82px;
         height: parent.height;
         text: "Votes";
@@ -5802,12 +5918,18 @@ component TrackColumns inherits Rectangle {
     }
     if root.show-album: ColumnTitle {
         // padding, length, the download slot and the gaps between them.
-        x: parent.width - 14px - 40px - 12px - 14px - 12px - parent.width * 0.24;
+        x: parent.width - 14px - 40px - 12px - 14px - 12px - root.added-w - parent.width * 0.24;
         width: 160px;
         height: parent.height;
         text: "Album";
         order: root.sort-column == 2 ? (root.sort-descending ? 2 : 1) : 0;
         clicked => { root.sort(2); }
+    }
+    if root.added-by: ColumnTitle {
+        x: parent.width - 14px - 40px - 12px - 14px - 12px - 96px;
+        width: 96px;
+        height: parent.height;
+        text: "Added by";
     }
     Rectangle {
         y: parent.height - 1px;
@@ -5998,6 +6120,30 @@ component DetailHeader inherits Rectangle {
             if root.data.byline != "": HorizontalLayout {
                 alignment: start;
                 height: 20px;
+                spacing: 8px;
+                // A Blend or Taste match: who it is for, overlapping.
+                if !root.data.collaborative && root.data.listeners.length > 0: Rectangle {
+                    property <int> shown: min(root.data.listeners.length, 5);
+                    width: (self.shown - 1) * 14px + 20px;
+                    height: 20px;
+                    for face[i] in root.data.listeners: Rectangle {
+                        visible: i < 5;
+                        x: i * 14px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        border-width: 1.5px;
+                        border-color: #00000060;
+                        background: #404047;
+                        clip: true;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: face;
+                            image-fit: cover;
+                        }
+                    }
+                }
                 LinkText {
                     text: root.data.byline;
                     browse: root.data.byline-browsable ? "byline" : "";
@@ -6059,6 +6205,63 @@ component DetailHeader inherits Rectangle {
                 color: root.soft;
                 font-size: 14px;
                 overflow: elide;
+            }
+            // Counting down to a release not out yet, as Apple Music's
+            // pre-release pages do.
+            // A card: the day in small capitals over four tiles, whose
+            // digits each keep a fixed width so nothing shifts as they tick.
+            if root.data.countdown-day != "": HorizontalLayout {
+                alignment: start;
+                padding-top: 8px;
+                Rectangle {
+                    border-radius: 12px;
+                    background: #ffffff12;
+                    VerticalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 6px;
+                        Text {
+                            text: root.data.countdown-day;
+                            color: root.soft;
+                            font-size: 11px;
+                            font-weight: 600;
+                            letter-spacing: 1.2px;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for value[i] in root.data.countdown: HorizontalLayout {
+                                spacing: 4px;
+                                if i > 0: Text {
+                                    text: ":";
+                                    color: #ffffff59;
+                                    font-size: 28px;
+                                    font-weight: 700;
+                                    vertical-alignment: top;
+                                }
+                                VerticalLayout {
+                                    width: 58px;
+                                    Text {
+                                        text: value;
+                                        color: #ffffff;
+                                        font-size: 30px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: i == 0 ? "DAYS" : i == 1 ? "HRS" : i == 2 ? "MIN" : "SEC";
+                                        color: root.soft;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        letter-spacing: 1px;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             // Spotify's row: the big round play button, then icons alone.
             HorizontalLayout {
@@ -6153,6 +6356,42 @@ component DetailHeader inherits Rectangle {
     }
 }
 
+// One band of light on the seek bar over a mix, soft at both ends like the
+// loading sweep, with a faint glow round it. Never narrower than `least`,
+// so a short mix still shows. It fades in and out with `on`, staying where
+// it is as it fades; with `glide` it moves smoothly, without, it jumps
+// (while hidden, to where it will fade in).
+component MixBand inherits Rectangle {
+    in property <float> zone-from: 1;
+    in property <float> zone-to: 1;
+    in property <bool> on;
+    in property <bool> glide;
+    in property <length> bar-width;
+    property <length> least: 28px;
+    property <length> from: clamp(root.bar-width * root.zone-from, 0px, root.bar-width);
+    property <length> to: clamp(root.bar-width * max(root.zone-to, root.zone-from), 0px, root.bar-width);
+    property <length> span: max(self.to - self.from, self.least);
+    x: clamp((self.from + self.to - self.span) / 2, 0px, max(0px, root.bar-width - self.span));
+    width: min(self.span, root.bar-width);
+    animate x, width { duration: root.glide ? 300ms : 0ms; easing: linear; }
+    y: 2px;
+    height: 12px;
+    opacity: self.on ? 1 : 0;
+    animate opacity { duration: 500ms; easing: ease-out; }
+    // The glow round it.
+    Rectangle {
+        border-radius: 6px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff30 30%, #ffffff30 70%, #ffffff00 100%);
+    }
+    // The band itself, on the track.
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff 30%, #ffffff 70%, #ffffff00 100%);
+    }
+}
+
 component Bar inherits Rectangle {
     in property <float> value;
     in property <bool> live;
@@ -6220,36 +6459,72 @@ component Bar inherits Rectangle {
             background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text 50%, Theme.text.with-alpha(0) 100%);
         }
     }
-    // The mix: a band of white light standing on the bar over the stretch
-    // the two songs overlap, soft at both ends like the loading sweep, with
-    // a faint glow round it. Never narrower than `least`, so a short mix
-    // still shows. It comes in gently once the mix is planned and moves
-    // smoothly if the plan does.
-    if root.zone-from < 1: Rectangle {
-        property <length> least: 28px;
-        property <length> from: clamp(root.width * root.zone-from, 0px, root.width);
-        property <length> to: clamp(root.width * max(root.zone-to, root.zone-from), 0px, root.width);
-        property <length> span: max(self.to - self.from, self.least);
-        x: clamp((self.from + self.to - self.span) / 2, 0px, max(0px, root.width - self.span));
-        width: min(self.span, root.width);
-        animate x, width { duration: 400ms; easing: ease-in-out; }
-        y: (parent.height - self.height) / 2;
-        height: 12px;
-        opacity: 0;
-        init => { self.opacity = 1; }
-        animate opacity { duration: 500ms; easing: ease-out; }
-        // The glow round it.
-        Rectangle {
-            border-radius: 6px;
-            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff30 30%, #ffffff30 70%, #ffffff00 100%);
+    // The mix: a band of light over the stretch the two songs overlap. Two
+    // of them take turns, so a band that starts somewhere else crossfades
+    // rather than racing across the bar: when the next song takes over mid
+    // mix, the old song's band fades out where it stood at the end while
+    // the new song's, what is left of the mix at its start, fades in; and
+    // once that has run out, it fades over to the mix out of the new song.
+    // A band that moves a little (the plan moved, the playhead eats into
+    // it) glides.
+    property <int> slot;
+    property <float> a-from: 1;
+    property <float> a-to: 1;
+    property <bool> a-on;
+    property <bool> a-glide;
+    property <float> b-from: 1;
+    property <float> b-to: 1;
+    property <bool> b-on;
+    property <bool> b-glide;
+    function place() {
+        if (root.zone-from >= 1) {
+            root.a-on = false;
+            root.b-on = false;
+            return;
         }
-        // The band itself, on the track.
-        Rectangle {
-            y: (parent.height - self.height) / 2;
-            height: 4px;
-            border-radius: 2px;
-            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff 30%, #ffffff 70%, #ffffff00 100%);
+        if (root.slot == 0) {
+            if (root.a-on && abs(root.zone-from - root.a-from) <= 0.25) {
+                root.a-glide = true;
+            } else {
+                root.a-on = false;
+                root.slot = 1;
+                root.b-glide = false;
+                root.b-on = true;
+            }
+        } else {
+            if (root.b-on && abs(root.zone-from - root.b-from) <= 0.25) {
+                root.b-glide = true;
+            } else {
+                root.b-on = false;
+                root.slot = 0;
+                root.a-glide = false;
+                root.a-on = true;
+            }
         }
+        if (root.slot == 0) {
+            root.a-from = root.zone-from;
+            root.a-to = root.zone-to;
+        } else {
+            root.b-from = root.zone-from;
+            root.b-to = root.zone-to;
+        }
+    }
+    init => { self.place(); }
+    changed zone-from => { self.place(); }
+    changed zone-to => { self.place(); }
+    MixBand {
+        zone-from: root.a-from;
+        zone-to: root.a-to;
+        on: root.a-on;
+        glide: root.a-glide;
+        bar-width: root.width;
+    }
+    MixBand {
+        zone-from: root.b-from;
+        zone-to: root.b-to;
+        on: root.b-on;
+        glide: root.b-glide;
+        bar-width: root.width;
     }
     Rectangle {
         x: clamp(root.width * root.shown - 6px, 0px, root.width - 12px);
@@ -6542,10 +6817,15 @@ component Dot inherits Rectangle {
 
 // A layer of the transition picture, drawn at its own size.
 component MixPath inherits Path {
+    // The units the commands are in, stretched to the element: Rust draws
+    // the picture 340 by 230 (`PICTURE_WIDTH`, `PICTURE_HEIGHT`), and the
+    // picture is wider in the panel and wider still full screen. 0: pixels.
+    in property <float> units-x: 0;
+    in property <float> units-y: 0;
     width: 100%;
     height: 100%;
-    viewbox-width: self.width / 1px;
-    viewbox-height: self.height / 1px;
+    viewbox-width: self.units-x > 0 ? self.units-x : self.width / 1px;
+    viewbox-height: self.units-y > 0 ? self.units-y : self.height / 1px;
     fill: transparent;
     stroke-width: 0px;
 }
@@ -6603,23 +6883,34 @@ component MixSongLine inherits HorizontalLayout {
             }
         }
         tempo-touch := TouchArea { }
+        // At most 240 wide, on two lines if need be, so a long reason stays
+        // inside the panel rather than running off its left edge.
         if (tempo-touch.has-hover && !Scroll.active) && root.song.warning != "": Rectangle {
+            property <length> wide: min(tip-measure.preferred-width + 20px, 240px);
             x: parent.width - self.width;
             y: -self.height - 6px;
-            width: tip.preferred-width + 20px;
-            height: 28px;
+            width: self.wide;
+            height: tip.preferred-height + 12px;
             border-radius: 6px;
             background: #2a2a30;
             border-width: 1px;
             border-color: Theme.line;
             drop-shadow-blur: 10px;
             drop-shadow-color: #00000080;
+            tip-measure := Text {
+                visible: false;
+                text: root.song.warning;
+                font-size: 12px;
+            }
             tip := Text {
+                x: 10px;
+                y: 6px;
+                width: parent.width - 20px;
                 text: root.song.warning;
                 color: Theme.text;
                 font-size: 12px;
+                wrap: word-wrap;
                 horizontal-alignment: center;
-                vertical-alignment: center;
             }
         }
     }
@@ -6643,6 +6934,110 @@ component MixSongLine inherits HorizontalLayout {
 }
 
 // A part of a transition and how it is set, as a row with a menu.
+// How many bars the mix lasts, as Spotify's: a pill on the bottom edge of
+// the mix card that opens the lengths, the picked one green with a tick.
+component MixLengthPill inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected;
+    callback changed(int);
+    property <length> menu-width: 150px;
+    width: pill-label.preferred-width + 28px;
+    height: 30px;
+    border-radius: 15px;
+    background: (touch.has-hover && !Scroll.active) ? #4a4a50 : #3a3a3f;
+    animate background { duration: 120ms; }
+    pill-label := Text {
+        text: root.options[root.selected];
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    keeper := FocusScope { }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            keeper.focus();
+            menu.show();
+        }
+    }
+    menu := PopupWindow {
+        x: (root.width - root.menu-width) / 2;
+        y: root.height + 6px;
+        width: root.menu-width;
+        Rectangle {
+            border-radius: 10px;
+            background: #282828;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 4px;
+                for option[i] in root.options: Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: (item.has-hover && !Scroll.active) ? #3e3e3e : transparent;
+                    Text {
+                        x: 12px;
+                        text: option;
+                        color: i == root.selected ? #1ed760 : Theme.text;
+                        font-size: 14px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                    if i == root.selected: Path {
+                        x: parent.width - 30px;
+                        y: (parent.height - 16px) / 2;
+                        width: 16px;
+                        height: 16px;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        stroke: #1ed760;
+                        stroke-width: 1.8px;
+                        commands: "M 2.5 8.5 L 6.5 12.5 L 13.5 4";
+                    }
+                    item := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.selected = i;
+                            root.changed(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One of the arrows at the ends of a song in the mix picture, shown while
+// it is hovered: moves the song a beat that way.
+component MixNudge inherits Rectangle {
+    in property <bool> right;
+    in property <bool> shown;
+    callback clicked;
+    // Over the transition's lines, drawn after it.
+    z: 2;
+    width: 24px;
+    height: 28px;
+    border-radius: 6px;
+    background: nudge-touch.pressed ? #6a6a70 : nudge-touch.has-hover ? #5a5a60 : #48484d;
+    opacity: root.shown || nudge-touch.has-hover ? 1 : 0;
+    animate opacity { duration: 120ms; }
+    Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: #ffffff;
+        stroke-width: 1.8px;
+        commands: root.right ? "M 4 2 L 8 6 L 4 10" : "M 8 2 L 4 6 L 8 10";
+    }
+    nudge-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component MixChoice inherits Rectangle {
     in property <string> title;
     in property <color> accent;
@@ -7127,6 +7522,7 @@ export component AppWindow inherits Window {
         root.shown-panel = 4;
     }
     public function close-mix-panel() {
+        root.mix-full = false;
         root.panel = root.mix-back;
         if root.panel != 0 {
             root.shown-panel = root.panel;
@@ -7172,6 +7568,9 @@ export component AppWindow inherits Window {
     in property <string> mix-spinner;
     // Seconds across the picture.
     in property <float> mix-span: 1;
+    // Seconds of the transition a beat lasts, which a song dragged snaps
+    // to; 0 to move freely.
+    in property <float> mix-snap-step: 0;
     // Whether the two songs can be beat matched at all.
     in property <bool> mix-can-beatmatch: true;
     // A song dragged along by `seconds` of the transition: 0 the one going
@@ -7185,6 +7584,9 @@ export component AppWindow inherits Window {
     in property <string> mix-out-low;
     in property <string> mix-in-wave;
     in property <string> mix-in-low;
+    // Each song's own beats, marked on it while it is dragged.
+    in property <[MixMark]> mix-out-marks;
+    in property <[MixMark]> mix-in-marks;
     // Where the transition starts and ends across the picture, 0 to 1.
     in property <float> mix-card-from;
     in property <float> mix-card-to;
@@ -7220,6 +7622,13 @@ export component AppWindow inherits Window {
     callback mix-beatmatch-toggled();
     callback mix-key-lock-toggled();
     callback mix-save();
+    // Undo and redo, beside Save, as Spotify's editor has them.
+    callback mix-undo();
+    callback mix-redo();
+    in property <bool> mix-can-undo;
+    in property <bool> mix-can-redo;
+    // The editor over the whole window, as Spotify's expand button does.
+    in-out property <bool> mix-full;
     // Opens a page by browse id, for artist and album names.
     callback open-browse(string);
     // The right click menu. Rust fills menu-entries for the item: source 0
@@ -7326,12 +7735,22 @@ export component AppWindow inherits Window {
     callback invite-join();
     // A song's vote on a collaborative playlist: the row, and up or down.
     callback vote(int, bool);
+    // The faces on a song were clicked: its row. Rust fills the card.
+    callback song-people(int);
+    in-out property <bool> people-open;
+    in property <image> people-cover;
+    in property <string> people-title;
+    in property <string> people-line;
+    in property <[SongPerson]> people-list;
     // Library's New menu: open, and the point it opens above (its button's
     // top right corner).
     in-out property <bool> new-open;
     in-out property <length> new-anchor-x;
     in-out property <length> new-anchor-y;
     in property <bool> loading;
+    // Home's chips stay up as the only row while a chip's page loads; the
+    // skeleton shows the shelves under them.
+    in property <bool> chips-held;
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <int> nav: 0;
@@ -7459,8 +7878,6 @@ export component AppWindow inherits Window {
     property <float> mix-in-e: root.mix-anim ? root.spring((root.xfade-elapsed - root.mix-lag) / root.mix-step) : 1;
     property <float> mix-out-l: root.mix-anim ? root.spring((root.xfade-elapsed - root.mix-leave-at) / root.mix-step) : 1;
     property <float> mix-in-l: root.mix-anim ? root.spring((root.xfade-elapsed - root.mix-leave-at - root.mix-lag) / root.mix-step) : 1;
-    // For the canvas giving way, which wants no bounce.
-    property <float> mix-enter: clamp(root.xfade-elapsed / 500ms, 0, 1);
     // An ease from 0 to 1 that starts from rest and lands at rest
     // (smootherstep), so the mix's moves begin and end softly.
     pure function spring(x: float) -> float {
@@ -7472,10 +7889,6 @@ export component AppWindow inherits Window {
         }
         return x * x * x * (x * (x * 6 - 15) + 10);
     }
-    // Canvases rest during the mix, showing the still covers, and the new
-    // song's comes back once it is over.
-    property <float> mix-hide: root.mix-anim ? 1 : 0;
-    animate mix-hide { duration: 450ms; easing: ease-in-out; }
     public function begin-crossfade(seconds: float) {
         root.xfade-start = animation-tick();
         root.xfade-length = max(1ms, seconds * 1s);
@@ -7643,7 +8056,7 @@ export component AppWindow inherits Window {
     // Escape, so the app leaves it there rather than handing it back to
     // the shortcuts.
     out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open
-        || root.new-open || root.collab-open || root.collab-confirm-open || root.invite-open || Choice.open
+        || root.new-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open;
     out property <bool> hotkeys-focused: hotkeys.has-focus;
     public function focus-hotkeys() { hotkeys.focus(); }
@@ -7784,6 +8197,9 @@ export component AppWindow inherits Window {
     // Crossfade mode: 0 Basic, 1 Automix (plain crossfades use the analysis).
     in-out property <int> crossfade-mode-choice: 0;
     callback crossfade-mode-choice-changed(int);
+    // Default or Experimental, as `AUTOMIX_STYLE_NAMES`.
+    in-out property <int> automix-style-choice: 0;
+    callback automix-style-choice-changed(int);
     // 0 off, 1 on: what the TV shows when casting. Lyrics, album cover,
     // song titles and up next. The callback has which one (0 to 3).
     in-out property <int> cast-lyrics: 1;
@@ -7855,6 +8271,8 @@ export component AppWindow inherits Window {
     in property <[PartyMember]> party-members;
     // Guests may play, pause and skip, not only add songs.
     in property <bool> party-others;
+    // "Pause for everyone": a guest's pause pauses the whole Party.
+    in property <bool> party-shared-pause: true;
     // A guest whose host only lets others add songs: the queue is to look at.
     in property <bool> party-locked;
     // "In Eli's Party" under the song while a guest: the player bar is a
@@ -7869,6 +8287,7 @@ export component AppWindow inherits Window {
     // The host ends the Party; a guest leaves it.
     callback party-end();
     callback party-set-others(bool);
+    callback party-set-shared-pause(bool);
     // The host's menu, while casting to Tonearm's own receiver: what the TV
     // shows of the Party. Which one: 0 join QR code, 1 members, 2 up next.
     in property <bool> party-tv;
@@ -8184,6 +8603,7 @@ export component AppWindow inherits Window {
             : kind == 10 ? 248px
             : kind == 11 ? 236px
             : kind == 12 ? 52px
+            : kind == 16 ? 56px
             : 120px;
     }
 
@@ -8237,6 +8657,13 @@ export component AppWindow inherits Window {
     property <length> wide-width: root.width - side - gap * 3;
     // Where the panel sits, for the expanded view to grow from.
     property <length> panel-x: root.width - gap - shown-width;
+    // How far the transition editor has grown over the whole window (below
+    // the top bar, above the player), from 0 to 1.
+    property <float> full-t: root.mix-full && root.panel == 4 && root.shown-panel == 4 ? 1 : 0;
+    animate full-t { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // The side panel island's place and width with the editor grown.
+    property <length> island-x: root.panel-x + (root.gap - root.panel-x) * root.full-t;
+    property <length> island-width: root.shown-width + (root.width - root.gap * 2 - root.shown-width) * root.full-t;
     // The cover's column takes this share of the expanded view.
     property <float> art-share: 0.46;
     // How far the Now playing panel is scrolled. Zero or less.
@@ -8540,11 +8967,12 @@ export component AppWindow inherits Window {
                     // A new page starts at its top.
                     property <int> opened: root.pages-opened;
                     changed opened => { page-list.content-y = 0; }
-                    // Home: soft glows of colour at the top of the page,
-                    // behind the shelves, scrolling away with them. Each
-                    // fades out well inside its square, so no edge shows.
+                    // Home: YouTube Music's picture at the top, behind the
+                    // shelves, scrolling away with them. From the island's
+                    // own top edge, up over the room above the page, which
+                    // was left as a dark strip over it.
                     if root.nav == 0 && root.header.kind == 0: HomeGlows {
-                        y: page-list.content-y;
+                        y: (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - parent.y;
                         width: parent.width;
                     }
                     // The Syncs page: each synced pair as a row, drawn here
@@ -8575,9 +9003,9 @@ export component AppWindow inherits Window {
                     // Stand ins while the page loads. They sit where the list
                     // does, so the room, title and tabs above come from the
                     // layout and the skeletons only mimic the rows.
-                    if root.loading && root.rows.length == 0 && root.header.kind == 0: SkeletonPage {
+                    if root.loading && (root.rows.length == 0 || root.chips-held) && root.header.kind == 0: SkeletonPage {
                         x: 16px;
-                        style: root.search-tab >= 0 ? 2 : root.nav == 0 ? 0 : 1;
+                        style: root.chips-held ? 3 : root.search-tab >= 0 ? 2 : root.nav == 0 ? 0 : 1;
                         width: parent.width - 22px;
                         height: parent.height;
                     }
@@ -8632,7 +9060,7 @@ export component AppWindow inherits Window {
                                 show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
                                 mixing: root.header.mixing && row.style >= 2;
                                 addable: row.style == 3;
-                                added-by-column: root.header.collaborative;
+                                added-by-column: root.header.collaborative || root.header.people;
                                 vote-column: root.header.voting;
                                 add => { root.recommend-add(row.item.id); }
                                 bpm: row.bpm;
@@ -8649,6 +9077,7 @@ export component AppWindow inherits Window {
                                 rested => { root.item-rested(row.item.id); }
                                 play => { root.item-play(row.item.id); }
                                 vote(up) => { root.vote(row.item.id, up); }
+                                people => { root.song-people(row.item.id); }
                                 open(b) => { root.open-browse(b); }
                                 menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
                             }
@@ -8667,7 +9096,7 @@ export component AppWindow inherits Window {
                                 // Home's glows, for its edge fades to match.
                                 glows: root.nav == 0 && root.header.kind == 0;
                                 glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + page-list.content-y;
+                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
                                 glow-width: page-box.width;
                                 x: 16px;
                                 width: parent.width - 32px;
@@ -8681,7 +9110,7 @@ export component AppWindow inherits Window {
                                 // Home's glows, for its edge fades to match.
                                 glows: root.nav == 0 && root.header.kind == 0;
                                 glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + page-list.content-y;
+                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
                                 glow-width: page-box.width;
                                 x: 16px;
                                 width: parent.width - 32px;
@@ -8694,7 +9123,7 @@ export component AppWindow inherits Window {
                                 // Home's glows, for its edge fades to match.
                                 glows: root.nav == 0 && root.header.kind == 0;
                                 glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + page-list.content-y;
+                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
                                 glow-width: page-box.width;
                                 x: 24px;
                                 width: parent.width - 48px;
@@ -8716,7 +9145,7 @@ export component AppWindow inherits Window {
                                 // Home's glows, for its edge fades to match.
                                 glows: root.nav == 0 && root.header.kind == 0;
                                 glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + page-list.content-y;
+                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
                                 glow-width: page-box.width;
                                 x: 16px;
                                 width: parent.width - 32px;
@@ -8768,6 +9197,30 @@ export component AppWindow inherits Window {
                                 wrap: word-wrap;
                                 overflow: elide;
                             }
+                            // A playlist of the user's own with nothing in it
+                            // yet, as the phone has it: says so, with songs
+                            // to add under it.
+                            if row.kind == 15: VerticalLayout {
+                                x: 32px;
+                                width: parent.width - 64px;
+                                padding-top: 32px;
+                                spacing: 6px;
+                                Text {
+                                    text: row.title;
+                                    color: Theme.text;
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: row.subtitle;
+                                    color: Theme.dim;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
                             // "Recommended", under a playlist of the user's own.
                             if row.kind == 8: VerticalLayout {
                                 x: 24px;
@@ -8817,7 +9270,7 @@ export component AppWindow inherits Window {
                                 show-art: row.style == 2;
                                 show-album: row.style == 2 && root.show-album;
                                 mixing: root.header.mixing;
-                                added-by: root.header.collaborative;
+                                added-by: root.header.collaborative || root.header.people;
                                 voting: root.header.voting;
                                 sort-column: root.sort-column;
                                 sort-descending: root.sort-descending;
@@ -8842,6 +9295,14 @@ export component AppWindow inherits Window {
                                         clicked => { root.load-more-again(); }
                                     }
                                 }
+                            }
+                            // A suggestion on its way, as tall as the song
+                            // row that takes its place.
+                            if row.kind == 16: SkeletonRow {
+                                x: 16px;
+                                y: -2px;
+                                width: parent.width - 32px;
+                                seed: row.number;
                             }
                             if row.kind == 3: Appear {
                                 appeared => { root.load-more(); }
@@ -8928,7 +9389,7 @@ export component AppWindow inherits Window {
                             show-art: page-box.columns == 2;
                             show-album: page-box.columns == 2 && root.show-album;
                             mixing: root.header.mixing;
-                            added-by: root.header.collaborative;
+                            added-by: root.header.collaborative || root.header.people;
                             voting: root.header.voting;
                             sort-column: root.sort-column;
                             sort-descending: root.sort-descending;
@@ -8949,27 +9410,53 @@ export component AppWindow inherits Window {
                     // as a dark band across the glows).
                     property <float> home-fade-t: root.nav == 0 && root.header.kind == 0 && page-list.content-y < -1px ? 1 : 0;
                     animate home-fade-t { duration: 150ms; }
-                    if self.home-fade-t > 0: Rectangle {
+                    // While the picture still shows at the top, no fade
+                    // (see EdgeFades); once it has scrolled away, the plain
+                    // one.
+                    property <bool> picture-up: (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y + min(self.width * 844 / 1500 * 0.8, 440px) > 0;
+                    if self.home-fade-t > 0 && !self.picture-up: Rectangle {
                         y: 0;
                         height: 32px;
                         opacity: parent.home-fade-t;
-                        for band[i] in 16: Rectangle {
-                            y: i * 2px;
-                            height: 2px;
-                            clip: true;
-                            opacity: 1 - (i + 0.5) / 16;
-                            background: Theme.island;
-                            HomeGlows {
-                                y: page-list.content-y - parent.y;
-                                width: parent.width;
-                            }
+                        background: @linear-gradient(180deg, Theme.island 0%, Theme.island.with-alpha(0) 100%);
+                    }
+                    // Over the picture: the fade Rust draws of it.
+                    property <length> fade-row: page-box.y - (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll);
+                    property <bool> fade-wanted: self.home-fade-t > 0 && self.picture-up;
+                    changed fade-row => {
+                        if self.fade-wanted {
+                            HomeBackdrop.fade-at(self.fade-row, self.width);
                         }
+                    }
+                    changed fade-wanted => {
+                        if self.fade-wanted {
+                            HomeBackdrop.fade-at(self.fade-row, self.width);
+                        }
+                    }
+                    changed width => {
+                        if self.fade-wanted {
+                            HomeBackdrop.fade-at(self.fade-row, self.width);
+                        }
+                    }
+                    if self.fade-wanted: Image {
+                        y: 0;
+                        width: parent.width;
+                        height: 32px;
+                        source: HomeBackdrop.fade;
+                        image-fit: fill;
+                        opacity: parent.home-fade-t;
                     }
                     EdgeFades {
                         down: true;
                         size: 32px;
                         before: root.header.kind == 0 && root.page-title != "" && page-list.content-y < -1px;
                         after: page-list.content-y > page-list.visible-height - page-list.content-height + 1px;
+                        // Home's picture behind, so a short window's bottom
+                        // fade doesn't lay a dark band across it.
+                        glows: root.nav == 0 && root.header.kind == 0;
+                        glow-x: page-box.absolute-position.x;
+                        glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
+                        glow-width: page-box.width;
                     }
                     ScrollThumb {
                         x: parent.width - self.width;
@@ -9555,6 +10042,18 @@ export component AppWindow inherits Window {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
+                        ChoiceSetting {
+                            title: "Automix style";
+                            about: "Default beat matches songs with close tempos and fades the rest. Experimental mixes harder: songs up to a quarter apart in tempo still beat match, both changing speed together through the mix, and songs that can't match echo out under a filter.";
+                            options: ["Default", "Experimental"];
+                            selected <=> root.automix-style-choice;
+                            changed(i) => { root.automix-style-choice-changed(i); }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
                         HorizontalLayout {
                             padding: 20px;
                             SettingRow {
@@ -9702,7 +10201,7 @@ export component AppWindow inherits Window {
                         // How far the scan is, while it runs. Its room stays
                         // when idle, so nothing moves as a scan starts or ends.
                         if root.local-folder != "": Rectangle {
-                            height: 4px;
+                            height: 2px;
                             border-radius: 2px;
                             opacity: root.local-scanning ? 1 : 0;
                             animate opacity { duration: 200ms; }
@@ -10505,9 +11004,9 @@ export component AppWindow inherits Window {
     // is laid out at the panel's full width and clipped, so nothing in it
     // reflows on the way.
     Rectangle {
-        x: root.panel-x;
+        x: root.island-x;
         y: top-bar;
-        width: root.shown-width;
+        width: root.island-width;
         height: body-height;
         border-radius: Theme.radius;
         clip: true;
@@ -10520,7 +11019,7 @@ export component AppWindow inherits Window {
             y: self.under-cover ? max(0px, root.np-art-h + root.np-scroll - 24px) : 0px;
             height: parent.height - self.y;
             border-radius: Theme.radius;
-            background: root.panel-color;
+            background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
             clip: true;
             // The cover's colours flowing, as on the phone's Now playing.
             // Held still against the window while this rectangle's top moves.
@@ -10584,12 +11083,14 @@ export component AppWindow inherits Window {
                         source: root.track-art;
                         image-fit: cover;
                     }
-                    if root.motion-t > 0 && root.mix-hide < 1: Image {
+                    // Under the mix it is hidden by the pair, which carry
+                    // their own moving covers, so it goes on straight after.
+                    if root.motion-t > 0 && !root.mix-anim: Image {
                         width: 100%;
                         height: 100%;
                         source: root.track-motion;
                         image-fit: cover;
-                        opacity: root.motion-t * (1 - root.mix-hide);
+                        opacity: root.motion-t;
                     }
                     // The mix animation: the two covers side by side, as
                     // Spotify's Now playing has it mid-mix, with light
@@ -10689,13 +11190,13 @@ export component AppWindow inherits Window {
                                 source: root.fade-art;
                                 image-fit: cover;
                             }
-                            // Its Canvas gives way to the still cover first.
-                            if root.fade-motion-on && root.mix-enter < 1: Image {
+                            // Its moving cover keeps going right through the
+                            // mix, as on the phone.
+                            if root.fade-motion-on: Image {
                                 width: 100%;
                                 height: 100%;
                                 source: root.fade-motion;
                                 image-fit: cover;
-                                opacity: 1 - root.mix-enter;
                             }
                             // A thin rim of light.
                             Rectangle {
@@ -10724,6 +11225,15 @@ export component AppWindow inherits Window {
                                 source: root.track-art;
                                 image-fit: cover;
                             }
+                            // Its moving cover, fading in over the still
+                            // one once its frames arrive, and playing on.
+                            if root.motion-t > 0: Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.track-motion;
+                                image-fit: cover;
+                                opacity: root.motion-t;
+                            }
                             Rectangle {
                                 border-radius: parent.border-radius;
                                 border-width: 1px;
@@ -10744,11 +11254,40 @@ export component AppWindow inherits Window {
                                 property <length> bw: self.k == 0 ? mixbox.ow : mixbox.iw;
                                 property <length> bh: self.k == 0 ? mixbox.oh : mixbox.ih;
                                 property <float> u: mod(mixbox.t / 2.6 + self.k * 0.5 - self.j * 0.003 + 10, 1.0);
-                                property <float> d: self.u * 4;
-                                property <float> s: floor(self.d);
-                                property <float> f: self.d - self.s;
-                                property <length> px: self.s == 0 ? self.x0 + self.bw * self.f : self.s == 1 ? self.x0 + self.bw : self.s == 2 ? self.x0 + self.bw * (1 - self.f) : self.x0;
-                                property <length> py: self.s == 0 ? self.y0 : self.s == 1 ? self.y0 + self.bh * self.f : self.s == 2 ? self.y0 + self.bh : self.y0 + self.bh * (1 - self.f);
+                                // Round the cover's corners as drawn, so the
+                                // light follows the rounding: four sides and
+                                // four quarter circles, clockwise from the
+                                // top left side's start.
+                                property <length> r: self.k == 0 ? 8px * min(1, mixbox.oe) : 8px * (1 - min(1, mixbox.il));
+                                property <length> sa: max(0px, self.bw - 2 * self.r);
+                                property <length> sb: max(0px, self.bh - 2 * self.r);
+                                property <length> q: self.r * 1.5708;
+                                property <length> l: self.u * (2 * self.sa + 2 * self.sb + 4 * self.q);
+                                property <length> e1: self.sa;
+                                property <length> e2: self.e1 + self.q;
+                                property <length> e3: self.e2 + self.sb;
+                                property <length> e4: self.e3 + self.q;
+                                property <length> e5: self.e4 + self.sa;
+                                property <length> e6: self.e5 + self.q;
+                                property <length> e7: self.e6 + self.sb;
+                                // How far round the corner it is in, when in one.
+                                property <angle> th: (self.l < self.e2 ? self.l - self.e1 : self.l < self.e4 ? self.l - self.e3 : self.l < self.e6 ? self.l - self.e5 : self.l - self.e7) / max(self.r, 0.01px) * 1rad;
+                                property <length> px: self.l < self.e1 ? self.x0 + self.r + self.l
+                                    : self.l < self.e2 ? self.x0 + self.bw - self.r + self.r * sin(self.th)
+                                    : self.l < self.e3 ? self.x0 + self.bw
+                                    : self.l < self.e4 ? self.x0 + self.bw - self.r + self.r * cos(self.th)
+                                    : self.l < self.e5 ? self.x0 + self.bw - self.r - (self.l - self.e4)
+                                    : self.l < self.e6 ? self.x0 + self.r - self.r * sin(self.th)
+                                    : self.l < self.e7 ? self.x0
+                                    : self.x0 + self.r - self.r * cos(self.th);
+                                property <length> py: self.l < self.e1 ? self.y0
+                                    : self.l < self.e2 ? self.y0 + self.r - self.r * cos(self.th)
+                                    : self.l < self.e3 ? self.y0 + self.r + (self.l - self.e2)
+                                    : self.l < self.e4 ? self.y0 + self.bh - self.r + self.r * sin(self.th)
+                                    : self.l < self.e5 ? self.y0 + self.bh
+                                    : self.l < self.e6 ? self.y0 + self.bh - self.r + self.r * cos(self.th)
+                                    : self.l < self.e7 ? self.y0 + self.bh - self.r - (self.l - self.e6)
+                                    : self.y0 + self.r - self.r * sin(self.th);
                                 property <length> size: self.j == 0 ? mixbox.c * 0.16 : 1.5px + 2.5px * self.fade;
                                 width: self.size;
                                 height: self.size;
@@ -11132,7 +11671,7 @@ export component AppWindow inherits Window {
             width: root.panel-width;
             height: parent.height;
             border-radius: Theme.radius;
-            background: root.panel-color;
+            background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
             opacity: root.sheet-t;
             clip: true;
             Wash { source: root.track-backdrop; on: root.performance-choice == 0; canvas-width: root.width; canvas-height: root.height; }
@@ -11854,6 +12393,13 @@ export component AppWindow inherits Window {
                                 on: root.party-others;
                                 toggled(on) => { root.party-set-others(on); }
                             }
+                            // Only while guests can pause at all.
+                            if root.party-host && root.party-others: CollabSwitchRow {
+                                title: "Pause for everyone";
+                                line: "When anyone pauses, the whole Party pauses. Off, a guest's pause is just for them, and they come back in where you are. Yours still pauses everyone.";
+                                on: root.party-shared-pause;
+                                toggled(on) => { root.party-set-shared-pause(on); }
+                            }
                             if !root.party-host: HorizontalLayout { padding-left: 12px; PartyViewLabel { text: "Listening"; } }
                             if !root.party-host: CollabSwitchRow {
                                 title: "Play on this computer";
@@ -12331,6 +12877,14 @@ export component AppWindow inherits Window {
             opacity: root.mix-t;
             editor-flick := Flickable {
                 content-height: editor-body.preferred-height;
+                // Up and down only: nothing in it scrolls sideways.
+                content-width: self.width;
+                // A song held in the picture drags the song, never the page.
+                // Off from the moment the mouse is over a song, not from its
+                // press: a page that saw the press and then went deaf missed
+                // the release, and dragged on with the button up. The wheel
+                // scrolls the page either way.
+                interactive: !out-touch.has-hover && !in-touch.has-hover && !out-touch.pressed && !in-touch.pressed;
                 editor-body := VerticalLayout {
                     padding: 20px;
                     spacing: 14px;
@@ -12343,37 +12897,63 @@ export component AppWindow inherits Window {
                             font-weight: 700;
                             vertical-alignment: center;
                         }
-                        // The editor is new, and still changing.
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: beta-text.preferred-width + 12px;
-                                height: 20px;
-                                border-radius: 5px;
-                                background: #1ed760;
-                                beta-text := Text {
-                                    text: "Beta";
-                                    color: #08080a;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
                         Rectangle {
                             horizontal-stretch: 1;
+                        }
+                        // Undo and redo, as Spotify's, greyed when there is
+                        // nothing to go back or forward to.
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 32px;
+                                height: 32px;
+                                shape: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
+                                size: 18px;
+                                tint: Theme.dim;
+                                tip: "Undo";
+                                enabled: root.mix-can-undo;
+                                clicked => { root.mix-undo(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 32px;
+                                height: 32px;
+                                shape: "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
+                                size: 18px;
+                                tint: Theme.dim;
+                                tip: "Redo";
+                                enabled: root.mix-can-redo;
+                                clicked => { root.mix-redo(); }
+                            }
                         }
                         PillButton {
                             text: "Save";
                             primary: root.mix-changed;
                             clicked => { root.mix-save(); }
                         }
+                        // Over the whole window and back, as Spotify's.
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 32px;
+                                height: 32px;
+                                icon: root.mix-full ? Icons.collapse : Icons.expand;
+                                size: 18px;
+                                tint: Theme.dim;
+                                tip: root.mix-full ? "Exit full screen" : "Full screen";
+                                clicked => { root.mix-full = !root.mix-full; }
+                            }
+                        }
                         // As tall as Save, and centred on the same line.
                         VerticalLayout {
                             alignment: center;
                             CloseButton {
-                                clicked => { root.leave-mix-panel(3); }
+                                clicked => {
+                                    root.mix-full = false;
+                                    root.leave-mix-panel(3);
+                                }
                             }
                         }
                     }
@@ -12383,39 +12963,124 @@ export component AppWindow inherits Window {
                     // running on past it, and the lines that show what the
                     // transition does to each. 340 by 230, the size
                     // `PICTURE_WIDTH` and `PICTURE_HEIGHT` draw at in Rust.
-                    Rectangle {
-                        height: 230px;
+                    picture := Rectangle {
+                        // Taller full screen, as Spotify's.
+                        height: 230px + 150px * root.full-t;
+                        // The card, with the beat grid on it as Spotify's: a
+                        // thin line down it each beat, brighter each bar,
+                        // fixed to the transition. Songs snap to it.
                         Rectangle {
                             x: parent.width * root.mix-card-from;
                             width: parent.width * (root.mix-card-to - root.mix-card-from);
                             border-radius: 12px;
                             background: #ffffff0f;
+                            clip: true;
+                            MixPath {
+                                x: -parent.x;
+                                width: picture.width;
+                                units-x: 340;
+                                units-y: 230;
+                                commands: root.mix-beats-path;
+                                stroke: #ffffff12;
+                                stroke-width: 1px;
+                            }
+                            MixPath {
+                                x: -parent.x;
+                                width: picture.width;
+                                units-x: 340;
+                                units-y: 230;
+                                commands: root.mix-bars-path;
+                                stroke: #ffffff30;
+                                stroke-width: 1px;
+                            }
                         }
-                        // How far each song is being dragged, snapped.
+                        // How far each song is dragged: as the pointer has it,
+                        // and as shown, on the nearest beat line (or as the
+                        // pointer has it with Shift held), easing there so
+                        // the eye can follow. Let go, it stays where shown.
                         property <length> out-drag;
                         property <length> in-drag;
-
-                        // The grid, fixed to the transition. Songs snap to it.
-                        MixPath { commands: root.mix-beats-path; stroke: #ffffff0c; stroke-width: 1px; }
-                        MixPath { commands: root.mix-bars-path; stroke: #ffffff22; stroke-width: 1px; }
+                        property <length> step-px: root.mix-snap-step > 0 ? self.width * root.mix-snap-step / root.mix-span : 0px;
+                        // Beats this many apart are drawn, as the grid has
+                        // it (`grid_every` in Rust): a long mix's thin out to
+                        // bars and phrases rather than crowd. The brighter
+                        // ones, `major` apart, start a bar or phrase.
+                        property <int> every: self.step-px <= 0 || self.step-px >= 7px ? 1
+                            : self.step-px * 2 >= 7px ? 2 : self.step-px * 4 >= 7px ? 4
+                            : self.step-px * 8 >= 7px ? 8 : self.step-px * 16 >= 7px ? 16
+                            : self.step-px * 32 >= 7px ? 32 : 64;
+                        property <int> major: self.every < 4 ? 4 : self.every < 16 ? 16 : 64;
+                        property <length> mark-px: self.step-px * self.every;
+                        // Songs snap to the lines shown, but never further
+                        // than a bar.
+                        property <length> snap-px: self.step-px * min(self.every, 4);
+                        property <bool> exact;
+                        // Off for the instant the picture is redrawn where the
+                        // song was let go, so it doesn't ease back from there.
+                        property <bool> glide;
+                        property <bool> nudging;
+                        property <bool> dragging: out-touch.pressed || in-touch.pressed;
+                        property <length> out-snapped: self.exact || self.step-px <= 0 ? self.out-drag : round(self.out-drag / self.snap-px) * self.snap-px;
+                        property <length> in-snapped: self.exact || self.step-px <= 0 ? self.in-drag : round(self.in-drag / self.snap-px) * self.snap-px;
+                        property <length> out-shown: self.out-snapped;
+                        property <length> in-shown: self.in-snapped;
+                        animate out-shown, in-shown { duration: picture.glide ? 160ms : 0ms; easing: ease-out; }
+                        // Where the songs were let go, as the transition has
+                        // it from now on.
+                        // Easing off before the drag goes back to 0, so the
+                        // picture Rust redraws there doesn't ease in from
+                        // the old place.
+                        function commit() {
+                            let out = picture.out-snapped;
+                            let inn = picture.in-snapped;
+                            picture.glide = false;
+                            picture.out-drag = 0;
+                            picture.in-drag = 0;
+                            if out != 0 {
+                                root.mix-dragged(0, -out / picture.width * root.mix-span, picture.exact);
+                            }
+                            if inn != 0 {
+                                root.mix-dragged(1, -inn / picture.width * root.mix-span, picture.exact);
+                            }
+                        }
+                        // An arrow: a beat that way, eased there, kept a moment
+                        // later so quick clicks add up.
+                        function nudge(side: int, beats: int) {
+                            picture.glide = true;
+                            picture.exact = false;
+                            if side == 0 {
+                                picture.out-drag += beats * picture.step-px;
+                            } else {
+                                picture.in-drag += beats * picture.step-px;
+                            }
+                            picture.nudging = true;
+                        }
+                        Timer {
+                            interval: 260ms;
+                            running: picture.nudging;
+                            triggered => {
+                                picture.nudging = false;
+                                picture.commit();
+                            }
+                        }
                         // The song going out. Both songs are drawn three
                         // pictures wide, so dragging brings more of them into
                         // view.
                         Rectangle {
                             visible: root.mix-from.analysed;
-                            x: parent.out-drag - parent.width;
+                            x: parent.out-shown - parent.width;
                             width: parent.width * 3;
                             height: parent.height;
-                            MixPath { commands: root.mix-out-wave; fill: #efe6dc; }
-                            MixPath { commands: root.mix-out-low; fill: #e0884a; }
+                            MixPath { units-x: 1020; units-y: 230; commands: root.mix-out-wave; fill: #efe6dc; }
+                            MixPath { units-x: 1020; units-y: 230; commands: root.mix-out-low; fill: #e0884a; }
                         }
                         Rectangle {
                             visible: root.mix-to.analysed;
-                            x: parent.in-drag - parent.width;
+                            x: parent.in-shown - parent.width;
                             width: parent.width * 3;
                             height: parent.height;
-                            MixPath { commands: root.mix-in-wave; fill: #2f62e0; }
-                            MixPath { commands: root.mix-in-low; fill: #e0884a; }
+                            MixPath { units-x: 1020; units-y: 230; commands: root.mix-in-wave; fill: #2f62e0; }
+                            MixPath { units-x: 1020; units-y: 230; commands: root.mix-in-low; fill: #e0884a; }
                         }
                         // A song with no analysis has no waveform yet: bars
                         // of changing height stand in for it in its half of
@@ -12442,43 +13107,115 @@ export component AppWindow inherits Window {
                             corner: self.width / 2;
                         }
                         // Drag a song along to change where they meet.
-                        TouchArea {
+                        out-touch := TouchArea {
                             // Without a y, Slint would centre it.
                             y: 0;
                             height: parent.height / 2;
                             mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
                             moved => {
                                 if self.pressed {
-                                    parent.out-drag = self.mouse-x - self.pressed-x;
+                                    picture.out-drag = self.mouse-x - self.pressed-x;
                                 }
                             }
                             pointer-event(event) => {
-                                if event.kind == PointerEventKind.up && parent.out-drag != 0 {
-                                    root.mix-dragged(0, -parent.out-drag / parent.width * root.mix-span, event.modifiers.shift);
-                                    parent.out-drag = 0;
+                                if event.kind == PointerEventKind.down {
+                                    picture.glide = true;
+                                    picture.exact = event.modifiers.shift;
+                                }
+                                if event.kind == PointerEventKind.up {
+                                    picture.commit();
                                 }
                             }
                         }
-                        TouchArea {
+                        in-touch := TouchArea {
                             y: parent.height / 2;
                             height: parent.height / 2;
                             mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
                             moved => {
                                 if self.pressed {
-                                    parent.in-drag = self.mouse-x - self.pressed-x;
+                                    picture.in-drag = self.mouse-x - self.pressed-x;
                                 }
                             }
                             pointer-event(event) => {
-                                if event.kind == PointerEventKind.up && parent.in-drag != 0 {
-                                    root.mix-dragged(1, -parent.in-drag / parent.width * root.mix-span, event.modifiers.shift);
-                                    parent.in-drag = 0;
+                                if event.kind == PointerEventKind.down {
+                                    picture.glide = true;
+                                    picture.exact = event.modifiers.shift;
+                                }
+                                if event.kind == PointerEventKind.up {
+                                    picture.commit();
                                 }
                             }
                         }
-                        MixPath { commands: root.mix-fx-path; stroke: #e8e8ec; stroke-width: 2px; }
-                        MixPath { commands: root.mix-filter-path; stroke: #c58af9; stroke-width: 2px; }
-                        MixPath { commands: root.mix-bass-path; stroke: #f5c542; stroke-width: 2px; }
-                        MixPath { commands: root.mix-volume-path; stroke: #4fb3ff; stroke-width: 2px; }
+                        // While a song is dragged, as Spotify's: each song's
+                        // beats between the two, a dot each and a green mark
+                        // each bar, the song going out's above and the one
+                        // coming in's below, each moving with its song, so
+                        // they line up again where it snaps.
+                        // Thinned as the grid is, the green marks on the
+                        // bars or phrases it draws brighter.
+                        // The marks are the song's own beats (Rust's
+                        // `marks`), so they stay on it wherever it is
+                        // dragged, a slower song's further apart.
+                        Rectangle {
+                            opacity: picture.dragging ? 1 : 0;
+                            animate opacity { duration: 150ms; }
+                            visible: self.opacity > 0;
+                            clip: true;
+                            for mark in root.mix-out-marks: Rectangle {
+                                property <bool> bar: mod(mark.n, picture.major) == 0;
+                                property <length> at: picture.width * mark.x + picture.out-shown;
+                                visible: mod(mark.n, picture.every) == 0 && self.at > -10px && self.at < picture.width + 10px;
+                                x: self.at - self.width / 2;
+                                y: picture.height / 2 - 7px - self.height / 2;
+                                width: self.bar ? 2px : 3px;
+                                height: self.bar ? 9px : 3px;
+                                border-radius: self.bar ? 1px : 1.5px;
+                                background: self.bar ? #1ed760 : #ffffff90;
+                            }
+                            for mark in root.mix-in-marks: Rectangle {
+                                property <bool> bar: mod(mark.n, picture.major) == 0;
+                                property <length> at: picture.width * mark.x + picture.in-shown;
+                                visible: mod(mark.n, picture.every) == 0 && self.at > -10px && self.at < picture.width + 10px;
+                                x: self.at - self.width / 2;
+                                y: picture.height / 2 + 7px - self.height / 2;
+                                width: self.bar ? 2px : 3px;
+                                height: self.bar ? 9px : 3px;
+                                border-radius: self.bar ? 1px : 1.5px;
+                                background: self.bar ? #1ed760 : #ffffff90;
+                            }
+                        }
+                        // Hovered, a song has an arrow at each end, a beat
+                        // that way each click, for fine timing.
+                        MixNudge {
+                            x: 4px;
+                            y: picture.height / 4 - self.height / 2;
+                            shown: out-touch.has-hover && !out-touch.pressed;
+                            clicked => { picture.nudge(0, -1); }
+                        }
+                        MixNudge {
+                            right: true;
+                            x: picture.width - self.width - 4px;
+                            y: picture.height / 4 - self.height / 2;
+                            shown: out-touch.has-hover && !out-touch.pressed;
+                            clicked => { picture.nudge(0, 1); }
+                        }
+                        MixNudge {
+                            x: 4px;
+                            y: picture.height * 3 / 4 - self.height / 2;
+                            shown: in-touch.has-hover && !in-touch.pressed;
+                            clicked => { picture.nudge(1, -1); }
+                        }
+                        MixNudge {
+                            right: true;
+                            x: picture.width - self.width - 4px;
+                            y: picture.height * 3 / 4 - self.height / 2;
+                            shown: in-touch.has-hover && !in-touch.pressed;
+                            clicked => { picture.nudge(1, 1); }
+                        }
+                        MixPath { units-x: 340; units-y: 230; commands: root.mix-fx-path; stroke: #e8e8ec; stroke-width: 2px; }
+                        MixPath { units-x: 340; units-y: 230; commands: root.mix-filter-path; stroke: #c58af9; stroke-width: 2px; }
+                        MixPath { units-x: 340; units-y: 230; commands: root.mix-bass-path; stroke: #f5c542; stroke-width: 2px; }
+                        MixPath { units-x: 340; units-y: 230; commands: root.mix-volume-path; stroke: #4fb3ff; stroke-width: 2px; }
                         // The playhead, moved on by the clock between updates.
                         if root.mix-head-at > -5: Rectangle {
                             property <float> head: root.mix-head-rate == 0 ? root.mix-head-at
@@ -12530,7 +13267,19 @@ export component AppWindow inherits Window {
                                 clicked => { root.mix-preview(); }
                             }
                         }
+                        // How many bars, on the card's bottom edge as
+                        // Spotify's.
+                        MixLengthPill {
+                            z: 2;
+                            x: picture.width * (root.mix-card-from + root.mix-card-to) / 2 - self.width / 2;
+                            y: picture.height - self.height / 2;
+                            options: root.mix-lengths;
+                            selected <=> root.mix-length;
+                            changed(i) => { root.mix-length-picked(i); }
+                        }
                     }
+                    // Room for the pill hanging below the card.
+                    Rectangle { height: 4px; }
                     MixSongLine { song: root.mix-to; }
                     Text {
                         text: "Presets";
@@ -12540,14 +13289,21 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
+                            // Their width, but narrower (down to 8 pixels
+                            // each side) where the panel is too narrow for
+                            // all of them, rather than running off its edge.
                             for name[i] in root.mix-presets: Rectangle {
+                                property <length> content: (i == 0 ? 14px + 6px : 0px) + preset-label.preferred-width;
                                 height: 36px;
-                                width: (i == 0 ? 14px + 6px : 0px) + preset-label.preferred-width + 24px;
+                                min-width: self.content + 16px;
+                                preferred-width: self.content + 24px;
+                                max-width: root.mix-full ? 100000px : self.content + 24px;
+                                horizontal-stretch: root.mix-full ? 1 : 0;
                                 border-radius: 10px;
                                 background: i == root.mix-preset ? #f0f0f3 : (preset-touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
                                 animate background { duration: 120ms; }
                                 if i == 0: Icon {
-                                    x: 12px;
+                                    x: (parent.width - parent.content) / 2;
                                     width: 14px;
                                     text: Icons.sparkle;
                                     fill: false;
@@ -12555,7 +13311,7 @@ export component AppWindow inherits Window {
                                     font-size: 14px;
                                 }
                                 preset-label := Text {
-                                    x: i == 0 ? 12px + 14px + 6px : 12px;
+                                    x: (parent.width - parent.content) / 2 + (i == 0 ? 14px + 6px : 0px);
                                     width: self.preferred-width;
                                     text: name;
                                     color: i == root.mix-preset ? #08080a : Theme.text;
@@ -12569,61 +13325,113 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    // How many bars the mix lasts. It has no line of its
-                    // own in the picture, so its mark is grey.
-                    MixChoice {
-                        title: "Length";
-                        accent: #8a8a92;
-                        options: root.mix-lengths;
-                        selected <=> root.mix-length;
-                        changed(i) => { root.mix-length-picked(i); }
+                    // In the panel, one under another.
+                    if !root.mix-full: VerticalLayout {
+                        spacing: 14px;
+                        MixChoice {
+                            title: "Volume";
+                            accent: #4fb3ff;
+                            options: root.mix-volumes;
+                            selected <=> root.mix-volume;
+                            changed(i) => { root.mix-volume-picked(i); }
+                        }
+                        MixChoice {
+                            title: "EQ";
+                            accent: #f5c542;
+                            options: root.mix-eqs;
+                            selected <=> root.mix-eq;
+                            changed(i) => { root.mix-eq-picked(i); }
+                        }
+                        MixChoice {
+                            title: "Filter";
+                            accent: #c58af9;
+                            options: root.mix-filters;
+                            selected <=> root.mix-filter;
+                            changed(i) => { root.mix-filter-picked(i); }
+                        }
+                        MixChoice {
+                            title: "Effects";
+                            accent: #e8e8ec;
+                            options: root.mix-effects;
+                            selected <=> root.mix-effect;
+                            changed(i) => { root.mix-effect-picked(i); }
+                        }
+                        MixChoice {
+                            title: "Looping";
+                            accent: #ff9f43;
+                            options: root.mix-loops;
+                            selected <=> root.mix-loop;
+                            changed(i) => { root.mix-loop-picked(i); }
+                        }
+                        MixToggle {
+                            title: "Beatmatching";
+                            on: root.mix-beatmatch;
+                            enabled: root.mix-can-beatmatch;
+                            toggled => { root.mix-beatmatch-toggled(); }
+                        }
+                        MixToggle {
+                            title: "Key lock";
+                            on: root.mix-key-lock;
+                            enabled: root.mix-can-beatmatch && root.mix-beatmatch;
+                            toggled => { root.mix-key-lock-toggled(); }
+                        }
                     }
-                    MixChoice {
-                        title: "Volume";
-                        accent: #4fb3ff;
-                        options: root.mix-volumes;
-                        selected <=> root.mix-volume;
-                        changed(i) => { root.mix-volume-picked(i); }
-                    }
-                    MixChoice {
-                        title: "EQ";
-                        accent: #f5c542;
-                        options: root.mix-eqs;
-                        selected <=> root.mix-eq;
-                        changed(i) => { root.mix-eq-picked(i); }
-                    }
-                    MixChoice {
-                        title: "Filter";
-                        accent: #c58af9;
-                        options: root.mix-filters;
-                        selected <=> root.mix-filter;
-                        changed(i) => { root.mix-filter-picked(i); }
-                    }
-                    MixChoice {
-                        title: "Effects";
-                        accent: #e8e8ec;
-                        options: root.mix-effects;
-                        selected <=> root.mix-effect;
-                        changed(i) => { root.mix-effect-picked(i); }
-                    }
-                    MixChoice {
-                        title: "Looping";
-                        accent: #ff9f43;
-                        options: root.mix-loops;
-                        selected <=> root.mix-loop;
-                        changed(i) => { root.mix-loop-picked(i); }
-                    }
-                    MixToggle {
-                        title: "Beatmatching";
-                        on: root.mix-beatmatch;
-                        enabled: root.mix-can-beatmatch;
-                        toggled => { root.mix-beatmatch-toggled(); }
-                    }
-                    MixToggle {
-                        title: "Key lock";
-                        on: root.mix-key-lock;
-                        enabled: root.mix-can-beatmatch && root.mix-beatmatch;
-                        toggled => { root.mix-key-lock-toggled(); }
+                    // Full screen, three across, as Spotify's.
+                    if root.mix-full: GridLayout {
+                        spacing: 10px;
+                        Row {
+                            MixChoice {
+                                title: "Volume";
+                                accent: #4fb3ff;
+                                options: root.mix-volumes;
+                                selected <=> root.mix-volume;
+                                changed(i) => { root.mix-volume-picked(i); }
+                            }
+                            MixChoice {
+                                title: "EQ";
+                                accent: #f5c542;
+                                options: root.mix-eqs;
+                                selected <=> root.mix-eq;
+                                changed(i) => { root.mix-eq-picked(i); }
+                            }
+                            MixChoice {
+                                title: "Filter";
+                                accent: #c58af9;
+                                options: root.mix-filters;
+                                selected <=> root.mix-filter;
+                                changed(i) => { root.mix-filter-picked(i); }
+                            }
+                        }
+                        Row {
+                            MixChoice {
+                                title: "Effects";
+                                accent: #e8e8ec;
+                                options: root.mix-effects;
+                                selected <=> root.mix-effect;
+                                changed(i) => { root.mix-effect-picked(i); }
+                            }
+                            MixChoice {
+                                title: "Looping";
+                                accent: #ff9f43;
+                                options: root.mix-loops;
+                                selected <=> root.mix-loop;
+                                changed(i) => { root.mix-loop-picked(i); }
+                            }
+                            MixToggle {
+                                title: "Beatmatching";
+                                on: root.mix-beatmatch;
+                                enabled: root.mix-can-beatmatch;
+                                toggled => { root.mix-beatmatch-toggled(); }
+                            }
+                        }
+                        Row {
+                            MixToggle {
+                                title: "Key lock";
+                                on: root.mix-key-lock;
+                                enabled: root.mix-can-beatmatch && root.mix-beatmatch;
+                                toggled => { root.mix-key-lock-toggled(); }
+                            }
+                        }
                     }
                 }
                 ScrollThumb {
@@ -12677,7 +13485,9 @@ export component AppWindow inherits Window {
         opacity: root.expand-t;
         height: body-height;
         border-radius: Theme.radius;
-        background: @linear-gradient(160deg, root.shown-tint.mix(Theme.island, 0.55) 0%, Theme.island 75%);
+        // None under the wash, which covers it: another layer clipped at
+        // the corners showed as a pale rim there.
+        background: root.track-backdrop.width > 0 ? transparent : @linear-gradient(160deg, root.shown-tint.mix(Theme.island, 0.55) 0%, Theme.island 75%);
         clip: true;
         // The still cover, blurred to fill the view, and darkened so the
         // cover and words stand out on it. The app waves it slowly. The
@@ -12803,6 +13613,7 @@ export component AppWindow inherits Window {
                 // Counted at the panel cover's size, where it sets out from.
                 rest-height: root.np-art-h * 0.6;
                 strength: 1 - root.expand-t;
+                slot: 1;
                 source: root.fade-backdrop;
                 canvas-width: root.width;
                 canvas-height: root.height;
@@ -13264,7 +14075,7 @@ export component AppWindow inherits Window {
         width: root.width - gap * 2;
         height: player-height;
         border-radius: Theme.radius;
-        background: root.panel-color;
+        background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
         clip: true;
         // The same flowing colours as the side panel, the same wash: the
         // two run into each other.
@@ -13512,7 +14323,7 @@ export component AppWindow inherits Window {
         // band of light running over the words: it glides across, easing in
         // and out, brightest in the middle, then rests before the next.
         status-line := HorizontalLayout {
-            property <bool> busy: root.play-status == "Buffering" || root.play-status == "Mixing" || root.play-status == "Analysing";
+            property <bool> busy: root.play-status == "Buffering" || root.play-status == "Mixing" || root.play-status == "Analysing" || root.play-status == "Preparing mix";
             // 0 to 1 over a pass's first 1.4 s of 2.2 s, then held at 1.
             property <float> pass: clamp(mod(animation-tick() / 2200ms, 1) / 0.64, 0, 1);
             // Where the band's middle is, eased, and how bright it is.
@@ -14946,6 +15757,89 @@ export component AppWindow inherits Window {
                         root.ep-open = false;
                         root.ep-save(root.ep-title, root.ep-description, root.ep-privacy, root.ep-vote);
                     }
+                }
+            }
+        }
+    }
+
+    // Who a playlist's song is from, as Spotify's card: its cover, the
+    // song, and each person with what they did; Dismiss under it.
+    if root.people-open: Overlay {
+        width: root.width;
+        height: root.height;
+        card-width: 380px;
+        inset: 20px;
+        closed => { root.people-open = false; }
+        VerticalLayout {
+            spacing: 4px;
+            Rectangle {
+                height: self.width;
+                border-radius: 6px;
+                clip: true;
+                background: #2a2a30;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.people-cover;
+                    image-fit: cover;
+                }
+            }
+            Text {
+                text: root.people-title;
+                color: #ffffff;
+                font-size: 20px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-height: 56px;
+                overflow: elide;
+            }
+            Text {
+                text: root.people-line;
+                color: #ffffffa0;
+                font-size: 14px;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            for person in root.people-list: HorizontalLayout {
+                padding-top: 12px;
+                spacing: 14px;
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    border-radius: 26px;
+                    clip: true;
+                    background: #404047;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: person.face;
+                        image-fit: cover;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    if person.name != "": Text {
+                        text: person.name;
+                        color: #ffffff;
+                        font-size: 16px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: person.note;
+                        color: #ffffffa0;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 14px;
+                alignment: center;
+                TextButton {
+                    text: "Dismiss";
+                    clicked => { root.people-open = false; }
                 }
             }
         }

@@ -24,6 +24,7 @@ use crate::connect::{self, Connect, Device, Event, HandOff};
 use crate::innertube::model::Item;
 use crate::party::{self, Clock, Pacer, Ticket};
 use crate::session::{Repeat, Session};
+use crate::transition::Settings;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -130,8 +131,10 @@ pub enum Command {
     /// A song picked from a list: the list in place of the queue, playing
     /// from `index`. With `start_ms` the song starts that far in and the
     /// list keeps its order (a transition's play button); with `mix` it plays
-    /// mixed, as a playlist with mix mode on.
-    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool },
+    /// mixed, as a playlist with mix mode on. With `transition`, a mix
+    /// editor's preview: the picked song runs into the one after it with
+    /// these choices, saved or not, as the editor that sent it shows.
+    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings> },
     Add { item: Item, next: bool },
     /// Remove from queue: the song at `index` among the next songs, taken
     /// out when it is still that song there.
@@ -180,7 +183,8 @@ fn list_from(args: &Value) -> Option<Command> {
     let at = args["at"].as_u64()? as usize;
     let start_ms = args["start_ms"].as_u64();
     let mix = args["mix"].as_bool().unwrap_or(false);
-    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix })
+    let transition = args["transition"].as_str().and_then(Settings::from_json);
+    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition })
 }
 
 /// The most of a list that is sent: the hub takes messages up to 64 KB.
@@ -428,6 +432,14 @@ pub struct Link {
     pacer: Pacer,
     /// When this device last started playing, by the server's clock.
     since: Option<u64>,
+    /// When this device stopped playing, by the server's clock: it holds
+    /// playback for [`connect::HOLD_MS`] after.
+    paused_at: Option<u64>,
+    /// When the hold was last saved, so the app closing or being swept away
+    /// mid song keeps it for when it opens again.
+    held_saved: Option<std::time::Instant>,
+    /// The saved hold has been looked at since the app opened.
+    held_restored: bool,
     was_playing: bool,
     /// This device plays nothing of its own (its last state was null).
     idle: bool,
@@ -467,6 +479,9 @@ impl Link {
             live_now: false,
             pacer: Pacer::default(),
             since: None,
+            paused_at: None,
+            held_saved: None,
+            held_restored: false,
             was_playing: false,
             idle: true,
             remote: None,
@@ -593,6 +608,8 @@ impl Link {
                 Event::Released { .. } => {
                     self.giving_up = None;
                     self.since = None;
+                    self.paused_at = None;
+                    clear_hold();
                     self.was_playing = false;
                     todo.push(Todo::Released);
                 }
@@ -624,16 +641,42 @@ impl Link {
         let may_be_remote = may_be_remote && !guest;
         let playing = playing && !guest;
         let mut mine = if self.remote.is_some() || guest { Value::Null } else { mine };
+        let now = self.server_now();
         if self.remote.is_none() {
+            // Opened again soon after it last played (quit, or swept away
+            // mid song): it still holds playback, as it did before.
+            if !self.held_restored && !mine.is_null() {
+                self.held_restored = true;
+                if let Some((since, until)) = load_hold().filter(|_| self.since.is_none() && !playing) {
+                    if now.saturating_sub(until) < connect::HOLD_MS {
+                        self.since = Some(since);
+                        self.paused_at = Some(until);
+                    }
+                }
+            }
             if playing && !self.was_playing {
-                self.since = Some(self.server_now());
+                self.since = Some(now);
+                self.paused_at = None;
+                self.save_hold(now, true);
+            } else if !playing && self.was_playing {
+                self.paused_at = Some(now);
+                self.save_hold(now, true);
+            } else if playing {
+                // Now and then while playing, so a quit mid song counts from about then.
+                self.save_hold(now, false);
             }
             self.was_playing = playing;
             if mine.is_null() {
                 self.since = None;
+                self.paused_at = None;
             }
-            if let (Some(since), Some(map)) = (self.since, mine.as_object_mut()) {
-                map.insert("since".into(), json!(since));
+            if let Some(map) = mine.as_object_mut() {
+                if let Some(since) = self.since {
+                    map.insert("since".into(), json!(since));
+                }
+                if let Some(at) = self.paused_at.filter(|_| !playing) {
+                    map.insert("paused_at".into(), json!(at));
+                }
             }
         }
         self.idle = mine.is_null();
@@ -643,7 +686,7 @@ impl Link {
         self.live.clock_needed(playing || played_elsewhere);
         let top = {
             let all = self.states.iter().map(|(id, s)| (id.as_str(), s)).chain([(self.you.as_str(), &mine)]);
-            connect::active(all).map(str::to_string)
+            connect::active(all, now).map(str::to_string)
         };
         // Playing for the account, this device plays its Party too.
         if top.as_deref() == Some(self.you.as_str()) {
@@ -695,6 +738,8 @@ impl Link {
                 }
                 if became {
                     self.since = None;
+                    self.paused_at = None;
+                    clear_hold();
                     self.was_playing = false;
                     mine = Value::Null;
                     self.idle = true;
@@ -826,9 +871,16 @@ impl Link {
     /// A song picked from a list while a remote: the active device plays the
     /// list from it, `start_ms` into the song and mixed with `mix` (see
     /// [`Command::PlayList`]). Every song must have a video id.
-    pub fn remote_play_list(&mut self, items: &[Item], index: usize, start_ms: Option<u64>, mix: bool) -> bool {
+    pub fn remote_play_list(
+        &mut self,
+        items: &[Item],
+        index: usize,
+        start_ms: Option<u64>,
+        mix: bool,
+        transition: Option<&Settings>,
+    ) -> bool {
         let Some(item) = items.get(index) else { return self.remote.is_some() };
-        if items.len() == 1 && start_ms.is_none() && !mix {
+        if items.len() == 1 && start_ms.is_none() && !mix && transition.is_none() {
             return self.remote_play(item, None);
         }
         let (list, at) = list_window(items, index);
@@ -838,6 +890,9 @@ impl Link {
         }
         if mix {
             args["mix"] = json!(true);
+        }
+        if let Some(settings) = transition {
+            args["transition"] = json!(settings.to_json());
         }
         self.remote_command("play_item", args)
     }
@@ -893,10 +948,43 @@ impl Link {
     /// After carrying out [`Todo::TakeOver`]: this device is active now.
     pub fn took_over(&mut self, playing: bool) {
         self.remote = None;
-        self.since = Some(self.server_now());
+        let now = self.server_now();
+        self.since = Some(now);
+        // Moved here paused, it holds playback for a while as if it paused here.
+        self.paused_at = (!playing).then_some(now);
+        self.save_hold(now, true);
         self.was_playing = playing;
         self.pacer.reset();
     }
+
+    /// Keeps this device's hold for when the app opens again: when it
+    /// started playing, and until when it played (now, while it still does).
+    /// `force` saves at once; otherwise at most every [`HOLD_SAVE_EVERY`].
+    fn save_hold(&mut self, now: u64, force: bool) {
+        if !force && self.held_saved.is_some_and(|t| t.elapsed() < HOLD_SAVE_EVERY) {
+            return;
+        }
+        let Some(since) = self.since else { return };
+        self.held_saved = Some(std::time::Instant::now());
+        let until = self.paused_at.unwrap_or(now);
+        let _ = crate::store::save(HOLD_KEY, &json!({ "since": since, "until": until }).to_string());
+    }
+}
+
+/// Where this device's hold on playback is kept between runs of the app.
+const HOLD_KEY: &str = "connect-hold";
+/// How often the hold is saved while playing.
+const HOLD_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The hold kept from the last run: when it started playing, and until when.
+fn load_hold() -> Option<(u64, u64)> {
+    let v: Value = serde_json::from_str(&crate::store::load(HOLD_KEY)?).ok()?;
+    Some((v["since"].as_u64()?, v["until"].as_u64()?))
+}
+
+/// This device no longer holds playback: another plays, or it moved away.
+fn clear_hold() {
+    crate::store::clear(HOLD_KEY);
 }
 
 #[cfg(test)]
@@ -934,14 +1022,19 @@ mod tests {
     #[test]
     fn only_a_device_may_send_a_list() {
         let args = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}, {"video_id": "b"}], "at": 1});
-        let Some(Command::PlayList { items, index, start_ms, mix }) = Command::from_device("play_item", &args) else { panic!() };
-        assert_eq!((items.len(), index, start_ms, mix), (2, 1, None, false));
+        let Some(Command::PlayList { items, index, start_ms, mix, transition }) = Command::from_device("play_item", &args) else { panic!() };
+        assert_eq!((items.len(), index, start_ms, mix, transition), (2, 1, None, false, None));
         // A transition's play button: from a place in the song, mixed.
         let mut from_place = args.clone();
         from_place["start_ms"] = json!(184_500);
         from_place["mix"] = json!(true);
         let Some(Command::PlayList { start_ms, mix, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
         assert_eq!((start_ms, mix), (Some(184_500), true));
+        // A mix editor's preview: its choices, saved or not, go with it.
+        let edited = Settings::preset(crate::transition::Preset::Cut);
+        from_place["transition"] = json!(edited.to_json());
+        let Some(Command::PlayList { transition, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
+        assert_eq!(transition, Some(edited));
         assert!(matches!(Command::parse("play_item", &args), Some(Command::PlayItem { .. })));
         // A list that doesn't hold the song where it says is left alone.
         let wrong = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}], "at": 0});

@@ -58,6 +58,9 @@ pub struct PartyView {
     /// This phone may play, skip and reorder: the host, or a guest the host
     /// lets change what's playing.
     pub can_control: bool,
+    /// "Pause for everyone": a guest's pause pauses the whole Party. Off,
+    /// a guest's pause is only their own.
+    pub shared_pause: bool,
     /// A guest's line: what the host is playing. Empty for the host.
     pub playing: String,
     /// "Reconnecting…" while the connection is being made again.
@@ -69,6 +72,9 @@ struct Here {
     live: Arc<Live>,
     members: Vec<Member>,
     others_control: bool,
+    /// The host's "Pause for everyone" switch: set here on the host, and
+    /// from the host's state on a guest.
+    shared_pause: bool,
     playing: String,
     note: String,
     /// A guest's view of the host: the last state, the clock run from it,
@@ -227,6 +233,12 @@ fn queued_song(song: &Song, adders: &HashMap<String, String>) -> Value {
 /// A guest's view of the host's state: its songs, and a clock for its place.
 fn take_state(here: &mut Here, state: Value, stored: bool) {
     here.playing = playing_line(&state);
+    // The host's own switch is its own; an echo of an older state could
+    // turn it back. Another of the account's devices playing the Party
+    // tells this one.
+    if !here.ticket.host || !crate::connect::holds_party() {
+        here.shared_pause = party::shared_pause(&state);
+    }
     here.clock = state["song"].is_object().then(|| Clock::of_at(&state, stored, here.live.server_now()));
     here.songs = party::state_songs(&state)
         .into_iter()
@@ -289,6 +301,7 @@ impl Tonearm {
             members: here.members.iter().map(person).collect(),
             others_control: here.others_control,
             can_control: here.ticket.host || here.others_control,
+            shared_pause: here.shared_pause,
             playing: here.playing.clone(),
             note: here.note.clone(),
         })
@@ -423,6 +436,16 @@ impl Tonearm {
         if let Some(here) = PARTY.lock().unwrap().as_mut() {
             here.live.send(json!({ "type": "settings", "others_control": on }));
             here.others_control = on;
+        }
+        bump();
+    }
+
+    /// The host's "Pause for everyone" switch. Sent with the host's state,
+    /// so guests have it at once.
+    pub fn party_set_shared_pause(&self, on: bool) {
+        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host) {
+            here.shared_pause = on;
+            RESEND.store(true, Ordering::SeqCst);
         }
         bump();
     }
@@ -635,6 +658,7 @@ impl Tonearm {
         // song for the phone's own.
         let generation = LOCAL_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         self.audio.load(input, generation);
+        *self.sounding.lock().unwrap() = None;
         // Commands run in order, so these land once the song is open.
         let aim = party::listen_aim(at_ms, host_out, output_latency());
         if aim > 0 {
@@ -734,6 +758,7 @@ impl Tonearm {
             live: live.clone(),
             members: Vec::new(),
             others_control: true,
+            shared_pause: true,
             playing: String::new(),
             note: String::new(),
             state: Value::Null,
@@ -899,6 +924,7 @@ impl Tonearm {
             position_ms: playback.position_ms + self.audio.status.position_age_ms(),
             duration_ms: playback.duration_ms,
             out_ms: output_latency(),
+            shared_pause: PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause),
         }
         .to_json()
     }
@@ -933,6 +959,9 @@ impl Tonearm {
             }
             // A guest in a browser searching for something to add.
             "search" => live.answer_search(&self.client, from, args),
+            // "Pause for everyone" off: a guest's pause is only their own.
+            // A guest on an older version, or in a browser, still asks.
+            "pause" if !PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause) => {}
             _ => {
                 if let Some(command) = tonearm_core::connect_link::Command::parse(command, args) {
                     self.carry_out_command(command);
@@ -990,11 +1019,14 @@ impl Tonearm {
     pub(crate) fn party_remote(&self, command: &str, args: Value) -> bool {
         let mut party = PARTY.lock().unwrap();
         let Some(here) = party.as_mut().filter(|h| !h.ticket.host && h.clock.is_some()) else { return false };
+        // A guest's pause is their own when the host turned "Pause for
+        // everyone" off, or doesn't let guests control at all.
+        let own_pause = !here.others_control || !here.shared_pause;
         if here.local {
-            // Play on this phone is wanted again. With the host not letting
-            // guests control, play and pause are this phone's alone.
+            // Play on this phone is wanted again.
             if command == "play" {
-                // Only this phone was silent, and the host plays on: just unmute.
+                // Only this phone was silent, and the host plays on: just
+                // unmute, which comes back in at the host's place.
                 let host_playing = here.clock.as_ref().is_some_and(|c| c.playing);
                 if std::mem::replace(&mut here.muted, false) && host_playing {
                     drop(party);
@@ -1002,7 +1034,8 @@ impl Tonearm {
                     return true;
                 }
             }
-            if !here.others_control && matches!(command, "play" | "pause") {
+            let own = if command == "pause" { own_pause } else { !here.others_control };
+            if own && matches!(command, "play" | "pause") {
                 here.muted = command == "pause";
                 drop(party);
                 if command == "pause" {
@@ -1011,6 +1044,14 @@ impl Tonearm {
                 bump();
                 return true;
             }
+        } else if command == "pause" && here.others_control && !here.shared_pause {
+            // Listening on the host's speaker there is nothing of their own
+            // to pause, and pausing it would pause everyone.
+            let host = here.members.iter().find(|m| m.host).map_or("the host".to_string(), |m| m.name.clone());
+            drop(party);
+            note(format!("Only {host} can pause for everyone. Play on this phone to pause just for you"));
+            bump();
+            return true;
         }
         if here.others_control {
             if let Some(clock) = here.clock.as_mut() {

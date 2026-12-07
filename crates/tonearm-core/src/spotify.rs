@@ -65,6 +65,56 @@ pub struct Track {
     /// Its place in a playlist, which taking it out needs. Empty in Liked
     /// Songs and search results.
     pub uid: String,
+    /// In a Blend: the listeners it is there for, as Spotify shows them
+    /// beside the song. Empty elsewhere.
+    pub listeners: Vec<Listener>,
+}
+
+/// One of a Blend's listeners a song is there for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listener {
+    pub name: String,
+    pub image: String,
+    /// Why it is there for them, in Spotify's words: "Listened to this
+    /// song", "Listened to this artist".
+    pub note: String,
+}
+
+/// The listeners a playlist entry is there for, from a Blend's
+/// `multiUserAttributionMetadata` attribute: names and pictures.
+fn listeners_of(entry: &Value) -> Vec<Listener> {
+    let metadata = entry
+        .get("attributes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|a| a.get("key").and_then(Value::as_str) == Some("multiUserAttributionMetadata"))
+        .and_then(|a| a.get("value").and_then(Value::as_str))
+        .and_then(|v| serde_json::from_str::<Value>(v).ok());
+    metadata
+        .as_ref()
+        .and_then(|m| m.get("attributed_users"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|u| Listener {
+            name: text(u, "/display_name"),
+            image: text(u, "/image_url"),
+            note: text(u, "/description"),
+        })
+        .filter(|l| !l.name.is_empty() || !l.image.is_empty())
+        .collect()
+}
+
+/// Everyone a Blend is for, in the order they first come up in its songs.
+pub fn listeners(tracks: &[Track]) -> Vec<Listener> {
+    let mut all: Vec<Listener> = Vec::new();
+    for listener in tracks.iter().flat_map(|t| &t.listeners) {
+        if !all.iter().any(|l| l.name == listener.name) {
+            all.push(listener.clone());
+        }
+    }
+    all
 }
 
 impl Track {
@@ -234,6 +284,7 @@ fn track_of(data: &Value, uri: &str) -> Option<Track> {
         duration_ms: duration,
         explicit: text(data, "/contentRating/label") == "EXPLICIT",
         uid: String::new(),
+        listeners: Vec::new(),
     })
 }
 
@@ -327,11 +378,20 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
         };
         if let Some(mut track) = track_of(data, &uri) {
             track.uid = text(entry, "/uid");
+            track.listeners = listeners_of(entry);
             tracks.push(track);
         }
     })?;
     let head = head.unwrap_or(Playlist { id: id.to_string(), ..Playlist::default() });
     Ok((head, tracks))
+}
+
+/// Spotify's own answer for a playlist's first songs, as it comes, for
+/// looking into what it sends (`--probe spotify-raw`).
+pub fn playlist_raw(http: &ureq::Agent, cookie: &str, id: &str) -> Result<Value, String> {
+    let token = crate::spotify_token::web_token(http, cookie)?;
+    let vars = json!({ "uri": format!("spotify:playlist:{id}"), "enableWatchFeedEntrypoint": false, "offset": 0, "limit": 25 });
+    query(http, &token, PLAYLIST, vars)
 }
 
 /// A cheap fingerprint of a playlist or of Liked Songs, which changes
@@ -708,6 +768,7 @@ fn track_from_json(v: &Value) -> Option<Track> {
         duration_ms: v.get("ms").and_then(Value::as_u64).unwrap_or(0),
         explicit: v.get("explicit").and_then(Value::as_bool).unwrap_or(false),
         uid: String::new(),
+        listeners: Vec::new(),
     })
 }
 
@@ -842,6 +903,11 @@ fn meta(tracks: &[Track]) -> String {
 /// Music song; until then it has no video id. The names stay Spotify's,
 /// which is what the playlist shows on Spotify, with YouTube Music's links
 /// to the artists and album where the names agree.
+/// A song's Blend listeners who have a picture to show.
+fn pictured(track: &Track) -> impl Iterator<Item = &Listener> {
+    track.listeners.iter().filter(|l| !l.image.is_empty())
+}
+
 pub fn song_item(track: &Track, found: Option<&Item>) -> Item {
     let artists = track
         .artists
@@ -872,6 +938,10 @@ pub fn song_item(track: &Track, found: Option<&Item>) -> Item {
             .and_then(|f| f.album.as_ref())
             .map(|(_, id)| (track.album.clone(), id.clone())),
         explicit: track.explicit,
+        // A Blend's listeners the song is there for, beside it.
+        added_by: pictured(track).map(|l| l.image.clone()).collect(),
+        added_by_names: pictured(track).map(|l| l.name.clone()).collect(),
+        added_by_notes: pictured(track).map(|l| l.note.clone()).collect(),
         ..Item::default()
     }
 }
@@ -935,6 +1005,8 @@ pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Tra
         meta: meta(&tracks),
         about: list.about.clone(),
         thumb: list.thumb.clone(),
+        // A Blend: who it's for, under its title.
+        listeners: listeners(&tracks).into_iter().map(|l| l.image).filter(|i| !i.is_empty()).collect(),
         ..Header::default()
     };
     let page = Page {
@@ -1016,8 +1088,9 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
 }
 
 /// Raised when matching learns to find songs it missed before, so those
-/// misses are retried. 2: videos by the artist count.
-const MATCHING_VERSION: u64 = 2;
+/// misses are retried. 2: videos by the artist count. 3: YouTube's own
+/// search, for songs too new for YouTube Music's.
+const MATCHING_VERSION: u64 = 3;
 
 fn remember(track: &Track, found: Option<&Item>) {
     let entry = match found {
@@ -1215,23 +1288,29 @@ fn video_title(title: &str, artists: &[String]) -> String {
 enum Source {
     Songs,
     Videos,
+    /// YouTube's own search, for a song too new for YouTube Music's.
+    YouTube,
 }
 
 /// The best result for the song with its score. Between results that fit
 /// as well, the one played most wins: the original over a re-upload. An
 /// error when the search itself did not go through.
 fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Result<Option<(f32, Item)>, ()> {
-    let tab = if source == Source::Videos { 2 } else { 1 };
-    let page = client.search_in(query, tab).map_err(|_| ())?;
+    let items: Vec<Item> = match source {
+        Source::YouTube => crate::youtube_songs::search(client, query).map_err(|_| ())?,
+        _ => {
+            let tab = if source == Source::Videos { 2 } else { 1 };
+            let page = client.search_in(query, tab).map_err(|_| ())?;
+            page.shelves.into_iter().flat_map(|s| s.items).collect()
+        }
+    };
     let rank = |(s, i): &(f32, Item)| *s as f64 + 0.1 * (1.0 + plays_in(&i.subtitle)).log10();
-    Ok(page
-        .shelves
+    Ok(items
         .into_iter()
-        .flat_map(|s| s.items)
         .filter(|i| i.video_id.is_some())
         .filter_map(|i| {
             let judged = match source {
-                Source::Songs => score(track, &i)?,
+                Source::Songs | Source::YouTube => score(track, &i)?,
                 Source::Videos => {
                     let as_song = Item {
                         title: video_title(&i.title, &track.artists),
@@ -1259,6 +1338,9 @@ pub fn find(client: &Client, track: &Track) -> Option<Item> {
         (format!("{} {artist}", track.title), Source::Songs),
         (format!("{bare} {}", track.artists.join(" ")), Source::Songs),
         (format!("{bare} {artist}"), Source::Videos),
+        // A song out today plays on YouTube Music before its search knows
+        // it; YouTube's search has the artist's upload of it already.
+        (format!("{bare} {artist}"), Source::YouTube),
     ];
     let mut best: Option<(f32, Item)> = None;
     let mut failed = false;
@@ -1466,6 +1548,27 @@ pub fn forget_copy(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blend_says_who_each_song_is_for() {
+        let users = r#"{"attributed_users":[{"username":"a","display_name":"Eli","image_url":"https://i.scdn.co/image/eli","description":"Listened to this song"},{"username":"b","display_name":"seidey!","image_url":"https://i.scdn.co/image/seidey","description":"Listened to this artist"}]}"#;
+        let entry = json!({ "attributes": [
+            { "key": "multiUserAttributionMetadata", "value": users },
+            { "key": "shuffle.group_shuffle", "value": "cluster0" },
+        ]});
+        let listeners = listeners_of(&entry);
+        let names: Vec<_> = listeners.iter().map(|l| (l.name.as_str(), l.note.as_str())).collect();
+        assert_eq!(names, vec![("Eli", "Listened to this song"), ("seidey!", "Listened to this artist")]);
+        let one = Track { listeners: listeners[1..].to_vec(), ..Track::default() };
+        let both = Track { listeners, ..Track::default() };
+        // Everyone once, in the order they first come up.
+        assert_eq!(super::listeners(&[one.clone(), both]).len(), 2);
+        let item = song_item(&one, None);
+        assert_eq!(item.added_by, vec!["https://i.scdn.co/image/seidey".to_string()]);
+        assert_eq!(item.added_by_notes, vec!["Listened to this artist".to_string()]);
+        // Any other playlist's songs are for no one in particular.
+        assert!(listeners_of(&json!({ "attributes": [] })).is_empty());
+    }
 
     #[test]
     fn search_lists_matching_playlists_first() {

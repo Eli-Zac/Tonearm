@@ -34,6 +34,13 @@ pub struct MixSettings {
     pub out_shift: f64,
     pub in_shift: f64,
     pub bars: u32,
+    /// Which way of finding mix points the shifts count from; passed back
+    /// as it came.
+    pub timing: u8,
+    /// Rides the tempo (Automix's Experimental style); passed back as it
+    /// came.
+    #[uniffi(default = false)]
+    pub ride: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -84,8 +91,16 @@ pub struct MixPicture {
     pub left: f64,
     pub right: f64,
     pub in_speed: f64,
+    /// Seconds of the transition between the beat lines a dragged song
+    /// snaps to.
+    pub step: f64,
     pub out_start: f64,
     pub in_from: f64,
+    /// Each song's own beats as drawn: x in the picture's 340 units, then
+    /// the beat's number from a bar's start, in pairs. The marks shown on
+    /// a song while it is dragged.
+    pub out_marks: Vec<f32>,
+    pub in_marks: Vec<f32>,
     pub palette: MixPalette,
 }
 
@@ -112,7 +127,7 @@ impl From<Settings> for MixSettings {
             preset: Preset::OFFERED
                 .iter()
                 .position(|preset| *preset == settings.preset)
-                .map_or(5, |index| index as u32),
+                .map_or(Preset::OFFERED.len() as u32, |index| index as u32),
             volume: index_of(&VOLUME_CHOICES, settings.volume) as u32,
             eq: index_of(&EQ_CHOICES, settings.eq) as u32,
             filter: index_of(&FILTER_CHOICES, settings.filter) as u32,
@@ -123,6 +138,8 @@ impl From<Settings> for MixSettings {
             out_shift: settings.out_shift,
             in_shift: settings.in_shift,
             bars: settings.bars,
+            timing: settings.timing,
+            ride: settings.ride,
         }
     }
 }
@@ -132,10 +149,11 @@ impl TryFrom<&MixSettings> for Settings {
 
     fn try_from(settings: &MixSettings) -> Result<Self, Self::Error> {
         use transition::*;
-        let preset = match settings.preset {
-            0..=4 => Preset::OFFERED[settings.preset as usize],
-            5 => Preset::Custom,
-            _ => return Err("Unknown transition preset".into()),
+        let index = settings.preset as usize;
+        let preset = match Preset::OFFERED.get(index) {
+            Some(preset) => *preset,
+            None if index == Preset::OFFERED.len() => Preset::Custom,
+            None => return Err("Unknown transition preset".into()),
         };
         if !LENGTH_CHOICES.iter().any(|(bars, _)| *bars == settings.bars) {
             return Err("Unknown transition length".into());
@@ -155,6 +173,8 @@ impl TryFrom<&MixSettings> for Settings {
             out_shift: settings.out_shift,
             in_shift: settings.in_shift,
             bars: settings.bars,
+            timing: settings.timing,
+            ride: settings.ride,
         })
     }
 }
@@ -188,6 +208,12 @@ fn settings_for(from: &pages::Item, to: &pages::Item, out: Option<&Analysis>, in
         .unwrap_or_else(|| Settings::auto(out, inn, true))
 }
 
+/// When each of two songs sings, as far as their lyrics are known, so the
+/// editor shows the mix as it will play.
+fn voices_of(from: &pages::Item, to: &pages::Item) -> Option<transition::Voices> {
+    Some(transition::Voices::of(from.video_id.as_deref()?, to.video_id.as_deref()?))
+}
+
 fn editor_data(
     from: &pages::Item,
     to: &pages::Item,
@@ -199,7 +225,8 @@ fn editor_data(
     let out_length = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
     let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
     let step = tonearm_core::mix_editor::drag_step(&settings, out, out_length, inn, mix_length, false);
-    let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step);
+    let voices = voices_of(from, to);
+    let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step, voices.as_ref());
     MixEditorData {
         settings: settings.into(),
         presets: data.presets,
@@ -256,8 +283,11 @@ fn editor_data(
             left: data.picture.left,
             right: data.picture.right,
             in_speed: data.picture.in_speed,
+            step: data.picture.step,
             out_start: data.picture.out_start,
             in_from: data.picture.in_from,
+            out_marks: data.picture.out_marks.iter().flat_map(|&(x, n)| [x, n as f32]).collect(),
+            in_marks: data.picture.in_marks.iter().flat_map(|&(x, n)| [x, n as f32]).collect(),
             palette: MixPalette {
                 out_wave: data.picture.palette.out_wave,
                 in_wave: data.picture.palette.in_wave,
@@ -491,6 +521,7 @@ impl Tonearm {
             out_length,
             inn.as_ref(),
             mix_length,
+            voices_of(&from, &to).as_ref(),
         )?
         .into())
     }
@@ -534,7 +565,10 @@ impl Tonearm {
         let inn = analysis(&to);
         let duration = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
         let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
-        let plan = transition::plan(current, out.as_ref(), duration, inn.as_ref(), mix_length);
+        // As the player will plan it, voices and all, so the preview starts
+        // just before the mix it plays.
+        let voices = transition::Voices::of(&from_id, &to_id);
+        let plan = transition::plan_with(current, out.as_ref(), duration, inn.as_ref(), mix_length, Some(&voices));
         let start = (plan.out_at.unwrap_or(duration - plan.length) - 5.0).max(0.0);
         let picture = tonearm_core::mix_editor::picture_data(
             &plan,
@@ -552,14 +586,8 @@ impl Tonearm {
             return Err("Both songs need a video id".to_string().into());
         }
         let start_ms = (start * 1000.0) as u64;
-        // A remote: the active device plays it, from the same place, mixed.
-        if self.connect_play_list(&songs, 0, Some(start_ms), true) {
-            return Ok(());
-        }
-        *self.resume_at.lock().unwrap() = Some((from_id.clone(), start_ms));
-        self.set_queue_from_playlist(songs, 0, None)?;
-        *self.preview_mix.lock().unwrap() = Some(crate::PreviewMix {
-            from: from_id,
+        let preview = crate::PreviewMix {
+            from: from_id.clone(),
             to: to_id,
             settings: current,
             out_start: plan.out_at.unwrap_or(duration - plan.length),
@@ -567,7 +595,18 @@ impl Tonearm {
             speed: picture.in_speed,
             left: picture.left,
             right: picture.right,
-        });
+        };
+        // A remote: the active device plays it, from the same place, mixed.
+        // Kept here too, so the editor's playhead follows that device.
+        // Its choices go too, saved or not, so the device plays the mix
+        // this editor shows.
+        if self.connect_play_list(&songs, 0, Some(start_ms), true, Some(&current)) {
+            *self.preview_mix.lock().unwrap() = Some(preview);
+            return Ok(());
+        }
+        *self.resume_at.lock().unwrap() = Some((from_id, start_ms));
+        self.set_queue_from_playlist(songs, 0, None)?;
+        *self.preview_mix.lock().unwrap() = Some(preview);
         // The old plan for the pair was for other settings.
         self.plans.lock().unwrap().forget();
         self.mix_mode.store(true, Ordering::SeqCst);
@@ -579,18 +618,10 @@ impl Tonearm {
     pub fn mix_preview_position(&self) -> Option<f32> {
         let preview = self.preview_mix.lock().unwrap();
         let preview = preview.as_ref()?;
-        let song = self.current_song()?;
-        // What is heard, not what the mixer has made: while casting, the
-        // device plays the stream a moment behind it.
-        let status = &self.audio.status;
-        let position = status
-            .position_ms
-            .load(Ordering::SeqCst)
-            .saturating_sub(status.lag_ms.load(Ordering::SeqCst)) as f64
-            / 1000.0;
-        let at = if song.video_id == preview.from {
+        let (video_id, position) = self.preview_heard()?;
+        let at = if video_id == preview.from {
             position - preview.out_start
-        } else if song.video_id == preview.to {
+        } else if video_id == preview.to {
             (position - preview.in_from) / preview.speed
         } else {
             return None;
@@ -606,15 +637,42 @@ impl Tonearm {
         let Some(preview) = preview.as_ref() else {
             return false;
         };
-        let Some(song) = self.current_song() else {
+        let Some((video_id, _)) = self.preview_heard() else {
             return false;
         };
-        if song.video_id != preview.from && song.video_id != preview.to {
+        if video_id != preview.from && video_id != preview.to {
             return false;
+        }
+        // A remote's device says only whether it plays: paused counts, as
+        // here, until another song comes on.
+        if self.connect_remote_view().is_some() {
+            return true;
         }
         !matches!(
             self.audio.status.state.load(Ordering::SeqCst),
             tonearm_core::audio::ENDED | tonearm_core::audio::FAILED
         )
+    }
+}
+
+impl Tonearm {
+    /// The song heard and where in it, in seconds: this phone's, or, while
+    /// it is a Tonearm Connect remote, the active device's as it last said
+    /// and run on since.
+    fn preview_heard(&self) -> Option<(String, f64)> {
+        if let Some(remote) = self.connect_remote_view() {
+            let song = remote.songs.first()?;
+            return Some((song.video_id.clone(), remote.clock.position_ms() as f64 / 1000.0));
+        }
+        let song = self.current_song()?;
+        // What is heard, not what the mixer has made: while casting, the
+        // device plays the stream a moment behind it.
+        let status = &self.audio.status;
+        let position = status
+            .position_ms
+            .load(Ordering::SeqCst)
+            .saturating_sub(status.lag_ms.load(Ordering::SeqCst)) as f64
+            / 1000.0;
+        Some((song.video_id, position))
     }
 }

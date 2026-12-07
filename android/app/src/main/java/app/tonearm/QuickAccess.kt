@@ -51,20 +51,25 @@ private const val PER_PAGE = 9
 
 /**
  * Quick access at the top of Home: the pins the desktop's side menu
- * lists, then what you opened and played lately, three by three and
+ * lists, then YouTube Music's own picks for its Speed dial (its home's
+ * "Listen again", which Home no longer shows as a shelf), three by three and
  * swiped page to page, as YouTube Music's app lays its own out, with the
  * titles on the covers (`QuickCard`). A tap opens or plays, a long press
  * gives the menu.
  */
 @Composable
 fun QuickAccessShelf(core: Core, actions: Actions) {
-    val tiles by produceState(QuickAccess.shown, QuickAccess.version, Prefs.version) {
+    // Null until the first read is in: then its bones hold the place, so
+    // Home's shelves don't jump down when the tiles come.
+    val read by produceState(QuickAccess.shown.takeIf { QuickAccess.shownAt != null }, QuickAccess.version, Prefs.version) {
         val at = QuickAccess.version to Prefs.version
         if (QuickAccess.shownAt == at && QuickAccess.shown.isNotEmpty()) return@produceState
-        value = withContext(Dispatchers.IO) { runCatching { core.quickAccessTiles() }.getOrDefault(emptyList()) }
-        QuickAccess.shown = value
+        val found = withContext(Dispatchers.IO) { runCatching { core.quickAccessTiles() }.getOrDefault(emptyList()) }
+        QuickAccess.shown = found
         QuickAccess.shownAt = at
+        value = found
     }
+    val tiles = read ?: return QuickAccessSkeleton()
     if (tiles.isEmpty()) return
     val pages = (tiles.size + PER_PAGE - 1) / PER_PAGE
     Column(Modifier.fillMaxWidth()) {
@@ -107,6 +112,25 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     }
 }
 
+/** Quick access while its tiles are first read: its title, and three rows
+ *  of three square bones in the tiles' places, the same size and spacing. */
+@Composable
+private fun QuickAccessSkeleton() {
+    Column(Modifier.fillMaxWidth()) {
+        Title(
+            "Quick access", size = 20.sp, weight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 10.dp),
+        )
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            repeat(3) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f), RoundedCornerShape(Tonearm.radius)) }
+                }
+            }
+        }
+    }
+}
+
 /** A square tile with the card corners, sized to its column: the art
  *  filling it (an artist's round, on the tile), darkening toward the
  *  bottom, where the title sits on it with an arrow, as YouTube Music's
@@ -125,10 +149,24 @@ private fun QuickCard(tile: QuickTile, actions: Actions, modifier: Modifier) {
                 onLongClick = { actions.menu(item) },
             ),
     ) {
+        // A bone sweeps where the cover is coming, as on every other cover
+        // (`Art`), stopping after a while if it never comes.
+        val model = item.thumb.ifEmpty { null }
+        var loading by remember(model) { mutableStateOf(model != null) }
+        LaunchedEffect(model) {
+            kotlinx.coroutines.delay(8000)
+            loading = false
+        }
+        if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
         AsyncImage(
-            model = item.thumb.ifEmpty { null },
+            model = model,
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            onState = {
+                if (it is coil3.compose.AsyncImagePainter.State.Success || it is coil3.compose.AsyncImagePainter.State.Error) {
+                    loading = false
+                }
+            },
             modifier = Modifier.fillMaxSize().then(if (item.round()) Modifier.clip(CircleShape) else Modifier),
         )
         // Dark from about halfway down, so white words read on any cover.

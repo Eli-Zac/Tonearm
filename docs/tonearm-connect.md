@@ -139,9 +139,21 @@ before B confirms. One move at a time per account.
 
 The hub doesn't pick one; each device works it out the same way from the
 states it has (`connect::active`). A device's state carries `since`, the
-server's time it last started playing. Among the devices that report a
-state (not null), the one with the latest `since` is active (0 for one that
-hasn't played since it opened; ties go by device id, so every device agrees).
+server's time it last started playing, and `paused_at`, the server's time it
+stopped. Only a device that **holds** playback can be active: one that plays,
+or stopped less than 10 minutes ago (`connect::HOLD_MS`). Among those, the
+one with the latest `since` is active (ties go by device id, so every device
+agrees). With none holding it, no device is active: each plays its own
+until one starts playing, which takes it. So opening the app never takes
+playback (a device that only opened holds nothing), and a laptop that
+played this morning doesn't take over a phone opened again tonight.
+
+A device keeps its hold across a restart: it saves `since` and until when
+it played (`connect-hold` in the store, every 15 s while playing), so
+quitting the app or swiping it away and opening it again within the 10
+minutes finds it still the active device. Becoming a remote or moving
+playback away clears it.
+
 A device that isn't active sends a null state and shows the active one's.
 
 So starting to play on the phone while the laptop plays makes the phone

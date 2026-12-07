@@ -4,7 +4,7 @@
 //! docs/collab-playlists.md.
 
 use crate::innertube::model::{Item, Vote, VoteMine};
-use crate::{on_ui, App, CollabMember, Place, Route, Target};
+use crate::{on_ui, App, CollabMember, Place, Route, SongPerson, Target};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 use tonearm_core::collab::{self, Invite, Panel, Privacy};
@@ -22,6 +22,11 @@ pub struct CollabUi {
     pub new_with: Option<Item>,
     /// The page header's member avatars, filled as they load.
     pub header_members: Rc<VecModel<Image>>,
+    /// The page header's listener avatars (a Blend), filled as they load.
+    pub header_listeners: Rc<VecModel<Image>>,
+    /// The people card's people, and which opening it is for.
+    pub people: Rc<VecModel<SongPerson>>,
+    pub people_generation: u64,
     /// Edit playlist: the playlist and what it was as the dialog opened,
     /// so Save sends only what changed.
     pub edit: Option<EditStart>,
@@ -63,11 +68,75 @@ impl App {
         data.can_vote = can_vote;
         data.votes = votes;
         data.vote_mine = mine;
-        if let (Some(url), Some(Target::Page { generation, id })) = (item.added_by.first(), target) {
-            let image = self.thumb(url, 22, Target::AddedBy { generation, id });
+        if let (false, Some(Target::Page { generation, id })) = (item.added_by.is_empty(), target) {
+            // Up to three faces, overlapping: who added it, or who a Blend
+            // has it for.
+            let urls: Vec<&String> = item.added_by.iter().take(3).collect();
+            let faces: Vec<Image> = urls
+                .iter()
+                .enumerate()
+                .map(|(index, url)| self.thumb(url, 22, Target::AddedBy { generation, id, index }).unwrap_or_default())
+                .collect();
             data.has_added_by = true;
-            data.added_by = image.unwrap_or_default();
+            data.added_by = faces.first().cloned().unwrap_or_default();
+            data.faces = ModelRc::new(VecModel::from(faces));
         }
+    }
+
+    /// The header's listener avatars (a Blend, a Taste match), as a model
+    /// filled as they load.
+    pub(crate) fn header_listeners(self: &Rc<Self>, generation: u64, urls: &[String]) -> ModelRc<Image> {
+        let model: Rc<VecModel<Image>> = Rc::new(VecModel::from(vec![Image::default(); urls.len()]));
+        self.collab.borrow_mut().header_listeners = model.clone();
+        for (index, url) in urls.iter().enumerate() {
+            if let Some(image) = self.thumb(url, 26, Target::HeaderListener { generation, index }) {
+                model.set_row_data(index, image);
+            }
+        }
+        model.into()
+    }
+
+    /// A song's faces clicked: its people card, as Spotify's, with the
+    /// cover, the song, and each person with what they did.
+    pub(crate) fn show_song_people(self: &Rc<Self>, id: usize) {
+        let Some(item) = self.page.borrow().items.get(id).cloned() else { return };
+        if item.added_by.is_empty() {
+            return;
+        }
+        let generation = {
+            let mut ui = self.collab.borrow_mut();
+            ui.people_generation += 1;
+            ui.people_generation
+        };
+        let people: Vec<SongPerson> = item
+            .added_by
+            .iter()
+            .enumerate()
+            .map(|(index, url)| SongPerson {
+                face: self.thumb(url, 104, Target::People { generation, index: Some(index) }).unwrap_or_default(),
+                name: item.added_by_names.get(index).cloned().unwrap_or_default().into(),
+                // Spotify says why for each ("Listened to this artist"); a
+                // collaborative playlist's people added it.
+                note: item
+                    .added_by_notes
+                    .get(index)
+                    .filter(|n| !n.is_empty())
+                    .map(String::as_str)
+                    .unwrap_or("Added this song")
+                    .into(),
+            })
+            .collect();
+        let model = Rc::new(VecModel::from(people));
+        self.collab.borrow_mut().people = model.clone();
+        let cover = self.thumb(&item.thumb, 600, Target::People { generation, index: None });
+        self.ui.set_people_cover(cover.unwrap_or_default());
+        self.ui.set_people_title(item.title.as_str().into());
+        let artists = item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        let album = item.album.as_ref().map(|(name, _)| name.as_str()).unwrap_or_default();
+        let line = [artists.as_str(), album].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{2022} ");
+        self.ui.set_people_line(line.into());
+        self.ui.set_people_list(model.into());
+        self.ui.set_people_open(true);
     }
 
     /// The header's member avatars, as a model filled as they load.
@@ -86,14 +155,41 @@ impl App {
     /// target is not one of these.
     pub(crate) fn place_collab_thumb(&self, target: &Target, image: Image) -> bool {
         match *target {
-            Target::AddedBy { generation, id } => {
+            Target::AddedBy { generation, id, index } => {
                 let page = self.page.borrow();
                 if page.generation == generation {
                     if let Some(Place::Row(row) | Place::Extra(row)) = page.places.get(id) {
                         if let Some(mut data) = page.rows.row_data(*row) {
-                            data.item.added_by = image;
-                            data.item.has_added_by = true;
-                            page.rows.set_row_data(*row, data);
+                            if index < data.item.faces.row_count() {
+                                data.item.faces.set_row_data(index, image.clone());
+                            }
+                            if index == 0 {
+                                data.item.added_by = image;
+                                data.item.has_added_by = true;
+                                page.rows.set_row_data(*row, data);
+                            }
+                        }
+                    }
+                }
+            }
+            Target::HeaderListener { generation, index } => {
+                if self.page.borrow().generation == generation {
+                    let model = self.collab.borrow().header_listeners.clone();
+                    if index < model.row_count() {
+                        model.set_row_data(index, image);
+                    }
+                }
+            }
+            Target::People { generation, index } => {
+                let ui = self.collab.borrow();
+                if ui.people_generation == generation {
+                    match index {
+                        None => self.ui.set_people_cover(image),
+                        Some(index) => {
+                            if let Some(mut person) = ui.people.row_data(index) {
+                                person.face = image;
+                                ui.people.set_row_data(index, person);
+                            }
                         }
                     }
                 }

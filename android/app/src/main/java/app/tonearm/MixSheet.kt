@@ -1,5 +1,12 @@
 package app.tonearm
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -8,7 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -208,6 +215,28 @@ fun MixSheet(
         onDispose { if (stillPreviewing) Prefs.scope.launch { runCatching { core.pause() } } }
     }
 
+    // Leaving with changes not saved asks first, as the desktop does: by the
+    // close button or by Back.
+    var asking by remember { mutableStateOf(false) }
+    fun leave() {
+        if (data?.changed == true) asking = true else onClose()
+    }
+    androidx.activity.compose.BackHandler { leave() }
+    if (asking) {
+        ConfirmDialog(
+            title = "Discard changes?",
+            text = "If you go back now, you'll lose your changes.",
+            confirm = "Discard",
+            cancel = "Keep editing",
+            danger = true,
+            onDismiss = { asking = false },
+            onConfirm = {
+                asking = false
+                onClose()
+            },
+        )
+    }
+
     fun update(change: suspend (MixSettings) -> MixSettings) {
         scope.launch {
             mutex.withLock {
@@ -274,7 +303,7 @@ fun MixSheet(
                     }
                 }
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClose),
+                    Modifier.size(36.dp).clip(CircleShape).clickable(onClick = ::leave),
                     contentAlignment = Alignment.Center,
                 ) {
                     Title("×", size = 25.sp, color = Tonearm.dim, weight = FontWeight.Normal)
@@ -326,10 +355,16 @@ fun MixSheet(
                             }
                         }
                     }
+                    // How many bars, on the card's bottom edge as Spotify's.
+                    data?.choices?.firstOrNull()?.let { length ->
+                        LengthPill(length, Modifier.align(Alignment.BottomCenter).offset(y = 15.dp)) { picked ->
+                            update { current -> core.mixEditorChoice(current, 0u, picked.toUInt()) }
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(24.dp))
             SongLine(
                 to, data?.to?.bpm, data?.to?.camelot, data?.to?.keyColor,
                 data == null || data?.to?.analyzing == true, data?.whyUnmatched,
@@ -381,6 +416,8 @@ fun MixSheet(
                 Spacer(Modifier.height(6.dp))
             } else {
                 data!!.choices.forEachIndexed { index, choice ->
+                    // Length is the pill on the picture.
+                    if (index == 0) return@forEachIndexed
                     ChoiceRow(choice) { picked ->
                         update { current -> core.mixEditorChoice(current, index.toUInt(), picked.toUInt()) }
                     }
@@ -489,6 +526,26 @@ private fun ChoiceRow(choice: MixEditorChoice, onPick: (Int) -> Unit) {
     }
 }
 
+/** How many bars the mix lasts, as Spotify's pill on the picture: opens the
+ *  lengths to pick from. */
+@Composable
+private fun LengthPill(choice: MixEditorChoice, modifier: Modifier, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(
+        modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xFF3A3A3F))
+            .clickable { open = true }.padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Title(choice.options.getOrElse(choice.selected.toInt()) { "" }, size = 13.sp, weight = FontWeight.SemiBold)
+    }
+    if (open) {
+        ChoicePicker(choice.title, null, choice.options, choice.selected.toInt(), onDismiss = { open = false }) {
+            open = false
+            onPick(it)
+        }
+    }
+}
+
 @Composable
 private fun ToggleRow(title: String, on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
     Row(
@@ -554,33 +611,115 @@ private fun MixPictureView(
     }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var dragSide by remember { mutableIntStateOf(-1) }
-    var dragPixels by remember { mutableFloatStateOf(0f) }
+    // How far the finger has gone, in the picture's 340 units.
+    var dragUnits by remember { mutableFloatStateOf(0f) }
     val scaleFactor = size.width.coerceAtLeast(1).toFloat() / 340f
+    // A beat across the picture, in its units: a dragged song snaps to the
+    // beat lines, as Spotify's, easing there so the eye can follow.
+    val step = if (picture.span > 0f) (picture.step / picture.span * 340.0).toFloat() else 0f
+    // Beats this many apart are marked, as the grid has them (`grid_every`
+    // in Rust): a long mix's thin out to bars and phrases rather than crowd,
+    // the green marks on the bars or phrases drawn brighter. Songs snap to
+    // the marks shown, but never further than a bar.
+    val every = run {
+        var e = 1
+        while (step > 0f && step * e < 7f && e < 1024) e *= 2
+        e
+    }
+    val major = run {
+        var m = 4
+        while (m <= every) m *= 4
+        m
+    }
+    val snapStep = step * minOf(every, 4)
+    fun snapped(units: Float) = if (snapStep > 0f) kotlin.math.round(units / snapStep) * snapStep else units
+    val scope = rememberCoroutineScope()
+    // Let go, a song stays where it was shown until the picture is drawn
+    // again with it there, rather than jumping back first. New offsets come
+    // with the new picture, in the same frame: reset a frame later, the new
+    // picture showed once shifted by the old drag as well.
+    // Kept in one holder that the drag handler reads each time, not a value
+    // it caught when it started: it starts once, so a caught list went stale
+    // after the first redraw, and later drags moved offsets no longer drawn.
+    val offsets = remember { object { var picture: uniffi.tonearm_android.MixPicture? = null; var list = listOf(Animatable(0f), Animatable(0f)) } }
+    if (offsets.picture != picture) {
+        offsets.picture = picture
+        offsets.list = listOf(Animatable(0f), Animatable(0f))
+    }
+    val shown = offsets.list
+    fun glide(side: Int, to: Float) {
+        val target = offsets.list[side]
+        scope.launch { target.animateTo(to, tween(160, easing = FastOutSlowInEasing)) }
+    }
+    // The song whose arrows show: a tap on it, for a few seconds. A beat
+    // that way each tap, as Spotify's arrows on hover.
+    var arrowsFor by remember { mutableIntStateOf(-1) }
+    var arrowsAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(arrowsFor, arrowsAt) {
+        if (arrowsFor >= 0) {
+            delay(4000)
+            arrowsFor = -1
+        }
+    }
+    // Arrow taps add up, then go in together a moment later.
+    var nudged by remember { mutableStateOf(listOf(0f, 0f)) }
+    LaunchedEffect(nudged) {
+        if (nudged.all { it == 0f }) return@LaunchedEffect
+        delay(280)
+        val moves = nudged
+        nudged = listOf(0f, 0f)
+        moves.forEachIndexed { side, units ->
+            if (units != 0f) onDrag(side, (-units / 340f * picture.span).toDouble(), false)
+        }
+    }
+    fun nudge(side: Int, beats: Int) {
+        arrowsAt = System.nanoTime()
+        nudged = nudged.toMutableList().also { it[side] += beats * step }
+        glide(side, nudged[side])
+    }
     val paths = remember(picture) {
         listOf(
             picture.bars, picture.beats, picture.outWave, picture.outLow, picture.inWave, picture.inLow,
             picture.effect, picture.filter, picture.bass, picture.volume,
         ).map { command -> PathParser().parsePathString(command).toPath() }
     }
+    Box {
     Canvas(
         Modifier.fillMaxWidth().aspectRatio(340f / 230f).onSizeChanged { size = it }
-            .pointerInput(picture.span, scaleFactor) {
-                detectDragGestures(
+            .pointerInput(picture.span) {
+                detectTapGestures { point ->
+                    arrowsFor = if (point.y < size.height / 2f) 0 else 1
+                    arrowsAt = System.nanoTime()
+                }
+            }
+            // Sideways only: a swipe up or down that starts on the picture
+            // scrolls the sheet, as anywhere else.
+            .pointerInput(picture.span, scaleFactor, step) {
+                detectHorizontalDragGestures(
                     onDragStart = { point ->
                         dragSide = if (point.y < size.height / 2f) 0 else 1
-                        dragPixels = 0f
+                        dragUnits = 0f
+                        arrowsFor = -1
                     },
                     onDragEnd = {
                         val side = dragSide
-                        val seconds = -dragPixels / size.width.coerceAtLeast(1) * picture.span
+                        val units = snapped(dragUnits)
                         dragSide = -1
-                        dragPixels = 0f
-                        if (side >= 0 && seconds != 0f) onDrag(side, seconds.toDouble(), false)
+                        dragUnits = 0f
+                        if (side >= 0 && units != 0f) onDrag(side, (-units / 340f * picture.span).toDouble(), false)
+                        else if (side >= 0) glide(side, 0f)
                     },
-                    onDragCancel = { dragSide = -1; dragPixels = 0f },
-                    onDrag = { change, amount ->
+                    onDragCancel = {
+                        if (dragSide >= 0) glide(dragSide, 0f)
+                        dragSide = -1
+                        dragUnits = 0f
+                    },
+                    onHorizontalDrag = { change, amount ->
                         change.consume()
-                        dragPixels += amount.x
+                        val before = snapped(dragUnits)
+                        dragUnits += amount / scaleFactor
+                        val now = snapped(dragUnits)
+                        if (now != before && dragSide >= 0) glide(dragSide, now)
                     },
                 )
             },
@@ -588,20 +727,27 @@ private fun MixPictureView(
         if (size.width <= 0) return@Canvas
         val color = picture.palette
         scale(scaleFactor, scaleFactor, pivot = Offset.Zero) {
+            // The card, with the beat grid on it as Spotify's: a thin line
+            // down it each beat, brighter each bar.
+            val card = androidx.compose.ui.geometry.RoundRect(
+                picture.cardFrom * 340f, 0f, picture.cardTo * 340f, 230f,
+                androidx.compose.ui.geometry.CornerRadius(12f),
+            )
             drawRoundRect(
                 Color(0x0FFFFFFF),
-                topLeft = Offset(picture.cardFrom * 340f, 0f),
-                size = androidx.compose.ui.geometry.Size((picture.cardTo - picture.cardFrom) * 340f, 230f),
+                topLeft = Offset(card.left, 0f),
+                size = androidx.compose.ui.geometry.Size(card.width, 230f),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f),
             )
-            drawPath(paths[0], Color(0x0CFFFFFF), style = Stroke(1f))
-            drawPath(paths[1], Color(0x22FFFFFF), style = Stroke(1f))
-            val shift = if (dragSide >= 0) dragPixels / scaleFactor else 0f
+            clipPath(Path().apply { addRoundRect(card) }) {
+                drawPath(paths[1], Color(0x12FFFFFF), style = Stroke(1f))
+                drawPath(paths[0], Color(0x30FFFFFF), style = Stroke(1f))
+            }
             clipRect(0f, 0f, 340f, 115f) {
                 if (outLoading) {
                     skeletonWaveform(0f, 115f, shimmer)
                 } else {
-                    translate(left = -340f + if (dragSide == 0) shift else 0f) {
+                    translate(left = -340f + shown[0].value) {
                         drawPath(paths[2], Color(color.outWave.toInt()))
                         drawPath(paths[3], Color(color.low.toInt()))
                     }
@@ -611,9 +757,30 @@ private fun MixPictureView(
                 if (inLoading) {
                     skeletonWaveform(115f, 230f, shimmer)
                 } else {
-                    translate(left = -340f + if (dragSide == 1) shift else 0f) {
+                    translate(left = -340f + shown[1].value) {
                         drawPath(paths[4], Color(color.inWave.toInt()))
                         drawPath(paths[5], Color(color.low.toInt()))
+                    }
+                }
+            }
+            // While a song is dragged, as Spotify's: each song's beats between
+            // the two, a dot each and a green mark each bar, the song going
+            // out's above and the one coming in's below, each moving with its
+            // song, so they line up again where it snaps.
+            // The marks are the song's own beats (Rust's `marks`), so they
+            // stay on it wherever it is dragged.
+            if (dragSide >= 0 && step > 0f) {
+                for (side in 0..1) {
+                    val marks = if (side == 0) picture.outMarks else picture.inMarks
+                    val y = if (side == 0) 108f else 122f
+                    var i = 0
+                    while (i + 1 < marks.size) {
+                        val x = marks[i] + shown[side].value
+                        val n = marks[i + 1].toInt()
+                        i += 2
+                        if (x < -4f || x > 344f || n.mod(every) != 0) continue
+                        if (n.mod(major) == 0) drawLine(Color(0xFF1ED760), Offset(x, y - 4.5f), Offset(x, y + 4.5f), 2f)
+                        else drawCircle(Color(0x90FFFFFF), 1.5f, Offset(x, y))
                     }
                 }
             }
@@ -626,5 +793,41 @@ private fun MixPictureView(
                 drawLine(Color(0xFF1ED760), Offset(x, 0f), Offset(x, 230f), 2f)
             }
         }
+    }
+    // The arrows at the ends of the song tapped.
+    val density = LocalDensity.current
+    for (side in 0..1) {
+        val on by animateFloatAsState(if (arrowsFor == side) 1f else 0f, tween(150), label = "arrows")
+        if (on <= 0f) continue
+        val middle = with(density) { (size.height * (if (side == 0) 0.25f else 0.75f)).toDp() }
+        for (right in listOf(false, true)) {
+            Box(
+                Modifier
+                    .align(if (right) Alignment.TopEnd else Alignment.TopStart)
+                    .offset(y = middle - 16.dp)
+                    .padding(horizontal = 4.dp)
+                    .graphicsLayer { alpha = on }
+                    .size(28.dp, 32.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF48484D))
+                    .clickable { nudge(side, if (right) 1 else -1) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(12.dp)) {
+                    // This canvas's own size: a bare `size` here is the
+                    // picture's, which drew the arrow far outside its box.
+                    val w = this.size.width
+                    val chevron = Path().apply {
+                        if (right) {
+                            moveTo(w * 0.33f, w * 0.17f); lineTo(w * 0.67f, w * 0.5f); lineTo(w * 0.33f, w * 0.83f)
+                        } else {
+                            moveTo(w * 0.67f, w * 0.17f); lineTo(w * 0.33f, w * 0.5f); lineTo(w * 0.67f, w * 0.83f)
+                        }
+                    }
+                    drawPath(chevron, Color.White, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+        }
+    }
     }
 }

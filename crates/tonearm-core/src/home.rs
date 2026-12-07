@@ -5,7 +5,8 @@
 use crate::history::{self, History};
 use crate::innertube::model::{Item, Layout, Page, Shelf};
 use crate::innertube::Client;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 /// How many cards each of our own shelves shows.
 const SHELF: usize = 12;
@@ -20,6 +21,102 @@ pub struct Parts {
     dj: Vec<crate::dj::Mix>,
     /// Folded names of the artists the account follows.
     followed: Vec<String>,
+    /// Each daily discover song's radio, by its video id, to say which of
+    /// your songs it sounds like.
+    radios: HashMap<String, Vec<Item>>,
+}
+
+/// The daily discover shelf's title.
+const DISCOVER: &str = "Your daily discover";
+
+/// The radios read for daily discover songs, kept for the day's later
+/// home loads (the songs change once a day).
+fn radio_cache() -> &'static Mutex<HashMap<String, Vec<Item>>> {
+    static KEPT: OnceLock<Mutex<HashMap<String, Vec<Item>>>> = OnceLock::new();
+    KEPT.get_or_init(Default::default)
+}
+
+/// Each daily discover song's radio, read side by side. YouTube Music's
+/// web player doesn't say why it picked them, as its app does ("Sounds
+/// like ..."), so `because` works it out from these.
+fn radios(client: &Client, page: &Page) -> HashMap<String, Vec<Item>> {
+    let ids: Vec<String> = page
+        .shelves
+        .iter()
+        .filter(|s| s.title.eq_ignore_ascii_case(DISCOVER))
+        .flat_map(|s| &s.items)
+        .filter_map(|i| i.video_id.clone())
+        .take(8)
+        .collect();
+    let mut out = HashMap::new();
+    let missing: Vec<String> = {
+        let kept = radio_cache().lock().unwrap();
+        ids.iter()
+            .filter(|id| match kept.get(*id) {
+                Some(radio) => {
+                    out.insert((*id).clone(), radio.clone());
+                    false
+                }
+                None => true,
+            })
+            .cloned()
+            .collect()
+    };
+    let read: Vec<(String, Vec<Item>)> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = missing
+            .iter()
+            .map(|id| scope.spawn(move || (id.clone(), client.queue(Some(id), None).map(|(items, _)| items))))
+            .collect();
+        jobs.into_iter()
+            .filter_map(|j| j.join().ok())
+            .filter_map(|(id, r)| r.ok().map(|items| (id, items)))
+            .collect()
+    });
+    let mut kept = radio_cache().lock().unwrap();
+    if kept.len() > 200 {
+        kept.clear();
+    }
+    for (id, items) in read {
+        kept.insert(id.clone(), items.clone());
+        out.insert(id, items);
+    }
+    out
+}
+
+/// Why a daily discover song was picked, as YouTube Music's app says it:
+/// the song in its radio you like best, played here or on the account
+/// ("Sounds like Rendezvous by Don Toliver"). Empty when none of it is
+/// yours.
+fn because(song: &Item, radio: &[Item], taste: &History, played: &HashSet<String>) -> String {
+    let own = song.video_id.as_deref();
+    let best = radio
+        .iter()
+        .filter(|i| i.video_id.is_some() && i.video_id.as_deref() != own)
+        .map(|i| {
+            let mine = history::key_of(i).is_some_and(|k| played.contains(&k));
+            (i, taste.affinity(i) + if mine { 1.0 } else { 0.0 })
+        })
+        .filter(|(_, score)| *score > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    match best {
+        Some((i, _)) => {
+            let artist = history::artist_of(i);
+            // "Rendezvous", as the app writes it, not "Rendezvous (feat. Yeat)".
+            let lower = i.title.to_lowercase();
+            let cut = ["(feat", "[feat", "(with ", "[with ", "(ft.", "(prod"]
+                .iter()
+                .filter_map(|p| lower.find(p))
+                .min()
+                .unwrap_or(i.title.len());
+            let title = i.title.get(..cut).unwrap_or(&i.title).trim();
+            if artist.is_empty() {
+                format!("Sounds like {title}")
+            } else {
+                format!("Sounds like {title} by {artist}")
+            }
+        }
+        None => String::new(),
+    }
 }
 
 /// Fetches YouTube Music's home and the pages our shelves come from, side
@@ -51,8 +148,10 @@ pub fn fetch(client: &Client) -> Parts {
             follow(client, &mut page);
             page
         });
+        let radios = home.as_ref().map(|page| radios(client, page)).unwrap_or_default();
         Parts {
             home,
+            radios,
             releases: releases.join().ok().flatten(),
             dj: dj.join().unwrap_or_default(),
             played: played.join().ok().flatten(),
@@ -140,6 +239,15 @@ fn shelf(title: &str, items: Vec<Item>) -> Option<Shelf> {
 /// history kept on this computer.
 pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
     let mut home = parts.home?;
+    // Songs the account played, for saying what a discover song sounds like.
+    let played_keys: HashSet<String> = parts
+        .played
+        .iter()
+        .flat_map(|page| &page.shelves)
+        .flat_map(|s| &s.items)
+        .filter_map(history::key_of)
+        .collect();
+    let radios = parts.radios;
 
     // Song mixes and Your daily discover lead the page, laid out as
     // YouTube Music's app has them. Taken out first, so the Discover Mix
@@ -149,8 +257,13 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
         .filter_map(|title| take(&mut home, title))
         .map(|mut shelf| {
             shelf.carousel = true;
-            if shelf.title.eq_ignore_ascii_case("Your daily discover") {
+            if shelf.title.eq_ignore_ascii_case(DISCOVER) {
                 shelf.layout = Layout::Feature;
+                for item in &mut shelf.items {
+                    if let Some(radio) = item.video_id.as_ref().and_then(|id| radios.get(id)) {
+                        item.because = because(item, radio, taste, &played_keys);
+                    }
+                }
             }
             shelf
         })
@@ -165,6 +278,11 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
         shelf.carousel = true;
         shelf
     });
+    // The same picks fill the phone's Quick access after its pins, as
+    // YouTube Music's app fills its Speed dial.
+    if let Some(shelf) = &listen_again {
+        crate::quick_access::set_suggested(&shelf.items);
+    }
 
     // Made for you: every mix, pulled out of whichever shelf it was in.
     let mut mixes = Vec::new();

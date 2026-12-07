@@ -242,6 +242,8 @@ pub(crate) fn refresh() {
     if account::current().is_none() || FETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Shown again, without the last failure while this fetch is under way.
+    bump();
     std::thread::spawn(|| {
         let me = friends::me();
         let list = match &me {
@@ -382,7 +384,9 @@ impl Tonearm {
                 popups: state.popups.iter().map(popup_view).collect(),
                 me,
                 hosting,
-                note: state.note.clone(),
+                // A failure is shown only once fetching again hasn't
+                // mended it: not while a new fetch is under way.
+                note: if FETCHING.load(Ordering::SeqCst) { String::new() } else { state.note.clone() },
             }
         })
     }

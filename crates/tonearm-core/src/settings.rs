@@ -78,6 +78,24 @@ pub fn set_crossfade_automix(on: bool) {
     let _ = store::save("crossfade-mode", if on { "1" } else { "0" });
 }
 
+/// How hard Automix (and mix mode) works to mix songs that don't go
+/// together. Default beat matches songs within a few percent of each
+/// other's tempo and fades the rest. Experimental rides the tempo: both
+/// songs change speed together through the mix, key locked, so songs up
+/// to a quarter apart still beat match, and songs that can't are echoed
+/// and filtered out rather than faded.
+pub const AUTOMIX_STYLE_NAMES: [&str; 2] = ["Default", "Experimental"];
+
+/// Whether the Automix style is Experimental. Default when not saved.
+pub fn automix_experimental() -> bool {
+    store::load("automix-style").is_some_and(|text| text.trim() == "1")
+}
+
+/// Saves the Automix style: Experimental when `on`, else Default.
+pub fn set_automix_experimental(on: bool) {
+    let _ = store::save("automix-style", if on { "1" } else { "0" });
+}
+
 /// Whether this device takes part in Tonearm Connect while signed in to a
 /// Tonearm account. On until turned off. This device's alone: it doesn't
 /// sync, so two devices can be used separately.

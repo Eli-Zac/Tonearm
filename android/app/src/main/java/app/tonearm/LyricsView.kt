@@ -654,7 +654,10 @@ private fun Interlude(gap: LyricRow.Gap, active: Boolean, time: LongState, modif
  */
 @Composable
 fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val current by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue).coerceAtLeast(0) } }
+    // The line being sung, -1 before the first starts: none is lit then,
+    // as on the desktop. The window still sits at the first.
+    val singing by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue) } }
+    val current by remember(lyrics) { derivedStateOf { singing.coerceAtLeast(0) } }
     val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
     val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
     // The same ripple as the full lyrics, as the window moves line to line.
@@ -674,7 +677,7 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, on
     val tick = rememberLyricTick()
     val feel by rememberUpdatedState(felt)
     LaunchedEffect(lyrics) {
-        snapshotFlow { current }.drop(1).collect { if (lyrics.synced && feel) tick(false) }
+        snapshotFlow { singing }.drop(1).collect { if (lyrics.synced && feel && it >= 0) tick(false) }
     }
     if (shown != current) {
         // The window jumps to the new line; the lines start from where
@@ -705,7 +708,7 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, on
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             lyrics.lines.forEachIndexed { i, line ->
-                val sung = lyrics.synced && i == current
+                val sung = lyrics.synced && i == singing
                 val lit = !lyrics.synced || sung
                 val color by animateColorAsState(if (lit) Tonearm.text else Tonearm.text.copy(alpha = 0.5f), tween(300))
                 Box(

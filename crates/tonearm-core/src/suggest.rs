@@ -44,7 +44,7 @@ pub struct Suggested {
 pub fn fetch(client: &Client, query: &str) -> Result<Suggested, String> {
     let (queries, page) = std::thread::scope(|scope| {
         let queries = scope.spawn(|| client.suggest(query));
-        let page = client.search(query);
+        let page = crate::youtube_songs::search_in(client, query, 0);
         let queries = queries.join().unwrap_or_else(|_| Err(String::new()));
         (queries, page)
     });

@@ -218,7 +218,7 @@ fun FriendsScreen(
     val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding().padding(top = 48.dp, bottom = 24.dp),
+            Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding().padding(top = 48.dp, bottom = 24.dp + LocalUnderPlayer.current),
         ) {
             TabHeading(if (adding) "Add friends" else "Friend activity") {
                 if (view?.state == 3u && !adding) {

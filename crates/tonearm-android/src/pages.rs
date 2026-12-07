@@ -60,8 +60,22 @@ pub struct Item {
     /// links), and its vote while voting is on.
     #[uniffi(default = [])]
     pub added_by: Vec<String>,
+    /// Their names, in the same order.
+    #[uniffi(default = [])]
+    pub added_by_names: Vec<String>,
+    /// What each did, as the service words it ("Listened to this
+    /// artist" in a Spotify Blend); empty where it didn't say.
+    #[uniffi(default = [])]
+    pub added_by_notes: Vec<String>,
     #[uniffi(default = None)]
     pub vote: Option<crate::collab::SongVote>,
+    /// A song on an upcoming release not out yet: greyed, nothing to play.
+    #[uniffi(default = false)]
+    pub unreleased: bool,
+    /// Why it was picked for you: "Sounds like Rendezvous by Don Toliver"
+    /// under a daily discover card. Empty when there is nothing to say.
+    #[uniffi(default = "")]
+    pub because: String,
 }
 
 /// A chart song's move, marked beside its rank.
@@ -154,6 +168,8 @@ pub struct Header {
     /// A collaborative playlist: its members' avatars, in place of the
     /// owner's name. Empty for any other page.
     pub members: Vec<String>,
+    /// Who a Blend or Taste match is for: their avatars under the title.
+    pub listeners: Vec<String>,
     /// The owner may change who votes: 1 everyone, 2 collaborators only,
     /// 3 no one. None when there is no voting to set.
     pub vote_permission: Option<u8>,
@@ -162,6 +178,9 @@ pub struct Header {
     /// Who can see the user's own playlist: 0 public, 1 unlisted, 2
     /// private. None for any other page. (Its description is `about`.)
     pub privacy: Option<u8>,
+    /// A release not out yet: when it comes out, in milliseconds since
+    /// 1970, which the page counts down to.
+    pub release_at: Option<i64>,
 }
 
 /// One of Home's moods, such as "Relax".
@@ -179,8 +198,18 @@ pub struct Page {
     pub header: Option<Header>,
     pub shelves: Vec<Shelf>,
     pub chips: Vec<Chip>,
+    /// The picture behind the top of Home, a new one for each chip.
+    #[uniffi(default = "")]
+    pub background: String,
     /// More shelves come from `more` with this.
     pub continuation: Option<String>,
+}
+
+/// A cover already on a row, again at about `px` pixels, for showing it
+/// big (a song's people card).
+#[uniffi::export]
+pub fn art_at(url: String, px: u32) -> String {
+    art(&url, px)
 }
 
 /// A link with its scheme, at about `px` pixels.
@@ -239,9 +268,15 @@ pub fn item(i: &model::Item) -> Item {
         },
         set_video_id: i.set_video_id.clone(),
         label: String::new(),
-        wide: false,
+        // A video keeps its 16:9 shape in song rows, as YouTube Music's
+        // app draws them (issue #10).
+        wide: tonearm_core::innertube::is_video(i),
         added_by: i.added_by.iter().map(|a| art(a, 88)).collect(),
+        added_by_names: i.added_by_names.clone(),
+        added_by_notes: i.added_by_notes.clone(),
         vote: i.vote.as_ref().map(crate::collab::song_vote),
+        unreleased: i.unreleased,
+        because: i.because.clone(),
     }
 }
 
@@ -327,9 +362,11 @@ pub fn page(p: &model::Page) -> Page {
             channel_id: h.channel_id.clone(),
             followed: h.subscribed,
             members: h.members.iter().map(|a| art(a, 88)).collect(),
+            listeners: h.listeners.iter().map(|a| art(a, 88)).collect(),
             vote_permission: h.vote_permission,
             collaboration_settings: h.collaboration_settings,
             privacy: h.privacy,
+            release_at: h.release_at,
         }),
         shelves: {
             // An artist's top songs are numbered like a chart, as the desktop's.
@@ -354,6 +391,7 @@ pub fn page(p: &model::Page) -> Page {
                 selected: c.selected,
             })
             .collect(),
+        background: p.background.clone(),
         continuation: p.continuation.clone(),
     }
 }

@@ -180,7 +180,11 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
         if context.downloads {
             line("Download all", Icon::Download, Action::DownloadAll);
         }
-        for (name, id) in &linked {
+        // An album's artists. A playlist's "artist" is only whoever made
+        // it, so it offers none.
+        let playlist = item.kind == Kind::Playlist
+            || item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"));
+        for (name, id) in linked.iter().filter(|_| !playlist) {
             let label = if several { format!("Go to {name}") } else { "Go to artist".into() };
             line(&label, Icon::Artist, Action::Browse(id.to_string()));
         }
@@ -303,5 +307,16 @@ mod tests {
         assert_eq!(labels(&album, &context), ["Play", "Shuffle", "Go to A", "Go to B", "Open", "Remove from library"]);
         let downloads = Context { downloads: true, ..context };
         assert_eq!(labels(&album, &downloads)[2], "Download all");
+    }
+
+    #[test]
+    fn a_playlist_offers_no_artist() {
+        let playlist = Item {
+            kind: Kind::Playlist,
+            browse_id: Some("VLPL1".into()),
+            artists: vec![("Someone".into(), Some("UCa".into()))],
+            ..Item::default()
+        };
+        assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle", "Open"]);
     }
 }

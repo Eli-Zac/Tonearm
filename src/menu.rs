@@ -360,8 +360,8 @@ impl App {
         // The user's own playlist: everything about it (title, description,
         // visibility, voting, Collaborate, delete) in one dialog.
         if header.playlist_id.is_some() && header.editable {
-            let settings = lines.icons.get_settings();
-            lines.glyph("Edit playlist", settings, Action::EditPlaylist);
+            let edit = lines.icons.get_edit();
+            lines.glyph("Edit playlist", edit, Action::EditPlaylist);
         }
         self.copy_line(lines, &open, &header.title);
         self.sync_lines(lines, &open, &header.title);
@@ -452,11 +452,13 @@ impl App {
                 let Some(video_id) = item.video_id.clone() else { return };
                 let client = self.client.clone();
                 self.api.run(move || {
-                    let result = client.add_to_playlist(&playlist, &video_id);
+                    let result = client.add_to_playlist_placed(&playlist, &video_id);
                     on_ui(move |app| match result {
-                        Ok(()) => {
+                        Ok(set_video_id) => {
                             app.toast(format!("Added {} to {title}", item.title));
                             app.sync_soon(&playlist);
+                            // Shows at once on the playlist, if it is open.
+                            app.added_to_playlist(&playlist, item, set_video_id);
                         }
                         Err(message) => app.toast(message),
                     });

@@ -126,7 +126,8 @@ impl App {
         // shine. Worked out before the player is held: planning reads it.
         let mix = {
             let duration = self.player.borrow().duration;
-            self.mixing().is_mix().then(|| self.mix_span(duration)).flatten()
+            let position = self.audio.status.position_now_ms() as f32 / 1000.0;
+            self.mixing().uses_analysis().then(|| self.mix_span(duration, position)).flatten()
         };
         let player = self.player.borrow();
         let status = &self.audio.status;
@@ -173,6 +174,13 @@ impl App {
                 state["mix_ms"] = ((from * 1000.0) as u64).into();
                 state["mix_end_ms"] = ((to * 1000.0) as u64).into();
             }
+            // A mix into this song under way, as this computer's mix
+            // animation shows it: how long it runs and how far in it is, so
+            // a remote plays the animation too as the song changes over.
+            if let Some(o) = self.outgoing.borrow().as_ref().filter(|o| o.mix && std::time::Instant::now() < o.until) {
+                state["mix_in_ms"] = (o.until.duration_since(o.started).as_millis() as u64).into();
+                state["mix_in_elapsed_ms"] = (o.started.elapsed().as_millis() as u64).into();
+            }
         }
         (state, playing)
     }
@@ -184,12 +192,30 @@ impl App {
         if self.ui.get_buffering() {
             return "Buffering".into();
         }
-        if self.outgoing.borrow().as_ref().is_some_and(|o| o.mix && std::time::Instant::now() < o.until) {
+        // A mix or Automix crossfade the engine is playing, or has been
+        // handed and starts on the old song's next downbeat. Paused, it
+        // stays Mixing.
+        let status = &self.audio.status;
+        let (length, elapsed) = (status.mix_length_ms.load(Ordering::SeqCst), status.mix_elapsed_ms.load(Ordering::SeqCst));
+        let counts = |mix: bool| mix || self.mixing().uses_analysis();
+        let handed = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix) && o.started.elapsed() < std::time::Duration::from_millis(2500));
+        let shown = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix));
+        if shown && ((length > 0 && elapsed < length) || (length == 0 && handed)) {
             return "Mixing".into();
+        }
+        let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
+        // A mix waiting on either song's analysis (the next one downloads
+        // and is analyzed early in the song): the mix is being got ready.
+        if self.mixing().uses_analysis() && next.is_some() {
+            let player = self.player.borrow();
+            let video = |id: &str| player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id) && tonearm_core::innertube::is_video(i));
+            let outstanding = |id: &str| !video(id) && tonearm_core::analysis::outstanding(id);
+            if outstanding(id) || next.as_deref().is_some_and(outstanding) {
+                return "Preparing mix".into();
+            }
         }
         // The song playing or the next being analysed for a mix.
         let working = |id: &str| tonearm_core::analysis::progress(id) == tonearm_core::analysis::Progress::Working;
-        let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
         if self.mixing().uses_analysis() && (working(id) || next.as_deref().is_some_and(working)) {
             return "Analysing".into();
         }
@@ -205,7 +231,14 @@ impl App {
         if streamed.is_some() && !downloaded {
             return streamed.unwrap_or_default();
         }
-        let duration_ms = (self.player.borrow().duration * 1000.0) as u64;
+        // Before the song has loaded (just after opening the app, say) the
+        // player has no length yet: the queue's for the song then, or the
+        // download's quality couldn't be worked out and the mark showed bare.
+        let duration_ms = {
+            let player = self.player.borrow();
+            let listed = player.queue.current().map_or(0.0, |i| i.duration_secs());
+            ((if player.duration > 0.0 { player.duration } else { listed }) * 1000.0) as u64
+        };
         let quality = tonearm_core::offline::file_quality(id, duration_ms).or(streamed);
         if !downloaded {
             return quality.unwrap_or_default();
@@ -375,8 +408,13 @@ impl App {
             }
             // A place to start from keeps the list in order, as a
             // transition's play button does here.
-            Command::PlayList { items, index, start_ms, mix } => {
-                let from = if mix { CONNECT_MIX_KEY.to_string() } else { String::new() };
+            Command::PlayList { items, index, start_ms, mix, transition } => {
+                let from = if mix || transition.is_some() { CONNECT_MIX_KEY.to_string() } else { String::new() };
+                // A remote's mix editor previews: its choices, saved or not,
+                // for this pair, until a song outside it comes on.
+                let pair = items.get(index).and_then(|i| i.video_id.clone()).zip(items.get(index + 1).and_then(|i| i.video_id.clone()));
+                *self.previewing.borrow_mut() = transition.zip(pair).map(|(s, (a, b))| (a, b, s));
+                self.forget_plan();
                 self.start_queue(items, index, from, start_ms.is_none(), start_ms.map(|ms| ms as f32 / 1000.0));
             }
             // A song picked on another device: `index` is its place among
@@ -455,7 +493,22 @@ impl App {
         }
         self.rebuild_queue_model();
         if !same_song && !self.player.borrow().queue.items().is_empty() {
+            // Come in by a mix on the other device: the mix animation, as it
+            // shows it, for what of the mix is left. (Short ones aren't
+            // animated there either.)
+            let length = remote.state["mix_in_ms"].as_u64().unwrap_or(0);
+            let elapsed = remote.state["mix_in_elapsed_ms"].as_u64().unwrap_or(0);
+            let left = (length >= 2000 && elapsed + 500 < length).then(|| (length - elapsed) as f32 / 1000.0);
+            if left.is_some() {
+                ui.set_fade_title(ui.get_track_title());
+                ui.set_fade_artist(ui.get_track_artist());
+                ui.set_fade_art(ui.get_track_art());
+                ui.set_fade_has_art(ui.get_track_has_art());
+            }
             self.show_track(0);
+            if let Some(seconds) = left {
+                self.ui.invoke_begin_crossfade(seconds);
+            }
         }
     }
 
@@ -616,7 +669,17 @@ impl App {
         let at = items.iter().take(index).filter(playable).count();
         let songs: Vec<Item> = items.iter().filter(playable).cloned().collect();
         let start_ms = start.map(|s| (s.max(0.0) * 1000.0) as u64);
-        self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix))
+        // A preview from the mix editor here: its choices, saved or not, so
+        // the device plays the mix the editor shows.
+        let transition = {
+            let previewing = self.previewing.borrow();
+            let next = songs.get(at + 1).and_then(|i| i.video_id.clone());
+            previewing
+                .as_ref()
+                .filter(|(a, b, _)| songs.get(at).and_then(|i| i.video_id.as_ref()) == Some(a) && next.as_ref() == Some(b))
+                .map(|(_, _, s)| *s)
+        };
+        self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix, transition.as_ref()))
     }
 
     /// Play next or Add to queue while a remote: into the active device's queue.

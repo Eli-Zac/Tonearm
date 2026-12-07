@@ -78,6 +78,20 @@ fn thumb_best(v: &Value) -> String {
         .to_string()
 }
 
+/// Whether the widest of `v`'s thumbnails is a wide picture, not a square
+/// cover. Without sizes, it is taken as one.
+fn wide_picture(v: &Value) -> bool {
+    let Some(list) = find(v, "thumbnails").and_then(Value::as_array) else {
+        return false;
+    };
+    let size = |t: &Value, k: &str| t.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let Some(best) = list.iter().max_by_key(|t| size(t, "width")) else {
+        return false;
+    };
+    let (w, h) = (size(best, "width"), size(best, "height"));
+    w == 0 || h == 0 || w as f64 >= h as f64 * 1.3
+}
+
 fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -254,6 +268,7 @@ fn list_item(r: &Value) -> Item {
     // On a collaborative playlist: who added it, and its vote.
     if let Some(stack) = r.get("contributorsAvatars").and_then(|c| c.get("avatarStackViewModel")) {
         item.added_by = avatars(stack);
+        item.added_by_names = avatar_names(stack);
     }
     item.vote = r.get("engagementBar").and_then(|b| find(b, "votingViewModel")).and_then(vote);
     item
@@ -267,6 +282,19 @@ fn avatars(stack: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|a| find(a, "sources")?.as_array()?.last()?.get("url")?.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The names beside `avatars`, one for each that has a picture, from
+/// each avatar's accessibility text.
+fn avatar_names(stack: &Value) -> Vec<String> {
+    stack
+        .get("avatars")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|a| find(a, "sources").and_then(Value::as_array).and_then(|s| s.last()?.get("url")).is_some())
+        .map(|a| find(a, "accessibilityText").and_then(Value::as_str).unwrap_or_default().to_string())
         .collect()
 }
 
@@ -491,6 +519,10 @@ fn detail_header(key: &str, h: &Value) -> Option<Header> {
                     .and_then(Value::as_str);
                 if opens == Some(crate::collab::PANEL_ID) {
                     header.members = avatars(stack);
+                } else {
+                    // Faces that open nothing of the user's: who the
+                    // playlist is for, as a Taste match has them.
+                    header.listeners = avatars(stack);
                 }
             }
             let year = parts
@@ -770,6 +802,21 @@ pub fn page(v: &Value) -> Page {
     walker.walk(v);
     let mut page = walker.page;
     page.shelves.retain(|s| !s.items.is_empty());
+    // "Listen again" comes on some of Home's chips (Energize) without the
+    // way to all of it that it has on others (Romance). Its page is the
+    // same one either way.
+    for shelf in page.shelves.iter_mut().filter(|s| s.more.is_none() && s.title == "Listen again") {
+        shelf.more = Some(("FEmusic_listen_again".into(), None));
+    }
+    // Home's picture, at the top of the response, a new one for each chip.
+    // Only a wide one: without a picture for the page, YouTube Music sends
+    // the square cover of something played lately, which its own site
+    // blurs to colour, and which shown as a picture looks like old art.
+    if let Some(background) = v.get("background").filter(|b| b.get("musicThumbnailRenderer").is_some()) {
+        if wide_picture(background) {
+            page.background = thumb_best(background);
+        }
+    }
     // An artist's top songs lead the page as "Popular", five of them, with
     // the rest behind "Show all".
     if page.header.as_ref().is_some_and(|h| h.kind == PageKind::Artist) {

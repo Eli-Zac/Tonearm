@@ -263,17 +263,17 @@ internal fun TextBox(
                 val labelled = focused || value.isNotEmpty()
                 if (labelled) Dim(label, 12.sp)
                 Box {
-                    if (!labelled) Dim(placeholder, 16.sp)
+                    // Left empty, a required box says so in its own place,
+                    // so the gaps under every box stay alike.
+                    if (wrong) Text("A title is required", color = WRONG, fontFamily = Tonearm.font, fontSize = 16.sp)
+                    else if (!labelled) Dim(placeholder, 16.sp)
                     // Kept in place while unlabelled, to take the focus.
                     field()
                 }
             }
         },
     )
-    // Keeps its room, so nothing under it moves when it speaks.
-    Box(Modifier.fillMaxWidth().height(if (required) 26.dp else 14.dp).padding(start = 2.dp), contentAlignment = Alignment.CenterStart) {
-        if (wrong) Text("A title is required", color = WRONG, fontFamily = Tonearm.font, fontSize = 12.sp)
-    }
+    Spacer(Modifier.height(14.dp))
 }
 
 /** "Set visibility", rising over the dialog. */

@@ -183,7 +183,9 @@ fun CollabSheet(
 private fun SwitchRow(title: String, line: String, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     SwitchSetting(
         title, on,
-        modifier = Modifier.alpha(if (enabled) 1f else 0.4f),
+        // The settings rows' own padding is none: a settings card gives it.
+        // Here the sheet's 20 on each side, as its title and buttons.
+        modifier = Modifier.padding(horizontal = 20.dp).alpha(if (enabled) 1f else 0.4f),
         subtitle = line.ifEmpty { null },
     ) { if (enabled) onChange(it) }
 }

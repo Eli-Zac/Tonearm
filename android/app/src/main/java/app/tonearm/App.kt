@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +75,12 @@ enum class Tab(val label: String, val glyph: String) {
 /** A page opened from a tab, over it: an album, artist or playlist. */
 data class Route(val id: String, val params: String?, val title: String)
 
+/** Where a tab's own top keeps what it remembers while out of sight. */
+private fun rootKey(tab: Tab) = "tab:${tab.name}"
+
+/** Where the page `i` deep in a tab's stack keeps it. */
+private fun pageKey(tab: Tab, i: Int, route: Route) = "page:${tab.name}:$i:${route.id}:${route.params}"
+
 /**
  * The app: a tab, with the pages opened from it stacked over it, the song
  * playing above the tabs, and Now Playing over it all. Each tab keeps its
@@ -82,7 +90,22 @@ data class Route(val id: String, val params: String?, val title: String)
 fun App(core: Core, controller: MediaController?) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(Tab.Home) }
+    // The tabs gone through, so Back from one goes to the tab before it,
+    // not always Home. Each tab once, the latest last.
+    val tabsBefore = remember { mutableStateListOf<Tab>() }
+    fun goTab(to: Tab) {
+        if (to == tab) return
+        tabsBefore.remove(tab)
+        tabsBefore.remove(to)
+        tabsBefore.add(tab)
+        tab = to
+    }
     val stacks = remember { Tab.entries.associateWith { mutableStateListOf<Route>() } }
+    // What each tab's top and each page under another remember (a search
+    // typed, the tab picked, how far a list was scrolled), kept while they
+    // are out of sight, so Back finds the page as it was left.
+    val kept = rememberSaveableStateHolder()
+    val keptKeys = remember { mutableSetOf<String>() }
     var nowPlayingOpen by remember { mutableStateOf(false) }
     // Whether Now Playing last left by being swiped off; reset as it opens.
     var swipedAway by remember { mutableStateOf(false) }
@@ -119,6 +142,8 @@ fun App(core: Core, controller: MediaController?) {
     var editOpen by remember { mutableStateOf<uniffi.tonearm_android.Header?>(null) }
     // New > Mix: pick artists, then the mix plays.
     var artistMixOpen by remember { mutableStateOf(false) }
+    // The search whose results (or suggestions) Search shows, if any.
+    var searchedWords by remember { mutableStateOf<String?>(null) }
     // An invite from a link, asking Join or Decline.
     var invite by remember { mutableStateOf<Pair<CollabInvite, InviteOpened>?>(null) }
     var inviteBusy by remember { mutableStateOf(false) }
@@ -126,6 +151,13 @@ fun App(core: Core, controller: MediaController?) {
     val sleepOptions = remember(core) { core.sleepOptions() }
     var mixEdit by remember { mutableStateOf<Pair<Item, Item>?>(null) }
     val context = LocalContext.current
+    // The user's own playlists, for their pages' pen while they load: the
+    // ones kept from last time at once, then the account's list.
+    remember { OwnPlaylists.load(context) }
+    LaunchedEffect(core) {
+        val mine = withContext(Dispatchers.IO) { runCatching { core.myPlaylists() }.getOrNull() }
+        mine?.let { list -> OwnPlaylists.replace(list.mapNotNull { it.id }) }
+    }
     // A song's menu "Save to file…": Android's save screen, then the song,
     // tagged, written where it says (fetched first if it isn't on the phone).
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
@@ -166,7 +198,7 @@ fun App(core: Core, controller: MediaController?) {
         if (!friendsOpen) return@LaunchedEffect
         FriendLinks.open = false
         nowPlayingOpen = false
-        tab = Tab.Home
+        goTab(Tab.Home)
         val home = stacks.getValue(Tab.Home)
         if (home.lastOrNull()?.id != FRIENDS_ROUTE) home.add(Route(FRIENDS_ROUTE, null, "Friends"))
     }
@@ -193,7 +225,7 @@ fun App(core: Core, controller: MediaController?) {
                 invite = asked to opened
             } else {
                 nowPlayingOpen = false
-                tab = Tab.Library
+                goTab(Tab.Library)
                 stacks.getValue(Tab.Library).add(Route(opened.browseId, opened.params, ""))
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -257,6 +289,8 @@ fun App(core: Core, controller: MediaController?) {
     // so the library's pages load again and show it.
     var libraryEpoch by remember { mutableIntStateOf(0) }
     val now = rememberNowPlaying(controller, core)
+    // For the bars over the playing song's art in every list (`PlayingArt`).
+    PlayState.running = now?.playing == true
     val playingId = now?.let { controller?.currentMediaItem?.mediaId }
     // Whether the song playing is liked: null until YouTube Music says.
     // Shared with the notification's, the car's and the watch's heart.
@@ -316,11 +350,28 @@ fun App(core: Core, controller: MediaController?) {
         nowPlayingOpen = true
     }
 
+    // Where a play starts, for Now playing's "Playing from" line: the page
+    // on top, the search's results, or Home or the library themselves.
+    fun playingFromHere(): uniffi.tonearm_android.PlayingFrom? {
+        val top = stacks.getValue(tab).lastOrNull()
+        if (top != null) return playingFromPage(top.id, top.title)
+        return when (tab) {
+            Tab.Search -> searchedWords?.let { playingFromSearch(it) }
+            Tab.Home -> uniffi.tonearm_android.PlayingFrom("PLAYING FROM", "Home")
+            Tab.Library -> uniffi.tonearm_android.PlayingFrom("PLAYING FROM", "Your library")
+            else -> null
+        }
+    }
+
     // Every play runs the core off the main thread, and says why if it fails.
-    fun runPlay(call: () -> Unit) {
+    // `from` is the "Playing from" line it brings, said just before.
+    fun runPlay(from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(), call: () -> Unit) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { call() }
+                withContext(Dispatchers.IO) {
+                    core.playingFromNext(from)
+                    call()
+                }
             } catch (e: Exception) {
                 toast = e.message ?: "Couldn't play that"
             }
@@ -331,6 +382,7 @@ fun App(core: Core, controller: MediaController?) {
         override fun open(id: String, params: String?, title: String) {
             stacks.getValue(tab).add(Route(id, params, title))
         }
+        override fun browse(id: String, params: String?) = runCatching { core.browse(id, params) }.getOrNull()
         // A song tapped opens Now Playing; it fills in as the song loads.
         override fun playList(items: List<Item>, index: Int) {
             openForPlay()
@@ -342,9 +394,13 @@ fun App(core: Core, controller: MediaController?) {
         }
         // Now Playing opens once the song is found: it may not be there.
         override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {
+            val from = playingFromHere()
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) { core.spotifyPlay(id, index?.toUInt(), shuffle) }
+                    withContext(Dispatchers.IO) {
+                        core.playingFromNext(from)
+                        core.spotifyPlay(id, index?.toUInt(), shuffle)
+                    }
                     openForPlay()
                 } catch (e: Exception) {
                     toast = e.message ?: "Couldn't play that"
@@ -352,14 +408,19 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         override fun spotifyMatches(id: String, seen: UInt) = core.spotifyMatches(id, seen)
+        // A song card on a page or in search plays from there; on Home or
+        // the library, from its radio.
         override fun playRadio(item: Item) {
             openForPlay()
-            runPlay { core.playRadio(item) }
+            val onPage = stacks.getValue(tab).isNotEmpty() || tab == Tab.Search
+            runPlay(if (onPage) playingFromHere() else playingFromItem(item)) { core.playRadio(item) }
         }
-        // Anything starting to play opens Now Playing too.
+        // Anything starting to play opens Now Playing too. A card's own
+        // play button plays the card: its album, playlist or artist.
         override fun playItem(item: Item) {
             openForPlay()
-            runPlay { core.playItem(item) }
+            if (item.videoId != null) return playRadio(item)
+            runPlay(playingFromItem(item) ?: playingFromHere()) { core.playItem(item) }
         }
         override fun playWatch(item: Item) {
             openForPlay()
@@ -422,9 +483,12 @@ fun App(core: Core, controller: MediaController?) {
             libraryCall { core.follow(channelId, follow, name) }
         override fun notify(text: String) { toast = text }
         override fun recommended(songs: List<String>, shown: List<String>) = core.recommended(songs, shown)
-        // A playlist changed here: its kept page loads again when next opened.
-        override fun addToPlaylistNow(playlistId: String, videoId: String) =
-            core.addToPlaylist(playlistId, videoId).also { PageCache.forgetPlaylist(playlistId) }
+        // A playlist changed here: shows on its page at once if open, and
+        // its kept page loads again when next opened.
+        override fun addToPlaylistNow(playlistId: String, item: Item) {
+            val video = item.videoId ?: return
+            PlaylistAdds.added(playlistId, item, core.addToPlaylist(playlistId, video))
+        }
         override fun addToQueue(item: Item) {
             scope.launch {
                 try {
@@ -452,10 +516,7 @@ fun App(core: Core, controller: MediaController?) {
         override fun vote(vote: SongVote, up: Boolean): SongVote = core.vote(vote, up)
         override fun votePressed(vote: SongVote, up: Boolean): SongVote = core.votePressed(vote, up)
         override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
-        override fun ownMenu(item: Item, header: uniffi.tonearm_android.Header) {
-            menu(item)
-            menuItem = menuItem?.copy(onPage = true, edit = header)
-        }
+        override fun editPlaylist(header: uniffi.tonearm_android.Header) { editOpen = header }
         override fun download(items: List<Item>) = downloadCall { core.download(items) }
         override fun downloadCollection(item: Item) = downloadCall { core.downloadCollection(item) }
         override fun removeDownloads(videoIds: List<String>) = downloadCall { core.removeDownloads(videoIds) }
@@ -472,13 +533,13 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
-        override fun play(call: () -> Unit) {
+        override fun play(from: uniffi.tonearm_android.PlayingFrom?, call: () -> Unit) {
             openForPlay()
-            runPlay(call)
+            runPlay(from, call)
         }
-        override fun open(id: String, title: String) {
+        override fun open(id: String, title: String, params: String?) {
             nowPlayingOpen = false
-            stacks.getValue(tab).add(Route(id, null, title))
+            stacks.getValue(tab).add(Route(id, params, title))
         }
         override fun toggleLike() = flipLike()
         override fun libraryChanged() {
@@ -501,7 +562,8 @@ fun App(core: Core, controller: MediaController?) {
             queueOpen -> queueOpen = false
             nowPlayingOpen -> nowPlayingOpen = false
             stack.isNotEmpty() -> stack.removeAt(stack.lastIndex)
-            else -> tab = Tab.Home
+            // Back to the tab before this one, or Home.
+            else -> tab = tabsBefore.removeLastOrNull()?.takeIf { it != tab } ?: Tab.Home
         }
     }
 
@@ -513,8 +575,22 @@ fun App(core: Core, controller: MediaController?) {
             // The pages end above the mini-player and tabs, so a page that
             // makes room for the keyboard counts only the part of it that
             // reaches higher than they do.
+            // The mini-player floats over the bottom of the page, which runs
+            // on behind it and round its corners; the page's list makes room
+            // for it at its end (`LocalUnderPlayer`).
+            var playerHeight by remember { mutableIntStateOf(0) }
+            val playerPad = with(LocalDensity.current) { playerHeight.toDp() }
             Box(Modifier.weight(1f).consumeWindowInsets(PaddingValues(bottom = with(LocalDensity.current) { below.toDp() }))) {
+                CompositionLocalProvider(LocalUnderPlayer provides playerPad) {
                 val top = stack.lastOrNull()
+                // A page closed is forgotten, so opening it again starts fresh.
+                val live = Tab.entries.flatMap { t -> listOf(rootKey(t)) + stacks.getValue(t).mapIndexed { i, r -> pageKey(t, i, r) } }.toSet()
+                SideEffect {
+                    (keptKeys - live).forEach { kept.removeState(it) }
+                    keptKeys.clear()
+                    keptKeys.addAll(live)
+                }
+                kept.SaveableStateProvider(if (top == null) rootKey(tab) else pageKey(tab, stack.lastIndex, top)) {
                 if (top != null && SettingsPages.isSettings(top.id)) {
                     SettingsScreen(
                         top.id, core,
@@ -554,18 +630,26 @@ fun App(core: Core, controller: MediaController?) {
                             )
                         }
                         Tab.Explore -> ExploreScreen(core, actions)
-                        Tab.Search -> Box(Modifier.statusBarsPadding()) { SearchScreen(core, actions) }
+                        Tab.Search -> Box(Modifier.statusBarsPadding()) {
+                            SearchScreen(core, actions) { searchedWords = it }
+                        }
                         Tab.Library -> LibraryScreen(core, actions, libraryEpoch) { newOpen = true }
                     }
                 }
+                }
+                }
+                if (now != null && controller != null) {
+                    Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { playerHeight = it.height }) {
+                        MiniPlayer(now, controller, cast, onDevices = { castOpen = true }) { nowPlayingOpen = true }
+                    }
+                } else if (playerHeight != 0) {
+                    SideEffect { playerHeight = 0 }
+                }
             }
             Column(Modifier.onSizeChanged { below = it.height }) {
-                if (now != null && controller != null) {
-                    MiniPlayer(now, controller, cast, onDevices = { castOpen = true }) { nowPlayingOpen = true }
-                }
                 TabBar(tab) { picked ->
                     // The tab already open goes back to its top.
-                    if (picked == tab) stacks.getValue(picked).clear() else tab = picked
+                    if (picked == tab) stacks.getValue(picked).clear() else goTab(picked)
                 }
             }
         }
@@ -804,7 +888,7 @@ fun App(core: Core, controller: MediaController?) {
                             invite = null
                             libraryEpoch++
                             nowPlayingOpen = false
-                            tab = Tab.Library
+                            goTab(Tab.Library)
                             stacks.getValue(Tab.Library).add(Route(opened.browseId, opened.params, ""))
                         } catch (e: Exception) {
                             toast = e.message ?: "Couldn't join"
@@ -1090,25 +1174,41 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
     // Back on Home: Quick access is read again, with what you played since
     // (not as it scrolls out of sight and back, which reshuffled it).
     LaunchedEffect(Unit) { QuickAccess.changed() }
-    // A mood chip shows Home again, picked for that mood.
-    var chip by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    // A mood chip shows Home again, picked for that mood. Kept while a page
+    // opened from it is on top, so Back finds the same chip picked.
+    var chip by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
     // The chips last shown: they stay up while a chip's page loads, with
     // only the shelves under them loading.
     var lastChips by remember { mutableStateOf<List<uniffi.tonearm_android.Chip>>(emptyList()) }
+    // Home's picture last shown, kept up the same way.
+    var lastBackdrop by remember { mutableStateOf("") }
+    // How far along the chips are scrolled, kept here: the row is drawn
+    // again in a new place as a chip's page loads and once it has, which
+    // sent it back to the start.
+    val chipsScroll = rememberLazyListState()
+    // The picture showing, kept here for the same reason.
+    val backdropState = remember { Backdrop() }
     PageView(
         topWhileLoading = true,
         key = chip ?: "home",
         underStatusBar = true,
         load = {
             withContext(Dispatchers.IO) {
-                chip?.let { (id, params) -> core.browse(id, params) } ?: core.home()
+                chip?.let { (id, params) -> core.browse(id, params) } ?: core.homePage().also {
+                    // Home brought new picks for Quick access: read it again.
+                    if (core.takeQuickAccessChange()) QuickAccess.changed()
+                }
             }
         },
         more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
         actions = actions,
         top = { page ->
-            // Under the status bar: the glows start there, the words below it.
-            Column(Modifier.homeGlow(WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()).statusBarsPadding()) {
+            // YouTube Music's picture for Home or the chip picked, behind
+            // the top, the words below the status bar.
+            val backdrop = page?.background?.takeIf { it.isNotEmpty() } ?: lastBackdrop
+            if (page != null && page.background.isNotEmpty()) SideEffect { lastBackdrop = page.background }
+            HomeBackdrop(backdrop, backdropState)
+            Column(Modifier.statusBarsPadding()) {
                 // Settings beside the title, as the desktop's menu has it.
                 TabHeading("Home") {
                     // Friend activity, with a dot while a friend request waits.
@@ -1142,6 +1242,7 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
                 if (page == null && chips.isEmpty()) ChipsSkeleton()
                 if (chips.isNotEmpty()) {
                     LazyRow(
+                        state = chipsScroll,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1180,7 +1281,7 @@ fun ExploreScreen(core: Core, actions: Actions) {
 }
 
 @Composable
-fun SearchScreen(core: Core, actions: Actions) {
+fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {}) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // Whether the suggestions are up: from the box taking the cursor or
@@ -1198,6 +1299,18 @@ fun SearchScreen(core: Core, actions: Actions) {
     // Which tab of the results: 0 all, then songs, albums, artists,
     // playlists, podcasts. A new search starts on All.
     var searchTab by rememberSaveable { mutableIntStateOf(0) }
+    // The results showing, for Now playing's "Playing from" line.
+    // While the suggestions are up, a song tapped there comes from what is
+    // typed.
+    LaunchedEffect(searched, query, suggesting) {
+        onSearched(
+            when {
+                query.isBlank() -> null
+                suggesting -> query.trim()
+                else -> searched
+            },
+        )
+    }
     // Anything tapped in the results puts the keyboard away first.
     val tapped = object : Actions by actions {
         override fun open(id: String, params: String?, title: String) { putAway(); actions.open(id, params, title) }
@@ -1374,13 +1487,17 @@ fun SearchBox(query: String, onChange: (String) -> Unit, onFocus: (Boolean) -> U
 /** The skeleton that fits a page, from what its id says it is. */
 private fun skeletonOf(id: String) = when {
     id.startsWith("UC") || id.startsWith("MPLAUC") -> PageSkeleton.Artist
-    id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") -> PageSkeleton.Detail
+    id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") || id.startsWith("upcoming:") -> PageSkeleton.Detail
     id.startsWith("spotify:") -> PageSkeleton.Spotify
     else -> PageSkeleton.Shelves
 }
 
 @Composable
 fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, onBack: () -> Unit) {
+    // An artist's whole list of top songs: its rows leave the artist out, as
+    // the Popular songs they came from do.
+    val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.popularLine() }) else null
+    CompositionLocalProvider(LocalSongLine provides songLine) {
     Box(Modifier.fillMaxSize()) {
         PageView(
             // A library page loads again when something is saved or followed.
@@ -1428,12 +1545,7 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
                 }
             },
         )
-        Box(
-            Modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(RoundedCornerShape(20.dp))
-                .background(androidx.compose.ui.graphics.Color(0x9908080A)).clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.back, size = 20.sp)
-        }
+        CornerButton(Icons.chevronLeft, onBack)
+    }
     }
 }

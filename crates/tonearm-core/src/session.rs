@@ -53,6 +53,12 @@ pub struct Session {
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
+    /// Where the queue was played from (a playlist's id, as the apps key
+    /// it), empty when unknown.
+    pub from: String,
+    /// Whether it plays mixed, as a playlist with mix mode on does, so a
+    /// mix still mixes after a restart or a move to another device.
+    pub mix: bool,
 }
 
 impl Session {
@@ -75,6 +81,8 @@ impl Session {
             "volume": self.volume,
             "shuffle": self.shuffle,
             "repeat": self.repeat.number(),
+            "from": self.from,
+            "mix": self.mix,
         })
         .to_string()
     }
@@ -97,6 +105,8 @@ impl Session {
             volume: v["volume"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32,
             shuffle: v["shuffle"].as_bool().unwrap_or(false),
             repeat: Repeat::from_number(v["repeat"].as_i64().unwrap_or(0)),
+            from: v["from"].as_str().unwrap_or_default().to_string(),
+            mix: v["mix"].as_bool().unwrap_or(false),
         })
     }
 
@@ -132,10 +142,14 @@ mod tests {
             volume: 0.4,
             shuffle: true,
             repeat: Repeat::One,
+            from: "PLmix".into(),
+            mix: true,
         }
         .serialize();
         let back = Session::parse(&text).unwrap();
         assert!(back.shuffle);
+        assert!(back.mix);
+        assert_eq!(back.from, "PLmix");
         assert_eq!(back.repeat, Repeat::One);
         assert_eq!(back.index, 2);
         assert_eq!(back.position, 61.5);

@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -277,13 +278,17 @@ fun CoverCarousel(
                 }
             },
     ) {
-        val from = mixFrom
-        if (from != null && live != null) {
-            MixPair(from, live, core, { mixElapsed }, mixLength, Modifier.matchParentSize())
-            return@Box
-        }
-        // The covers on show, each where it sits; one per song.
-        val shown = buildList {
+        val from = mixFrom?.takeIf { live != null && it.id != live.id }
+        val pad = with(LocalDensity.current) { 12.dp.toPx() }
+        val elapsed = { mixElapsed }
+        if (from != null) MixRays(elapsed, mixLength, Modifier.matchParentSize())
+        // The covers on show, each where it sits; one per song. A mix shows
+        // the song going out and the one coming in as a pair. The same
+        // covers stay composed into the mix and out of it, so neither
+        // flickers while its image or moving cover loads again.
+        val shown = if (from != null) {
+            listOf(Triple(from, MIX_OUT, true), Triple(live!!, MIX_IN, true))
+        } else buildList {
             live?.let { add(Triple(it, 0, true)) }
             leaving?.let { add(Triple(it, -leavingDir, true)) }
             before?.let { add(Triple(it, -1, false)) }
@@ -291,18 +296,27 @@ fun CoverCarousel(
         }.distinctBy { it.first.id }
         shown.forEach { (s, place, moving) ->
             key(s.id) {
+                val layer = when (place) {
+                    MIX_OUT -> Modifier.matchParentSize().graphicsLayer { mixOut(elapsed(), mixLength, pad) }
+                    MIX_IN -> Modifier.matchParentSize().graphicsLayer { mixIn(elapsed(), mixLength, pad) }
+                    else -> Modifier.matchParentSize().graphicsLayer { translationX = x + place * span }
+                }
                 CoverFace(
-                    s, core, moving,
-                    Modifier.matchParentSize().graphicsLayer { translationX = x + place * span },
+                    s, core, moving, layer,
                     // The music video belongs to the song playing alone.
-                    video = video?.takeIf { moving && s.id == song?.id },
+                    video = video?.takeIf { from == null && moving && s.id == song?.id },
                     onVideoFailed = onVideoFailed,
                     onVideoShown = onVideoShown,
                 )
             }
         }
+        if (from != null) MixRims(elapsed, mixLength, pad, Modifier.matchParentSize())
     }
 }
+
+/** Places for the pair in a mix, apart from the carousel's -1, 0 and 1. */
+private const val MIX_OUT = 100
+private const val MIX_IN = 101
 
 /** An ease from 0 to 1, as the desktop's: it starts from rest and settles
  *  to rest, with no overshoot (smootherstep). */
@@ -320,41 +334,63 @@ private fun spring01(x: Float): Float = when {
  * pushed off and the new one grows to fill again. `elapsed` is read only
  * while drawing, so the animation never recomposes.
  */
+/** Where everything in the mix animation is at `t` ms into a mix `length`
+ *  ms long, for a box `w` by `h`. */
+private class Frame(t: Float, length: Float, w: Float, h: Float) {
+    private val lag = 140f
+    private val step = minOf(1800f, (length - 2 * lag) / 2.4f)
+    private val leaveAt = length - step - lag
+    val oe = spring01(t / step)
+    val ie = spring01((t - lag) / step)
+    val ol = spring01((t - leaveAt) / step)
+    val il = spring01((t - leaveAt - lag) / step)
+    val hold = min(oe, ie).coerceIn(0f, 1f) * (1f - max(ol, il).coerceIn(0f, 1f))
+    val m = min(w, h)
+    val c = m * 0.45f
+    val g = m * 0.05f
+    val cy = (h - c) / 2
+    val lx = w / 2 - c - g / 2
+    val rx = w / 2 + g / 2
+    val secs = t / 1000f
+}
+
+/** The cover going out: full size to the left slot, then off. */
+private fun GraphicsLayerScope.mixOut(t: Float, length: Float, pad: Float) {
+    val f = Frame(t, length, size.width, size.height)
+    transformOrigin = TransformOrigin(0f, 0f)
+    translationX = f.lx * f.oe + (-f.c - pad - f.lx) * f.ol
+    translationY = f.cy * min(1f, f.oe)
+    scaleX = (size.width + (f.c - size.width) * f.oe) / size.width
+    scaleY = (size.height + (f.c - size.height) * f.oe) / size.height
+    alpha = 1f - f.ol.coerceIn(0f, 1f)
+    shadowElevation = 16f * f.hold
+    shape = RoundedCornerShape(Tonearm.radius)
+    clip = true
+}
+
+/** The cover coming in: from the right to the right slot, then to the
+ *  middle and full size. */
+private fun GraphicsLayerScope.mixIn(t: Float, length: Float, pad: Float) {
+    val f = Frame(t, length, size.width, size.height)
+    val il = min(1f, f.il)
+    transformOrigin = TransformOrigin(0f, 0f)
+    translationX = (size.width + pad) + (f.rx - size.width - pad) * f.ie - f.rx * f.il
+    translationY = f.cy - f.cy * il
+    scaleX = (f.c + (size.width - f.c) * il) / size.width
+    scaleY = (f.c + (size.height - f.c) * il) / size.height
+    shadowElevation = 16f * f.hold
+    shape = RoundedCornerShape(Tonearm.radius)
+    clip = true
+}
+
+/** Rays of light falling from beneath the covers, as stage lights: two
+ *  from each, one leaning out and one more upright, each sweeping slowly
+ *  from side to side at its own pace and shimmering. Two soft layers
+ *  each, the inner narrower, so the edges blur. */
 @Composable
-private fun MixPair(
-    from: CoverSong,
-    to: CoverSong,
-    core: Core,
-    elapsed: () -> Float,
-    length: Float,
-    modifier: Modifier,
-) {
-    val lag = 140f
-    val step = minOf(1800f, (length - 2 * lag) / 2.4f)
-    val leaveAt = length - step - lag
-    val pad = with(LocalDensity.current) { 12.dp.toPx() }
-    // Where everything is at `t`, for a box `w` by `h`.
-    class Frame(t: Float, w: Float, h: Float) {
-        val oe = spring01(t / step)
-        val ie = spring01((t - lag) / step)
-        val ol = spring01((t - leaveAt) / step)
-        val il = spring01((t - leaveAt - lag) / step)
-        val hold = min(oe, ie).coerceIn(0f, 1f) * (1f - max(ol, il).coerceIn(0f, 1f))
-        val m = min(w, h)
-        val c = m * 0.45f
-        val g = m * 0.05f
-        val cy = (h - c) / 2
-        val lx = w / 2 - c - g / 2
-        val rx = w / 2 + g / 2
-        val secs = t / 1000f
-    }
-    Box(modifier) {
-        // Rays of light falling from beneath the covers, as stage lights:
-        // two from each, one leaning out and one more upright, each
-        // sweeping slowly from side to side at its own pace and shimmering.
-        // Two soft layers each, the inner narrower, so the edges blur.
-        Canvas(Modifier.matchParentSize()) {
-            val f = Frame(elapsed(), size.width, size.height)
+private fun MixRays(elapsed: () -> Float, length: Float, modifier: Modifier) {
+        Canvas(modifier) {
+            val f = Frame(elapsed(), length, size.width, size.height)
             if (f.hold <= 0.01f) return@Canvas
             val turn = 2 * PI.toFloat()
             val top = f.cy + f.c - 2f
@@ -391,46 +427,14 @@ private fun MixPair(
                 }
             }
         }
-        // Going out: full size to the left slot, then off.
-        key(from.id) {
-            CoverFace(
-                from, core, false,
-                Modifier.matchParentSize().graphicsLayer {
-                    val f = Frame(elapsed(), size.width, size.height)
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = f.lx * f.oe + (-f.c - pad - f.lx) * f.ol
-                    translationY = f.cy * min(1f, f.oe)
-                    scaleX = (size.width + (f.c - size.width) * f.oe) / size.width
-                    scaleY = (size.height + (f.c - size.height) * f.oe) / size.height
-                    alpha = 1f - f.ol.coerceIn(0f, 1f)
-                    shadowElevation = 16f * f.hold
-                    shape = RoundedCornerShape(Tonearm.radius)
-                    clip = true
-                },
-            )
-        }
-        // Coming in: from the right to the right slot, then to the middle
-        // and full size.
-        key(to.id) {
-            CoverFace(
-                to, core, false,
-                Modifier.matchParentSize().graphicsLayer {
-                    val f = Frame(elapsed(), size.width, size.height)
-                    val il = min(1f, f.il)
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = (size.width + pad) + (f.rx - size.width - pad) * f.ie - f.rx * f.il
-                    translationY = f.cy - f.cy * il
-                    scaleX = (f.c + (size.width - f.c) * il) / size.width
-                    scaleY = (f.c + (size.height - f.c) * il) / size.height
-                    shadowElevation = 16f * f.hold
-                    shape = RoundedCornerShape(Tonearm.radius)
-                    clip = true
-                },
-            )
-        }
-        // A thin rim of light on each, with light running round it.
-        Canvas(Modifier.matchParentSize()) {
-            val f = Frame(elapsed(), size.width, size.height)
+}
+
+/** A thin rim of light on each cover of the mix, with light running
+ *  round it. */
+@Composable
+private fun MixRims(elapsed: () -> Float, length: Float, pad: Float, modifier: Modifier) {
+        Canvas(modifier) {
+            val f = Frame(elapsed(), length, size.width, size.height)
             if (f.hold <= 0.01f) return@Canvas
             val rim = Color.White.copy(alpha = 0.14f * f.hold)
             val stroke = Stroke(1.dp.toPx())
@@ -460,16 +464,35 @@ private fun MixPair(
             // Light running round each cover's border, a lap every 2.6 s,
             // half a lap apart: a bright head with a glow, and a tail of
             // light fading behind it.
+            // Round the corners as the rim has them, so the light follows the
+            // rounding: four sides and four quarter circles, clockwise from
+            // the top side's start.
             fun around(x0: Float, y0: Float, w: Float, h: Float, u: Float): Offset {
-                val d = (((u % 1f) + 1f) % 1f) * 4f
-                val s = d.toInt()
-                val k = d - s
-                return when (s) {
-                    0 -> Offset(x0 + w * k, y0)
-                    1 -> Offset(x0 + w, y0 + h * k)
-                    2 -> Offset(x0 + w * (1 - k), y0 + h)
-                    else -> Offset(x0, y0 + h * (1 - k))
+                val r = min(radius * min(w / size.width, h / size.height), min(w, h) / 2f)
+                val a = w - 2 * r
+                val b = h - 2 * r
+                val q = r * (Math.PI.toFloat() / 2f)
+                var l = (((u % 1f) + 1f) % 1f) * (2 * a + 2 * b + 4 * q)
+                fun arc(cx: Float, cy: Float, from: Float): Offset {
+                    val t = from + if (r > 0f) l / r else 0f
+                    return Offset(cx + r * kotlin.math.cos(t), cy + r * kotlin.math.sin(t))
                 }
+                val half = Math.PI.toFloat() / 2f
+                if (l < a) return Offset(x0 + r + l, y0)
+                l -= a
+                if (l < q) return arc(x0 + w - r, y0 + r, -half)
+                l -= q
+                if (l < b) return Offset(x0 + w, y0 + r + l)
+                l -= b
+                if (l < q) return arc(x0 + w - r, y0 + h - r, 0f)
+                l -= q
+                if (l < a) return Offset(x0 + w - r - l, y0 + h)
+                l -= a
+                if (l < q) return arc(x0 + r, y0 + h - r, half)
+                l -= q
+                if (l < b) return Offset(x0, y0 + h - r - l)
+                l -= b
+                return arc(x0 + r, y0 + r, 2 * half)
             }
             val width = 2.5.dp.toPx()
             val glow = f.c * 0.08f
@@ -499,7 +522,6 @@ private fun MixPair(
                 )
             }
         }
-    }
 }
 
 /** Where the song `id` is in the queue: the core's own place when that is

@@ -23,6 +23,14 @@ commit messages. It is separate from joining a Spotify Jam
 - **Change what's playing:** with "Let others change what's playing" on (the
   host's switch, as Spotify has it), guests can also play, pause, skip and
   reorder. Off, they can only add songs.
+- **Pause for everyone** (the host's switch, on by default, shown while
+  guests can control): anyone's pause pauses the whole Party. Off, a guest
+  listening on their own device pauses only that device, and play brings
+  them back in at the host's place; the host's pause still pauses everyone.
+  A guest on the host's speaker gets a note instead (pausing it would pause
+  everyone). It travels in the host's `state` as `shared_pause` (missing =
+  on), so the room needs no change; the host ignores a guest's `pause`
+  while it is off, for guests on older versions and in a browser.
 - **Members:** a list of everyone in the Party, host first. The host can
   remove a member.
 - **Leave and end:** a guest can leave. The host can end the Party, which

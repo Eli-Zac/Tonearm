@@ -32,10 +32,11 @@ interface MenuHost {
     /** Runs a call to the core off the main thread. What it returns, if
      *  anything, is shown to the user, as is any failure. */
     fun run(call: () -> String?)
-    /** Starts something playing, and opens Now Playing over it. */
-    fun play(call: () -> Unit)
+    /** Starts something playing, and opens Now Playing over it, with
+     *  `from` as its "Playing from" line. */
+    fun play(from: uniffi.tonearm_android.PlayingFrom?, call: () -> Unit)
     /** Opens a page, leaving Now Playing if it is open. */
-    fun open(id: String, title: String)
+    fun open(id: String, title: String, params: String? = null)
     /** Likes or unlikes the song playing, as Now Playing's heart. */
     fun toggleLike()
     /** Something was saved to or taken out of the library, or an artist
@@ -102,8 +103,13 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     var picking by remember(request) { mutableStateOf(false) }
     // Only locks inside the core, so cheap enough to read as it opens.
     val lines = remember(request) {
+        // From the page's own dots, Open would go nowhere, and Play and
+        // Shuffle are already the header's buttons.
         core.menu(item, request.inLibrary).filterNot { line ->
-            request.onPage && (line.action as? MenuAction.Browse)?.id == item.browseId
+            request.onPage && (
+                (line.action as? MenuAction.Browse)?.id == item.browseId ||
+                    line.action is MenuAction.Play || line.action is MenuAction.Shuffle
+                )
         }
     }
     Column(
@@ -146,7 +152,7 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             // sheet, as the desktop's.
             request.edit?.let { header ->
                 Column(Modifier.padding(bottom = 6.dp)) {
-                    Entry(Icons.settings, "Edit playlist") {
+                    Entry(Icons.edit, "Edit playlist") {
                         onClose()
                         host.editPlaylist(header)
                     }
@@ -184,6 +190,8 @@ private fun Entries(
     // A page's title until it loads: the artist's or album's name.
     fun titleOf(id: String) = item.artists.firstOrNull { it.id == id }?.name
         ?: if (id == item.albumId) item.album else item.title
+    fun radioOf(name: String) =
+        name.takeIf { it.isNotBlank() }?.let { uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "$it Radio") }
     fun pick(line: MenuLine) {
         when (val action = line.action) {
             is MenuAction.AddToPlaylist -> return onPick()
@@ -192,14 +200,19 @@ private fun Entries(
         when (val action = line.action) {
             is MenuAction.PlayNext -> host.run { core.playNext(item) }
             is MenuAction.AddToQueue -> host.run { core.addToQueue(item) }
-            is MenuAction.Browse -> host.open(action.id, titleOf(action.id))
-            is MenuAction.SongRadio -> host.play { core.playRadio(item) }
-            is MenuAction.ArtistRadio -> host.play { core.playArtist(action.id, false) }
-            is MenuAction.ArtistShuffle -> host.play { core.playArtist(action.id, true) }
+            // The item's own page opens as a tap opens it, with its params:
+            // without them it was another page, cached apart, and Replay Mix
+            // showed other songs than a tap did (issue #5).
+            is MenuAction.Browse -> host.open(action.id, titleOf(action.id), item.params.takeIf { action.id == item.browseId })
+            is MenuAction.SongRadio -> host.play(radioOf(item.title)) { core.playRadio(item) }
+            is MenuAction.ArtistRadio -> host.play(radioOf(titleOf(action.id))) { core.playArtist(action.id, false) }
+            is MenuAction.ArtistShuffle -> host.play(playingFromPage(action.id, titleOf(action.id))) {
+                core.playArtist(action.id, true)
+            }
             is MenuAction.Like -> item.videoId?.let { id -> host.run { core.like(id); LikeState.note(id, true); "Liked ${item.title}" } }
             is MenuAction.LikePlaying -> host.toggleLike()
-            is MenuAction.Play -> host.play { core.playCollection(item, false) }
-            is MenuAction.Shuffle -> host.play { core.playCollection(item, true) }
+            is MenuAction.Play -> host.play(playingFromItem(item)) { core.playCollection(item, false) }
+            is MenuAction.Shuffle -> host.play(playingFromItem(item)) { core.playCollection(item, true) }
             is MenuAction.Library -> host.run {
                 core.setSaved(action.playlist, action.save, item.title).also { host.libraryChanged() }
             }
@@ -245,9 +258,10 @@ private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -
                     val id = playlist.id ?: return@Entry
                     val video = item.videoId ?: return@Entry
                     host.run {
-                        core.addToPlaylist(id, video)
-                        // Its page, if open lately, shows the song next time.
-                        PageCache.forgetPlaylist(id)
+                        val place = core.addToPlaylist(id, video)
+                        // Its page shows the song: at once if open, else
+                        // when next opened.
+                        PlaylistAdds.added(id, item, place)
                         "Added ${item.title} to ${playlist.name}"
                     }
                 }

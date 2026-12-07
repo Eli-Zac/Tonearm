@@ -55,6 +55,9 @@ pub(crate) struct Here {
     /// A guest's come from the host's state.
     adders: HashMap<String, String>,
     others_control: bool,
+    /// "Pause for everyone": a guest's pause pauses the whole Party. The
+    /// host's own switch; a guest has it from the host's state.
+    shared_pause: bool,
     /// A guest's: the host's last state and the clock run from it.
     state: Value,
     clock: Option<Clock>,
@@ -67,7 +70,7 @@ pub(crate) struct Here {
     /// A guest listens on this computer too, not only on the host's speaker.
     local: bool,
     /// Pause pressed on this computer's sound alone, as the host doesn't let
-    /// guests change what's playing.
+    /// guests change what's playing or turned "Pause for everyone" off.
     muted: bool,
     /// The host's song as this computer's engine has it.
     loaded: Option<Loaded>,
@@ -301,6 +304,7 @@ impl App {
             pacer: Pacer::default(),
             adders: HashMap::new(),
             others_control: true,
+            shared_pause: true,
             state: Value::Null,
             clock: None,
             own: None,
@@ -312,6 +316,7 @@ impl App {
             generation: LOCAL_GENERATION,
         });
         self.ui.set_party_listening(false);
+        self.ui.set_party_shared_pause(true);
         self.show_party_tv();
         self.cast_parts_changed();
         // Friends can be invited now.
@@ -427,6 +432,16 @@ impl App {
             here.live.send(json!({ "type": "settings", "others_control": on }));
         }
         self.ui.set_party_others(on);
+    }
+
+    /// The host's "Pause for everyone" switch. Sent with the host's state,
+    /// so guests have it at once.
+    pub(crate) fn party_set_shared_pause(self: &Rc<Self>, on: bool) {
+        if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.ticket.host) {
+            here.shared_pause = on;
+            here.pacer.reset();
+        }
+        self.ui.set_party_shared_pause(on);
     }
 
     /// The host's picks for the TV, while this computer hosts. None for a
@@ -573,6 +588,7 @@ impl App {
             // Not known on the desktop (rodio can't tell a Bluetooth
             // output's delay).
             out_ms: OUT_MS,
+            shared_pause: party.as_ref().is_none_or(|h| h.shared_pause),
         }
         .to_json()
     }
@@ -666,6 +682,18 @@ impl App {
     /// and the host's songs in the player and queue in place of their own.
     fn party_show_state(self: &Rc<Self>, state: Value, stored: bool) {
         self.party_show_line(&state);
+        // The host's switch, from its state. The host's own stays its own: an
+        // echo of an older state could turn it back.
+        let holds = self.connect_holds_party();
+        let shared = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut() else { return };
+            if !here.ticket.host || !holds {
+                here.shared_pause = party::shared_pause(&state);
+            }
+            here.shared_pause
+        };
+        self.ui.set_party_shared_pause(shared);
         let guest = self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host);
         if !guest {
             // Another of the account's devices plays the Party: who added
@@ -1121,23 +1149,32 @@ impl App {
     pub(crate) fn party_remote(&self, command: &str, args: Value) -> bool {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut().filter(|h| h.own.is_some()) else { return false };
+        // A guest's pause is their own when the host turned "Pause for
+        // everyone" off, or doesn't let guests control at all.
+        let own_pause = !here.others_control || !here.shared_pause;
         if here.local {
-            // Play on this computer is wanted again. With the host not letting
-            // guests control, play and pause are this computer's alone.
+            // Play on this computer is wanted again.
             if command == "play" {
-                // Only this computer was silent, and the host plays on: just unmute.
+                // Only this computer was silent, and the host plays on: just
+                // unmute, which comes back in at the host's place.
                 let host_playing = here.clock.as_ref().is_some_and(|c| c.playing);
                 if std::mem::replace(&mut here.muted, false) && host_playing {
                     return true;
                 }
             }
-            if !here.others_control && matches!(command, "play" | "pause") {
+            let own = if command == "pause" { own_pause } else { !here.others_control };
+            if own && matches!(command, "play" | "pause") {
                 here.muted = command == "pause";
                 if command == "pause" {
                     self.audio.pause();
                 }
                 return true;
             }
+        } else if command == "pause" && here.others_control && !here.shared_pause {
+            // Listening on the host's speaker there is nothing of their own
+            // to pause, and pausing it would pause everyone. The play button
+            // says why (`party_remote_toggle`).
+            return true;
         }
         if here.others_control {
             if let Some(clock) = here.clock.as_mut() {
@@ -1156,12 +1193,24 @@ impl App {
     }
 
     /// A guest's play or pause: the opposite of what the host's clock says.
-    pub(crate) fn party_remote_toggle(&self) -> bool {
+    pub(crate) fn party_remote_toggle(self: &Rc<Self>) -> bool {
         let playing = self
             .party
             .borrow()
             .as_ref()
             .and_then(|h| h.clock.as_ref().map(|c| c.playing && !(h.local && h.muted)));
+        // On the host's speaker with "Pause for everyone" off, a guest has
+        // nothing of their own to pause.
+        let blocked = self
+            .party
+            .borrow()
+            .as_ref()
+            .filter(|h| playing == Some(true) && !h.ticket.host && !h.local && h.others_control && !h.shared_pause)
+            .map(|h| h.members.iter().find(|m| m.host).map_or("the host".to_string(), |m| m.name.clone()));
+        if let Some(host) = blocked {
+            self.toast(format!("Only {host} can pause for everyone. Play on this computer to pause just for you"));
+            return true;
+        }
         match playing {
             Some(playing) => self.party_remote(if playing { "pause" } else { "play" }, json!({})),
             // A guest listening here, and the host plays nothing: nothing for this button to start.
@@ -1171,7 +1220,7 @@ impl App {
 
     /// A guest's pick of a song in the host's queue, by its place (0 is the
     /// song playing).
-    pub(crate) fn party_remote_pick(&self, index: usize) -> bool {
+    pub(crate) fn party_remote_pick(self: &Rc<Self>, index: usize) -> bool {
         if !self.party_showing() {
             return false;
         }
@@ -1183,7 +1232,7 @@ impl App {
     }
 
     /// A guest's drag in the host's queue, by places (0 is the song playing).
-    pub(crate) fn party_remote_move(&self, from: usize, to: usize) -> bool {
+    pub(crate) fn party_remote_move(self: &Rc<Self>, from: usize, to: usize) -> bool {
         if !self.party_showing() {
             return false;
         }
@@ -1262,6 +1311,9 @@ impl App {
                     here.live.answer_search(&self.client, from, args);
                 }
             }
+            // "Pause for everyone" off: a guest's pause is only their own.
+            // A guest on an older version, or in a browser, still asks.
+            "pause" if !self.party.borrow().as_ref().is_none_or(|h| h.shared_pause) => {}
             _ => self.carry_out(command, args),
         }
     }

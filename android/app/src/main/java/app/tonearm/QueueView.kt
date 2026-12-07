@@ -422,7 +422,7 @@ private fun QueueRow(
             .padding(start = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Art(song.cover, 44.dp, RoundedCornerShape(6.dp))
+        PlayingArt(song.cover, 44.dp, RoundedCornerShape(6.dp), playing = current)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(song.title, size = 16.sp, weight = FontWeight.Medium, color = if (current) Tonearm.accent else Tonearm.text)
             if (song.artist.isNotEmpty()) {

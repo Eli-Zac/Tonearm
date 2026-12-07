@@ -420,6 +420,14 @@ private fun PartySettings(core: Core, ui: PartyUi, p: PartyView) {
             "Play, pause and skip songs", p.othersControl, row,
             subtitle = "Everyone in the Party can control what's playing. Anyone can always add songs.",
         ) { scope.launch(Dispatchers.IO) { core.partySetOthers(it) } }
+        // Only while guests can pause at all.
+        if (p.othersControl) {
+            SwitchSetting(
+                "Pause for everyone", p.sharedPause, row,
+                subtitle = "When anyone pauses, the whole Party pauses. Off, a guest's pause is just for them, " +
+                    "and they come back in where you are. Yours still pauses everyone.",
+            ) { scope.launch(Dispatchers.IO) { core.partySetSharedPause(it) } }
+        }
     } else {
         PartyLabel("Listening", top = 8.dp)
         SwitchSetting(

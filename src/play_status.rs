@@ -55,8 +55,10 @@ impl App {
         };
         let ui = &self.ui;
         let on = ui.get_play_status_on();
+        // As `show` split it: "Downloaded" alone has no words after it.
         let shown = if ui.get_play_status_downloaded() {
-            format!("Downloaded · {}", ui.get_play_status())
+            let words = ui.get_play_status();
+            if words.is_empty() { "Downloaded".to_string() } else { format!("Downloaded · {words}") }
         } else {
             ui.get_play_status().to_string()
         };

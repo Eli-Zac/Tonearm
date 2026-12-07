@@ -281,14 +281,24 @@ pub(crate) fn token() -> Option<String> {
 /// authorised call means the account dropped this device: sign out here too.
 pub(crate) fn call(method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Result<Value, String> {
     let url = format!("{}{path}", server());
-    let mut request = agent(Duration::from_secs(20)).request(method, &url);
-    if let Some(token) = token {
-        request = request.set("authorization", &format!("Bearer {token}"));
-    }
-    let result = match body {
-        Some(body) => request.send_json(body),
-        None => request.call(),
+    let send = || {
+        let mut request = agent(Duration::from_secs(20)).request(method, &url);
+        if let Some(token) = token {
+            request = request.set("authorization", &format!("Bearer {token}"));
+        }
+        match &body {
+            Some(body) => request.send_json(body.clone()),
+            None => request.call(),
+        }
     };
+    let mut result = send();
+    // A phone's connection waking from sleep often drops the first request:
+    // a read is tried once more after a moment before it counts as failed.
+    // (Only a read: a change might have gone through.)
+    if method == "GET" && matches!(result, Err(ureq::Error::Transport(_))) {
+        std::thread::sleep(Duration::from_millis(1500));
+        result = send();
+    }
     match result {
         Ok(response) => response.into_json::<Value>().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(code, response)) => {

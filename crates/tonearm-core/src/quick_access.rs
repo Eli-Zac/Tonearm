@@ -101,6 +101,48 @@ pub fn refresh(client: &crate::innertube::Client) -> bool {
     true
 }
 
+/// Where YouTube Music's own picks for Quick access are kept between starts.
+const SUGGESTED_FILE: &str = "speed-dial.json";
+
+/// Whether the picks changed since `take_suggested_change` was last asked.
+static SUGGESTED_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// YouTube Music's own picks for its app's Speed dial: what its home's
+/// "Listen again" holds (the web gets no Speed dial of its own, but the
+/// same mix of playlists, mixes, albums, artists and songs, in its order).
+/// As they were when home was last read, so they are there at once.
+pub fn suggested() -> Vec<Item> {
+    crate::store::data_dir()
+        .and_then(|dir| std::fs::read_to_string(dir.join(SUGGESTED_FILE)).ok())
+        .map(|text| parse(&text))
+        .unwrap_or_default()
+}
+
+/// Keeps home's "Listen again" as the picks. Only marks a change when
+/// what they open or their order changed, so Quick access isn't read again
+/// (and reshuffled) for nothing.
+pub fn set_suggested(items: &[Item]) {
+    let items: Vec<Item> = items.iter().filter(|i| can_pin(i)).cloned().collect();
+    if items.is_empty() {
+        return;
+    }
+    let keys = |list: &[Item]| list.iter().filter_map(|i| key(i).map(str::to_string)).collect::<Vec<_>>();
+    let changed = keys(&suggested()) != keys(&items);
+    let Some(dir) = crate::store::data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(SUGGESTED_FILE);
+    let temp = path.with_extension("tmp");
+    let text = Value::Array(items.iter().map(Item::to_json).collect()).to_string();
+    if std::fs::write(&temp, text).is_ok() && std::fs::rename(&temp, &path).is_ok() && changed {
+        SUGGESTED_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// True once after the picks changed, so Quick access is read again.
+pub fn take_suggested_change() -> bool {
+    SUGGESTED_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn parse(text: &str) -> Vec<Item> {
     serde_json::from_str::<Value>(text)
         .ok()

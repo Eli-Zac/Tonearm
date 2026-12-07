@@ -43,6 +43,10 @@ pub struct Editing {
     /// As shown, and as saved, to tell whether there is anything to save.
     settings: Settings,
     saved: Settings,
+    /// Earlier settings to go back to, newest last, and those undone to go
+    /// forward to again: the editor's undo and redo.
+    undo: Vec<Settings>,
+    redo: Vec<Settings>,
 }
 
 /// A key's colour on the Camelot wheel: round the hue circle by number,
@@ -345,6 +349,8 @@ impl App {
             to: to.clone(),
             settings: saved,
             saved,
+            undo: Vec::new(),
+            redo: Vec::new(),
         });
         let ui = &self.ui;
         ui.set_mix_presets(ModelRc::new(VecModel::from(
@@ -505,7 +511,10 @@ impl App {
         let out = self.analysis_of(&a);
         let inn = self.analysis_of(&b);
         let length = out.as_ref().map_or(credits(from).1 as f64, |x| x.length as f64);
-        let plan = transition::plan(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length());
+        // As the player will plan it, voices and all, so the preview starts
+        // just before the mix it plays.
+        let voices = transition::Voices::of(&a, &b);
+        let plan = transition::plan_with(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
         let out_start = plan.out_at.unwrap_or(length - plan.length);
         let start = out_start - PREVIEW_LEAD;
         let picture = tonearm_core::mix_editor::picture_data(&plan, length, out.as_deref(), inn.as_deref(), FREE_STEP);
@@ -700,6 +709,7 @@ impl App {
     pub fn mix_dragged(self: &Rc<Self>, side: i32, seconds: f64, exact: bool) {
         let analyses = self.editor_analyses();
         let length = self.editing_length(&analyses.0);
+        let voices = self.editor_voices();
         self.update_mix(|settings| {
             tonearm_core::mix_editor::drag(
                 settings,
@@ -710,6 +720,7 @@ impl App {
                 length,
                 analyses.1.as_deref(),
                 self.mix_length(),
+                voices.as_ref(),
             )
         });
     }
@@ -733,6 +744,14 @@ impl App {
         )
     }
 
+    /// When each song being edited sings, as far as their lyrics are
+    /// known, so the editor shows the mix as it will play.
+    fn editor_voices(&self) -> Option<tonearm_core::transition::Voices> {
+        let editing = self.editing.borrow();
+        let e = editing.as_ref()?;
+        Some(tonearm_core::transition::Voices::of(e.from.video_id.as_deref()?, e.to.video_id.as_deref()?))
+    }
+
     fn editing_length(&self, out: &Option<Rc<Analysis>>) -> f64 {
         let editing = self.editing.borrow();
         editing
@@ -745,12 +764,45 @@ impl App {
         let Some(settings) = self.editing.borrow().as_ref().map(|e| e.settings) else {
             return;
         };
-        let Ok(settings) = change(settings) else {
+        let Ok(changed) = change(settings) else {
             return;
         };
-        if let Some(editing) = self.editing.borrow_mut().as_mut() {
-            editing.settings = settings;
+        if changed == settings {
+            return;
         }
+        if let Some(editing) = self.editing.borrow_mut().as_mut() {
+            editing.undo.push(settings);
+            editing.redo.clear();
+            editing.settings = changed;
+        }
+        self.after_mix_change();
+    }
+
+    /// Undo in the editor: back to the settings before the last change.
+    pub fn mix_undo(self: &Rc<Self>) {
+        let moved = self.editing.borrow_mut().as_mut().is_some_and(|e| {
+            let Some(back) = e.undo.pop() else { return false };
+            e.redo.push(std::mem::replace(&mut e.settings, back));
+            true
+        });
+        if moved {
+            self.after_mix_change();
+        }
+    }
+
+    /// Redo in the editor: the change undone last, again.
+    pub fn mix_redo(self: &Rc<Self>) {
+        let moved = self.editing.borrow_mut().as_mut().is_some_and(|e| {
+            let Some(again) = e.redo.pop() else { return false };
+            e.undo.push(std::mem::replace(&mut e.settings, again));
+            true
+        });
+        if moved {
+            self.after_mix_change();
+        }
+    }
+
+    fn after_mix_change(self: &Rc<Self>) {
         self.show_editor();
         // A preview playing starts over, to hear the change.
         if self.ui.get_mix_previewing() {
@@ -789,7 +841,22 @@ impl App {
         let inn = e.to.video_id.as_deref().and_then(|v| self.analysis_of(v));
         let out_length = out.as_ref().map_or(credits(&e.from).1 as f64, |a| a.length as f64);
         let snap_step = tonearm_core::mix_editor::drag_step(&s, out.as_deref(), out_length, inn.as_deref(), self.mix_length(), false);
-        let data = tonearm_core::mix_editor::editor_data(s, e.saved, out.as_deref(), out_length, inn.as_deref(), self.mix_length(), snap_step);
+        let voices = e
+            .from
+            .video_id
+            .as_deref()
+            .zip(e.to.video_id.as_deref())
+            .map(|(a, b)| tonearm_core::transition::Voices::of(a, b));
+        let data = tonearm_core::mix_editor::editor_data(
+            s,
+            e.saved,
+            out.as_deref(),
+            out_length,
+            inn.as_deref(),
+            self.mix_length(),
+            snap_step,
+            voices.as_ref(),
+        );
         ui.set_mix_preset(data.preset_selected);
         ui.set_mix_length(data.choices[0].selected as i32);
         ui.set_mix_volume(data.choices[1].selected as i32);
@@ -800,12 +867,16 @@ impl App {
         ui.set_mix_beatmatch(s.beatmatch);
         ui.set_mix_key_lock(s.key_lock);
         ui.set_mix_changed(data.changed);
+        ui.set_mix_can_undo(!e.undo.is_empty());
+        ui.set_mix_can_redo(!e.redo.is_empty());
         // Whether the songs could be beat matched at all, whatever the
         // toggle says. When not, the tempos say why and the toggle is off.
         ui.set_mix_can_beatmatch(data.can_beatmatch);
         let warning = data.why_unmatched;
         let picture = data.picture;
         ui.set_mix_span(picture.span);
+        // The beat lines a dragged song snaps to, a beat apart.
+        ui.set_mix_snap_step(snap_step as f32);
 
         for (get, set) in [
             (AppWindow::get_mix_from as fn(&AppWindow) -> MixSong, AppWindow::set_mix_from as fn(&AppWindow, MixSong)),
@@ -827,6 +898,12 @@ impl App {
         ui.set_mix_bass_path(picture.bass.into());
         ui.set_mix_filter_path(picture.filter.into());
         ui.set_mix_fx_path(picture.effect.into());
+        let marks = |list: &[(f32, i32)]| {
+            let width = tonearm_core::mix_editor::PICTURE_WIDTH as f32;
+            ModelRc::new(VecModel::from(list.iter().map(|&(x, n)| crate::MixMark { x: x / width, n }).collect::<Vec<_>>()))
+        };
+        ui.set_mix_out_marks(marks(&picture.out_marks));
+        ui.set_mix_in_marks(marks(&picture.in_marks));
         ui.set_mix_bars_path(picture.bars.into());
         ui.set_mix_beats_path(picture.beats.into());
 

@@ -238,6 +238,9 @@ impl App {
                     self.crossfade_automix.set(settings::crossfade_automix());
                     self.ui.set_crossfade_mode_choice(i32::from(settings::crossfade_automix()));
                 }
+                "automix-style" => {
+                    self.ui.set_automix_style_choice(i32::from(settings::automix_experimental()));
+                }
                 "levelling" => {
                     self.levelling.set(settings::levelling());
                     self.ui.set_levelling_choice(settings::levelling());

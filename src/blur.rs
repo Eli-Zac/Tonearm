@@ -245,6 +245,33 @@ pub fn backdrop(src: &SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8P
     SharedPixelBuffer::clone_from_slice(&out, n, n)
 }
 
+/// Darkens a wash picture as the shade over it did (`Wash` in app.slint):
+/// black from 22% at the window's top to 44% at its bottom, the picture
+/// filling a `canvas_w` by `canvas_h` window, cut to fit. Baked in rather
+/// than drawn over it: two layers clipped at a rounded corner each smooth
+/// their edge there, and the picture showed through as a bright rim.
+pub fn shade(src: &mut SharedPixelBuffer<Rgba8Pixel>, canvas_w: f32, canvas_h: f32) {
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    if w == 0 || h == 0 || canvas_w <= 0.0 || canvas_h <= 0.0 {
+        return;
+    }
+    // The picture's height as drawn, and how much of it is cut off at the
+    // top, filling the window.
+    let k = (canvas_w / w as f32).max(canvas_h / h as f32);
+    let (drawn, cut) = (h as f32 * k, (h as f32 * k - canvas_h) / 2.0);
+    let (top, bottom) = (0x38 as f32 / 255.0, 0x70 as f32 / 255.0);
+    let data = src.make_mut_slice();
+    for row in 0..h {
+        let y = ((row as f32 + 0.5) / h as f32 * drawn - cut) / canvas_h;
+        let keep = 1.0 - (top + (bottom - top) * y.clamp(0.0, 1.0));
+        for p in &mut data[row * w..(row + 1) * w] {
+            p.r = (p.r as f32 * keep).round() as u8;
+            p.g = (p.g as f32 * keep).round() as u8;
+            p.b = (p.b as f32 * keep).round() as u8;
+        }
+    }
+}
+
 /// `src` at half its size, each pixel the average of four: for the fades
 /// under the cover, whose strips each copy their picture to the graphics
 /// card (`fade-backdrop` in app.slint), a quarter of the bytes to copy.

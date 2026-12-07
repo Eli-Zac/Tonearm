@@ -185,7 +185,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().imePadding().verticalScroll(scroll).statusBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp + LocalUnderPlayer.current),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // The heading beside the back button.
@@ -435,6 +435,17 @@ private fun PlaybackPage(core: Core) {
             Modifier.padding(20.dp),
         ) {
             core.setCrossfadeMode(it.toUInt())
+            Prefs.syncSoon(core)
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Automix style",
+            "Default beat matches songs with close tempos and fades the rest. Experimental mixes harder: songs up to a quarter apart in tempo still beat match, both changing speed together through the mix, and songs that can't match echo out under a filter.",
+            remember(Prefs.version) { core.automixStyleChoices() },
+            Modifier.padding(20.dp),
+        ) {
+            core.setAutomixStyle(it.toUInt())
             Prefs.syncSoon(core)
         }
     }

@@ -158,7 +158,7 @@ fn main() {
                     others.insert(from.clone(), state.clone());
                     let mine = player.state();
                     let all = others.iter().map(|(id, s)| (id.as_str(), s)).chain([(you.as_str(), &mine)]);
-                    if player.playing && connect::active(all).is_some_and(|id| id != you) {
+                    if player.playing && connect::active(all, connect.server_now().unwrap_or_else(tonearm_core::party::now_ms)).is_some_and(|id| id != you) {
                         // Another device started later: pause, as the apps do.
                         println!("{from} started later: pausing here");
                         player.set_playing(false);

@@ -177,7 +177,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         val list = songs
         val listState = rememberLazyListState()
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
             item(contentType = "header") {
                 Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 56.dp)) {
                     Row(

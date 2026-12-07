@@ -172,12 +172,24 @@ pub struct HostState {
     /// How late the host's sound is past its own speakers (Bluetooth), so a
     /// guest listening along can be as late. 0 where it can't be measured.
     pub out_ms: u64,
+    /// "Pause for everyone", the host's switch: a guest's pause pauses the
+    /// whole Party. Off, a guest's pause is their own (they listen on their
+    /// own device, and come back in at the host's place), and only the
+    /// host's pauses everyone.
+    pub shared_pause: bool,
+}
+
+/// Whether a host's state says a guest's pause pauses everyone. On unless
+/// the host turned it off, so a host on an older version keeps it on.
+pub fn shared_pause(state: &Value) -> bool {
+    state["shared_pause"].as_bool().unwrap_or(true)
 }
 
 impl HostState {
     pub fn to_json(self) -> Value {
         json!({
             "song": self.song,
+            "shared_pause": self.shared_pause,
             "playing": self.playing,
             "position_ms": self.position_ms,
             "duration_ms": self.duration_ms,
@@ -721,6 +733,18 @@ mod tests {
         assert_eq!(Clock::of_at(&paused, true, Some(58_000)).position_ms(), 1000);
         // Without a shared clock it is as it was: a live state is taken as it comes.
         assert_eq!(Clock::of_at(&state, false, None).position_ms(), 1000);
+    }
+
+    #[test]
+    fn pause_for_everyone_travels_in_the_state() {
+        let state = |shared_pause| {
+            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause }
+                .to_json()
+        };
+        assert!(shared_pause(&state(true)));
+        assert!(!shared_pause(&state(false)));
+        // A host on an older version sends none: on, as it always was.
+        assert!(shared_pause(&json!({"playing": true})));
     }
 
     #[test]

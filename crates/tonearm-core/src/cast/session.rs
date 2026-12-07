@@ -846,6 +846,17 @@ impl Cast {
                             screen.held = false;
                             (self.events)(Event::Playing);
                         }
+                        // Loaded but held paused, though the song plays here
+                        // and the load asked for autoplay: some devices wait
+                        // for a play. Nothing else sends one, as the pause
+                        // state here hasn't changed, so a song already
+                        // playing as the cast began needed pause and play.
+                        "PAUSED" if !playing && !self.pipe.paused() => {
+                            if let Some(media) = media {
+                                let id = self.next_request();
+                                channel.send(&transport, MEDIA, &json!({"type": "PLAY", "mediaSessionId": media, "requestId": id}))?;
+                            }
+                        }
                         // Idle with no reason before it plays is the player
                         // starting up.
                         // The earlier cast's media being cancelled as the

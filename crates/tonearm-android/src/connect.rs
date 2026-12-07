@@ -243,6 +243,13 @@ impl Tonearm {
                 state["mix_end_ms"] = to.into();
             }
         }
+        // A mix into this song under way, as the phone's mix animation shows
+        // it, so a remote plays the animation too.
+        let mix = self.mix_under_way(true);
+        if !state.is_null() && mix.length_ms > 0 {
+            state["mix_in_ms"] = mix.length_ms.into();
+            state["mix_in_elapsed_ms"] = mix.elapsed_ms.into();
+        }
         (state, playing)
     }
 
@@ -395,7 +402,7 @@ impl Tonearm {
                     self.changed();
                 }
             }
-            Command::PlayList { items, index, start_ms, mix } => {
+            Command::PlayList { items, index, start_ms, mix, transition } => {
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
                 let at = songs.iter().position(|s| Some(&s.video_id) == picked.as_ref()).unwrap_or(0);
@@ -403,7 +410,24 @@ impl Tonearm {
                 if let (Some(ms), Some(id)) = (start_ms, picked) {
                     *self.resume_at.lock().unwrap() = Some((id, ms));
                 }
-                let _ = self.start_list(songs, at as u32, None, start_ms.is_some(), mix);
+                let pair = (songs.get(at).cloned(), songs.get(at + 1).cloned());
+                let _ = self.start_list(songs, at as u32, None, start_ms.is_some(), mix || transition.is_some());
+                // A remote's mix editor previews: its choices, saved or not,
+                // for this pair while either plays. The player lets it go
+                // once another song comes on.
+                if let (Some(settings), (Some(from), Some(to))) = (transition, pair) {
+                    *self.preview_mix.lock().unwrap() = Some(crate::PreviewMix {
+                        from: from.video_id,
+                        to: to.video_id,
+                        settings,
+                        out_start: 0.0,
+                        in_from: 0.0,
+                        speed: 1.0,
+                        left: 0.0,
+                        right: 0.0,
+                    });
+                    self.plans.lock().unwrap().forget();
+                }
             }
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
@@ -489,6 +513,26 @@ impl Tonearm {
         vec![from, remote.state["mix_end_ms"].as_i64().unwrap_or(from)]
     }
 
+    /// While a remote, the mix into the active device's song as it shows
+    /// it, run on by the time since it said (its place in the song moves on
+    /// by as much); a zero length for none. None when not a remote.
+    pub(crate) fn connect_remote_mix_in(&self) -> Option<crate::MixState> {
+        let link = LINK.lock().unwrap();
+        let remote = link.as_ref()?.remote()?;
+        let length_ms = remote.state["mix_in_ms"].as_u64().unwrap_or(0);
+        let said = remote.state["mix_in_elapsed_ms"].as_u64().unwrap_or(0);
+        let since = match (&remote.clock, remote.state["position_ms"].as_u64()) {
+            (Some(clock), Some(at)) => clock.position_ms().saturating_sub(at),
+            _ => 0,
+        };
+        let elapsed_ms = said + since;
+        Some(if length_ms > 0 && elapsed_ms < length_ms {
+            crate::MixState { length_ms, elapsed_ms }
+        } else {
+            crate::MixState { length_ms: 0, elapsed_ms: 0 }
+        })
+    }
+
     /// The song before the active device's, where Back goes there.
     pub(crate) fn connect_remote_before(&self) -> Option<Song> {
         let link = LINK.lock().unwrap();
@@ -529,9 +573,16 @@ impl Tonearm {
 
     /// A song picked from a list while a remote: the list goes with it,
     /// with how far into the song to start and whether it mixes.
-    pub(crate) fn connect_play_list(&self, songs: &[Song], index: usize, start_ms: Option<u64>, mix: bool) -> bool {
+    pub(crate) fn connect_play_list(
+        &self,
+        songs: &[Song],
+        index: usize,
+        start_ms: Option<u64>,
+        mix: bool,
+        transition: Option<&tonearm_core::transition::Settings>,
+    ) -> bool {
         let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
-        self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix))
+        self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition))
     }
 
     /// Play next or Add to queue while a remote: what to tell the user.
