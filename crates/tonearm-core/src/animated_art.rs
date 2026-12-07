@@ -429,6 +429,45 @@ fn song_albums(http: &ureq::Agent, title: &str, artist: &str) -> Result<Vec<(Str
         }
     }
     out.truncate(10);
+    if out.is_empty() {
+        // The public search misses some new albums' songs too.
+        out = catalog_song_albums(http, &name, artist)?;
+    }
+    Ok(out)
+}
+
+/// As `song_albums`, from Apple Music's own search: a song's album id is
+/// in its link, `.../album/<name>/<id>?i=<song>`.
+fn catalog_song_albums(http: &ureq::Agent, name: &str, artist: &str) -> Result<Vec<(String, String)>, String> {
+    let term = format!("{} {name}", first_artist(artist));
+    let response = catalog(http, CATALOG_SEARCH, &[("term", &term), ("types", "songs"), ("limit", "25"), ("platform", "web")])?;
+    let songs = response.pointer("/results/songs/data").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut albums: Vec<(bool, String, String)> = songs
+        .iter()
+        .filter_map(|s| {
+            let a = s.get("attributes")?;
+            if !artist_match(a.get("artistName")?.as_str()?, first_artist(artist)) {
+                return None;
+            }
+            title_match(a.get("name")?.as_str()?, name)?;
+            let album = a.get("albumName")?.as_str()?.to_string();
+            let url = a.get("url")?.as_str()?;
+            let id = url.split('?').next()?.rsplit('/').next()?.to_string();
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let single = album.ends_with(" - Single") || plain(&base_title(&album)) == plain(name);
+            Some((single, album, id))
+        })
+        .collect();
+    albums.sort_by_key(|(single, _, _)| *single);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (_, album, id) in albums {
+        if !out.iter().any(|(_, known)| *known == id) {
+            out.push((album, id));
+        }
+    }
+    out.truncate(10);
     Ok(out)
 }
 

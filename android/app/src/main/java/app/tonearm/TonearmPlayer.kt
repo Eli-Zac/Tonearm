@@ -15,6 +15,7 @@ import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import android.os.SystemClock
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -54,6 +55,10 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
 
     private var playback: Playback = core.playback()
     private var queue: List<Song> = core.queue()
+    /** When `playback` was read (elapsedRealtime). */
+    private var readAt = SystemClock.elapsedRealtime()
+    /** A jump `refresh` saw, for the next state to carry as a seek. */
+    private var jumpTo: Long? = null
     /** Held while we play, so other apps and calls know to ask. */
     private var hasFocus = false
     /** Paused for a call or another app's sound, to carry on after. */
@@ -74,6 +79,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     private fun refresh() {
         val now = core.playback()
         val before = playback
+        val songBefore = queue.getOrNull(before.index.toInt())?.videoId
         playback = now
         // The version moves on every skip too, with the songs the same:
         // then the list kept, so its items are not all built again.
@@ -90,7 +96,20 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         if (!remote && now.state == PlayState.PLAYING && !hasFocus && !focus()) {
             pauseHere()
         }
-        if (now.state != before.state || now.version != before.version ||
+        // A jump in place the phone didn't ask for: a seek on the device it
+        // is a remote for, or the host's in a Party. Media3's controllers run
+        // their own clock from the last state, so they hear of it only as a
+        // discontinuity. The same song started again from a list counts too:
+        // the queue changes then, but the song playing doesn't.
+        val read = SystemClock.elapsedRealtime()
+        val expected = before.positionMs.toLong() +
+            if (before.state == PlayState.PLAYING) read - readAt else 0L
+        readAt = read
+        val sameSong = songBefore != null && queue.getOrNull(now.index.toInt())?.videoId == songBefore
+        val jumped = sameSong && now.state != PlayState.LOADING &&
+            kotlin.math.abs(now.positionMs.toLong() - expected) > 1500
+        if (jumped) jumpTo = now.positionMs.toLong()
+        if (jumped || now.state != before.state || now.version != before.version ||
             now.durationMs != before.durationMs || now.repeat != before.repeat ||
             now.error != before.error || now.party != before.party
         ) {
@@ -195,6 +214,10 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
                 },
             )
             .setContentPositionMs { core.playback().positionMs.toLong() }
+        jumpTo?.let {
+            builder.setPositionDiscontinuity(DISCONTINUITY_REASON_SEEK, it)
+            jumpTo = null
+        }
         // The playlist starts at the song playing.
         if (queue.isNotEmpty()) builder.setCurrentMediaItemIndex(0)
         // Casting is a remote playback: Android then sends the volume keys

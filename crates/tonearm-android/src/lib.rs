@@ -543,12 +543,14 @@ impl Tonearm {
     /// Now Playing: the path of a looping H.264 MP4 kept on disk, or None
     /// when the album has none (or none the core is sure of). Looks the
     /// song up in the queue by id, so its own album, title and artist are
-    /// used. Blocks.
+    /// used: or, as a Tonearm Connect remote or a Party guest, among the
+    /// other device's songs, which this phone's queue doesn't hold. Blocks.
     pub fn animated_cover(&self, video_id: String) -> Option<String> {
-        let song = {
+        let own = {
             let queue = self.queue.lock().unwrap();
-            queue.items().iter().find(|s| s.video_id == video_id).cloned()?
+            queue.items().iter().find(|s| s.video_id == video_id).cloned()
         };
+        let song = own.or_else(|| self.remote_view()?.songs.into_iter().find(|s| s.video_id == video_id))?;
         let http = innertube::agent(Duration::from_secs(20));
         match tonearm_core::animated_art::fetch(&http, &song.album, &song.title, &song.artist) {
             Ok(path) => path.map(|p| p.to_string_lossy().into_owned()),
