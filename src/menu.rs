@@ -614,6 +614,7 @@ impl App {
                         // to show, so go back to where it was opened from.
                         Ok(()) => {
                             app.toast(format!("Deleted {title}"));
+                            app.forget_page(&playlist);
                             if app.history.borrow().len() > 1 {
                                 app.back();
                             } else {

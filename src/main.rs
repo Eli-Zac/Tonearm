@@ -2078,6 +2078,7 @@ impl App {
                 if first {
                     match page.header.take() {
                         Some(header) => {
+                            self.freshen_kept(&header);
                             // The first song helps find the album's moving cover.
                             let first_song = page
                                 .shelves
@@ -2102,7 +2103,18 @@ impl App {
                                 self.ui.set_header(data);
                             }
                         }
-                        None => self.ui.set_header(PageHeader::default()),
+                        None => {
+                            self.ui.set_header(PageHeader::default());
+                            // A playlist deleted elsewhere opens as nothing
+                            // at all: forgotten, so Home stops offering it.
+                            let gone = match self.history.borrow().last() {
+                                Some(Route::Browse { id, .. }) if id.starts_with("VL") && page.shelves.is_empty() => Some(id.clone()),
+                                _ => None,
+                            };
+                            if let Some(id) = gone {
+                                self.forget_page(&id);
+                            }
+                        }
                     }
                 }
                 let detail = self.page.borrow().header.is_some();
@@ -2880,6 +2892,53 @@ impl App {
             format!("Pinned {} to Quick access", item.title)
         } else {
             format!("Unpinned {} from Quick access", item.title)
+        });
+    }
+
+    /// An album, artist or playlist page came in: what the history and Quick
+    /// access kept of it takes its name, cover and song count as they are now.
+    fn freshen_kept(&self, header: &innertube::model::Header) {
+        let Some(Route::Browse { id, params: None }) = self.history.borrow().last().cloned() else {
+            return;
+        };
+        let text = {
+            let mut taste = self.taste.borrow_mut();
+            taste.freshen(&id, header).then(|| taste.serialize())
+        };
+        if let Some(text) = text {
+            self.disk.run(move || history::History::save(text));
+        }
+        let header = header.clone();
+        self.disk.run(move || {
+            if quick_access::note_page(&header, &id) {
+                on_ui(|app| {
+                    *app.quick_access.borrow_mut() = quick_access::QuickAccess::load();
+                    app.show_quick_access();
+                });
+            }
+        });
+    }
+
+    /// Forgets a page that is gone (a playlist deleted): out of the
+    /// history, Quick access and YouTube Music's picks, so Home and the
+    /// side menu stop showing it.
+    pub(crate) fn forget_page(&self, id: &str) {
+        let text = {
+            let mut taste = self.taste.borrow_mut();
+            taste.forget(id).then(|| taste.serialize())
+        };
+        if let Some(text) = text {
+            self.disk.run(move || history::History::save(text));
+        }
+        let id = id.to_string();
+        self.disk.run(move || {
+            if quick_access::forget(&id) {
+                on_ui(|app| {
+                    *app.quick_access.borrow_mut() = quick_access::QuickAccess::load();
+                    app.show_quick_access();
+                    app.sync_settings_soon();
+                });
+            }
         });
     }
 

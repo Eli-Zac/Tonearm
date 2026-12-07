@@ -72,6 +72,9 @@ struct Entry {
     item: Item,
     score: f64,
     at: u64,
+    /// The name, cover and song count came from the page itself this run
+    /// (`freshen`): a card recorded after keeps them, as it may be older.
+    from_page: bool,
 }
 
 #[derive(Default)]
@@ -95,7 +98,7 @@ impl History {
             if let Some(key) = key_of(&item) {
                 let score = e["score"].as_f64().unwrap_or(0.0);
                 let at = e["at"].as_u64().unwrap_or(0);
-                history.entries.insert(key, Entry { item, score, at });
+                history.entries.insert(key, Entry { item, score, at, from_page: false });
             }
         }
         if let Some(map) = v["artists"].as_object() {
@@ -156,14 +159,20 @@ impl History {
             item: item.clone(),
             score: 0.0,
             at: now,
+            from_page: false,
         });
         entry.score = decayed(entry.score, entry.at, now) + weight;
         entry.at = now;
-        // Keep the freshest details, but never lose art we had.
-        let thumb = std::mem::take(&mut entry.item.thumb);
+        // Keep the freshest details, but never lose art we had: what the
+        // page itself showed beats a card's.
+        let kept = std::mem::take(&mut entry.item);
         entry.item = item.clone();
-        if entry.item.thumb.is_empty() {
-            entry.item.thumb = thumb;
+        if entry.from_page {
+            entry.item.title = kept.title;
+            entry.item.subtitle = kept.subtitle;
+            entry.item.thumb = kept.thumb;
+        } else if entry.item.thumb.is_empty() {
+            entry.item.thumb = kept.thumb;
         }
         let artist = fold(&artist_of(item));
         if !artist.is_empty() {
@@ -172,6 +181,35 @@ impl History {
             *at = now;
         }
         self.prune(now);
+    }
+
+    /// Forgets a page that is gone, as a playlist deleted. `id` may be the
+    /// page's browse id or its playlist id. True when anything went.
+    pub fn forget(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|key, e| {
+            e.item.video_id.is_some()
+                || !(crate::quick_access::same_page(key, id)
+                    || e.item.playlist_id.as_deref().is_some_and(|p| crate::quick_access::same_page(p, id)))
+        });
+        self.entries.len() != before
+    }
+
+    /// A page was opened: its entry takes the name, cover and song count
+    /// the page shows now, without counting as another visit. True when
+    /// anything changed, so the history is saved.
+    pub fn freshen(&mut self, id: &str, header: &crate::innertube::model::Header) -> bool {
+        let Some(entry) = self.entries.get_mut(id).filter(|e| e.item.video_id.is_none()) else {
+            return false;
+        };
+        entry.from_page = true;
+        match crate::quick_access::freshen(&entry.item, header) {
+            Some(fresh) => {
+                entry.item = fresh;
+                true
+            }
+            None => false,
+        }
     }
 
     fn prune(&mut self, now: u64) {

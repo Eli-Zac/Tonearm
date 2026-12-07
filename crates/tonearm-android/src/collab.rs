@@ -281,7 +281,9 @@ impl Tonearm {
 
     /// Deletes one of the user's playlists. Blocks.
     pub fn delete_playlist(&self, playlist_id: String) -> Result<(), TonearmError> {
-        Ok(self.client.delete_playlist(&playlist_id)?)
+        self.client.delete_playlist(&playlist_id)?;
+        self.forget_page(&playlist_id);
+        Ok(())
     }
 
     /// What an invite link opens. Blocks.

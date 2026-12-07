@@ -490,7 +490,26 @@ impl Tonearm {
             return Ok(pages::page(&tonearm_core::dj::page(&id)?));
         }
         // With an artist's next release, and its own page.
-        Ok(pages::page(&tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?))
+        let page = tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?;
+        // What Quick access and the history kept of this page takes its
+        // name, cover and song count as they are now. Home reads Quick
+        // access again when it is shown.
+        // A playlist deleted elsewhere opens as nothing at all: forgotten,
+        // so Home stops offering it.
+        if id.starts_with("VL") && page.header.is_none() && page.shelves.is_empty() {
+            self.forget_page(&id);
+        }
+        if let Some(header) = page.header.as_ref().filter(|_| params.is_none()) {
+            tonearm_core::quick_access::note_page(header, &id);
+            let text = {
+                let mut taste = self.taste.lock().unwrap();
+                taste.freshen(&id, header).then(|| taste.serialize())
+            };
+            if let Some(text) = text {
+                std::thread::spawn(move || history::History::save(text));
+            }
+        }
+        Ok(pages::page(&page))
     }
 
     /// The shelves after a page's `continuation`, as it is scrolled.
@@ -1296,6 +1315,19 @@ impl Tonearm {
 
     /// What a Party guest or a Tonearm Connect remote shows in place of
     /// this phone's own player. None while it shows its own.
+    /// Forgets a page that is gone (a playlist deleted): out of the history,
+    /// Quick access and YouTube Music's picks, so Home stops showing it.
+    pub(crate) fn forget_page(&self, id: &str) {
+        let text = {
+            let mut taste = self.taste.lock().unwrap();
+            taste.forget(id).then(|| taste.serialize())
+        };
+        if let Some(text) = text {
+            std::thread::spawn(move || history::History::save(text));
+        }
+        tonearm_core::quick_access::forget(id);
+    }
+
     pub(crate) fn remote_view(&self) -> Option<party::Remote> {
         self.party_remote_view().or_else(|| self.connect_remote_view())
     }

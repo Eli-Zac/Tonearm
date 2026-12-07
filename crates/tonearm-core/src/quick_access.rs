@@ -60,6 +60,107 @@ pub fn from_page(header: &Header, id: &str, params: Option<&str>) -> Option<Item
     can_pin(&item).then_some(item)
 }
 
+/// The " • " part of a line that counts songs: "25 songs", "1 song",
+/// "12 tracks", "40 episodes".
+fn count_part(line: &str) -> Option<&str> {
+    line.split(" • ").map(str::trim).find(|part| {
+        let mut words = part.split_whitespace();
+        let number = words.next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == ','));
+        let unit = words.next().is_some_and(|u| matches!(u, "song" | "songs" | "track" | "tracks" | "episode" | "episodes"));
+        number && unit && words.next().is_none()
+    })
+}
+
+/// `item` (a card or tile kept from earlier) with the name, cover and song
+/// count its page shows now. None when nothing differs.
+pub fn freshen(item: &Item, header: &Header) -> Option<Item> {
+    let mut fresh = item.clone();
+    if !header.title.is_empty() {
+        fresh.title = header.title.clone();
+    }
+    if !header.thumb.is_empty() && !header.banner {
+        fresh.thumb = header.thumb.clone();
+    }
+    if let (Some(old), Some(new)) = (count_part(&item.subtitle), count_part(&header.meta)) {
+        if old != new {
+            fresh.subtitle = item.subtitle.replacen(old, new, 1);
+        }
+    }
+    (fresh.title != item.title || fresh.thumb != item.thumb || fresh.subtitle != item.subtitle).then_some(fresh)
+}
+
+/// A page was opened: the pins and YouTube Music's picks that open it take
+/// its name, cover and song count as they are now. True when either
+/// changed, so Quick access is shown again.
+pub fn note_page(header: &Header, id: &str) -> bool {
+    let mut changed = false;
+    let mut pins = QuickAccess::load();
+    if let Some(fresh) = pins.items.iter().find(|i| opens(i, id)).and_then(|i| freshen(i, header)) {
+        pins.put(fresh);
+        QuickAccess::save(pins.serialize());
+        changed = true;
+    }
+    let mut picks = suggested();
+    let mut picks_changed = false;
+    for pick in picks.iter_mut().filter(|i| opens(i, id)) {
+        if let Some(fresh) = freshen(pick, header) {
+            *pick = fresh;
+            picks_changed = true;
+        }
+    }
+    if picks_changed && save_picks(&picks) {
+        changed = true;
+    }
+    changed
+}
+
+/// Whether two ids name the same page: a playlist's page is its id with
+/// "VL" in front.
+pub fn same_page(a: &str, b: &str) -> bool {
+    a == b || a.strip_prefix("VL") == Some(b) || b.strip_prefix("VL") == Some(a)
+}
+
+/// Whether `item` opens the page `id` (a browse id or a playlist id).
+fn opens(item: &Item, id: &str) -> bool {
+    item.video_id.is_none()
+        && (item.browse_id.as_deref().is_some_and(|b| same_page(b, id))
+            || item.playlist_id.as_deref().is_some_and(|p| same_page(p, id)))
+}
+
+/// Forgets a page that is gone, as a playlist deleted: its pin and its
+/// place among YouTube Music's picks. True when either changed.
+pub fn forget(id: &str) -> bool {
+    let mut changed = false;
+    let mut pins = QuickAccess::load();
+    let before = pins.items.len();
+    pins.items.retain(|i| !opens(i, id));
+    if pins.items.len() != before {
+        QuickAccess::save(pins.serialize());
+        changed = true;
+    }
+    let mut picks = suggested();
+    let before = picks.len();
+    picks.retain(|i| !opens(i, id));
+    if picks.len() != before && save_picks(&picks) {
+        changed = true;
+    }
+    changed
+}
+
+/// Writes YouTube Music's picks as changed here (not as home brought them)
+/// and marks them changed, so Quick access is read again.
+fn save_picks(picks: &[Item]) -> bool {
+    let Some(dir) = crate::store::data_dir() else { return false };
+    let path = dir.join(SUGGESTED_FILE);
+    let temp = path.with_extension("tmp");
+    let text = Value::Array(picks.iter().map(Item::to_json).collect()).to_string();
+    let saved = std::fs::write(&temp, text).is_ok() && std::fs::rename(&temp, &path).is_ok();
+    if saved {
+        SUGGESTED_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    saved
+}
+
 /// Opens each pinned page again and takes its cover and title as they are
 /// now. A pin keeps the cover link it was made with, and some links expire:
 /// a playlist's own cover is a signed link that stops working after a few
@@ -77,14 +178,7 @@ pub fn refresh(client: &crate::innertube::Client) -> bool {
         let Some(id) = key(pin) else { continue };
         let Ok(page) = client.browse(id, pin.params.as_deref()) else { continue };
         let Some(header) = page.header else { continue };
-        let mut item = pin.clone();
-        if !header.thumb.is_empty() {
-            item.thumb = header.thumb;
-        }
-        if !header.title.is_empty() {
-            item.title = header.title;
-        }
-        if item.thumb != pin.thumb || item.title != pin.title {
+        if let Some(item) = freshen(pin, &header) {
             fresh.push(item);
         }
     }
@@ -119,15 +213,19 @@ pub fn suggested() -> Vec<Item> {
 }
 
 /// Keeps home's "Listen again" as the picks. Only marks a change when
-/// what they open or their order changed, so Quick access isn't read again
-/// (and reshuffled) for nothing.
+/// what they open, their order or what they show changed, so Quick access
+/// isn't read again (and reshuffled) for nothing.
 pub fn set_suggested(items: &[Item]) {
     let items: Vec<Item> = items.iter().filter(|i| can_pin(i)).cloned().collect();
     if items.is_empty() {
         return;
     }
-    let keys = |list: &[Item]| list.iter().filter_map(|i| key(i).map(str::to_string)).collect::<Vec<_>>();
-    let changed = keys(&suggested()) != keys(&items);
+    let shown = |list: &[Item]| {
+        list.iter()
+            .map(|i| (key(i).map(str::to_string), i.title.clone(), i.subtitle.clone(), i.thumb.clone()))
+            .collect::<Vec<_>>()
+    };
+    let changed = shown(&suggested()) != shown(&items);
     let Some(dir) = crate::store::data_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(SUGGESTED_FILE);
@@ -231,6 +329,32 @@ impl QuickAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_card_takes_the_pages_name_and_song_count() {
+        let card = Item {
+            kind: Kind::Playlist,
+            title: "Old name".into(),
+            subtitle: "Playlist • Eli • 25 songs".into(),
+            thumb: "old.jpg".into(),
+            browse_id: Some("VLPLabc".into()),
+            ..Item::default()
+        };
+        let header = Header {
+            title: "New name".into(),
+            meta: "2026 • 1,204 songs • 3 hours".into(),
+            thumb: "new.jpg".into(),
+            ..Header::default()
+        };
+        let fresh = freshen(&card, &header).unwrap();
+        assert_eq!(fresh.title, "New name");
+        assert_eq!(fresh.subtitle, "Playlist • Eli • 1,204 songs");
+        assert_eq!(fresh.thumb, "new.jpg");
+        // Nothing new: nothing to do.
+        assert!(freshen(&fresh, &header).is_none());
+        // A deleted playlist is found by its playlist id or its page's.
+        assert!(opens(&card, "PLabc") && opens(&card, "VLPLabc") && !opens(&card, "PLabcd"));
+    }
 
     fn album(id: &str, title: &str) -> Item {
         Item {

@@ -43,8 +43,9 @@ const KEEP_CLIPS: usize = 25;
 /// How long "this album has no moving cover" holds before we ask again.
 const MISS_DAYS: u64 = 30;
 /// Bumped when the search finds albums it missed before, so the misses
-/// it remembered are looked up again: 2 added Apple Music's own search.
-const FINDER: u64 = 2;
+/// it remembered are looked up again: 2 added Apple Music's own search, 3
+/// goes on past albums without one (another edition may have it).
+const FINDER: u64 = 3;
 /// How long a token from the web player is used before we read a new one.
 /// They last for months; Apple refusing one also makes us read a new one.
 const TOKEN_DAYS: u64 = 7;
@@ -838,25 +839,37 @@ pub fn fetch(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Resu
 }
 
 fn look_up(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Result<Option<PathBuf>, String> {
-    let mut ids = candidates(http, album, artist)?;
-    if ids.is_empty() && !title.is_empty() {
-        // Apple's album search is loose and can leave the album out. The
-        // song's own entry names its album exactly.
-        ids = song_albums(http, title, artist)?
-            .into_iter()
-            .filter(|(name, _)| title_match(name, album).is_some())
-            .map(|(_, id)| id)
-            .collect();
+    // Each search in turn, until one finds an album with a moving cover. An
+    // album can come in editions, and only one may have it: the public
+    // search gives only OCTANE's clean edition, the explicit one moves.
+    let mut tried: Vec<String> = Vec::new();
+    let mut master = None;
+    for stage in 0..3 {
+        let ids: Vec<String> = match stage {
+            0 => candidates(http, album, artist)?,
+            // Apple's album search is loose and can leave the album out. The
+            // song's own entry names its album exactly.
+            1 if !title.is_empty() => song_albums(http, title, artist)?
+                .into_iter()
+                .filter(|(name, _)| title_match(name, album).is_some())
+                .map(|(_, id)| id)
+                .collect(),
+            // The public search misses some albums altogether, new ones
+            // most: Apple Music's own search, as its website has it.
+            2 => catalog_candidates(http, album, artist)?,
+            _ => Vec::new(),
+        };
+        let fresh: Vec<String> = ids.into_iter().filter(|id| !tried.contains(id)).collect();
+        if fresh.is_empty() {
+            continue;
+        }
+        tried.extend(fresh.iter().cloned());
+        master = video_url(http, &fresh)?;
+        if master.is_some() {
+            break;
+        }
     }
-    if ids.is_empty() {
-        // The public search misses some albums altogether, new ones most:
-        // Apple Music's own search, as its website has it.
-        ids = catalog_candidates(http, album, artist)?;
-    }
-    if ids.is_empty() {
-        return Ok(None);
-    }
-    let Some(master) = video_url(http, &ids)? else {
+    let Some(master) = master else {
         return Ok(None);
     };
     let dir = clips_dir().ok_or("No local data folder")?;
