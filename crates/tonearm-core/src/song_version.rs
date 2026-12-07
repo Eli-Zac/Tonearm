@@ -63,6 +63,46 @@ pub fn instead_of(client: &Client, item: &Item) -> Option<Item> {
     found
 }
 
+/// How far apart, in seconds, a song's and its music video's lengths may be
+/// for the Song/Video switch: a video can open or end with a scene.
+pub const VIDEO_SLACK: f32 = 75.0;
+
+/// What each song's music video was found to be, as `cache` for videos.
+fn videos() -> &'static Mutex<HashMap<String, Option<Item>>> {
+    static VIDEOS: OnceLock<Mutex<HashMap<String, Option<Item>>>> = OnceLock::new();
+    VIDEOS.get_or_init(Default::default)
+}
+
+/// The other version of `item`, for the Song/Video switch on Now playing,
+/// as YouTube Music's app has it: a music video's song, or a song's music
+/// video, each taken only when surely the same recording. None when there
+/// is none that sure. Blocks on the network the first time an item is
+/// asked about; each pair found is kept both ways, so switching back finds
+/// the first again.
+pub fn counterpart(client: &Client, item: &Item) -> Option<Item> {
+    let id = item.video_id.as_deref()?;
+    if let Some(known) = known_counterpart(item) {
+        return known;
+    }
+    let video = crate::innertube::wide_art(item);
+    // A failed lookup counts as none, so it isn't tried over and over.
+    let found = if video { client.song_version(item) } else { client.video_version(item) }.unwrap_or(None);
+    let (mine, theirs) = if video { (cache(), videos()) } else { (videos(), cache()) };
+    mine.lock().unwrap().insert(id.to_string(), found.clone());
+    if let Some(other) = found.as_ref().and_then(|f| f.video_id.clone()) {
+        theirs.lock().unwrap().insert(other, Some(item.clone()));
+    }
+    found
+}
+
+/// The other version of `item`, if it has been asked about: Some(other) or
+/// None. No network.
+pub fn known_counterpart(item: &Item) -> Option<Option<Item>> {
+    let id = item.video_id.as_deref()?;
+    let kept = if crate::innertube::wide_art(item) { cache() } else { videos() };
+    kept.lock().unwrap().get(id).cloned()
+}
+
 /// What a video was found to be, if it has been asked about: Some(song) or
 /// None. No network.
 pub fn known(video_id: &str) -> Option<Option<Item>> {

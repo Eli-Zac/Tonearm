@@ -136,6 +136,18 @@ fun CoverCarousel(
         }
         pending = 0
         giveUp?.cancel()
+        // Song | Video: the same song in its other version, so it changes in
+        // place instead of sliding in as the next song.
+        if (old != null && android.os.SystemClock.uptimeMillis() - VersionSwap.at < 5000) {
+            VersionSwap.at = 0
+            slide?.cancel()
+            x = 0f
+            current = song
+            currentIndex = now
+            before = null
+            after = null
+            return@LaunchedEffect
+        }
         // Moved on by a mix long enough to show it: the pair animation, as
         // the desktop's, instead of the slide.
         val mix = if (old == null || swiped || width == 0) null
@@ -307,11 +319,19 @@ fun CoverCarousel(
                     video = video?.takeIf { from == null && moving && s.id == song?.id },
                     onVideoFailed = onVideoFailed,
                     onVideoShown = onVideoShown,
+                    // Its controls belong to the song playing, at rest.
+                    current = from == null && place == 0 && s.id == song?.id,
                 )
             }
         }
         if (from != null) MixRims(elapsed, mixLength, pad, Modifier.matchParentSize())
     }
+}
+
+/** When Song | Video was last tapped, so the swap it brings isn't taken
+ *  for a skip. */
+object VersionSwap {
+    @Volatile var at = 0L
 }
 
 /** Places for the pair in a mix, apart from the carousel's -1, 0 and 1. */
@@ -544,6 +564,8 @@ private fun CoverFace(
     video: uniffi.tonearm_android.VideoStream? = null,
     onVideoFailed: () -> Unit = {},
     onVideoShown: () -> Unit = {},
+    /** The song playing, at rest: a tap shows its controls. */
+    current: Boolean = false,
 ) {
     Box(modifier.clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.raised)) {
         AsyncImage(
@@ -561,11 +583,44 @@ private fun CoverFace(
                 }
             }
             // A music video, found by Now playing, over everything else.
+            // While it fills the screen, the fullscreen one plays instead
+            // (`VideoFullscreenLayer`).
             if (video != null) {
-                VideoCover(video, core, Modifier.fillMaxSize(), onVideoFailed, onVideoShown)
+                DisposableEffect(video) {
+                    VideoScreen.stream = video
+                    onDispose { if (VideoScreen.stream == video) VideoScreen.stream = null }
+                }
+                if (!VideoScreen.full) {
+                    VideoCover(video, core, Modifier.fillMaxSize(), onVideoFailed, onVideoShown)
+                }
             } else {
                 clip?.let { MotionCover(it, Modifier.fillMaxSize()) }
             }
+        }
+        // A tap on the playing song's cover shows its controls for 3 s:
+        // Song | Video when it has its other version, and a music video's
+        // fullscreen button.
+        if (current && !VideoScreen.full) {
+            val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+            val scope = rememberCoroutineScope()
+            // Looked up once Now playing has finished sliding up, so the
+            // search doesn't compete with the animation.
+            val other by produceState<Pair<Boolean, Boolean>?>(null, song.id) {
+                kotlinx.coroutines.delay(700)
+                value = withContext(Dispatchers.IO) {
+                    runCatching { core.hasOtherVersion() to core.playingIsVideo() }.getOrNull()
+                }
+            }
+            CoverTapControls(
+                video = video != null,
+                other = other?.first == true,
+                isVideo = other?.second == true,
+                onFull = { VideoScreen.enter(activity, byButton = true) },
+                onSwitch = {
+                    VersionSwap.at = android.os.SystemClock.uptimeMillis()
+                    scope.launch(Dispatchers.IO) { runCatching { core.switchVersion() } }
+                },
+            )
         }
     }
 }

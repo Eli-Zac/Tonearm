@@ -421,6 +421,13 @@ pub fn is_video(item: &Item) -> bool {
             .any(|p| p == "Video" || p.ends_with(" views"))
 }
 
+/// A video for drawing: `is_video`, or its picture is a YouTube video frame,
+/// as a video in a playlist whose line names only the artist. A song's
+/// cover comes from googleusercontent instead.
+pub fn wide_art(item: &Item) -> bool {
+    is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi"))
+}
+
 /// The kinds YouTube Music names at the start of a subtitle.
 const KIND_LABELS: [&str; 10] = [
     "Song", "Video", "Album", "Single", "EP", "Artist", "Playlist", "Episode", "Podcast", "Profile",
@@ -932,6 +939,45 @@ impl Client {
             let seconds = self.length_of(song)?;
             if video_seconds > 0.0 && seconds > 0.0 && (seconds - video_seconds).abs() <= LENGTH_SLACK {
                 return Ok(Some(song.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The music video of a song, as `song_version` finds a video's song
+    /// the other way round: the same title and artist, from the Videos
+    /// search. Its length may stray further, by `VIDEO_SLACK`, as a video
+    /// can open or end with a scene of its own. None when no video is that
+    /// sure.
+    pub fn video_version(&self, song: &Item) -> Result<Option<Item>, String> {
+        use crate::song_version::{clean_title, same_artist, same_title, VIDEO_SLACK};
+        let artist = crate::history::artist_of(song);
+        let title = clean_title(&song.title, &artist);
+        if title.is_empty() || artist.is_empty() {
+            return Ok(None);
+        }
+        let page = self.search_in(&format!("{title} {artist}"), 2)?;
+        let mut song_seconds = None;
+        for video in page.shelves.iter().flat_map(|s| s.items.iter()).take(5) {
+            if video.video_id.is_none() || video.video_id == song.video_id {
+                continue;
+            }
+            if !same_title(&video.title, &artist, &song.title) || !same_artist(&artist, &crate::history::artist_of(video)) {
+                continue;
+            }
+            let song_seconds = match song_seconds {
+                Some(s) => s,
+                None => *song_seconds.insert(self.length_of(song)?),
+            };
+            let seconds = self.length_of(video)?;
+            if song_seconds > 0.0 && seconds > 0.0 && (seconds - song_seconds).abs() <= VIDEO_SLACK {
+                let mut video = video.clone();
+                // Marked a video, as YouTube Music writes one, so both apps
+                // show it as one wherever it goes.
+                if !is_video(&video) {
+                    video.subtitle = format!("Video • {}", video.subtitle);
+                }
+                return Ok(Some(video));
             }
         }
         Ok(None)

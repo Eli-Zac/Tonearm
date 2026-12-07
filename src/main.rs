@@ -531,6 +531,9 @@ struct App {
     canvas: RefCell<Option<Motion>>,
     /// The clip in expanded Now playing, when it is not the panel's.
     wide: RefCell<Option<Motion>>,
+    /// The music video playing in the cover's place, and its song's
+    /// generation, to start again sharper for fullscreen and back.
+    video: RefCell<Option<(resolver::Stream, u64)>>,
     /// Counts clips, for `Motion::id`.
     clips: Cell<u64>,
     /// Counts songs picked to play, so a music video's song found late only
@@ -1100,11 +1103,16 @@ impl App {
 
     /// A queue row: a video shows its frame 16:9, as in search.
     fn queue_data(self: &Rc<Self>, item: &Item, generation: u64, index: usize) -> ItemData {
-        let target = Target::Queue { generation, index };
-        if !video_art(item) {
-            return self.item_data(item, index, 64, target);
+        self.list_data(item, index, Target::Queue { generation, index })
+    }
+
+    /// A list row with small art: a video shows its frame 16:9, as the
+    /// phone draws every row of one.
+    fn list_data(self: &Rc<Self>, item: &Item, id: usize, target: Target) -> ItemData {
+        if !innertube::wide_art(item) {
+            return self.item_data(item, id, 64, target);
         }
-        let mut data = self.item_data(item, index, 0, target.clone());
+        let mut data = self.item_data(item, id, 0, target.clone());
         data.wide = true;
         data.has_art = false;
         data.art = Image::default();
@@ -1628,7 +1636,7 @@ impl App {
             (page.generation, page.rows.clone(), *row)
         };
         let Some(mut data) = rows.row_data(row) else { return };
-        data.item = self.item_data(&item, index, 64, Target::Page { generation, id: index });
+        data.item = self.list_data(&item, index, Target::Page { generation, id: index });
         rows.set_row_data(row, data);
         if let Some(slot) = self.page.borrow_mut().items.get_mut(index) {
             *slot = item;
@@ -2463,7 +2471,7 @@ impl App {
                     };
                     let data = match shelf.layout {
                         // Small art beside each song.
-                        Layout::Grid => self.item_data(&item, next_id, 64, target),
+                        Layout::Grid => self.list_data(&item, next_id, target),
                         // A video's own wide frame, not a square cut of it.
                         Layout::Wide => {
                             let mut data = self.item_data(&item, next_id, 0, target.clone());
@@ -2495,14 +2503,16 @@ impl App {
                     ..RowData::default()
                 });
             } else {
-                // Search results' videos show their frame 16:9, as on the
-                // phone. In All's Videos group they are videos whatever
-                // their line says; elsewhere `is_video` tells.
-                let videos = shelf.title == "Videos";
+                // Videos show their frame 16:9, in search and in playlists,
+                // as on the phone. In search's Videos group they are videos
+                // whatever their line says; elsewhere their line or their
+                // picture tells. Numbered album rows draw no art.
+                let videos = searching && shelf.title == "Videos";
                 for (index, item) in shelf.items.into_iter().enumerate() {
                     // YouTube Music's pick gets a card of its own, with big art.
                     let top = shelf.title == search_results::TOP && index == 0;
-                    let wide = searching && item.video_id.is_some() && (videos || innertube::is_video(&item));
+                    let wide = item.video_id.is_some()
+                        && (videos || (searching && innertube::is_video(&item)) || (style != 1 && innertube::wide_art(&item)));
                     // Numbered album rows draw no art, so fetch none.
                     let px = if top { 128 } else if style == 1 { 0 } else { 64 };
                     let target = Target::Page {
@@ -2586,6 +2596,22 @@ impl App {
             // A sorted list is only right once all of it is here.
             self.apply_sort();
             self.load_more();
+        } else if kind.is_some() && !searching {
+            // A playlist or album doesn't wait for its end to scroll into
+            // view: each next batch is fetched as soon as the one before is
+            // in, as on the phone, so a fast scroll to the bottom finds the
+            // songs there rather than rows still loading. The first is drawn
+            // before the connection goes on to the second. A feed (Home, a
+            // mood) has no header and still loads only as it is scrolled.
+            let app = Rc::downgrade(self);
+            let wait = std::time::Duration::from_millis(if first { 150 } else { 0 });
+            slint::Timer::single_shot(wait, move || {
+                if let Some(app) = app.upgrade() {
+                    if app.page.borrow().generation == generation {
+                        app.load_more();
+                    }
+                }
+            });
         }
         self.show_mix_rows();
         self.offer_recommended();
@@ -4241,7 +4267,9 @@ impl App {
         match (control, shift, alt) {
             (false, false, false) if text == " " => self.toggle_play(),
             (false, false, false) if key(Key::Escape) => {
-                if self.ui.get_prompt_open() {
+                if self.ui.get_video_full() {
+                    self.set_video_full(false);
+                } else if self.ui.get_prompt_open() {
                     self.ui.set_prompt_open(false);
                 } else if self.ui.get_np_expanded() {
                     self.ui.set_np_expanded(false);
@@ -4259,9 +4287,18 @@ impl App {
                 self.ui.invoke_focus_search();
             }
             (false, true, true) if text.eq_ignore_ascii_case("b") => self.toggle_like(),
+            (true, true, false) if text.eq_ignore_ascii_case("r") => self.refresh_page(),
             _ => return false,
         }
         true
+    }
+
+    /// Ctrl+Shift+R, as a browser's reload: the page shown loads again,
+    /// fresh from YouTube Music, not from what was kept (Home and its chips
+    /// are kept for ten minutes). What plays goes on.
+    fn refresh_page(self: &Rc<Self>) {
+        HOME_PAGES.with(|pages| pages.borrow_mut().clear());
+        self.reload_page();
     }
 
     // ------------------------------------------------------ sleep timer
@@ -4903,6 +4940,7 @@ impl App {
     /// or the still cover. Each view falls back to the still cover when its
     /// clip cannot be had. A clip both views show plays once for both.
     fn load_canvas(self: &Rc<Self>, title: &str, artist: &str, generation: u64) {
+        self.find_other_version(generation);
         // A music video, as Settings > Music videos allow on this
         // connection, plays in place of everything else. A song plays its
         // Canvas or moving cover as before.
@@ -5075,6 +5113,9 @@ impl App {
     /// with the song of `generation`, and gives the cover the video's shape
     /// once its first frame is in.
     fn start_video(self: &Rc<Self>, stream: resolver::Stream, generation: u64) {
+        *self.video.borrow_mut() = Some((stream.clone(), generation));
+        // The cover's size, or as big as the stream goes over the whole screen.
+        let width = if self.ui.get_video_full() { 1920 } else { 640 };
         let id = self.clips.get() + 1;
         self.clips.set(id);
         let status = self.audio.status.clone();
@@ -5095,7 +5136,7 @@ impl App {
         let clip = music_video::play(
             stream.url,
             stream.headers,
-            640,
+            width,
             clock,
             move |pixels, _blur| {
                 on_ui(move |app| {
@@ -5123,9 +5164,74 @@ impl App {
         *self.canvas.borrow_mut() = Some(Motion { id, clip, panel: true, wide: true });
     }
 
+    /// Looks for the playing song's other version on a worker (a song's
+    /// music video, or a video's song), for the Song | Video switch over
+    /// the cover. The switch shows once one is found.
+    fn find_other_version(self: &Rc<Self>, generation: u64) {
+        let Some(item) = self.player.borrow().queue.current().cloned() else { return };
+        self.ui.set_track_is_video(innertube::wide_art(&item));
+        if let Some(known) = tonearm_core::song_version::known_counterpart(&item) {
+            self.ui.set_track_other(known.is_some());
+            return;
+        }
+        self.ui.set_track_other(false);
+        let client = self.client.clone();
+        self.api.run(move || {
+            let found = tonearm_core::song_version::counterpart(&client, &item).is_some();
+            on_ui(move |app| {
+                if app.player.borrow().generation == generation {
+                    app.ui.set_track_other(found);
+                }
+            });
+        });
+    }
+
+    /// Song | Video: plays the playing song's other version in its place in
+    /// the queue, from the same moment, as YouTube Music's app switches.
+    fn switch_version(self: &Rc<Self>) {
+        let (index, item) = {
+            let player = self.player.borrow();
+            let Some(item) = player.queue.current().cloned() else { return };
+            (player.queue.index(), item)
+        };
+        let Some(Some(other)) = tonearm_core::song_version::known_counterpart(&item) else { return };
+        let Some(other_id) = other.video_id.clone() else { return };
+        let position = self.audio.status.position_now_ms() as f32 / 1000.0;
+        let swapped = {
+            let mut player = self.player.borrow_mut();
+            let swapped = player.queue.swap_at(index, |i| i.video_id == item.video_id, other);
+            if swapped {
+                player.resume_at = Some((other_id, position));
+            }
+            swapped
+        };
+        if swapped {
+            self.rebuild_queue_model();
+            self.start_index(index);
+        }
+    }
+
+    /// Puts the music video over the whole screen, or back in the cover's
+    /// place: the window goes fullscreen with it, and the video starts
+    /// again at the size it is now shown, where it was.
+    fn set_video_full(self: &Rc<Self>, full: bool) {
+        if full == self.ui.get_video_full() {
+            return;
+        }
+        self.ui.set_video_full(full);
+        self.ui.window().set_fullscreen(full);
+        let video = self.video.borrow().clone();
+        if let Some((stream, generation)) = video {
+            if self.player.borrow().generation == generation {
+                self.start_video(stream, generation);
+            }
+        }
+    }
+
     /// Stops the Canvas and fades back to the still cover underneath.
     fn stop_canvas(&self) {
         // Dropping the clips stops their threads.
+        self.video.borrow_mut().take();
         self.canvas.borrow_mut().take();
         self.wide.borrow_mut().take();
         self.ui.set_track_motion_on(false);
@@ -7841,12 +7947,6 @@ fn probe(args: &[String]) {
 
 /// A picture blurred far out of focus, for the top search result's card to
 /// sit on, as the phone's does. The expanded view's backdrop blur.
-/// A video rather than a song: its line says so, or its picture is a
-/// YouTube video frame (a song's cover comes from googleusercontent).
-fn video_art(item: &Item) -> bool {
-    innertube::is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi"))
-}
-
 fn backdrop_of(image: &Image) -> Image {
     image.to_rgba8().map(|pixels| Image::from_rgba8(blur::backdrop(&pixels))).unwrap_or_default()
 }
@@ -7998,6 +8098,7 @@ fn main() -> Result<(), slint::PlatformError> {
         cover: RefCell::new(None),
         canvas: RefCell::new(None),
         wide: RefCell::new(None),
+        video: RefCell::new(None),
         clips: Cell::new(0),
         picks: Cell::new(0),
         remote_time: Arc::new(Mutex::new(None)),
@@ -8150,6 +8251,8 @@ translate: Cell::new(load_translate()),
     on!(on_sleep_chosen, |app, choice| app.set_sleep(choice));
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
+    on!(on_video_full_asked, |app, full| app.set_video_full(full));
+    on!(on_switch_version, |app| app.switch_version());
     on!(on_performance_choice_changed, |app, choice| app.set_performance_choice(choice));
     on!(on_backdrop_style_changed, |app, style| app.set_backdrop_style(style));
     on!(on_quality_choice_changed, |app, which, choice| {

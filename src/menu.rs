@@ -6,7 +6,7 @@
 //! which the phone shares.
 
 use crate::innertube::model::{Header, Item, Kind, PageKind};
-use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry, Target};
+use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry};
 use tonearm_core::menu::{self as core_menu, artist_songs, collection_songs, is_collection};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;

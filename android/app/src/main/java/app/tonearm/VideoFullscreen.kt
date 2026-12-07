@@ -1,0 +1,370 @@
+package app.tonearm
+
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.provider.Settings
+import android.view.OrientationEventListener
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.Text
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
+
+/**
+ * A music video over the whole screen, as YouTube Music's: the fullscreen
+ * button in the video's corner turns the phone's screen sideways and fills
+ * it; turning the phone sideways while Now playing shows a video does too,
+ * when the phone's auto-rotate is on. The same button, Back, or turning the
+ * phone upright again comes back.
+ */
+object VideoScreen {
+    /** The music video Now playing shows in the cover's place. */
+    var stream by mutableStateOf<uniffi.tonearm_android.VideoStream?>(null)
+
+    /** Over the whole screen. */
+    var full by mutableStateOf(false)
+
+    /** Turned sideways by the button, so the screen is held there until the
+     *  phone itself has been turned sideways and back upright. */
+    var held by mutableStateOf(false)
+
+    /** Left by the button while the phone was sideways: no going back in
+     *  until it has been upright, or it would at once. */
+    var waitUpright by mutableStateOf(false)
+
+    fun enter(activity: Activity?, byButton: Boolean) {
+        if (stream == null) return
+        full = true
+        held = byButton
+        waitUpright = false
+        if (byButton) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    fun exit(activity: Activity?, upright: Boolean) {
+        if (!full) return
+        full = false
+        held = false
+        if (upright) {
+            waitUpright = false
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            // Still sideways: kept upright until the phone is.
+            waitUpright = true
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+}
+
+/** Four corners: pointing out to go fullscreen, in to come back. Drawn, as
+ *  the icon font holds only the desktop's glyphs. */
+@Composable
+fun FullscreenGlyph(exit: Boolean, size: Dp = 18.dp) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.width
+        val a = s * 0.06f
+        val b = s * 0.34f
+        val w = 2.dp.toPx()
+        // Each corner as its point and the two ends of its arms.
+        val corners = listOf(Offset(a, a) to Offset(1f, 1f), Offset(s - a, a) to Offset(-1f, 1f),
+            Offset(s - a, s - a) to Offset(-1f, -1f), Offset(a, s - a) to Offset(1f, -1f))
+        for ((point, toward) in corners) {
+            // Coming back, each corner sits a little in and points out.
+            val p = if (exit) Offset(point.x + toward.x * (b - a), point.y + toward.y * (b - a)) else point
+            val arm = (b - a) * (if (exit) -1f else 1f)
+            drawLine(Color.White, p, Offset(p.x + toward.x * arm, p.y), w, StrokeCap.Round)
+            drawLine(Color.White, p, Offset(p.x, p.y + toward.y * arm), w, StrokeCap.Round)
+        }
+    }
+}
+
+/** Controls that a tap shows for 3 s and another tap hides; a press on one
+ *  of them keeps them up another 3 s. */
+private class TapShown {
+    var visible by mutableStateOf(false)
+    var at by mutableLongStateOf(0L)
+
+    fun poke() {
+        visible = true
+        at = android.os.SystemClock.uptimeMillis()
+    }
+}
+
+@Composable
+private fun rememberTapShown(): TapShown {
+    val shown = remember { TapShown() }
+    LaunchedEffect(shown.visible, shown.at) {
+        if (shown.visible) {
+            delay(3000)
+            shown.visible = false
+        }
+    }
+    return shown
+}
+
+/** Watches for taps without taking them, so the cover's swipes and Now
+ *  playing's pull down work as before. */
+private fun Modifier.watchTaps(shown: TapShown) = pointerInput(shown) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+        if (up.uptimeMillis - down.uptimeMillis < 400) {
+            if (shown.visible) shown.visible = false else shown.poke()
+        }
+    }
+}
+
+/** A round dark button over a picture. */
+@Composable
+private fun OverButton(size: Dp = 40.dp, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier.size(size).clip(CircleShape).background(Color(0x99000000)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** Song | Video, as YouTube Music's app switches a song for its music video
+ *  and back: the lit half is the one playing; a tap plays the other from
+ *  the same moment. */
+@Composable
+private fun VersionSwitch(isVideo: Boolean, onSwitch: () -> Unit) {
+    val lit = androidx.compose.animation.core.animateDpAsState(if (isVideo) 64.dp else 0.dp, label = "switch").value
+    Box(
+        Modifier.size(width = 128.dp, height = 36.dp).clip(CircleShape).background(Color(0xA8000000))
+            .clickable(onClick = onSwitch),
+    ) {
+        Box(Modifier.padding(start = lit).size(width = 64.dp, height = 36.dp).clip(CircleShape).background(Color.White))
+        androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+            for ((label, on) in listOf("Song" to !isVideo, "Video" to isVideo)) {
+                Box(Modifier.size(width = 64.dp, height = 36.dp), contentAlignment = Alignment.Center) {
+                    Text(label, color = if (on) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Over the playing song's cover: a tap shows, in the bottom right for 3 s,
+ * Song | Video when the song has its other version and a music video's
+ * fullscreen button, side by side.
+ */
+@Composable
+fun CoverTapControls(video: Boolean, other: Boolean, isVideo: Boolean, onFull: () -> Unit, onSwitch: () -> Unit) {
+    if (!video && !other) return
+    val shown = rememberTapShown()
+    Box(Modifier.fillMaxSize().watchTaps(shown)) {
+        AnimatedVisibility(
+            shown.visible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd),
+        ) {
+            androidx.compose.foundation.layout.Row(
+                Modifier.padding(10.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (other) VersionSwitch(isVideo) { shown.poke(); onSwitch() }
+                if (video) OverButton(onClick = onFull) { FullscreenGlyph(exit = false) }
+            }
+        }
+    }
+}
+
+/**
+ * Over the fullscreen video: a tap shows, along the foot for 3 s, back,
+ * play, next, the seek bar with its times, and the button to come back, in
+ * one row, as YouTube's player.
+ */
+@Composable
+private fun FullscreenControls(
+    core: uniffi.tonearm_android.Tonearm,
+    controller: androidx.media3.session.MediaController?,
+    onExit: () -> Unit,
+) {
+    val shown = rememberTapShown()
+    LaunchedEffect(Unit) { shown.poke() }
+    // Where the song is, read while the controls show.
+    var playback by remember { mutableStateOf<uniffi.tonearm_android.Playback?>(null) }
+    LaunchedEffect(shown.visible) {
+        while (shown.visible) {
+            playback = runCatching { core.playback() }.getOrNull()
+            delay(250)
+        }
+    }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    Box(Modifier.fillMaxSize().watchTaps(shown)) {
+        AnimatedVisibility(
+            shown.visible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            val p = playback
+            val duration = (p?.durationMs ?: 0uL).toLong()
+            val position = (p?.positionMs ?: 0uL).toLong()
+            val playing = p?.state == uniffi.tonearm_android.PlayState.PLAYING
+            androidx.compose.foundation.layout.Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB0000000))))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OverButton(onClick = { shown.poke(); controller?.seekToPrevious() }) {
+                    Icon(Icons.prev, size = 20.sp, color = Color.White, filled = true)
+                }
+                OverButton(size = 48.dp, onClick = {
+                    shown.poke()
+                    if (playing) controller?.pause() else controller?.play()
+                }) {
+                    Icon(if (playing) Icons.pause else Icons.play, size = 24.sp, color = Color.White, filled = true)
+                }
+                OverButton(onClick = { shown.poke(); controller?.seekToNext() }) {
+                    Icon(Icons.next, size = 20.sp, color = Color.White, filled = true)
+                }
+                val at = dragging?.let { (it * duration).toLong() } ?: position
+                Text(clock(at), color = Color.White, fontSize = 13.sp)
+                androidx.compose.material3.Slider(
+                    value = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+                    onValueChange = { shown.poke(); dragging = it },
+                    onValueChangeFinished = {
+                        dragging?.let { controller?.seekTo((it * duration).toLong()) }
+                        dragging = null
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Tonearm.accent,
+                        inactiveTrackColor = Color(0x55FFFFFF),
+                    ),
+                )
+                Text(clock(duration), color = Color.White, fontSize = 13.sp)
+                OverButton(onClick = onExit) { FullscreenGlyph(exit = true) }
+            }
+        }
+    }
+}
+
+/** Is the phone's auto-rotate on? Turning the phone only goes fullscreen
+ *  then, as the screen itself would turn. */
+private fun autoRotate(activity: Activity): Boolean =
+    Settings.System.getInt(activity.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+
+/**
+ * The fullscreen video, over the whole app, and the watch on the phone's
+ * turning. Kept above everything in the activity.
+ */
+@Composable
+fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: androidx.media3.session.MediaController?) {
+    val activity = LocalContext.current as? Activity
+    val view = LocalView.current
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val stream = VideoScreen.stream
+    val full = VideoScreen.full
+
+    // The screen turned with the phone (auto-rotate on): a video goes
+    // fullscreen sideways, and comes back upright.
+    LaunchedEffect(landscape, stream != null) {
+        if (landscape && stream != null && !VideoScreen.full && !VideoScreen.waitUpright) {
+            VideoScreen.enter(activity, byButton = false)
+        } else if (!landscape && VideoScreen.full && !VideoScreen.held) {
+            VideoScreen.exit(activity, upright = true)
+        }
+    }
+    // No video any more (the song ended, Now playing closed): back.
+    LaunchedEffect(stream == null) {
+        if (stream == null && VideoScreen.full) VideoScreen.exit(activity, upright = !landscape)
+    }
+
+    // The phone's own turning, while the screen is held one way: once a
+    // held screen has seen the phone sideways, upright again comes back;
+    // after the button left fullscreen sideways, upright lets the screen
+    // turn freely again.
+    val watching = (full && VideoScreen.held) || VideoScreen.waitUpright
+    DisposableEffect(watching, activity) {
+        if (!watching || activity == null) return@DisposableEffect onDispose {}
+        var sawSideways = false
+        val listener = object : OrientationEventListener(activity) {
+            override fun onOrientationChanged(angle: Int) {
+                if (angle == ORIENTATION_UNKNOWN) return
+                val upright = angle <= 25 || angle >= 335
+                val sideways = angle in 65..115 || angle in 245..295
+                if (sideways) sawSideways = true
+                if (VideoScreen.waitUpright && upright) {
+                    VideoScreen.waitUpright = false
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                } else if (VideoScreen.full && VideoScreen.held && sawSideways && upright) {
+                    VideoScreen.exit(activity, upright = true)
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onDispose { listener.disable() }
+    }
+
+    // The system bars hide, and the screen stays on, while it fills it.
+    DisposableEffect(full, activity) {
+        val window = activity?.window
+        if (full && window != null) {
+            val bars = WindowCompat.getInsetsController(window, view)
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            view.keepScreenOn = true
+        }
+        onDispose {
+            if (full && window != null) {
+                WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+                view.keepScreenOn = false
+            }
+        }
+    }
+
+    if (!full || stream == null) return
+    BackHandler { VideoScreen.exit(activity, upright = !landscape) }
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        VideoCover(
+            stream,
+            core,
+            Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = landscape),
+        )
+        FullscreenControls(core, controller) { VideoScreen.exit(activity, upright = !landscape) }
+    }
+}

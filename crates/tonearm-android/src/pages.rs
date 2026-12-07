@@ -270,7 +270,7 @@ pub fn item(i: &model::Item) -> Item {
         label: String::new(),
         // A video keeps its 16:9 shape in song rows, as YouTube Music's
         // app draws them (issue #10).
-        wide: tonearm_core::innertube::is_video(i),
+        wide: tonearm_core::innertube::wide_art(i),
         added_by: i.added_by.iter().map(|a| art(a, 88)).collect(),
         added_by_names: i.added_by_names.clone(),
         added_by_notes: i.added_by_notes.clone(),

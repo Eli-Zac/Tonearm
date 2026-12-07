@@ -41,6 +41,7 @@ mod sleep;
 mod spotify_library;
 mod status;
 mod updates;
+mod version;
 pub use cast::{CastDevice, CastKind, CastState};
 pub use downloads::{DownloadMarks, DownloadProgress};
 pub use lyrics::{LyricLine, Lyrics, Syllable};

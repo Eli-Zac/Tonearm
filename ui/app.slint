@@ -4569,6 +4569,137 @@ component SectionLabel inherits Text {
 // and a press that moves more than a few pixels drags it to a new place.
 // While one row is dragged it rides on the pointer, and the rows it passes
 // slide aside to open the gap it will drop into.
+// Four corners: pointing out to go fullscreen, in to come back. Drawn, as
+// the icon font has no such glyph.
+component FullGlyph inherits Rectangle {
+    in property <bool> exit;
+    width: 18px;
+    height: 18px;
+    if !root.exit: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 1 6 L 1 1 L 6 1 M 12 1 L 17 1 L 17 6 M 17 12 L 17 17 L 12 17 M 6 17 L 1 17 L 1 12";
+        stroke: #ffffff;
+        stroke-width: 2px;
+    }
+    if root.exit: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 6 1 L 6 6 L 1 6 M 12 1 L 12 6 L 17 6 M 17 12 L 12 12 L 12 17 M 1 12 L 6 12 L 6 17";
+        stroke: #ffffff;
+        stroke-width: 2px;
+    }
+}
+
+// The fullscreen button in a corner of a music video.
+component FullButton inherits Rectangle {
+    in property <bool> exit;
+    out property <bool> has-hover: full-touch.has-hover;
+    callback clicked;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: full-touch.has-hover ? #000000c8 : #00000090;
+    animate background { duration: 120ms; }
+    FullGlyph {
+        exit: root.exit;
+    }
+    full-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Song | Video, as YouTube Music's app switches a song for its music video
+// and back: the lit half is the one playing; a click plays the other from
+// the same moment.
+component VersionSwitch inherits Rectangle {
+    in property <bool> is-video;
+    out property <bool> has-hover: switch-touch.has-hover;
+    callback switch;
+    width: 132px;
+    height: 36px;
+    border-radius: 18px;
+    background: #000000a8;
+    Rectangle {
+        x: root.is-video ? root.width / 2 : 0px;
+        animate x { duration: 200ms; easing: ease-in-out; }
+        width: root.width / 2;
+        height: root.height;
+        border-radius: root.height / 2;
+        background: #ffffff;
+    }
+    HorizontalLayout {
+        Text {
+            width: root.width / 2;
+            text: "Song";
+            color: root.is-video ? #ffffff : #000000;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            width: root.width / 2;
+            text: "Video";
+            color: root.is-video ? #000000 : #ffffff;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    switch-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.switch(); }
+    }
+}
+
+// Over the cover in Now playing, while the pointer is over it, as YouTube
+// Music's player: the Song/Video switch when the song has its other
+// version, and the fullscreen button over a music video, side by side in
+// the bottom right.
+component CoverHover inherits Rectangle {
+    // Room left under the buttons, for what sits along the cover's foot.
+    in property <length> foot: 12px;
+    // A music video shows: fullscreen is offered.
+    in property <bool> video;
+    // The other version was found: the switch shows.
+    in property <bool> other;
+    // What plays is the video version.
+    in property <bool> is-video;
+    callback full;
+    callback switch;
+    hover := TouchArea { }
+    property <bool> on: hover.has-hover || pick.has-hover || full-button.has-hover;
+    HorizontalLayout {
+        x: parent.width - self.preferred-width - 12px;
+        y: parent.height - 40px - root.foot;
+        height: 40px;
+        spacing: 8px;
+        opacity: root.on ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        VerticalLayout {
+            alignment: center;
+            visible: root.other;
+            width: root.other ? 132px : 0px;
+            pick := VersionSwitch {
+                is-video: root.is-video;
+                switch => { root.switch(); }
+            }
+        }
+        full-button := FullButton {
+            visible: root.video;
+            width: root.video ? 40px : 0px;
+            clicked => { root.full(); }
+        }
+    }
+}
+
 component QueueRow inherits Rectangle {
     in property <ItemData> item;
     in property <bool> current;
@@ -5373,7 +5504,7 @@ component SongGrid inherits Rectangle {
             Art {
                 x: 6px;
                 y: (parent.height - self.height) / 2;
-                width: 48px;
+                width: card.wide ? 85px : 48px;
                 height: 48px;
                 corner: 6px;
                 source: card.art;
@@ -5383,7 +5514,7 @@ component SongGrid inherits Rectangle {
             if (touch.has-hover && !Scroll.active) || cell.is-now: Rectangle {
                 x: 6px;
                 y: (parent.height - 48px) / 2;
-                width: 48px;
+                width: card.wide ? 85px : 48px;
                 height: 48px;
                 border-radius: 6px;
                 background: #00000080;
@@ -5399,9 +5530,9 @@ component SongGrid inherits Rectangle {
                 }
             }
             Text {
-                x: 66px;
+                x: (card.wide ? 85px : 48px) + 18px;
                 y: parent.height / 2 - 19px;
-                width: parent.width - 72px;
+                width: parent.width - (card.wide ? 85px : 48px) - 24px;
                 text: card.title;
                 color: cell.is-now ? Theme.accent : Theme.text;
                 font-size: 15px;
@@ -5409,18 +5540,18 @@ component SongGrid inherits Rectangle {
                 overflow: elide;
             }
             if card.runs.length == 0: Text {
-                x: 66px;
+                x: (card.wide ? 85px : 48px) + 18px;
                 y: parent.height / 2 + 2px;
-                width: parent.width - 72px;
+                width: parent.width - (card.wide ? 85px : 48px) - 24px;
                 text: card.subtitle;
                 color: Theme.dim;
                 font-size: 13px;
                 overflow: elide;
             }
             if card.runs.length > 0: RunLine {
-                x: 66px;
+                x: (card.wide ? 85px : 48px) + 18px;
                 y: parent.height / 2 + 2px;
-                width: parent.width - 72px;
+                width: parent.width - (card.wide ? 85px : 48px) - 24px;
                 height: 18px;
                 runs: card.runs;
                 text: card.subtitle;
@@ -7862,6 +7993,16 @@ export component AppWindow inherits Window {
     // (16:9): the cover gives up height from the bottom, its top and width
     // where they were, and what sits under it moves up.
     in property <bool> track-video;
+    // The music video over the whole screen. The app makes the window
+    // fullscreen to match and sets this; `video-full-asked` asks it to.
+    in property <bool> video-full;
+    callback video-full-asked(bool);
+    // The playing song's other version was found (a song's music video, or
+    // a video's song), and whether what plays is the video one: the
+    // Song | Video switch. `switch-version` plays the other.
+    in property <bool> track-other;
+    in property <bool> track-is-video;
+    callback switch-version();
     property <float> video-t: track-video ? 1 : 0;
     animate video-t { duration: 450ms; easing: ease-in-out; }
     // The song going out during a crossfade. Its cover and name stay on
@@ -11368,6 +11509,16 @@ export component AppWindow inherits Window {
                         canvas-width: root.width;
                         canvas-height: root.height;
                     }
+                    // Song | Video and a music video's fullscreen button,
+                    // above the heart, while the pointer is over the cover.
+                    if root.has-track && !root.mix-anim: CoverHover {
+                        foot: 80px;
+                        video: root.track-video;
+                        other: root.track-other;
+                        is-video: root.track-is-video;
+                        full => { root.video-full-asked(true); }
+                        switch => { root.switch-version(); }
+                    }
                     // The song going out, laid like the names below. It
                     // slides up and out before they slide in.
                     if root.name-out < 1: HorizontalLayout {
@@ -13647,6 +13798,15 @@ export component AppWindow inherits Window {
                 source: root.fade-backdrop;
                 canvas-width: root.width;
                 canvas-height: root.height;
+            }
+            // Song | Video and a music video's fullscreen button, once the
+            // view is open.
+            if root.has-track && root.expand-t >= 1: CoverHover {
+                video: root.track-video;
+                other: root.track-other;
+                is-video: root.track-is-video;
+                full => { root.video-full-asked(true); }
+                switch => { root.switch-version(); }
             }
         }
         // The panel's heading, expand button and heart fade as it leaves.
@@ -16418,6 +16578,132 @@ export component AppWindow inherits Window {
             // press puts the song down too.
             if event.kind == PointerEventKind.up || event.kind == PointerEventKind.down {
                 root.drop-row();
+            }
+        }
+    }
+
+    // The music video over the whole screen, letterboxed in black. Moving
+    // the mouse or clicking shows the button to come back, and the pointer,
+    // for 3 s; a double click or Escape comes back too.
+    if root.video-full: Rectangle {
+        background: #000000;
+        property <bool> shown: true;
+        // Between videos, or on a song with none, its cover.
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.track-video ? root.wide-motion : root.track-art;
+            image-fit: contain;
+        }
+        hide := Timer {
+            interval: 3s;
+            running: parent.shown;
+            triggered => { parent.shown = false; }
+        }
+        TouchArea {
+            mouse-cursor: parent.shown ? default : MouseCursor.none;
+            moved => {
+                parent.shown = true;
+                hide.restart();
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.move && !parent.shown {
+                    parent.shown = true;
+                    hide.restart();
+                }
+            }
+            clicked => {
+                parent.shown = true;
+                hide.restart();
+            }
+            double-clicked => { root.video-full-asked(false); }
+        }
+        // Along the foot, as YouTube's player: back, play, next, the seek
+        // bar with its times, and the button to come back, in one row over
+        // a shade that keeps them readable on a bright frame.
+        Rectangle {
+            y: parent.height - self.height;
+            height: 120px;
+            opacity: parent.shown ? 1 : 0;
+            animate opacity { duration: 200ms; }
+            background: @linear-gradient(180deg, #00000000 0%, #000000b0 100%);
+        }
+        // Over the row, the pointer keeps it up.
+        foot := TouchArea {
+            y: parent.height - 88px;
+            height: 88px;
+            changed has-hover => {
+                parent.shown = true;
+                hide.restart();
+            }
+            moved => { hide.restart(); }
+        }
+        HorizontalLayout {
+            x: 24px;
+            y: parent.height - 64px;
+            width: parent.width - 48px;
+            height: 40px;
+            spacing: 12px;
+            opacity: parent.shown || foot.has-hover ? 1 : 0;
+            animate opacity { duration: 200ms; }
+            IconButton {
+                width: 40px;
+                icon: Icons.prev;
+                fill: true;
+                size: 20px;
+                tint: #ffffff;
+                tip: "Previous";
+                clicked => { root.previous(); }
+            }
+            IconButton {
+                width: 40px;
+                icon: root.playing ? Icons.pause : Icons.play;
+                fill: true;
+                size: 24px;
+                tint: #ffffff;
+                tip: root.playing ? "Pause" : "Play";
+                clicked => { root.toggle-play(); }
+            }
+            IconButton {
+                width: 40px;
+                icon: Icons.next;
+                fill: true;
+                size: 20px;
+                tint: #ffffff;
+                tip: "Next";
+                clicked => { root.next(); }
+            }
+            Text {
+                width: 44px;
+                text: root.position-text;
+                color: #ffffffd0;
+                font-size: 13px;
+                font-weight: 500;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Bar {
+                    value: root.progress;
+                    loading: root.buffering;
+                    zone-from: root.fade-from;
+                    zone-to: root.fade-to;
+                    picked(v) => { root.seek(v); }
+                }
+            }
+            Text {
+                width: 44px;
+                text: root.duration-text;
+                color: #ffffffd0;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            FullButton {
+                exit: true;
+                clicked => { root.video-full-asked(false); }
             }
         }
     }

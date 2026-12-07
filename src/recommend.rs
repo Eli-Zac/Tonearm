@@ -147,7 +147,7 @@ impl App {
         let mut ids = Vec::new();
         let mut places = Vec::new();
         for item in &songs {
-            let data = self.item_data(item, next_id, 64, Target::Page { generation, id: next_id });
+            let data = self.list_data(item, next_id, Target::Page { generation, id: next_id });
             places.push(Place::Extra(rows.row_count()));
             rows.push(RowData {
                 kind: 1,
@@ -274,7 +274,7 @@ impl App {
         };
         let data = RowData {
             kind: 1,
-            item: self.item_data(&item, id, 64, Target::Page { generation, id }),
+            item: self.list_data(&item, id, Target::Page { generation, id }),
             ..RowData::default()
         };
         self.insert_track(id, data, set_video_id);

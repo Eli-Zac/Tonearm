@@ -38,6 +38,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -2086,6 +2089,7 @@ fun PageView(
 }
 
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 private fun PageViewBody(
     key: Any,
     load: suspend () -> Page,
@@ -2376,6 +2380,38 @@ private fun PageViewBody(
                     } else null
                 }
             }
+            // Pulled down from the top: the page loads again from YouTube
+            // Music, not from what was kept, as its app's Home does. What it
+            // showed stays up until the new one is in.
+            var refreshing by remember(key) { mutableStateOf(false) }
+            val pull = rememberPullToRefreshState()
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    scope.launch {
+                        try {
+                            page = load().also { PageCache.loaded(key, it) }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            actions.notify("Couldn't load this page again")
+                        } finally {
+                            refreshing = false
+                        }
+                    }
+                },
+                state = pull,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pull,
+                        isRefreshing = refreshing,
+                        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
+                        containerColor = Tonearm.raised,
+                        color = Tonearm.text,
+                    )
+                },
+            ) {
             LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
                 // Only on a page without a header: every page with one draws
                 // nothing there, and an empty first item made the list
@@ -2504,6 +2540,7 @@ private fun PageViewBody(
                         }
                     }
                 }
+            }
             }
             if (shown.header != null) PinnedBar(pin)
             // A row swiped left on the user's own playlist: asked first.

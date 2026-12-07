@@ -124,28 +124,14 @@ fun VideoCover(
 ) {
     val context = LocalContext.current
     var attempt by remember(stream.url) { mutableStateOf(0) }
-    val player = remember(stream.url, attempt) {
-        val renderers = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
-            .setMediaCodecSelector(WorkingDecoders)
-        // The link only opens for the client that asked for it.
-        val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-            .setUserAgent(stream.userAgent.ifEmpty { null })
-        val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(http)
-        ExoPlayer.Builder(context, renderers).setMediaSourceFactory(source).build().apply {
-            trackSelectionParameters = trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                .build()
-            volume = 0f
-            setMediaItem(MediaItem.fromUri(stream.url))
-            prepare()
-        }
-    }
-    var shown by remember(player) { mutableStateOf(false) }
+    val player = remember(stream.url, attempt) { SharedVideo.take(context, stream, attempt) }
+    // Already drawing when handed over from the cover to fullscreen or back.
+    var shown by remember(player) { mutableStateOf(SharedVideo.hasFrame(player)) }
+    if (shown) LaunchedEffect(player) { onShown() }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                SharedVideo.framed(player)
                 shown = true
                 onShown()
             }
@@ -160,7 +146,7 @@ fun VideoCover(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.release()
+            SharedVideo.give(player)
         }
     }
     // Kept to the song: playing while it plays, and back at its place when
@@ -196,6 +182,59 @@ fun VideoCover(
         modifier = modifier.graphicsLayer { this.alpha = alpha },
         surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
     )
+}
+
+/**
+ * The music video's player, shared by the cover and the fullscreen view so
+ * going fullscreen and back carries on with the picture already drawn
+ * instead of a new player starting from black. Let go a moment after the
+ * last view leaves it, so the one taking over finds it still there.
+ */
+private object SharedVideo {
+    private class Held(val player: ExoPlayer, val key: String, var users: Int, var frame: Boolean)
+
+    private val held = mutableListOf<Held>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun take(context: android.content.Context, stream: uniffi.tonearm_android.VideoStream, attempt: Int): ExoPlayer {
+        val key = "${stream.url}#$attempt"
+        held.firstOrNull { it.key == key }?.let {
+            it.users++
+            return it.player
+        }
+        val renderers = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(WorkingDecoders)
+        // The link only opens for the client that asked for it.
+        val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setUserAgent(stream.userAgent.ifEmpty { null })
+        val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(http)
+        val player = ExoPlayer.Builder(context.applicationContext, renderers).setMediaSourceFactory(source).build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .build()
+            volume = 0f
+            setMediaItem(MediaItem.fromUri(stream.url))
+            prepare()
+        }
+        held += Held(player, key, 1, false)
+        return player
+    }
+
+    fun hasFrame(player: ExoPlayer) = held.any { it.player === player && it.frame }
+
+    fun framed(player: ExoPlayer) {
+        held.firstOrNull { it.player === player }?.frame = true
+    }
+
+    fun give(player: ExoPlayer) {
+        val entry = held.firstOrNull { it.player === player } ?: return
+        entry.users--
+        main.postDelayed({
+            if (entry.users <= 0 && held.remove(entry)) entry.player.release()
+        }, 1500)
+    }
 }
 
 /** Whether the phone is on a connection paid by the amount: mobile data,

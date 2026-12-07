@@ -79,7 +79,11 @@ class MainActivity : ComponentActivity() {
         FriendsAlerts.start(this, core)
         setContent {
             TonearmTheme {
-                App(core, controller)
+                androidx.compose.foundation.layout.Box {
+                    App(core, controller)
+                    // A music video over the whole screen, above everything.
+                    VideoFullscreenLayer(core, controller)
+                }
             }
         }
         joinParty(intent)
