@@ -131,13 +131,17 @@ impl Tonearm {
             if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
                 self.audio.unfollow();
             }
+            // Nothing follows here, so no mix for Party guests either.
+            crate::party::note_host_mix(None, None, 0.0);
             return;
         }
         self.scheduled_check(generation, duration);
     }
 
     /// How the playing song runs into the next one: gapless, a Basic or
-    /// Automix crossfade, or a mix in mix mode or a preview.
+    /// Automix crossfade (mixes in its Experimental style), or a mix in a
+    /// playlist with mix mode on or a preview, which mix even with
+    /// crossfade off.
     pub(crate) fn mixing(&self) -> next_song::Mixing {
         let mix = self.mix_mode.load(Ordering::SeqCst) || self.preview_mix.lock().unwrap().is_some();
         next_song::mixing(self.crossfade.load(Ordering::SeqCst), self.crossfade_automix.load(Ordering::SeqCst), mix)
@@ -244,6 +248,7 @@ impl Tonearm {
             target.as_ref().and_then(|(i, _)| queue.items().get(*i)).is_some_and(|s| s.is_video)
         };
         let m = self.mixing();
+        let mixed_playlist = self.mix_mode.load(Ordering::SeqCst);
         let mut planned = None;
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -273,8 +278,8 @@ impl Tonearm {
             planned = self.plans.lock().unwrap().plan_at(&playing, video_id, m, Some((position, duration)), || {
                 let out = tonearm_core::library::analysis(&playing);
                 let inn = tonearm_core::library::analysis(video_id);
-                // Saved transitions are for mixes only.
-                let saved = if preview.is_none() && m.is_mix() {
+                // Mixes edited by hand play in a playlist with mix mode on.
+                let saved = if preview.is_none() && mixed_playlist {
                     tonearm_core::library::transition(&playing, video_id)
                 } else {
                     None
@@ -296,6 +301,8 @@ impl Tonearm {
                 next_song::plan_next(m, &pair, duration)
             });
         }
+        // The mix a Party host plays, for guests listening along to play too.
+        crate::party::note_host_mix(target.as_ref().map(|(_, id)| id.as_str()), planned.as_ref(), duration);
         // For the shine on the seek bar: what is left of the mix this song
         // came in on, then where the mix out of it will really start. Mixes
         // and Automix crossfades.

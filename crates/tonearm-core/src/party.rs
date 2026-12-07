@@ -177,6 +177,139 @@ pub struct HostState {
     /// own device, and come back in at the host's place), and only the
     /// host's pauses everyone.
     pub shared_pause: bool,
+    /// The mix the host will play from this song into the next, from
+    /// [`HostMix::of`], so a guest listening along hears the same mix.
+    pub mix: Option<HostMix>,
+}
+
+/// The mix a host plays from its song into the next one: which song comes
+/// in and the exact plan, to the frame, that the host's engine runs. A
+/// guest listening along runs the same plan through its own engine; it
+/// needs no analysis of its own (friends are other accounts, which shared
+/// analyses don't reach).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostMix {
+    pub video_id: String,
+    /// Its `out_at` is always set: where in the playing song the mix starts.
+    pub plan: crate::mix::Transition,
+}
+
+impl HostMix {
+    /// From the host's own plan for the pair, as its player decides with
+    /// it. None where no mix plays: gapless, or a cut, both of which start
+    /// the next song at the end. A plan not on the beat starts as its
+    /// length from the end, as `next_song::decide` starts it.
+    pub fn of(video_id: &str, settings: &crate::transition::Settings, plan: &crate::mix::Transition, duration_s: f64) -> Option<HostMix> {
+        let mut plan = plan.clone();
+        if plan.out_at.is_none() {
+            if settings.volume == crate::transition::Volume::Cut || duration_s <= 0.0 || plan.length <= 0.0 {
+                return None;
+            }
+            plan.out_at = Some((duration_s - plan.length).max(0.0));
+        }
+        Some(HostMix { video_id: video_id.to_string(), plan })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"video_id": self.video_id, "plan": self.plan.to_json()})
+    }
+}
+
+/// The mix in a host's state, if the next song it names is the one after
+/// the playing song there. None from a host on an older version, or with
+/// a plan this version can't read: the guest then cuts as it always did.
+pub fn host_mix(state: &Value) -> Option<HostMix> {
+    let mix = &state["mix"];
+    let video_id = mix["video_id"].as_str()?;
+    if state["next"][0]["video_id"].as_str() != Some(video_id) {
+        return None;
+    }
+    let plan = crate::mix::Transition::from_json(&mix["plan"]).filter(|p| p.out_at.is_some())?;
+    Some(HostMix { video_id: video_id.to_string(), plan })
+}
+
+/// How long before a host's mix starts a guest opens the next song.
+pub const MIX_OPEN_AHEAD_MS: u64 = 30_000;
+
+/// How long before a host's mix starts a guest hands its plan to the
+/// engine, which then starts it to the frame at `out_at`. Late enough that
+/// the place it waits for is the place the guest is kept to.
+pub const MIX_HAND_OVER_MS: u64 = 1_500;
+
+/// Whether a guest's engine should still be left alone: it started the
+/// host's mix itself, at its own `out_at`, and the host's state hasn't yet
+/// said the host moved on too. Given up after a while, as when the host
+/// skipped instead.
+pub const MIX_WAIT_FOR_HOST: Duration = Duration::from_secs(8);
+
+/// What a guest listening along does about the host's coming mix, each
+/// beat of its timer, from where its own engine is in the playing song.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MixStep {
+    Nothing,
+    /// Open the song coming in, ready for the engine to mix into.
+    Open,
+    /// Hand the engine this plan now; the mix starts this many ms from now,
+    /// at the plan's `out_at`, to the frame.
+    Start { plan: crate::mix::Transition, starts_in_ms: u64 },
+}
+
+/// The step for the host's `mix` with this guest's engine `ours_ms` into
+/// the playing song. `opened` says the song coming in was asked to open,
+/// `ready` that the engine has it. A guest a little late still mixes, from
+/// part way through and on the beat, as the host's own player would; later
+/// than that it cuts at the host's change, as before.
+pub fn mix_step(mix: &HostMix, ours_ms: u64, opened: bool, ready: bool) -> MixStep {
+    let Some(at) = mix.plan.out_at.map(|s| (s * 1000.0) as u64) else { return MixStep::Nothing };
+    if !opened {
+        return if ours_ms + MIX_OPEN_AHEAD_MS >= at && ours_ms < at { MixStep::Open } else { MixStep::Nothing };
+    }
+    if !ready || ours_ms + MIX_HAND_OVER_MS < at {
+        return MixStep::Nothing;
+    }
+    if ours_ms <= at {
+        return MixStep::Start { plan: mix.plan.clone(), starts_in_ms: at - ours_ms };
+    }
+    match crate::next_song::late_by(&mix.plan, ours_ms as f32 / 1000.0) {
+        Some(by) => MixStep::Start { plan: crate::next_song::from_part_way(&mix.plan, by), starts_in_ms: 0 },
+        None => MixStep::Nothing,
+    }
+}
+
+/// The mix a host's song came in on, for a guest's mix animation: the one
+/// the host's state before said was coming into it. Its length and where
+/// in the new song it started, both in ms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameIn {
+    pub length_ms: u64,
+    pub in_from_ms: u64,
+}
+
+/// Whether the host's song in `new` came in on the mix `old` announced.
+pub fn came_in(old: &Value, new: &Value) -> Option<CameIn> {
+    let mix = host_mix(old)?;
+    (new["song"]["video_id"].as_str() == Some(mix.video_id.as_str())).then(|| CameIn {
+        length_ms: (mix.plan.length * 1000.0) as u64,
+        in_from_ms: (mix.plan.in_from * 1000.0) as u64,
+    })
+}
+
+impl CameIn {
+    /// How far through the mix the host is with its place in the new song
+    /// at `position_ms`: (length, elapsed), None once it is over. Short
+    /// mixes aren't animated, as on the host.
+    pub fn shown(&self, position_ms: u64) -> Option<(u64, u64)> {
+        let elapsed = position_ms.saturating_sub(self.in_from_ms);
+        (self.length_ms >= 2000 && elapsed < self.length_ms).then_some((self.length_ms, elapsed))
+    }
+}
+
+/// Whether a guest's place in the song coming in may be off from the
+/// host's for now: during the mix and a moment after, the speed lanes move
+/// it, and the governor would fight them.
+pub fn in_mix_window(plan: &crate::mix::Transition, since_start: Duration) -> bool {
+    let lanes_end = plan.lanes.iter().filter_map(|l| l.keys.last()).map(|k| k.at).fold(plan.length, f64::max);
+    since_start.as_secs_f64() < lanes_end + 2.0
 }
 
 /// Whether a host's state says a guest's pause pauses everyone. On unless
@@ -196,6 +329,7 @@ impl HostState {
             "at": now_ms(),
             "out_ms": self.out_ms,
             "next": self.next,
+            "mix": self.mix.map(|m| m.to_json()),
         })
     }
 }
@@ -736,9 +870,70 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_mix_travels_in_the_state() {
+        use crate::mix::Transition;
+        use crate::transition::{Preset, Settings, Volume};
+        let fade = Transition::fade(8.0);
+        let settings = Settings::preset(Preset::Blend);
+        // Not on the beat: it starts its length before the end, as the host's does.
+        let mix = HostMix::of("next", &settings, &fade, 200.0).unwrap();
+        assert_eq!(mix.plan.out_at, Some(192.0));
+        let state = |mix: Option<HostMix>, next: &str| {
+            let mut state = HostState {
+                song: Some(json!({"video_id": "now"})),
+                next: vec![json!({"video_id": next})],
+                playing: true,
+                position_ms: 0,
+                duration_ms: 200_000,
+                out_ms: 0,
+                shared_pause: true,
+                mix,
+            }
+            .to_json();
+            state["at"] = json!(1);
+            state
+        };
+        assert_eq!(host_mix(&state(Some(mix.clone()), "next")), Some(mix.clone()));
+        // The queue changed under it: not that song's mix.
+        assert_eq!(host_mix(&state(Some(mix.clone()), "other"), ), None);
+        // A host on an older version sends none.
+        assert_eq!(host_mix(&state(None, "next")), None);
+        // A cut is no mix.
+        let cut = Settings { volume: Volume::Cut, ..settings };
+        assert_eq!(HostMix::of("next", &cut, &fade, 200.0), None);
+        // On the beat, its own place stays.
+        let mut beat = fade.clone();
+        beat.out_at = Some(150.5);
+        assert_eq!(HostMix::of("next", &cut, &beat, 200.0).unwrap().plan.out_at, Some(150.5));
+        let beat = HostMix::of("next", &cut, &beat, 200.0).unwrap().plan;
+        // A guest's steps: open 30 s ahead, hand over 1.5 s ahead.
+        let beat = HostMix { video_id: "next".into(), plan: beat };
+        assert_eq!(mix_step(&beat, 100_000, false, false), MixStep::Nothing);
+        assert_eq!(mix_step(&beat, 121_000, false, false), MixStep::Open);
+        assert_eq!(mix_step(&beat, 121_000, true, true), MixStep::Nothing);
+        assert_eq!(mix_step(&beat, 149_500, true, false), MixStep::Nothing);
+        assert_eq!(mix_step(&beat, 149_500, true, true), MixStep::Start { plan: beat.plan.clone(), starts_in_ms: 1000 });
+        // Late by a little: still on the beat, from part way.
+        assert!(matches!(mix_step(&beat, 151_000, true, true), MixStep::Start { starts_in_ms: 0, .. }));
+        // Far too late: left to cut, and never opened past the point.
+        assert_eq!(mix_step(&beat, 170_000, true, true), MixStep::Nothing);
+        assert_eq!(mix_step(&beat, 151_000, false, false), MixStep::Nothing);
+        // A guest's animation: the host's new song is the one the mix named.
+        let before = state(Some(mix.clone()), "next");
+        let after = json!({"song": {"video_id": "next"}});
+        let came = came_in(&before, &after).unwrap();
+        assert_eq!(came.shown(3000), Some((8000, 3000)));
+        assert_eq!(came.shown(9000), None);
+        assert_eq!(came_in(&before, &json!({"song": {"video_id": "other"}})), None);
+        // The window the governor keeps out of: the mix and a moment after.
+        assert!(in_mix_window(&fade, Duration::from_secs(9)));
+        assert!(!in_mix_window(&fade, Duration::from_secs(11)));
+    }
+
+    #[test]
     fn pause_for_everyone_travels_in_the_state() {
         let state = |shared_pause| {
-            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause }
+            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mix: None }
                 .to_json()
         };
         assert!(shared_pause(&state(true)));

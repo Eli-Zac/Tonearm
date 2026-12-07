@@ -441,7 +441,7 @@ private fun PlaybackPage(core: Core) {
     Card {
         ChoiceSetting(
             "Automix style",
-            "Default beat matches songs with close tempos and fades the rest. Experimental mixes harder: songs up to a quarter apart in tempo still beat match, both changing speed together through the mix, and songs that can't match echo out under a filter.",
+            "Default fades from song to song at the right moment, skipping a silent intro and starting sooner when a song fades out. Experimental mixes like a DJ everywhere, as playlists in mix mode do: beat matched on the phrase with a bass swap, songs up to a quarter apart in tempo both changing speed together through the mix, and songs that can't match echoed out under a filter.",
             remember(Prefs.version) { core.automixStyleChoices() },
             Modifier.padding(20.dp),
         ) {

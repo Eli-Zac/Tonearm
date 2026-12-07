@@ -1098,6 +1098,10 @@ impl Tonearm {
         if let Some(mix) = self.connect_remote_mix_in() {
             return mix;
         }
+        // A Party guest: the host's mix, which this phone may be playing too.
+        if let Some(mix) = self.party_mix_in() {
+            return mix;
+        }
         self.mix_under_way(true)
     }
 
@@ -1181,15 +1185,29 @@ impl Tonearm {
         // While the next song's stream is found, the engine still holds the
         // last song's place; the new one starts from the top.
         let loading = state == PlayState::Loading;
+        // Until the engine has the song open (a song restored at start, one
+        // still loading), its length is the one the song's row lists, and a
+        // restored song's place is where it will start.
+        let current = queue.current();
+        let listed_ms = current.map_or(0, |s| (lyrics::seconds_of(&s.duration) * 1000.0) as u64);
+        let engine_ms = status.duration_ms.load(Ordering::SeqCst);
+        let resume_ms = self
+            .resume_at
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(id, _)| current.is_some_and(|s| s.video_id == *id))
+            .map(|(_, ms)| *ms);
         Playback {
             state,
-            position_ms: if loading {
-                0
-            } else {
-                self.seek_hold
-                    .apply(status.position_ms.load(Ordering::SeqCst).saturating_sub(self.cast_lag_ms()), state == PlayState::Playing)
+            position_ms: match resume_ms {
+                Some(ms) if state == PlayState::Idle => ms,
+                _ if loading => 0,
+                _ => self
+                    .seek_hold
+                    .apply(status.position_ms.load(Ordering::SeqCst).saturating_sub(self.cast_lag_ms()), state == PlayState::Playing),
             },
-            duration_ms: if loading { 0 } else { status.duration_ms.load(Ordering::SeqCst) },
+            duration_ms: if loading || engine_ms == 0 { listed_ms } else { engine_ms },
             error,
             index: queue.index() as u32,
             version: self.version.load(Ordering::SeqCst),

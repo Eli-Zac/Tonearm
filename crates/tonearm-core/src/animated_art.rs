@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 const WEB_PLAYER: &str = "https://music.apple.com/us/browse";
 const CATALOG: &str = "https://amp-api.music.apple.com/v1/catalog/us/albums";
+const CATALOG_SEARCH: &str = "https://amp-api.music.apple.com/v1/catalog/us/search";
 /// The largest side we take. The cover is shown no bigger than this.
 const MAX_SIDE: u32 = 1000;
 /// The clip is decoded at this width, or its own when smaller: a little
@@ -41,6 +42,9 @@ const MAX_CLIP: u64 = 24 * 1024 * 1024;
 const KEEP_CLIPS: usize = 25;
 /// How long "this album has no moving cover" holds before we ask again.
 const MISS_DAYS: u64 = 30;
+/// Bumped when the search finds albums it missed before, so the misses
+/// it remembered are looked up again: 2 added Apple Music's own search.
+const FINDER: u64 = 2;
 /// How long a token from the web player is used before we read a new one.
 /// They last for months; Apple refusing one also makes us read a new one.
 const TOKEN_DAYS: u64 = 7;
@@ -461,39 +465,73 @@ fn video_url(http: &ureq::Agent, ids: &[String]) -> Result<Option<String>, Strin
 /// Each of the albums Apple found, by id, with its `editorialVideo`: the
 /// moving covers it has, by kind.
 fn album_videos(http: &ureq::Agent, ids: &[String]) -> Result<Vec<(String, serde_json::Map<String, Value>)>, String> {
+    let ids = ids.join(",");
+    let response = catalog(http, CATALOG, &[("ids", &ids), ("extend", "editorialVideo"), ("platform", "web")])?;
+    let albums = response.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(albums
+        .iter()
+        .filter_map(|album| {
+            let id = album.get("id")?.as_str()?.to_string();
+            let videos = album
+                .pointer("/attributes/editorialVideo")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            Some((id, videos))
+        })
+        .collect())
+}
+
+/// Apple Music's own album search, the one its website uses, for albums
+/// the public iTunes search leaves out (it misses some new albums
+/// entirely). Surely ours only, best first, as `candidates`.
+fn catalog_candidates(http: &ureq::Agent, album: &str, artist: &str) -> Result<Vec<String>, String> {
+    let term = format!("{} {}", first_artist(artist), base_title(album));
+    let response = catalog(http, CATALOG_SEARCH, &[("term", &term), ("types", "albums"), ("limit", "25"), ("platform", "web")])?;
+    let albums = response.pointer("/results/albums/data").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut found: Vec<(u8, String)> = albums
+        .iter()
+        .filter_map(|a| {
+            let name = a.pointer("/attributes/artistName")?.as_str()?;
+            if !artist_match(name, artist) {
+                return None;
+            }
+            let rank = title_match(a.pointer("/attributes/name")?.as_str()?, album)?;
+            Some((rank, a.get("id")?.as_str()?.to_string()))
+        })
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    let mut ids: Vec<String> = Vec::new();
+    for (_, id) in found {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.truncate(10);
+    Ok(ids)
+}
+
+/// A GET to Apple Music's catalogue with the web player's token, asked for
+/// again once if Apple refuses it (the script has a newer one by now).
+fn catalog(http: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
     for attempt in 0..2 {
         let token = token(http)?;
-        let result = http
-            .get(CATALOG)
-            .query("ids", &ids.join(","))
-            .query("extend", "editorialVideo")
-            .query("platform", "web")
+        let mut request = http
+            .get(url)
             .set("Authorization", &format!("Bearer {token}"))
             .set("Origin", "https://music.apple.com")
-            .set("User-Agent", USER_AGENT)
-            .call();
-        let response: Value = match result {
-            Ok(response) => response.into_json().map_err(|e| e.to_string())?,
+            .set("User-Agent", USER_AGENT);
+        for (key, value) in query {
+            request = request.query(key, value);
+        }
+        return match request.call() {
+            Ok(response) => response.into_json().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(401 | 403, _)) if attempt == 0 => {
-                // The script has a newer token by now.
                 forget_token();
                 continue;
             }
-            Err(e) => return Err(format!("Apple Music catalogue: {e}")),
+            Err(e) => Err(format!("Apple Music catalogue: {e}")),
         };
-        let albums = response.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-        return Ok(albums
-            .iter()
-            .filter_map(|album| {
-                let id = album.get("id")?.as_str()?.to_string();
-                let videos = album
-                    .pointer("/attributes/editorialVideo")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                Some((id, videos))
-            })
-            .collect());
     }
     Err("Apple Music refused its own token".into())
 }
@@ -731,11 +769,11 @@ pub fn fetch(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Resu
     let key = format!("{}\u{1f}{}", plain(&base_title(album)), plain(artist));
     let known = with_seen(|seen| {
         let entry = seen.get(&key)?;
-        Some((entry.get(0)?.as_str()?.to_string(), entry.get(1)?.as_u64()?))
+        Some((entry.get(0)?.as_str()?.to_string(), entry.get(1)?.as_u64()?, entry.get(2).and_then(Value::as_u64).unwrap_or(1)))
     });
-    if let Some((file, at)) = known {
+    if let Some((file, at, finder)) = known {
         if file.is_empty() {
-            if unix_now().saturating_sub(at) < MISS_DAYS * 86_400 {
+            if finder >= FINDER && unix_now().saturating_sub(at) < MISS_DAYS * 86_400 {
                 return Ok(None);
             }
         } else if let Some(path) = clips_dir().map(|d| d.join(&file)).filter(|p| p.is_file()) {
@@ -750,7 +788,7 @@ pub fn fetch(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Resu
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let text = with_seen(|seen| {
-        seen.insert(key, serde_json::json!([file, unix_now()]));
+        seen.insert(key, serde_json::json!([file, unix_now(), FINDER]));
         Value::Object(seen.clone()).to_string()
     });
     if let Some(path) = lookups_file() {
@@ -770,6 +808,11 @@ fn look_up(http: &ureq::Agent, album: &str, title: &str, artist: &str) -> Result
             .filter(|(name, _)| title_match(name, album).is_some())
             .map(|(_, id)| id)
             .collect();
+    }
+    if ids.is_empty() {
+        // The public search misses some albums altogether, new ones most:
+        // Apple Music's own search, as its website has it.
+        ids = catalog_candidates(http, album, artist)?;
     }
     if ids.is_empty() {
         return Ok(None);
@@ -908,7 +951,14 @@ pub fn probe(album: &str, artist: &str) {
     let http = crate::innertube::agent(Duration::from_secs(20));
     println!("searching for {:?} by {:?}", base_title(album), first_artist(artist));
     let ids = match candidates(&http, album, artist) {
-        Ok(ids) if ids.is_empty() => return println!("no matching album on Apple Music"),
+        Ok(ids) if ids.is_empty() => {
+            println!("not in the public search; trying Apple Music's own");
+            match catalog_candidates(&http, album, artist) {
+                Ok(ids) if ids.is_empty() => return println!("no matching album on Apple Music"),
+                Ok(ids) => ids,
+                Err(message) => return println!("catalogue search: {message}"),
+            }
+        }
         Ok(ids) => ids,
         Err(message) => return println!("search: {message}"),
     };

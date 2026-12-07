@@ -86,6 +86,8 @@ struct Here {
     local: bool,
     /// A call or another app stopped this phone's sound. The Party goes on.
     muted: bool,
+    /// The mix the host's song came in on, for the mix animation.
+    came_in: Option<party::CameIn>,
 }
 
 /// The host's song as this phone's engine has it, while a guest listens here.
@@ -99,6 +101,10 @@ struct Loaded {
     failed: bool,
     /// When the gap to the host was last written to the log.
     logged: Instant,
+    /// Came in on the host's mix, which starts (or started) then: the
+    /// governor keeps out until it is over, and the host's state may name
+    /// the song going out for a moment yet.
+    mixed: Option<(tonearm_core::mix::Transition, Instant)>,
 }
 
 /// How often the gap to the host is written to the log while playing along.
@@ -181,6 +187,28 @@ static TV: Mutex<tonearm_core::cast::TvToggles> =
     Mutex::new(tonearm_core::cast::TvToggles { qr: true, members: true, queue: true });
 /// The Party thread for the current Party should stop.
 static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// The mix this phone's player will play into its next song, as it last
+/// planned it, for a host's state.
+static HOST_MIX: Mutex<Option<party::HostMix>> = Mutex::new(None);
+/// The song a guest's mix comes into, opened in this phone's engine ahead
+/// of the mix: its video id and the engine's token for it.
+static NEXT_UP: Mutex<Option<(String, u64)>> = Mutex::new(None);
+/// Engine tokens for songs opened ahead of a host's mix, far from the
+/// queue's own.
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1 << 62);
+
+/// The player's plan for its coming mix, each tick (see `HOST_MIX`).
+pub(crate) fn note_host_mix(
+    next_id: Option<&str>,
+    planned: Option<&(tonearm_core::transition::Settings, tonearm_core::mix::Transition)>,
+    duration: f32,
+) {
+    let mix = match (next_id, planned) {
+        (Some(id), Some((settings, plan))) => party::HostMix::of(id, settings, plan, duration as f64),
+        _ => None,
+    };
+    *HOST_MIX.lock().unwrap() = mix;
+}
 
 /// The ticket of the Party this phone is in.
 pub(crate) fn ticket() -> Option<Ticket> {
@@ -238,6 +266,11 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     // tells this one.
     if !here.ticket.host || !crate::connect::holds_party() {
         here.shared_pause = party::shared_pause(&state);
+    }
+    // The host's new song came in on the mix its last state named: the
+    // guest's Now playing shows the mix animation too.
+    if here.state["song"]["video_id"] != state["song"]["video_id"] {
+        here.came_in = party::came_in(&here.state, &state);
     }
     here.clock = state["song"].is_object().then(|| Clock::of_at(&state, stored, here.live.server_now()));
     here.songs = party::state_songs(&state)
@@ -464,11 +497,19 @@ impl Tonearm {
     /// guest listens here. Never blocks: a song's stream is found on a
     /// thread of its own.
     fn party_follow(self: &Arc<Self>) {
-        let (song, clock, muted) = {
+        let (song, clock, muted, mix, host_next) = {
             let party = PARTY.lock().unwrap();
             let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.local) else { return };
-            (here.songs.first().map(|(s, _)| s.clone()), here.clock.clone(), here.muted)
+            (
+                here.songs.first().map(|(s, _)| s.clone()),
+                here.clock.clone(),
+                here.muted,
+                party::host_mix(&here.state),
+                here.state["next"][0]["video_id"].as_str().map(str::to_string),
+            )
         };
+        // Not with the sleep timer set to the song's end, which stops here instead.
+        let mix = mix.filter(|_| !self.sleeps_after_song());
         let status = &self.audio.status;
         let state = status.state.load(Ordering::SeqCst);
         let (Some(song), Some(clock)) = (song, clock) else {
@@ -494,6 +535,17 @@ impl Tonearm {
             drop(loaded);
             self.party_paused_here();
             self.sleep_done();
+            return;
+        }
+        // Mixed into the host's next song here before the host's state says
+        // it moved on too: left playing, unless the host went elsewhere or
+        // never follows.
+        let ahead_of_host = loaded.as_ref().is_some_and(|l| {
+            l.video_id != song.video_id
+                && host_next.as_deref() == Some(l.video_id.as_str())
+                && l.mixed.as_ref().is_some_and(|(_, at)| Instant::now().saturating_duration_since(*at) < party::MIX_WAIT_FOR_HOST)
+        });
+        if ahead_of_host {
             return;
         }
         let reload = match loaded.as_ref() {
@@ -556,7 +608,47 @@ impl Tonearm {
                 // late the host's own sound is, plus how late this phone's is.
                 let aim = party::listen_aim(host, clock.out_ms(), output_latency());
                 let ours = status.position_now_ms();
-                if !near_end {
+                // In the host's mix, the speed lanes move this place: the
+                // governor keeps out until it is over, then starts fresh.
+                let mixing = match &l.mixed {
+                    Some((plan, at)) if party::in_mix_window(plan, now.saturating_duration_since(*at)) => true,
+                    Some(_) => {
+                        l.mixed = None;
+                        l.governor.reset(now);
+                        false
+                    }
+                    None => false,
+                };
+                // The host's mix into its next song, when it comes.
+                if let (true, false, Some(mix)) = (want, mixing, mix.as_ref()) {
+                    let opened = NEXT_UP.lock().unwrap().clone().filter(|(v, _)| *v == mix.video_id);
+                    let ready = opened.as_ref().is_some_and(|(_, token)| status.prepared.load(Ordering::SeqCst) == *token);
+                    match party::mix_step(mix, ours, opened.is_some(), ready) {
+                        party::MixStep::Open => {
+                            drop(loaded);
+                            self.party_open_next(mix.video_id.clone());
+                            return;
+                        }
+                        party::MixStep::Start { plan, starts_in_ms } => {
+                            let token = opened.map(|(_, t)| t).unwrap_or_default();
+                            *NEXT_UP.lock().unwrap() = None;
+                            let generation = LOCAL_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+                            self.audio.crossfade(token, generation, plan.clone());
+                            *loaded = Some(Loaded {
+                                video_id: mix.video_id.clone(),
+                                generation,
+                                tried: now,
+                                governor: Governor::new(),
+                                failed: false,
+                                logged: now,
+                                mixed: Some((plan, now + Duration::from_millis(starts_in_ms))),
+                            });
+                            return;
+                        }
+                        party::MixStep::Nothing => {}
+                    }
+                }
+                if !near_end && !mixing {
                     let gap = ours as i64 - aim as i64;
                     let fix = l.governor.step(gap, now);
                     if l.logged.elapsed() >= GAP_LOG_EVERY || fix.seek {
@@ -579,6 +671,41 @@ impl Tonearm {
             }
             _ => {}
         }
+    }
+
+    /// A guest's: the mix the host's song came in on, while the host is
+    /// still in it, for the mix animation. None otherwise.
+    pub(crate) fn party_mix_in(&self) -> Option<crate::MixState> {
+        let party = PARTY.lock().unwrap();
+        let here = party.as_ref().filter(|h| !h.ticket.host)?;
+        let (length_ms, elapsed_ms) = here.came_in?.shown(here.clock.as_ref()?.position_ms())?;
+        Some(crate::MixState { length_ms, elapsed_ms })
+    }
+
+    /// Opens the song the host's mix comes into, beside the playing one, on
+    /// a thread of its own. If it can't be found, no mix: the host's change
+    /// cuts to it as before.
+    fn party_open_next(self: &Arc<Self>, video_id: String) {
+        let token = NEXT_TOKEN.fetch_add(1, Ordering::SeqCst) + 1;
+        *NEXT_UP.lock().unwrap() = Some((video_id.clone(), token));
+        let me = self.clone();
+        let _ = std::thread::Builder::new().name("party-next".into()).spawn(move || {
+            let input = match tonearm_core::offline::local_file(&video_id) {
+                Some(path) => Input::File(path),
+                None => match me.resolver.resolve(&video_id) {
+                    Ok(stream) => Input::Http { url: stream.url, headers: stream.headers, cache_as: Some(video_id.clone()) },
+                    Err(message) => {
+                        crate::playing::log(&format!("party: the host's next song didn't open: {message}"));
+                        return;
+                    }
+                },
+            };
+            // Still the song to open, with this phone listening.
+            let wanted = NEXT_UP.lock().unwrap().as_ref().is_some_and(|(_, t)| *t == token);
+            if wanted && me.party_listening_here() {
+                me.audio.prepare(input, token);
+            }
+        });
     }
 
     /// Finds the stream of the host's song and opens it, on a thread of its
@@ -621,7 +748,7 @@ impl Tonearm {
     fn party_load(&self, song: &Song, retry: bool) {
         let now = Instant::now();
         let mut mark =
-            Loaded { video_id: song.video_id.clone(), generation: 0, tried: now, governor: Governor::new(), failed: false, logged: now };
+            Loaded { video_id: song.video_id.clone(), generation: 0, tried: now, governor: Governor::new(), failed: false, logged: now, mixed: None };
         // A link that failed once is not asked for again as it was.
         if retry {
             self.resolver.forget(&song.video_id);
@@ -688,6 +815,7 @@ impl Tonearm {
     /// The guest's own song back where it was left, paused, after the
     /// engine played the host's.
     fn party_restore_own(&self) {
+        NEXT_UP.lock().unwrap().take();
         if LOADED.lock().unwrap().take().is_none() {
             return;
         }
@@ -766,6 +894,7 @@ impl Tonearm {
             songs: Vec::new(),
             local: false,
             muted: false,
+            came_in: None,
         });
         if !ticket.host {
             // The host's music is the one playing now. Theirs waits, paused,
@@ -925,6 +1054,7 @@ impl Tonearm {
             duration_ms: playback.duration_ms,
             out_ms: output_latency(),
             shared_pause: PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause),
+            mix: HOST_MIX.lock().unwrap().clone(),
         }
         .to_json()
     }

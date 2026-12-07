@@ -1107,6 +1107,7 @@ impl App {
             key: history::key_of(item).unwrap_or_default().into(),
             title: item.title.as_str().into(),
             subtitle: item.subtitle.as_str().into(),
+            because: item.because.as_str().into(),
             runs: ModelRc::new(VecModel::from(runs)),
             short_runs: ModelRc::new(VecModel::from(short)),
             album: album.into(),
@@ -4433,8 +4434,9 @@ impl App {
     }
 
     /// How the playing song runs into the next one: gapless, a Basic or
-    /// Automix crossfade, or a mix in mix mode or an editor preview, which
-    /// mix even with crossfade off.
+    /// Automix crossfade (mixes in its Experimental style), or a mix in a
+    /// playlist with mix mode on or an editor preview, which mix even with
+    /// crossfade off.
     fn mixing(&self) -> next_song::Mixing {
         let mix = self.mix_mode() || self.in_preview();
         next_song::mixing(self.crossfade.get(), self.crossfade_automix.get(), mix)
@@ -4451,7 +4453,7 @@ impl App {
             .as_ref()
             .filter(|(a, b, _)| a == from && b == to)
             .map(|(_, _, settings)| *settings);
-        transition::settings_between(from, to, self.mix_mode(), out.as_deref(), inn.as_deref(), preview)
+        transition::settings_between(from, to, true, out.as_deref(), inn.as_deref(), preview)
     }
 
     /// The mix from the playing song into the next one. Beat matched once
@@ -4463,6 +4465,7 @@ impl App {
             return None;
         }
         let playing = self.playing_id()?;
+        let mixed_playlist = self.mix_mode();
         // A plan about to play is kept, not swapped (see `plan_at`).
         let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
         self.planned.borrow_mut().plan_at(&playing, next_id, m, Some((position, duration)), || {
@@ -4474,8 +4477,8 @@ impl App {
                 .as_ref()
                 .filter(|(from, to, _)| from == &playing && to == next_id)
                 .map(|(_, _, settings)| *settings);
-            // Saved transitions are for mixes only.
-            let saved = if preview.is_none() && m.is_mix() { library::transition(&playing, next_id) } else { None };
+            // Mixes edited by hand play in a playlist with mix mode on.
+            let saved = if preview.is_none() && mixed_playlist && m.uses_analysis() { library::transition(&playing, next_id) } else { None };
             // A mix keeps two voices apart once the songs' synced lyrics are
             // in; asked for now, they plan the mix again as they come.
             if m.is_mix() {

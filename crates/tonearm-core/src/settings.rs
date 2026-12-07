@@ -78,9 +78,9 @@ pub fn set_crossfade_automix(on: bool) {
     let _ = store::save("crossfade-mode", if on { "1" } else { "0" });
 }
 
-/// How hard Automix (and mix mode) works to mix songs that don't go
-/// together. Default beat matches songs within a few percent of each
-/// other's tempo and fades the rest. Experimental rides the tempo: both
+/// What Automix does (`next_song::mixing`). Default is an analysed
+/// crossfade. Experimental is full mixes everywhere, as a playlist in mix
+/// mode has them, and rides the tempo too (there and in mix mode): both
 /// songs change speed together through the mix, key locked, so songs up
 /// to a quarter apart still beat match, and songs that can't are echoed
 /// and filtered out rather than faded.

@@ -71,6 +71,8 @@ export struct ItemData {
     key: string,
     title: string,
     subtitle: string,
+    // Why it was picked, on a Daily discover card: "Sounds like X by Y".
+    because: string,
     // The subtitle cut into pieces, when some of it links somewhere.
     // Empty means the subtitle is plain text.
     runs: [Run],
@@ -5123,6 +5125,30 @@ component Card inherits Rectangle {
         has: item.has-art;
         round: item.round;
     }
+    // Why it was picked, in italics over the top of the art, as YouTube
+    // Music's app has it on Daily discover: "Sounds like X by Y". The
+    // bottom corner is the play button's.
+    if item.because != "": Rectangle {
+        x: 10px;
+        y: 10px;
+        width: 156px;
+        height: 64px;
+        border-top-left-radius: 10px;
+        border-top-right-radius: 10px;
+        background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
+        Text {
+            x: 10px;
+            y: 8px;
+            width: parent.width - 20px;
+            text: item.because;
+            color: #ffffff;
+            font-size: 12px;
+            font-italic: true;
+            wrap: word-wrap;
+            overflow: elide;
+            height: 32px;
+        }
+    }
     // Shows on hover, and stays while its item plays.
     Rectangle {
         x: 118px;
@@ -10044,7 +10070,7 @@ export component AppWindow inherits Window {
                         background: #ffffff0a;
                         ChoiceSetting {
                             title: "Automix style";
-                            about: "Default beat matches songs with close tempos and fades the rest. Experimental mixes harder: songs up to a quarter apart in tempo still beat match, both changing speed together through the mix, and songs that can't match echo out under a filter.";
+                            about: "Default fades from song to song at the right moment, skipping a silent intro and starting sooner when a song fades out. Experimental mixes like a DJ everywhere, as playlists in mix mode do: beat matched on the phrase with a bass swap, songs up to a quarter apart in tempo both changing speed together through the mix, and songs that can't match echoed out under a filter.";
                             options: ["Default", "Experimental"];
                             selected <=> root.automix-style-choice;
                             changed(i) => { root.automix-style-choice-changed(i); }

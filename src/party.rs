@@ -74,6 +74,9 @@ pub(crate) struct Here {
     muted: bool,
     /// The host's song as this computer's engine has it.
     loaded: Option<Loaded>,
+    /// The song the host will mix into next, opened in this computer's
+    /// engine ahead of the mix: its video id and the engine's token for it.
+    next_up: Option<(String, u64)>,
     /// The song whose stream is being looked up, so it isn't asked for twice.
     opening: Option<String>,
     /// The engine generation the last of the host's songs was loaded under.
@@ -91,6 +94,10 @@ struct Loaded {
     failed: bool,
     /// When the gap to the host was last written to the log.
     logged: Instant,
+    /// Came in on the host's mix, which starts (or started) then: the
+    /// governor keeps out until it is over, and the host's state may name
+    /// the song going out for a moment yet.
+    mixed: Option<(tonearm_core::mix::Transition, Instant)>,
 }
 
 /// How often the gap to the host is written to the log while playing along.
@@ -312,6 +319,7 @@ impl App {
             local: false,
             muted: false,
             loaded: None,
+            next_up: None,
             opening: None,
             generation: LOCAL_GENERATION,
         });
@@ -565,6 +573,13 @@ impl App {
     /// What the host sends: the song, playing or not, where in it, and the
     /// next few songs.
     fn party_state(&self) -> Value {
+        // The mix this computer will play into the next song, for guests
+        // listening along to play too.
+        let duration = self.player.borrow().duration;
+        let mix = self.crossfade_target().and_then(|(_, next_id)| {
+            let (settings, plan) = self.mix_plan(&next_id, duration)?;
+            party::HostMix::of(&next_id, &settings, &plan, duration as f64)
+        });
         let party = self.party.borrow();
         let adders = party.as_ref().map(|h| &h.adders);
         let queued = |item: &Item| {
@@ -589,6 +604,7 @@ impl App {
             // output's delay).
             out_ms: OUT_MS,
             shared_pause: party.as_ref().is_none_or(|h| h.shared_pause),
+            mix,
         }
         .to_json()
     }
@@ -711,16 +727,18 @@ impl App {
         let server_now = self.party.borrow().as_ref().and_then(|h| h.live.server_now());
         // A song the host plays that has no id can't be followed: no clock for it.
         let clock = (state["song"].is_object() && !songs.is_empty()).then(|| Clock::of_at(&state, stored, server_now));
-        let showing = {
+        let (showing, came_in) = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut() else { return };
+            // The host's new song came in on the mix its last state named.
+            let came_in = party::came_in(&here.state, &state);
             here.state = state;
-            here.clock = clock;
+            here.clock = clock.clone();
             here.adders = songs
                 .iter()
                 .filter_map(|(item, by)| Some((item.video_id.clone()?, by.clone()?)))
                 .collect();
-            here.own.is_some()
+            (here.own.is_some(), came_in)
         };
         // Nothing playing at the host: the guest's own player stays.
         if songs.is_empty() {
@@ -747,7 +765,23 @@ impl App {
             }
             self.rebuild_queue_model();
             if !same_song {
+                // Come in on the host's mix: the mix animation, as the host
+                // shows it, for what of the mix is left.
+                let left = came_in
+                    .filter(|_| showing)
+                    .and_then(|c| c.shown(clock.as_ref().map_or(0, Clock::position_ms)))
+                    .map(|(length, elapsed)| (length - elapsed) as f32 / 1000.0);
+                if left.is_some() {
+                    let ui = &self.ui;
+                    ui.set_fade_title(ui.get_track_title());
+                    ui.set_fade_artist(ui.get_track_artist());
+                    ui.set_fade_art(ui.get_track_art());
+                    ui.set_fade_has_art(ui.get_track_has_art());
+                }
                 self.show_track(0);
+                if let Some(seconds) = left {
+                    self.ui.invoke_begin_crossfade(seconds);
+                }
             }
         } else {
             // The adders may have changed.
@@ -841,6 +875,7 @@ impl App {
             here.muted = false;
             here.loaded = None;
             here.opening = None;
+            here.next_up = None;
             was
         };
         if was && !on {
@@ -873,6 +908,10 @@ impl App {
             /// Playing along: pause or play as the host does, and what the
             /// governor says about the gap.
             Sync { pause: bool, play: bool, seek: Option<u64>, speed: Option<f32> },
+            /// Open the song the host's mix comes into.
+            OpenNext { id: String },
+            /// Hand the host's mix to the engine, into the opened song.
+            Mix { id: String, token: u64, plan: tonearm_core::mix::Transition, starts_in_ms: u64 },
             Nothing,
         }
         let (item, clock, muted, opening) = {
@@ -916,8 +955,25 @@ impl App {
             // Where the engine should be: the host's place, less how late
             // the host's own sound is (a phone host on Bluetooth).
             let aim = party::listen_aim(host, clock.out_ms(), OUT_MS);
+            // The host's coming mix, played here too. Not with the sleep
+            // timer set to the song's end, which stops here instead.
+            let mix = party::host_mix(&here.state).filter(|_| !self.sleep.get().ends_with_song());
+            let next_up = here.next_up.clone();
+            let host_next = here.state["next"][0]["video_id"].as_str().map(str::to_string);
             match here.loaded.as_mut() {
                 None => Act::Open { retry: false },
+                // Mixed into the host's next song here before the host's
+                // state says it moved on too: left playing, unless the host
+                // went elsewhere or never follows.
+                Some(l)
+                    if l.video_id != id
+                        && host_next.as_deref() == Some(l.video_id.as_str())
+                        && l.mixed.as_ref().is_some_and(|(_, at)| {
+                            Instant::now().saturating_duration_since(*at) < party::MIX_WAIT_FOR_HOST
+                        }) =>
+                {
+                    Act::Nothing
+                }
                 Some(l) if l.video_id != id => {
                     // The song before the host's skip must not play on while the next is found.
                     if state == audio::PLAYING {
@@ -947,6 +1003,32 @@ impl App {
                 Some(l) => {
                     let now = Instant::now();
                     let near_end = clock.duration_ms() > 0 && host + 1500 >= clock.duration_ms();
+                    // In the host's mix, the speed lanes move this place:
+                    // the governor keeps out until it is over, then starts
+                    // fresh.
+                    let mixing = match &l.mixed {
+                        Some((plan, at)) if party::in_mix_window(plan, now.saturating_duration_since(*at)) => true,
+                        Some(_) => {
+                            l.mixed = None;
+                            l.governor.reset(now);
+                            false
+                        }
+                        None => false,
+                    };
+                    // The host's mix into its next song, when it comes.
+                    let mut mix_act = None;
+                    if let (audio::PLAYING, true, false, Some(mix)) = (state, want, mixing, mix.as_ref()) {
+                        let opened = next_up.as_ref().filter(|(v, _)| *v == mix.video_id);
+                        let ready = opened.is_some_and(|(_, token)| status.prepared.load(Ordering::SeqCst) == *token);
+                        mix_act = match party::mix_step(mix, status.position_now_ms(), opened.is_some(), ready) {
+                            party::MixStep::Open => Some(Act::OpenNext { id: mix.video_id.clone() }),
+                            party::MixStep::Start { plan, starts_in_ms } => {
+                                let token = opened.map(|(_, t)| *t).unwrap_or_default();
+                                Some(Act::Mix { id: mix.video_id.clone(), token, plan, starts_in_ms })
+                            }
+                            party::MixStep::Nothing => None,
+                        };
+                    }
                     let (mut pause, mut play, mut seek, mut speed) = (false, false, None, None);
                     match state {
                         audio::PLAYING if !want => {
@@ -966,7 +1048,7 @@ impl App {
                                 seek = Some(aim + SEEK_LEAD_MS);
                             }
                         }
-                        audio::PLAYING if !near_end => {
+                        audio::PLAYING if !near_end && !mixing => {
                             // How far this computer is from the host, judged
                             // over a few readings, closed by a hair of speed
                             // or, if big, a jump.
@@ -989,7 +1071,7 @@ impl App {
                         }
                         _ => {}
                     }
-                    Act::Sync { pause, play, seek, speed }
+                    mix_act.unwrap_or(Act::Sync { pause, play, seek, speed })
                 }
             }
         };
@@ -1014,6 +1096,25 @@ impl App {
                 if let Some(speed) = speed {
                     self.audio.speed(speed);
                 }
+            }
+            Act::OpenNext { id } => self.party_open_next(&id),
+            Act::Mix { id, token, plan, starts_in_ms } => {
+                let mut party = self.party.borrow_mut();
+                let Some(here) = party.as_mut() else { return };
+                here.generation += 1;
+                here.next_up = None;
+                let generation = here.generation;
+                self.audio.crossfade(token, generation, plan.clone());
+                let now = Instant::now();
+                here.loaded = Some(Loaded {
+                    video_id: id,
+                    generation,
+                    tried: now,
+                    governor: Governor::new(),
+                    failed: false,
+                    logged: now,
+                    mixed: Some((plan, now + Duration::from_millis(starts_in_ms))),
+                });
             }
             Act::Nothing => {}
         }
@@ -1054,6 +1155,38 @@ impl App {
         });
     }
 
+    /// Opens the song the host's mix comes into, in this computer's engine
+    /// beside the playing one, as the player opens its own next song. If it
+    /// can't be found, no mix: the host's change cuts to it as before.
+    fn party_open_next(self: &Rc<Self>, id: &str) {
+        let token = self.fade_token.get() + 1;
+        self.fade_token.set(token);
+        if let Some(here) = self.party.borrow_mut().as_mut() {
+            here.next_up = Some((id.to_string(), token));
+        }
+        if let Some(path) = offline::local_file(id) {
+            self.audio.prepare(audio::Input::File(path), token);
+            return;
+        }
+        let Some(resolver) = self.resolver.clone() else { return };
+        let id = id.to_string();
+        self.api.run(move || {
+            let result = resolver.resolve(&id);
+            on_ui(move |app| {
+                // Still the song to open, with this computer listening.
+                let wanted = app.party.borrow().as_ref().is_some_and(|h| h.local && h.next_up.as_ref().is_some_and(|(_, t)| *t == token));
+                match result {
+                    Ok(stream) if wanted => app.audio.prepare(
+                        audio::Input::Http { url: stream.url, headers: stream.headers, cache_as: Some(id) },
+                        token,
+                    ),
+                    Ok(_) => {}
+                    Err(message) => eprintln!("party: the host's next song didn't open: {message}"),
+                }
+            });
+        });
+    }
+
     /// The host's song's stream is found (or not): opened at the host's
     /// place as it is now, which has moved on while it was looked up.
     fn party_opened(&self, id: &str, generation: u64, input: Result<audio::Input, String>) {
@@ -1068,7 +1201,7 @@ impl App {
         let Some(clock) = here.clock.clone().filter(|_| here.local && current.as_deref() == Some(id)) else { return };
         let now = Instant::now();
         let mut loaded =
-            Loaded { video_id: id.to_string(), generation, tried: now, governor: Governor::new(), failed: false, logged: now };
+            Loaded { video_id: id.to_string(), generation, tried: now, governor: Governor::new(), failed: false, logged: now, mixed: None };
         match input {
             Ok(input) => {
                 self.audio.load(input, generation);

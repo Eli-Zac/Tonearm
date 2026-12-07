@@ -191,6 +191,106 @@ impl Transition {
     fn end(&self) -> f64 {
         self.lanes.iter().map(Lane::end).fold(self.length, f64::max)
     }
+
+    /// The plan as JSON, to send to another device that plays it as it is
+    /// (a Party guest): everything the mixer needs, nothing about how it
+    /// was planned. [`Transition::from_json`] reads it back.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let lanes: Vec<_> = self
+            .lanes
+            .iter()
+            .map(|lane| {
+                let keys: Vec<_> = lane.keys.iter().map(|k| json!([k.at, k.value, curve_name(k.curve)])).collect();
+                json!({
+                    "side": if lane.side == Side::Out { "out" } else { "in" },
+                    "param": param_name(lane.param),
+                    "keys": keys,
+                })
+            })
+            .collect();
+        let effect = self.effect.map(|e| match e.kind {
+            EffectKind::Reverb => json!({"kind": "reverb"}),
+            EffectKind::PingPong(s) => json!({"kind": "ping_pong", "seconds": s}),
+            EffectKind::Echo(s) => json!({"kind": "echo", "seconds": s}),
+        });
+        json!({
+            "out_at": self.out_at,
+            "in_from": self.in_from,
+            "length": self.length,
+            "lanes": lanes,
+            "effect": effect,
+            "out_loop": self.out_loop,
+            "key_lock": self.key_lock,
+        })
+    }
+
+    /// A plan from [`Transition::to_json`]. None when anything in it is
+    /// missing or unknown (a newer version's): the guest then cuts, as an
+    /// older one did, rather than play half a mix.
+    pub fn from_json(v: &serde_json::Value) -> Option<Transition> {
+        let mut lanes = Vec::new();
+        for lane in v["lanes"].as_array()? {
+            let side = match lane["side"].as_str()? {
+                "out" => Side::Out,
+                "in" => Side::In,
+                _ => return None,
+            };
+            let param = PARAMS.iter().find(|(_, name)| Some(*name) == lane["param"].as_str())?.0;
+            let mut keys = Vec::new();
+            for key in lane["keys"].as_array()? {
+                let curve = CURVES.iter().find(|(_, name)| Some(*name) == key[2].as_str())?.0;
+                keys.push(Key { at: key[0].as_f64()?, value: key[1].as_f64()? as f32, curve });
+            }
+            lanes.push(Lane { side, param, keys });
+        }
+        let effect = match &v["effect"] {
+            serde_json::Value::Null => None,
+            e => Some(Effect {
+                kind: match e["kind"].as_str()? {
+                    "reverb" => EffectKind::Reverb,
+                    "ping_pong" => EffectKind::PingPong(e["seconds"].as_f64()?),
+                    "echo" => EffectKind::Echo(e["seconds"].as_f64()?),
+                    _ => return None,
+                },
+            }),
+        };
+        Some(Transition {
+            out_at: v["out_at"].as_f64(),
+            in_from: v["in_from"].as_f64()?,
+            length: v["length"].as_f64()?,
+            lanes,
+            effect,
+            out_loop: v["out_loop"].as_f64(),
+            key_lock: v["key_lock"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+/// Each `Param`'s name in a plan's JSON.
+const PARAMS: [(Param, &str); 10] = [
+    (Param::Volume, "volume"),
+    (Param::Speed, "speed"),
+    (Param::Bass, "bass"),
+    (Param::Mid, "mid"),
+    (Param::Treble, "treble"),
+    (Param::HighPass, "high_pass"),
+    (Param::LowPass, "low_pass"),
+    (Param::Noise, "noise"),
+    (Param::Send, "send"),
+    (Param::Wet, "wet"),
+];
+
+/// Each `Curve`'s name in a plan's JSON.
+const CURVES: [(Curve, &str); 4] =
+    [(Curve::Linear, "linear"), (Curve::Smooth, "smooth"), (Curve::EaseIn, "ease_in"), (Curve::EaseOut, "ease_out")];
+
+fn param_name(param: Param) -> &'static str {
+    PARAMS.iter().find(|(p, _)| *p == param).map_or("volume", |(_, name)| name)
+}
+
+fn curve_name(curve: Curve) -> &'static str {
+    CURVES.iter().find(|(c, _)| *c == curve).map_or("linear", |(_, name)| name)
 }
 
 // ------------------------------------------------------------------ decks
@@ -1233,6 +1333,33 @@ impl rodio::Source for Mix {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_plan_goes_through_json_as_it_was() {
+        let mut lanes: Vec<Lane> = PARAMS
+            .iter()
+            .map(|&(param, _)| Lane::new(Side::In, param, &[(0.0, 0.25, Curve::Linear), (2.5, 1.0, Curve::Smooth)]))
+            .collect();
+        lanes.push(Lane::new(Side::Out, Param::Volume, &[(0.0, 1.0, Curve::EaseIn), (8.0, 0.0, Curve::EaseOut)]));
+        let plan = Transition {
+            out_at: Some(181.25),
+            in_from: 12.5,
+            length: 8.0,
+            lanes,
+            effect: Some(Effect { kind: EffectKind::PingPong(0.375) }),
+            out_loop: Some(1.875),
+            key_lock: true,
+        };
+        assert_eq!(Transition::from_json(&plan.to_json()), Some(plan.clone()));
+        for kind in [EffectKind::Reverb, EffectKind::Echo(0.5)] {
+            let other = Transition { effect: Some(Effect { kind }), out_at: None, out_loop: None, ..plan.clone() };
+            assert_eq!(Transition::from_json(&other.to_json()), Some(other));
+        }
+        // Something it doesn't know: no plan, not part of one.
+        let mut newer = plan.to_json();
+        newer["lanes"][0]["param"] = serde_json::json!("flanger");
+        assert_eq!(Transition::from_json(&newer), None);
+    }
 
     /// How loud a sine at `hz` comes out of a tone set by `setup`, in dB
     /// against how loud it went in, measured after the filters settle.
