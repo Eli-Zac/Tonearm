@@ -1046,6 +1046,13 @@ impl Tonearm {
             queue.items().iter().skip(queue.index() + 1).take(party::STATE_NEXT).map(|s| queued_song(s, &adders)).collect();
         drop(queue);
         let playback = self.playback();
+        // Where it mixes and the line under the seek bar, as a Tonearm
+        // Connect remote is sent them, for guests to show.
+        let mix_span_ms = match self.mix_span_ms()[..] {
+            [from, to] => Some((from.max(0) as u64, to.max(0) as u64)),
+            _ => None,
+        };
+        let status = self.play_status();
         party::HostState {
             song,
             next,
@@ -1055,6 +1062,8 @@ impl Tonearm {
             out_ms: output_latency(),
             shared_pause: PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause),
             mix: HOST_MIX.lock().unwrap().clone(),
+            mix_span_ms,
+            status,
         }
         .to_json()
     }
@@ -1128,6 +1137,26 @@ impl Tonearm {
 
     /// A guest's view of the host's song, place and queue. None for the
     /// host, outside a Party, and until the host has said what plays.
+    /// A guest's: where the host will mix into the next song, start and end
+    /// in milliseconds, for the seek bar's band; empty for none or a host
+    /// too old to say.
+    pub(crate) fn party_remote_mix_ms(&self) -> Vec<i64> {
+        let party = PARTY.lock().unwrap();
+        let Some(here) = party.as_ref().filter(|h| !h.ticket.host) else { return Vec::new() };
+        let Some(from) = here.state["mix_ms"].as_i64() else { return Vec::new() };
+        vec![from, here.state["mix_end_ms"].as_i64().unwrap_or(from)]
+    }
+
+    /// A guest's: the host's line under the seek bar.
+    pub(crate) fn party_remote_status(&self) -> String {
+        let party = PARTY.lock().unwrap();
+        party
+            .as_ref()
+            .filter(|h| !h.ticket.host)
+            .and_then(|h| h.state["status"].as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn party_remote_view(&self) -> Option<Remote> {
         let party = PARTY.lock().unwrap();
         let here = party.as_ref().filter(|h| !h.ticket.host)?;

@@ -261,6 +261,51 @@ pub fn add_to_artist(page: &mut Page, artist_page: &str) {
     );
 }
 
+/// An artist page YouTube Music shows no videos on (a YouTuber's channel
+/// has only "Fans might also like" there) gets the channel's newest videos
+/// from YouTube, as a row of wide cards before the other artists.
+fn add_channel_videos(client: &Client, page: &mut Page, id: &str) {
+    let Some(header) = page.header.as_ref().filter(|h| h.kind == PageKind::Artist) else { return };
+    if !id.starts_with("UC") {
+        return;
+    }
+    let has_videos = page
+        .shelves
+        .iter()
+        .any(|s| s.layout == Layout::Wide || s.items.iter().any(crate::innertube::is_video));
+    if has_videos {
+        return;
+    }
+    let artist = header.title.clone();
+    let mut videos = crate::youtube_songs::channel_videos(client, id, &artist).unwrap_or_default();
+    if videos.is_empty() {
+        // YouTube Music's artist channel can be apart from the artist's own
+        // YouTube channel, which has the videos.
+        let subscribers = [&header.meta, &header.byline, &header.label]
+            .iter()
+            .flat_map(|s| s.split(" • "))
+            .find(|p| p.ends_with(" subscribers"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if let Some(own) = crate::youtube_songs::own_channel(client, &artist, &subscribers, id) {
+            videos = crate::youtube_songs::channel_videos(client, &own, &artist).unwrap_or_default();
+        }
+    }
+    if videos.is_empty() {
+        return;
+    }
+    let at = page
+        .shelves
+        .iter()
+        .position(|s| s.title.eq_ignore_ascii_case("Fans might also like"))
+        .unwrap_or(page.shelves.len());
+    page.shelves.insert(
+        at,
+        Shelf { title: "Videos".into(), carousel: true, layout: Layout::Wide, items: videos, more: None },
+    );
+}
+
 fn page_cache() -> &'static Mutex<HashMap<String, Page>> {
     static KEPT: OnceLock<Mutex<HashMap<String, Page>>> = OnceLock::new();
     KEPT.get_or_init(Default::default)
@@ -439,6 +484,7 @@ pub fn browse(client: &Client, id: &str, params: Option<&str>) -> Result<Page, S
     }
     if params.is_none() {
         add_to_artist(&mut page, id);
+        add_channel_videos(client, &mut page, id);
     }
     Ok(page)
 }

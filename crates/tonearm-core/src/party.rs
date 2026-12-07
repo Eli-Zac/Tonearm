@@ -180,6 +180,12 @@ pub struct HostState {
     /// The mix the host will play from this song into the next, from
     /// [`HostMix::of`], so a guest listening along hears the same mix.
     pub mix: Option<HostMix>,
+    /// Where that mix starts and ends in the playing song, in milliseconds,
+    /// for a guest's seek bar. None without a mix.
+    pub mix_span_ms: Option<(u64, u64)>,
+    /// The host's line under the seek bar: "Normal quality · AAC 128 kbps",
+    /// "Mixing", "Buffering". Empty when it shows none.
+    pub status: String,
 }
 
 /// The mix a host plays from its song into the next one: which song comes
@@ -330,7 +336,26 @@ impl HostState {
             "out_ms": self.out_ms,
             "next": self.next,
             "mix": self.mix.map(|m| m.to_json()),
+            // As a Tonearm Connect device sends them: where the mix into the
+            // next song starts and ends, for the seek bar's shine, and the
+            // line under it (Normal quality, Mixing, Buffering).
+            "mix_ms": self.mix_span_ms.map(|(from, _)| from),
+            "mix_end_ms": self.mix_span_ms.map(|(_, to)| to),
+            "status": self.status,
         })
+    }
+}
+
+/// Where a host's state says its mix into the next song starts and ends,
+/// as shares of the song: (1, 1) when it says none.
+pub fn mix_shares(state: &Value) -> (f32, f32) {
+    let duration = state["duration_ms"].as_u64().filter(|d| *d > 0).unwrap_or(0) as f32;
+    match state["mix_ms"].as_u64() {
+        Some(from) if duration > 0.0 => {
+            let to = state["mix_end_ms"].as_u64().unwrap_or(from);
+            ((from as f32 / duration).clamp(0.0, 1.0), (to as f32 / duration).clamp(0.0, 1.0))
+        }
+        _ => (1.0, 1.0),
     }
 }
 
@@ -888,11 +913,17 @@ mod tests {
                 out_ms: 0,
                 shared_pause: true,
                 mix,
+                mix_span_ms: Some((192_000, 200_000)),
+                status: "Normal quality".into(),
             }
             .to_json();
             state["at"] = json!(1);
             state
         };
+        // The shine on a guest's seek bar, and the line under it.
+        assert_eq!(mix_shares(&state(None, "next")), (0.96, 1.0));
+        assert_eq!(state(None, "next")["status"], "Normal quality");
+        assert_eq!(mix_shares(&json!({"duration_ms": 200_000})), (1.0, 1.0));
         assert_eq!(host_mix(&state(Some(mix.clone()), "next")), Some(mix.clone()));
         // The queue changed under it: not that song's mix.
         assert_eq!(host_mix(&state(Some(mix.clone()), "other"), ), None);
@@ -933,7 +964,7 @@ mod tests {
     #[test]
     fn pause_for_everyone_travels_in_the_state() {
         let state = |shared_pause| {
-            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mix: None }
+            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mix: None, mix_span_ms: None, status: String::new() }
                 .to_json()
         };
         assert!(shared_pause(&state(true)));

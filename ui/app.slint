@@ -941,12 +941,14 @@ export global Scroll {
 export global Hero {
     public pure function pad(compact: bool) -> length { return compact ? 16px : 24px; }
     public pure function art(compact: bool) -> length { return compact ? 152px : 216px; }
-    // kind and banner as in PageHeader.
-    public pure function height(kind: int, banner: bool, compact: bool) -> length {
+    // kind and banner as in PageHeader. countdown: a release not out yet,
+    // whose countdown card stands between the meta and the buttons.
+    public pure function height(kind: int, banner: bool, compact: bool, countdown: bool) -> length {
         return banner ? (compact ? 236px : 300px)
             // Label, title, owner, meta and buttons, with padding.
             : kind == 7 ? (compact ? 200px : 240px)
-            : art(compact) + pad(compact) * 2;
+            // The countdown card's height, with the space above it.
+            : art(compact) + pad(compact) * 2 + (countdown ? 106px : 0px);
     }
 }
 
@@ -959,7 +961,7 @@ component SkeletonDetail inherits Rectangle {
     in property <bool> round;
     property <length> pad: Hero.pad(compact);
     property <length> art-size: Hero.art(compact);
-    property <length> hero: Hero.height(1, banner, compact);
+    property <length> hero: Hero.height(1, banner, compact, false);
     property <length> text-x: banner ? pad : pad + art-size + pad;
     property <length> buttons-y: hero - pad - (compact ? 44px : 56px);
     property <length> meta-y: buttons-y - 10px - 6px - 13px;
@@ -4616,7 +4618,8 @@ component QueueRow inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Art {
-                    width: 44px;
+                    // A video shows its frame 16:9.
+                    width: item.wide ? 78px : 44px;
                     height: 44px;
                     corner: 6px;
                     source: item.art;
@@ -6110,12 +6113,13 @@ component DetailHeader inherits Rectangle {
     }
 
     // Text and buttons, bottom aligned, so the buttons line up with the
-    // bottom of the art.
+    // bottom of the art. A countdown's card makes the hero taller: the
+    // buttons then sit at its bottom, under the card.
     Rectangle {
         x: root.text-x;
         y: root.side-art ? root.pad : 0px;
         width: root.width - root.text-x - root.pad;
-        height: root.side-art ? root.art-size : root.height - root.pad;
+        height: root.side-art ? root.height - root.pad * 2 : root.height - root.pad;
         VerticalLayout {
             alignment: end;
             spacing: 6px;
@@ -8560,7 +8564,7 @@ export component AppWindow inherits Window {
     property <bool> compact: settled-width < 700px;
     // Playlists show the album in its own column when there is room.
     property <bool> show-album: settled-width >= 760px;
-    property <length> hero-height: Hero.height(header.kind, header.banner, compact);
+    property <length> hero-height: Hero.height(header.kind, header.banner, compact, header.countdown-day != "");
     // The bottom of a detail page's hero, in window coordinates, as it
     // scrolls. Far down until a hero shows.
     property <length> hero-bottom: 100000px;

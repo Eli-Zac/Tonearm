@@ -22,11 +22,11 @@ pub(crate) struct PlayStatus {
 }
 
 impl App {
-    /// What the line says now: a Party guest's is empty, a Tonearm Connect
-    /// remote's the playing device's.
+    /// What the line says now: a Party guest's is the host's, a Tonearm
+    /// Connect remote's the playing device's.
     fn play_status_now(&self) -> String {
-        if self.party_showing() {
-            return String::new();
+        if let Some(status) = self.party_remote_status() {
+            return status;
         }
         if let Some(status) = self.connect_remote_status() {
             return status;

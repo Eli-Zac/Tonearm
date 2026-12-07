@@ -73,11 +73,11 @@ fn quality_of(video_id: &str, duration_ms: u64) -> Option<String> {
 impl Tonearm {
     /// Where the mix into the next song starts and ends, in milliseconds of
     /// the song playing, for the band of light on the seek bar; empty for
-    /// none (not mixing, not planned yet, or a Party guest's view). A Tonearm
-    /// Connect remote's is the active device's, as its state says.
+    /// none (not mixing, not planned yet). A Party guest's is the host's and
+    /// a Tonearm Connect remote's the active device's, as their states say.
     pub fn mix_span_ms(&self) -> Vec<i64> {
         if self.party_remote_view().is_some() {
-            return Vec::new();
+            return self.party_remote_mix_ms();
         }
         if self.connect_remote_view().is_some() {
             return self.connect_remote_mix_ms();
@@ -106,10 +106,11 @@ impl Tonearm {
 
     /// What the line under the seek bar says now; empty for nothing. A
     /// Tonearm Connect remote's is the active device's, as its state says
-    /// (empty from a device too old to send it); a Party guest's is empty.
+    /// (empty from a device too old to send it); a Party guest's is the
+    /// host's, the same way.
     pub fn play_status(&self) -> String {
         if self.party_remote_view().is_some() {
-            return String::new();
+            return self.party_remote_status();
         }
         if self.connect_remote_view().is_some() {
             return self.connect_remote_status();

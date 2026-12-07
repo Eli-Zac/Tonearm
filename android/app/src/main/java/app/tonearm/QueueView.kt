@@ -422,7 +422,9 @@ private fun QueueRow(
             .padding(start = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlayingArt(song.cover, 44.dp, RoundedCornerShape(6.dp), playing = current)
+        // A video shows its frame 16:9, as in search.
+        val wide = song.isVideo || song.cover.contains("i.ytimg.com/vi")
+        PlayingArt(song.cover, 44.dp, RoundedCornerShape(6.dp), playing = current, width = if (wide) 78.dp else 44.dp)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(song.title, size = 16.sp, weight = FontWeight.Medium, color = if (current) Tonearm.accent else Tonearm.text)
             if (song.artist.isNotEmpty()) {

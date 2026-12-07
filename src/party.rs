@@ -580,6 +580,20 @@ impl App {
             let (settings, plan) = self.mix_plan(&next_id, duration)?;
             party::HostMix::of(&next_id, &settings, &plan, duration as f64)
         });
+        // Where it mixes, for a guest's seek bar shine, and the line under
+        // it, as a Tonearm Connect remote is sent them.
+        let mix_span_ms = {
+            let position = self.audio.status.position_now_ms() as f32 / 1000.0;
+            self.mixing()
+                .uses_analysis()
+                .then(|| self.mix_span(duration, position))
+                .flatten()
+                .map(|(from, to)| ((from * 1000.0) as u64, (to * 1000.0) as u64))
+        };
+        let line = {
+            let id = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
+            self.connect_status(id.as_deref())
+        };
         let party = self.party.borrow();
         let adders = party.as_ref().map(|h| &h.adders);
         let queued = |item: &Item| {
@@ -605,6 +619,8 @@ impl App {
             out_ms: OUT_MS,
             shared_pause: party.as_ref().is_none_or(|h| h.shared_pause),
             mix,
+            mix_span_ms,
+            status: line,
         }
         .to_json()
     }
@@ -1226,6 +1242,22 @@ impl App {
     /// Whether the host's songs stand in for this computer's queue.
     pub(crate) fn party_showing(&self) -> bool {
         self.party.borrow().as_ref().is_some_and(|h| h.own.is_some())
+    }
+
+    /// A guest's: where the host will mix into the next song, as shares of
+    /// the song, for the seek bar's shine.
+    pub(crate) fn party_remote_mix(&self) -> Option<(f32, f32)> {
+        let party = self.party.borrow();
+        let here = party.as_ref().filter(|h| h.own.is_some())?;
+        Some(party::mix_shares(&here.state))
+    }
+
+    /// A guest's: the host's line under the seek bar (empty from a host on
+    /// an older version).
+    pub(crate) fn party_remote_status(&self) -> Option<String> {
+        let party = self.party.borrow();
+        let here = party.as_ref().filter(|h| h.own.is_some())?;
+        Some(here.state["status"].as_str().unwrap_or_default().to_string())
     }
 
     /// The guest's player from the host's clock, each tick. The time into

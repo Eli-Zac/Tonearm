@@ -1098,6 +1098,23 @@ impl App {
         }
     }
 
+    /// A queue row: a video shows its frame 16:9, as in search.
+    fn queue_data(self: &Rc<Self>, item: &Item, generation: u64, index: usize) -> ItemData {
+        let target = Target::Queue { generation, index };
+        if !video_art(item) {
+            return self.item_data(item, index, 64, target);
+        }
+        let mut data = self.item_data(item, index, 0, target.clone());
+        data.wide = true;
+        data.has_art = false;
+        data.art = Image::default();
+        if let Some(art) = self.wide_thumb(&item.thumb, 80, target) {
+            data.art = art;
+            data.has_art = true;
+        }
+        data
+    }
+
     fn item_data(self: &Rc<Self>, item: &Item, id: usize, px: u32, target: Target) -> ItemData {
         let art = self.thumb(&item.thumb, px, target);
         let (runs, short) = detail::link_runs(&item.subtitle, item);
@@ -3369,7 +3386,7 @@ impl App {
             .collect();
         for (offset, item) in fresh.iter().enumerate() {
             let index = start + offset;
-            model.push(self.item_data(item, index, 64, Target::Queue { generation, index }));
+            model.push(self.queue_data(item, generation, index));
         }
         let was_last = {
             let player = self.player.borrow();
@@ -5865,7 +5882,7 @@ impl App {
             remote_playing = self.ui.get_playing();
             remote = true;
             // The shine where the device it controls will mix.
-            let (from, to) = self.connect_remote_mix().unwrap_or((1.0, 1.0));
+            let (from, to) = self.party_remote_mix().or_else(|| self.connect_remote_mix()).unwrap_or((1.0, 1.0));
             ui.set_fade_from(from);
             ui.set_fade_to(to);
             // The device it controls says the count (a Party host doesn't).
@@ -7824,6 +7841,12 @@ fn probe(args: &[String]) {
 
 /// A picture blurred far out of focus, for the top search result's card to
 /// sit on, as the phone's does. The expanded view's backdrop blur.
+/// A video rather than a song: its line says so, or its picture is a
+/// YouTube video frame (a song's cover comes from googleusercontent).
+fn video_art(item: &Item) -> bool {
+    innertube::is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi"))
+}
+
 fn backdrop_of(image: &Image) -> Image {
     image.to_rgba8().map(|pixels| Image::from_rgba8(blur::backdrop(&pixels))).unwrap_or_default()
 }

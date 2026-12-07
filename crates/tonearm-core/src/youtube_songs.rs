@@ -92,6 +92,109 @@ fn song(v: &Value) -> Option<Item> {
     })
 }
 
+/// The Videos tab of a channel's YouTube page.
+const VIDEOS_TAB: &str = "EgZ2aWRlb3PyBgQKAjoA";
+
+/// A channel's newest videos from its YouTube page, as YouTube Music writes
+/// a video ("Video • Artist • 2.7K views • 1:54"), with their wide covers.
+/// For artists YouTube Music shows no videos for: a YouTuber's channel has
+/// only "Fans might also like" there. Blocks.
+pub fn channel_videos(client: &Client, channel_id: &str, artist: &str) -> Result<Vec<Item>, String> {
+    let answer = client.post_youtube("browse", serde_json::json!({ "browseId": channel_id, "params": VIDEOS_TAB }))?;
+    let mut lockups = Vec::new();
+    find_all(&answer, "lockupViewModel", &mut lockups);
+    let mut seen = HashSet::new();
+    Ok(lockups
+        .into_iter()
+        .filter(|l| l["contentType"].as_str() == Some("LOCKUP_CONTENT_TYPE_VIDEO"))
+        .filter_map(|l| channel_video(l, channel_id, artist))
+        .filter(|i| seen.insert(i.video_id.clone()))
+        .take(20)
+        .collect())
+}
+
+/// YouTube's search filtered to channels.
+const CHANNELS_ONLY: &str = "EgIQAg==";
+
+/// The YouTube channel of an artist whose YouTube Music page is a separate
+/// channel, as Jeff Guo's: the channel search's result with the very name
+/// and subscriber count ("2.78K subscribers") the artist page shows, so a
+/// namesake's channel is never taken. None when no result matches both.
+pub fn own_channel(client: &Client, artist: &str, subscribers: &str, skip: &str) -> Option<String> {
+    if artist.is_empty() || subscribers.is_empty() {
+        return None;
+    }
+    let answer = client
+        .post_youtube("search", serde_json::json!({ "query": artist, "params": CHANNELS_ONLY }))
+        .ok()?;
+    let mut channels = Vec::new();
+    find_all(&answer, "channelRenderer", &mut channels);
+    channels.into_iter().find_map(|c| {
+        let id = c["channelId"].as_str()?;
+        let named = runs(&c["title"]).trim().eq_ignore_ascii_case(artist.trim());
+        let counted = [&c["subscriberCountText"], &c["videoCountText"]]
+            .iter()
+            .any(|t| runs(t).trim().eq_ignore_ascii_case(subscribers));
+        (id != skip && named && counted).then(|| id.to_string())
+    })
+}
+
+fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(found) = map.get(key) {
+                out.push(found);
+            }
+            for child in map.values() {
+                find_all(child, key, out);
+            }
+        }
+        Value::Array(list) => list.iter().for_each(|child| find_all(child, key, out)),
+        _ => {}
+    }
+}
+
+fn channel_video(l: &Value, channel_id: &str, artist: &str) -> Option<Item> {
+    let video_id = l["contentId"].as_str()?.to_string();
+    let meta = &l["metadata"]["lockupMetadataViewModel"];
+    let title = meta["title"]["content"].as_str()?.to_string();
+    // "2.7K views", "2 months ago": the views only, as YouTube Music has.
+    let mut parts = Vec::new();
+    find_all(&meta["metadata"], "content", &mut parts);
+    let views = parts.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(" views") || p.ends_with(" view"));
+    let image = &l["contentImage"]["thumbnailViewModel"];
+    let thumb = image["image"]["sources"]
+        .as_array()
+        .and_then(|s| s.last())
+        .and_then(|s| s["url"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
+    // The length is the badge on the cover: "1:54".
+    let mut badges = Vec::new();
+    find_all(&image["overlays"], "thumbnailBadgeViewModel", &mut badges);
+    let length = badges
+        .iter()
+        .filter_map(|b| b["text"].as_str())
+        .find(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == ':'))
+        .unwrap_or("")
+        .to_string();
+    let subtitle = [Some("Video"), Some(artist), views, Some(length.as_str()).filter(|l| !l.is_empty())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" • ");
+    Some(Item {
+        kind: Kind::Song,
+        title,
+        subtitle,
+        thumb,
+        duration: length,
+        video_id: Some(video_id),
+        artists: vec![(artist.to_string(), Some(channel_id.to_string()))],
+        ..Item::default()
+    })
+}
+
 /// The album in an auto-generated upload's description, as search shows
 /// it with its lines run together: "Provided to YouTube by Label Title ·
 /// Artist Album ℗ ...".
@@ -208,6 +311,49 @@ mod tests {
 
     fn item(title: &str) -> Item {
         Item { title: title.into(), video_id: Some(title.into()), kind: Kind::Song, ..Item::default() }
+    }
+
+    /// Live: Jeff Guo's YouTube Music artist page shows his own YouTube
+    /// channel's videos. Run with --ignored.
+    #[test]
+    #[ignore]
+    fn an_artist_page_finds_the_artists_own_channel() {
+        let client = Client::new();
+        let page = crate::upcoming::browse(&client, "UC7z3PrZej3PCnpNeNvainbA", None).unwrap();
+        let header = page.header.as_ref().unwrap();
+        println!("meta {:?} byline {:?} label {:?}", header.meta, header.byline, header.label);
+        for s in &page.shelves {
+            println!("shelf {} {:?} {}", s.title, s.layout, s.items.len());
+        }
+        assert!(page.shelves.iter().any(|s| s.title == "Videos" && !s.items.is_empty()));
+    }
+
+    #[test]
+    fn a_channels_video_reads_as_youtube_music_writes_one() {
+        // Cut down from a YouTube channel's Videos tab.
+        let lockup = serde_json::json!({
+            "contentId": "dojvk4kzhmM",
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {
+                "title": {"content": "Corporate PTSD x Victory Lap"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                    {"text": {"content": "2.7K views"}}, {"text": {"content": "2 months ago"}}
+                ]}]}}
+            }},
+            "contentImage": {"thumbnailViewModel": {
+                "image": {"sources": [{"url": "https://i.ytimg.com/vi/dojvk4kzhmM/hq720.jpg?a", "width": 360},
+                                      {"url": "https://i.ytimg.com/vi/dojvk4kzhmM/hq720.jpg?b", "width": 720}]},
+                "overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [
+                    {"thumbnailBadgeViewModel": {"text": "1:54"}}
+                ]}}]
+            }}
+        });
+        let video = channel_video(&lockup, "UCx", "Jeff Guo").unwrap();
+        assert_eq!(video.video_id.as_deref(), Some("dojvk4kzhmM"));
+        assert_eq!(video.subtitle, "Video • Jeff Guo • 2.7K views • 1:54");
+        assert_eq!(video.duration, "1:54");
+        assert!(video.thumb.ends_with("?b"));
+        assert!(crate::innertube::is_video(&video));
     }
 
     #[test]

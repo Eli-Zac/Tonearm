@@ -746,7 +746,7 @@ impl App {
         };
         let model = self.player.borrow().model.clone();
         for (i, item) in items.iter().enumerate() {
-            model.push(self.item_data(item, i, 64, Target::Queue { generation, index: i }));
+            model.push(self.queue_data(item, generation, i));
         }
         self.ui.set_queue(ModelRc::from(model));
         self.ui.set_queue_index(index as i32);
