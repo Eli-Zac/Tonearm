@@ -240,6 +240,17 @@ pub fn set_videos(choice: i32) -> i32 {
     choice
 }
 
+/// Whether a fullscreen music video shows the sung line of the lyrics
+/// along its bottom. On unless turned off.
+pub fn video_lyrics() -> bool {
+    store::load("video-lyrics").is_none_or(|text| text.trim() != "0")
+}
+
+/// Saves whether a fullscreen music video shows the lyrics.
+pub fn set_video_lyrics(on: bool) {
+    let _ = store::save("video-lyrics", if on { "1" } else { "0" });
+}
+
 /// Whether to show a music video now, under `choice`, on a connection that
 /// is (`metered`) or isn't paid by the amount.
 pub fn videos_now(choice: i32, metered: bool) -> bool {

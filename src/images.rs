@@ -200,6 +200,27 @@ pub fn fetch_wide(http: &ureq::Agent, url: &str, width: u32) -> Option<Pixels> {
 
 /// Downloads, decodes and center crops to a `px` square. The page clips
 /// it to its rounded shape, so the pixels stay square.
+/// Bigger copies of a YouTube video frame (`i.ytimg.com/vi/<id>/hqdefault.jpg`
+/// and the like), largest first, when `px` wants more than the link gives.
+fn larger_frames(url: &str, px: u32) -> Vec<String> {
+    if !url.contains("ytimg.com/vi") || px <= 360 {
+        return Vec::new();
+    }
+    let Some(slash) = url.rfind('/') else { return Vec::new() };
+    let name = url[slash + 1..].split('?').next().unwrap_or("");
+    let given = match name.split('.').next().unwrap_or("") {
+        "maxresdefault" => return Vec::new(),
+        "sddefault" => 1,
+        "hqdefault" | "mqdefault" | "default" | "0" => 2,
+        _ => return Vec::new(),
+    };
+    let ext = if name.ends_with(".webp") { "webp" } else { "jpg" };
+    ["maxresdefault", "sddefault"][..given]
+        .iter()
+        .map(|size| format!("{}/{size}.{ext}", &url[..slash]))
+        .collect()
+}
+
 pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
     // Covers of downloaded songs live on disk, so they show offline.
     let bytes = if let Some(path) = url.strip_prefix("file:") {
@@ -210,7 +231,13 @@ pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
         } else {
             sized(url, px)
         };
-        download(http, &url)?
+        // A video's frame from YouTube comes small in the link (hqdefault
+        // is 480 by 360, so a 360 square): a large cover asks for the
+        // biggest frame there is first, as not every video has each size.
+        larger_frames(&url, px)
+            .into_iter()
+            .find_map(|big| download(http, &big))
+            .or_else(|| download(http, &url))?
     };
     let decoded = image::load_from_memory(&bytes).ok()?;
     let side = decoded.width().min(decoded.height());

@@ -25,9 +25,9 @@ pub const MIX_MODE_SECONDS: f64 = 8.0;
 pub enum Volume {
     /// Equal power across the whole mix.
     Smooth,
-    /// The new song comes up over the first half, and the old one goes
-    /// over the second, so both play full in the middle. Wants a bass swap
-    /// under it, or the low end doubles.
+    /// No fades: both songs play at full volume across the whole mix, and
+    /// the old one stops at the end. Wants a bass swap under it, or the
+    /// low end doubles.
     Overlap,
     /// The new song comes up over the first two thirds, the old one goes
     /// over the last two.
@@ -233,7 +233,12 @@ pub struct Settings {
     pub ride: bool,
 }
 
-/// The newest way of finding mix points: as 4, on the downbeat of the
+/// The newest way of finding mix points: as 5, with an Auto length mix
+/// as short as lets the old song play on later (`latest_ending`), not
+/// always the longest that fits, and the new song from its very top, its
+/// intro under the old song, when its beats run on its bars from there
+/// and the mix then ends as one of its parts begins (`intro_top`).
+/// 5 was as 4, on the downbeat of the
 /// part of the song where the mix is (a song drifting off its overall
 /// tempo is off its own grid there), the new song's groups counted from
 /// its music's first bar (`music_downbeat`), and a mix starting on a
@@ -242,7 +247,7 @@ pub struct Settings {
 /// group start. 3 was an Auto length mix as long as the songs let it be
 /// (`AUTO_LENGTHS`), on a phrase; 2 the same always `AUTO_BARS` long, and
 /// 1 the latest steady downbeat.
-pub const TIMING: u8 = 5;
+pub const TIMING: u8 = 6;
 
 /// How many bars an Auto length mix lasts at the least, and always by
 /// the older ways of timing.
@@ -332,10 +337,10 @@ impl Settings {
     pub fn preset(preset: Preset) -> Settings {
         let (volume, eq, filter) = match preset {
             Preset::Fade => (Volume::Smooth, Eq::None, Filter::None),
-            Preset::Rise => (Volume::Overlap, Eq::BassSwap, Filter::HighOut),
-            Preset::Sweep => (Volume::Overlap, Eq::BassSwap, Filter::LowInHighOut),
+            Preset::Rise => (Volume::FadeInFadeOut, Eq::BassSwap, Filter::HighOut),
+            Preset::Sweep => (Volume::FadeInFadeOut, Eq::BassSwap, Filter::LowInHighOut),
             Preset::Cut => (Volume::Cut, Eq::None, Filter::None),
-            Preset::Auto | Preset::Blend | Preset::Custom => (Volume::Overlap, Eq::BassSwap, Filter::None),
+            Preset::Auto | Preset::Blend | Preset::Custom => (Volume::FadeInFadeOut, Eq::BassSwap, Filter::None),
         };
         Settings {
             preset,
@@ -464,7 +469,7 @@ impl Settings {
         let base = Settings::preset(preset);
         Some(Settings {
             preset,
-            volume: pick(&v["volume"], &VOLUME_CHOICES, &[Volume::Smooth, Volume::Overlap, Volume::Cut])
+            volume: pick(&v["volume"], &VOLUME_CHOICES, &[Volume::Smooth, Volume::FadeInFadeOut, Volume::Cut])
                 .unwrap_or(base.volume),
             eq: pick(&v["eq"], &EQ_CHOICES, &[Eq::None, Eq::BassSwap]).unwrap_or(base.eq),
             filter: pick(&v["filter"], &FILTER_CHOICES, &[Filter::None, Filter::HighOut, Filter::LowIn])
@@ -672,6 +677,19 @@ fn timing_as(
     voices: Option<&Voices>,
     stretch: f64,
 ) -> Result<Timing, Unmatched> {
+    // Auto by way 6: of the lengths that suit, the one that lets the old
+    // song play on latest.
+    if version >= 6 && bars == 0 {
+        let known = voices.filter(|v| v.known());
+        let suit: Vec<Timing> = AUTO_LENGTHS
+            .into_iter()
+            .filter_map(|n| timing_at(version, out, out_length, inn, seconds, n, voices, stretch).ok())
+            .filter(|t| t.out_loop.is_none() && known.is_none_or(|v| v.clash(t) <= LONG_CLASH))
+            .collect();
+        if let Some(t) = latest_ending(&suit) {
+            return Ok(t);
+        }
+    }
     // Auto: the longest length that suits, by the newest way.
     if version >= 3 && bars == 0 {
         let known = voices.filter(|v| v.known());
@@ -686,6 +704,21 @@ fn timing_as(
         }
     }
     timing_at(version, out, out_length, inn, seconds, bars, voices, stretch)
+}
+
+/// Of mixes of different lengths (the longest first), the one finishing
+/// latest in the old song, so it plays on as long as it can: a 16 bar mix
+/// that has to start half a minute early to fit loses to an 8 bar one
+/// starting on the old song's last part. The longer where they finish
+/// within a beat of each other.
+fn latest_ending(mixes: &[Timing]) -> Option<Timing> {
+    let mut best: Option<Timing> = None;
+    for &t in mixes {
+        if best.is_none_or(|b| t.out_at + t.length > b.out_at + b.length + b.beat) {
+            best = Some(t);
+        }
+    }
+    best
 }
 
 /// The timing exactly `bars` long (`AUTO_BARS` when 0), by way `version`.
@@ -897,7 +930,38 @@ fn grouped(out: &Analysis, out_length: f64, inn: &Analysis, mut t: Timing, versi
             t.in_from = part.nearest_beat(from);
         }
     }
+    if version >= 6 {
+        if let Some(top) = intro_top(inn, &t) {
+            t.in_from = top;
+        }
+    }
     t
+}
+
+/// The new song's very top, for it to come in from there with its intro
+/// under the old song: where its first beats run on the bars of its music
+/// (a whole number of bars, at most a group, before its music's first
+/// downbeat, `music_downbeat`) and the mix from there ends nearer one of
+/// its section starts than from `t.in_from`, so the new song goes on alone
+/// as a part of it begins. None otherwise.
+fn intro_top(inn: &Analysis, t: &Timing) -> Option<f64> {
+    let music = music_downbeat(inn)?;
+    let top = inn.grid_start as f64;
+    let part = steady_part(inn, top, music + 4.0 * inn.beat())?;
+    let beats = (music - top) / part.beat;
+    let bars = (beats / 4.0).round();
+    if bars < 1.0 || bars * 4.0 > GROUP || (beats - bars * 4.0).abs() > 0.25 {
+        return None;
+    }
+    // The new song's own seconds the mix covers.
+    let span = t.length * t.speed;
+    let sections: Vec<f64> = structure::boundaries(inn)
+        .into_iter()
+        .filter(|b| b.strength >= SECTION_FIRM)
+        .map(|b| b.time)
+        .collect();
+    let off = |from: f64| sections.iter().map(|s| (s - (from + span)).abs()).fold(f64::INFINITY, f64::min);
+    (off(top) < off(t.in_from)).then_some(top)
 }
 
 /// The found bar a song's phrases are counted from: its strongest section
@@ -1428,8 +1492,8 @@ fn volume_lanes(style: Volume, length: f64) -> [Lane; 2] {
     let (out, inn): (Vec<(f64, f32, Curve)>, Vec<(f64, f32, Curve)>) = match style {
         Volume::Smooth => (vec![(0.0, 1.0, Linear), (l, 0.0, EaseIn)], vec![(0.0, 0.0, Linear), (l, 1.0, EaseOut)]),
         Volume::Overlap => (
-            vec![(0.0, 1.0, Linear), (half, 1.0, Linear), (l, 0.0, EaseIn)],
-            vec![(0.0, 0.0, Linear), (half, 1.0, EaseOut)],
+            vec![(0.0, 1.0, Linear), (l - snap, 1.0, Linear), (l, 0.0, Linear)],
+            vec![(0.0, 1.0, Linear)],
         ),
         Volume::FadeInFadeOut => (
             vec![(0.0, 1.0, Linear), (l / 3.0, 1.0, Linear), (l, 0.0, EaseIn)],
@@ -1610,6 +1674,51 @@ mod tests {
         let beat = 60.0 / bpm;
         let beats = (0..).map(|n| grid_start + n as f32 * beat).take_while(|&t| t < length - 10.0).collect();
         song(beats, bpm, grid_start, length)
+    }
+
+    /// `steady`, with its loudness at each time `level(t)`, so its parts
+    /// and the start of its music are found as a real song's.
+    fn loud_steady(bpm: f32, length: f32, level: impl Fn(f64) -> f32) -> Analysis {
+        let mut a = steady(bpm, 0.0, length);
+        let frames = (length as f64 * 43.0) as usize;
+        a.waveform = (0..frames)
+            .flat_map(|f| {
+                let l = (level(f as f64 / 43.0).clamp(0.0, 1.0) * 255.0) as u8;
+                [l, l, l]
+            })
+            .collect();
+        a
+    }
+
+    #[test]
+    fn a_new_song_on_its_bars_from_the_top_comes_in_with_its_intro() {
+        // 120 bpm, bars of 2 seconds from 0: quiet to 6 seconds, its music
+        // from 6, and a louder part from 16.
+        let inn = loud_steady(120.0, 120.0, |t| if t < 6.0 { 0.05 } else if t < 16.0 { 0.4 } else { 0.9 });
+        // Its music's first bar, a whole number of bars after the top.
+        let d = music_downbeat(&inn).unwrap();
+        assert!(d > 5.0 && (d / 2.0 - (d / 2.0).round()).abs() < 0.05, "music from {d}");
+        // An 8 bar mix (16 seconds) from there ends past the part at 16;
+        // from the top it ends as that part begins.
+        let t = Timing { out_at: 100.0, in_from: d, length: 16.0, speed: 1.0, beat: 0.5, out_loop: None };
+        assert_eq!(intro_top(&inn, &t), Some(0.0));
+        // Where a part begins as the mix from the music ends, the music.
+        let at = d + 16.0;
+        let later = loud_steady(120.0, 120.0, move |t| if t < 6.0 { 0.05 } else if t < at { 0.4 } else { 0.9 });
+        assert_eq!(music_downbeat(&later), Some(d));
+        assert_eq!(intro_top(&later, &t), None);
+    }
+
+    #[test]
+    fn auto_takes_a_shorter_mix_that_lets_the_old_song_play_on_later() {
+        let at = |out_at: f64, length: f64| Timing { out_at, in_from: 0.0, length, speed: 1.0, beat: 0.6, out_loop: None };
+        // 16 bars has to start at 146.7 to fit, finishing at 185.8; 8 bars
+        // starts on the last part at 176.1 and finishes at 195.6.
+        let (long, short) = (at(146.7, 39.1), at(176.1, 19.5));
+        assert_eq!(latest_ending(&[long, short]), Some(short));
+        // Finishing together, the longer.
+        let (long, short) = (at(142.6, 38.0), at(161.6, 19.0));
+        assert_eq!(latest_ending(&[long, short]), Some(long));
     }
 
     fn speed_of(plan: &Transition) -> f64 {
@@ -2135,7 +2244,7 @@ mod tests {
         // and keeps the rest.
         let newer = r#"{"preset":"blend","volume":"Spin back","eq":"None","beatmatch":true,"v":2,"out_shift":4.0}"#;
         let got = Settings::from_json(newer).unwrap();
-        assert_eq!((got.volume, got.eq, got.out_shift, got.timing), (Volume::Overlap, Eq::None, 4.0, 2));
+        assert_eq!((got.volume, got.eq, got.out_shift, got.timing), (Volume::FadeInFadeOut, Eq::None, 4.0, 2));
     }
 
     #[test]
@@ -2279,8 +2388,12 @@ mod tests {
                     p.length / a.beat()
                 );
             }
+            for bars in [16, 8] {
+                let t = timing_at(TIMING, &a, length, &b, 8.0, bars, None, MOST_STRETCH);
+                println!("  way {TIMING} at {bars} bars (out, in, length, end): {:?}", t.map(|t| (t.out_at, t.in_from, t.length, t.out_at + t.length)));
+            }
             if let (Some(s), Some(t)) = (ps.out_at, pa.out_at) {
-                if (s - t).abs() > 0.05 || (ps.in_from - pa.in_from).abs() > 0.05 || (ps.length - pa.length).abs() > 0.05 {
+                if std::env::var("PROBE_ALL").is_ok() || (s - t).abs() > 0.05 || (ps.in_from - pa.in_from).abs() > 0.05 || (ps.length - pa.length).abs() > 0.05 {
                     let near = |v: &[f32], c: f64| -> Vec<String> {
                         v.iter().filter(|&&d| (d as f64 - c).abs() < 4.0).map(|d| format!("{d:.2}")).collect()
                     };
@@ -2305,6 +2418,35 @@ mod tests {
                     println!("  old latest_end {:.2} edges {:?}", latest_end(&a, length), structure::edges(&a));
                     println!("  old grid_start {:.2} beat {:.4} sections {:?}", a.grid_start, a.beat(),
                         structure::boundaries(&a).iter().filter(|x| (x.time as f64 - s).abs() < 40.0).map(|x| format!("{:.2}@{:.2}", x.time, x.strength)).collect::<Vec<_>>());
+                    println!("  new sections first 90 s: {:?}",
+                        structure::boundaries(&b).iter().filter(|x| x.time < 90.0).map(|x| format!("{:.2}@{:.2}", x.time, x.strength)).collect::<Vec<_>>());
+                    println!("  new music_downbeat {:?} grid_start {:.2} first beats {:?}", music_downbeat(&b), b.grid_start, span(&b.beats, 0.0, 2.0));
+                    // The old song's parts from 60 s before the saved mix to
+                    // its end, each with its loudness in the three bands.
+                    let frames = a.waveform.len() / 3;
+                    let fps = frames as f64 / a.length as f64;
+                    let level = |x: f64, y: f64| -> [f64; 3] {
+                        let (f0, f1) = (((x * fps) as usize).min(frames), ((y * fps) as usize).min(frames));
+                        let n = (f1.saturating_sub(f0)).max(1) as f64;
+                        let mut sum = [0.0; 3];
+                        for f in f0..f1 {
+                            for k in 0..3 {
+                                sum[k] += a.waveform[f * 3 + k] as f64 / 255.0;
+                            }
+                        }
+                        sum.map(|v| (v / n * 100.0).round() / 100.0)
+                    };
+                    let mut cuts: Vec<f64> = structure::boundaries(&a).iter().filter(|x| x.time > s - 60.0).map(|x| x.time).collect();
+                    cuts.push(a.length as f64);
+                    let mut from = s - 60.0;
+                    for c in cuts {
+                        println!("    old part {from:.2}..{c:.2} bands {:?}", level(from, c));
+                        from = c;
+                    }
+                    for bars in [16, 8] {
+                        let t = timing_at(TIMING, &a, length, &b, 8.0, bars, None, MOST_STRETCH);
+                        println!("  way {TIMING} at {bars} bars: {:?}", t.map(|t| (t.out_at, t.in_from, t.length, t.out_at + t.length)));
+                    }
                 }
             }
         }

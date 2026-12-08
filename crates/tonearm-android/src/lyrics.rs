@@ -35,6 +35,9 @@ pub struct Lyrics {
     pub synced: bool,
     /// Where they came from, such as "LRCLIB", to credit under them.
     pub source: String,
+    /// Timed to the music video itself (its song's lyrics moved to fit it,
+    /// or its captions): only then does a fullscreen video show them.
+    pub video_timed: bool,
     /// The rows down the lyrics, laid out by the core as the desktop's.
     pub rows: Vec<LyricRow>,
 }
@@ -73,6 +76,7 @@ impl From<&core::Lyrics> for Lyrics {
         Lyrics {
             synced: found.synced,
             source: found.source.to_string(),
+            video_timed: core::timed_to_video(found.source),
             rows: found.rows().into_iter().map(LyricRow::from).collect(),
             lines: found
                 .lines

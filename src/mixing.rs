@@ -135,7 +135,7 @@ impl App {
         }
         self.show_mix_rows();
         if on {
-            self.toast("Mix mode on: songs from this playlist mix into each other");
+            self.toast_icon(crate::ToastIcon::Mix, "Mix mode on");
         }
     }
 
@@ -327,6 +327,28 @@ impl App {
         let (Some((_, from)), Some((_, to))) = (songs.get(n), songs.get(n + 1)) else {
             return;
         };
+        let (from, to) = (from.clone(), to.clone());
+        self.open_editor(id, &from, songs[n + 1].0, &to);
+    }
+
+    /// For testing the editor without a mixed playlist:
+    /// `TONEARM_TEST_MIX=<video id>,<video id>` opens it on those two songs
+    /// as the app starts. Their names show as their ids.
+    pub fn test_mix_editor(self: &Rc<Self>) {
+        let Some(pair) = std::env::var("TONEARM_TEST_MIX").ok() else {
+            return;
+        };
+        let mut ids = pair.split(',').map(str::trim);
+        let (Some(a), Some(b)) = (ids.next(), ids.next()) else {
+            return;
+        };
+        let song = |id: &str| Item { title: id.to_string(), video_id: Some(id.to_string()), ..Default::default() };
+        self.open_editor(usize::MAX, &song(a), usize::MAX, &song(b));
+    }
+
+    /// The editor on the transition from `from` into `to`; the ids are
+    /// their places on the page, for their covers.
+    fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return;
         };
@@ -362,8 +384,8 @@ impl App {
         ui.set_mix_effects(choices(&transition::EFFECT_CHOICES));
         ui.set_mix_loops(choices(&transition::LOOP_CHOICES));
         ui.set_mix_lengths(choices(&transition::LENGTH_CHOICES));
-        ui.set_mix_from(self.mix_song(id, from));
-        ui.set_mix_to(self.mix_song(songs[n + 1].0, to));
+        ui.set_mix_from(self.mix_song(from_id, from));
+        ui.set_mix_to(self.mix_song(to_id, to));
         ui.set_mix_loading(self.editor_analysing());
         self.show_editor();
         ui.invoke_open_mix_panel();
@@ -685,7 +707,7 @@ impl App {
     }
 
     /// About how long mixes last, in seconds.
-    fn mix_length(&self) -> f64 {
+    pub(crate) fn mix_length(&self) -> f64 {
         tonearm_core::next_song::mix_length(self.crossfade.get())
     }
 
@@ -723,6 +745,15 @@ impl App {
                 voices.as_ref(),
             )
         });
+    }
+
+    /// The editor's Share: a link to the transition as it is on screen,
+    /// saved or not.
+    pub fn share_editing(self: &Rc<Self>) {
+        let editing = self.editing.borrow().as_ref().map(|e| (e.from.clone(), e.to.clone(), e.settings));
+        if let Some((from, to, settings)) = editing {
+            self.share_between(from, to, settings);
+        }
     }
 
     pub fn mix_beatmatch_toggled(self: &Rc<Self>) {
@@ -828,6 +859,19 @@ impl App {
         self.show_mix_rows();
     }
 
+    /// The editor picture took a new shape on screen (the panel, full
+    /// screen, the window resized): drawn again to it, as its paths keep
+    /// their shape rather than stretch.
+    pub fn set_picture_shape(&self, shape: f32) {
+        if !(shape > 1.0) || (shape - self.mix_shape.get()).abs() < 1.0 {
+            return;
+        }
+        self.mix_shape.set(shape);
+        if self.editing.borrow().is_some() {
+            self.show_editor();
+        }
+    }
+
     /// Puts the transition being edited on screen: its choices, what the
     /// songs allow, and the picture.
     fn show_editor(&self) {
@@ -847,7 +891,8 @@ impl App {
             .as_deref()
             .zip(e.to.video_id.as_deref())
             .map(|(a, b)| tonearm_core::transition::Voices::of(a, b));
-        let data = tonearm_core::mix_editor::editor_data(
+        let width = self.mix_shape.get() as f64;
+        let data = tonearm_core::mix_editor::editor_data_at(
             s,
             e.saved,
             out.as_deref(),
@@ -856,6 +901,7 @@ impl App {
             self.mix_length(),
             snap_step,
             voices.as_ref(),
+            width,
         );
         ui.set_mix_preset(data.preset_selected);
         ui.set_mix_length(data.choices[0].selected as i32);
@@ -898,8 +944,9 @@ impl App {
         ui.set_mix_bass_path(picture.bass.into());
         ui.set_mix_filter_path(picture.filter.into());
         ui.set_mix_fx_path(picture.effect.into());
+        ui.set_mix_units(width as f32);
         let marks = |list: &[(f32, i32)]| {
-            let width = tonearm_core::mix_editor::PICTURE_WIDTH as f32;
+            let width = width as f32;
             ModelRc::new(VecModel::from(list.iter().map(|&(x, n)| crate::MixMark { x: x / width, n }).collect::<Vec<_>>()))
         };
         ui.set_mix_out_marks(marks(&picture.out_marks));

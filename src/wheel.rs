@@ -7,6 +7,9 @@
 //! and lurched forward several times a second. Here every step is spread
 //! out in time instead, and when one runs out soon after fast scrolling,
 //! the list keeps going, easing off, on credit: the late step pays it back.
+//!
+//! The list moves once for every frame drawn, just before it is, so on any
+//! screen each frame shows it a little further on.
 
 use slint::platform::WindowEvent;
 use slint::winit_030::winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent as WinitEvent};
@@ -17,29 +20,40 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Logical pixels per wheel line, as Slint itself scrolls them.
-const LINE: f32 = 60.0;
-/// How long a step glides when nothing better is known: a single notch of
-/// a mouse wheel, or each step of the quick stream while a finger is on
-/// the touchpad. About what Slint's own glide feels like.
-const GLIDE: Duration = Duration::from_millis(90);
-/// A step that comes this long after the one before it is taken for
-/// touchpad coasting, and glides until the next one is due.
+/// Logical pixels per notch of a mouse wheel, and the touchpad's share of
+/// one: what browsers scroll.
+const LINE: f32 = 100.0;
+/// How long a notch of a mouse wheel glides, before `NOTCH_SOFT` eases its
+/// start and its end.
+const NOTCH: Duration = Duration::from_millis(80);
+const NOTCH_SOFT: f32 = 0.030;
+/// How long each small step of a touchpad's stream glides: just past the
+/// next one, 8 ms later with a finger down and 16 ms coasting, so the list
+/// keeps with the finger.
+const STREAM: Duration = Duration::from_millis(28);
+const STREAM_SOFT: f32 = 0.010;
+/// A touchpad step that comes this long after the one before it is late
+/// coasting, and glides until the next one is due.
 const SPACED: std::ops::RangeInclusive<Duration> =
     Duration::from_millis(50)..=Duration::from_millis(250);
-/// How long a big step glides: more than a notch at once comes from a
-/// quick flick, and the first coasting step follows the flick's last
-/// about this long after. Gliding until then keeps the list moving.
+/// How long a big touchpad step glides that comes after a longer wait:
+/// coasting sent all at once.
 const COAST: Duration = Duration::from_millis(190);
-/// How often the list is moved while a glide lasts.
-const TICK: Duration = Duration::from_millis(8);
+/// Steps this soon after one only a touchpad sends (part of a notch) are
+/// the touchpad's too, whole notches or not.
+const TOUCHPAD: Duration = Duration::from_millis(1000);
 /// The list keeps going on credit only this soon after the last step...
 const BRIDGE: Duration = Duration::from_millis(350);
-/// ...only when it was going at least this fast, in logical pixels a
-/// second (a notch of a mouse wheel glides at about 700)...
+/// ...only when it was going at least this fast then, in logical pixels a
+/// second...
 const BRIDGE_SPEED: f32 = 2000.0;
+/// ...no faster than this once the finger's stream ends, so a finger that
+/// stops dead doesn't send the list far...
+const BRIDGE_MOST: f32 = 6000.0;
 /// ...and slowing down with this time constant, in seconds.
-const BRIDGE_EASE: f32 = 0.4;
+const BRIDGE_EASE: f32 = 0.2;
+/// The longest a frame counts for, so a stall is not made up in one jump.
+const FRAME: Duration = Duration::from_millis(50);
 
 /// The scrolling still to do, and how fast to do it.
 #[derive(Default)]
@@ -51,7 +65,16 @@ struct Pacer {
     dir: [f32; 2],
     // Logical pixels a second, per axis.
     rate: [f32; 2],
+    /// Paced out but not shown yet: the list follows this softly, so it
+    /// picks up speed and comes to rest instead of starting and stopping.
+    owed: [f32; 2],
+    /// How softly, in seconds.
+    soft: f32,
     last: Option<Instant>,
+    /// When a step only a touchpad sends last came.
+    touchpad: Option<Instant>,
+    /// The last step was one of a touchpad's quick stream.
+    stream: bool,
 }
 
 impl Pacer {
@@ -59,18 +82,33 @@ impl Pacer {
     fn push(&mut self, now: Instant, delta: [f32; 2]) {
         let gap = self.last.map(|last| now.saturating_duration_since(last));
         self.last = Some(now);
+        let part = delta.iter().any(|d| (d / LINE - (d / LINE).round()).abs() > 0.001);
+        if part {
+            self.touchpad = Some(now);
+        }
+        let touchpad = self
+            .touchpad
+            .is_some_and(|at| now.saturating_duration_since(at) < TOUCHPAD);
+        if touchpad {
+            self.touchpad = Some(now);
+        }
         let big = delta.iter().any(|d| d.abs() > LINE);
+        let quick = gap.is_some_and(|g| g < *SPACED.start());
         let glide = match gap.filter(|g| SPACED.contains(g)) {
+            _ if !touchpad => NOTCH,
             Some(gap) => gap,
-            None if big => COAST,
-            None => GLIDE,
+            None if big && !quick => COAST,
+            None => STREAM,
         };
+        self.soft = if touchpad { STREAM_SOFT } else { NOTCH_SOFT };
+        self.stream = glide == STREAM;
         for axis in 0..2 {
             if delta[axis] != 0.0 {
                 // Turning around drops what was still to come that way,
                 // and any credit.
                 if delta[axis] * self.dir[axis] < 0.0 {
                     self.pending[axis] = 0.0;
+                    self.owed[axis] = 0.0;
                 }
                 self.dir[axis] = delta[axis].signum();
                 self.pending[axis] += delta[axis];
@@ -88,31 +126,49 @@ impl Pacer {
         let since = self
             .last
             .map_or(Duration::MAX, |last| now.saturating_duration_since(last));
-        let dt = elapsed.as_secs_f32();
+        let coasts = self
+            .touchpad
+            .is_some_and(|at| now.saturating_duration_since(at) < BRIDGE);
+        let dt = elapsed.min(FRAME).as_secs_f32();
         let mut out = [0.0; 2];
         for axis in 0..2 {
             let want = self.rate[axis] * dt;
             let left = self.pending[axis] * self.dir[axis];
-            if left > 0.0 && want.abs() < left {
-                out[axis] = want;
-            } else if since < BRIDGE && self.rate[axis].abs() >= BRIDGE_SPEED {
+            let paced = if left > 0.0 && want.abs() < left {
+                want
+            } else if coasts && since < BRIDGE && (left < 0.0 || self.rate[axis].abs() >= BRIDGE_SPEED) {
                 // The glide ran out soon after fast scrolling: a coasting
                 // step is on its way. Keep going, easing off, on credit.
-                out[axis] = want;
+                if self.stream {
+                    self.rate[axis] = self.rate[axis].clamp(-BRIDGE_MOST, BRIDGE_MOST);
+                }
+                let want = self.rate[axis] * dt;
                 self.rate[axis] *= (-dt / BRIDGE_EASE).exp();
+                // What is left comes first, whatever the speed.
+                want.abs().max(left) * self.dir[axis]
             } else {
                 // Done. Credit the steps never paid back is let go.
-                out[axis] = left.max(0.0) * self.dir[axis];
-                self.pending[axis] = out[axis];
+                let rest = left.max(0.0) * self.dir[axis];
+                self.pending[axis] = rest;
                 self.rate[axis] = 0.0;
-            }
-            self.pending[axis] -= out[axis];
+                rest
+            };
+            self.pending[axis] -= paced;
+            self.owed[axis] += paced;
+            out[axis] = if self.rate[axis] == 0.0 && self.owed[axis].abs() < 0.2 {
+                self.owed[axis]
+            } else {
+                self.owed[axis] * (1.0 - (-dt / self.soft.max(0.001)).exp())
+            };
+            self.owed[axis] -= out[axis];
         }
         out
     }
 
     fn idle(&self) -> bool {
-        self.rate.iter().all(|r| *r == 0.0) && self.pending.iter().all(|p| p.abs() < 0.01)
+        self.rate.iter().all(|r| *r == 0.0)
+            && self.pending.iter().all(|p| p.abs() < 0.01)
+            && self.owed.iter().all(|o| *o == 0.0)
     }
 }
 
@@ -138,8 +194,8 @@ pub fn install<C: ComponentHandle + 'static>(ui: &C, scrolling: impl Fn(bool) + 
     let pacer = Rc::new(RefCell::new(Pacer::default()));
     // Where the mouse is, in logical pixels: the scrolling goes there.
     let cursor = Rc::new(Cell::new(LogicalPosition::default()));
-    let timer = Rc::new(Timer::default());
-    let weak = ui.as_weak();
+    // When the list was last moved.
+    let last = Cell::new(Instant::now());
     let settle = Rc::new(Settle {
         active: Cell::new(false),
         timer: Timer::default(),
@@ -198,35 +254,32 @@ pub fn install<C: ComponentHandle + 'static>(ui: &C, scrolling: impl Fn(bool) + 
             ..
         } => {
             settle.busy();
-            pacer
-                .borrow_mut()
-                .push(Instant::now(), [x * LINE, y * LINE]);
-            if !timer.running() {
-                let (pacer, cursor, weak, settle) =
-                    (pacer.clone(), cursor.clone(), weak.clone(), settle.clone());
-                let stop = Rc::downgrade(&timer);
-                let last = Cell::new(Instant::now());
-                timer.start(TimerMode::Repeated, TICK, move || {
-                    let now = Instant::now();
-                    let [dx, dy] = pacer.borrow_mut().take(now, now - last.replace(now));
-                    if let Some(ui) = weak.upgrade() {
-                        if dx != 0.0 || dy != 0.0 {
-                            settle.busy();
-                            ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                                position: cursor.get(),
-                                delta_x: dx,
-                                delta_y: dy,
-                            });
-                        }
-                    }
-                    if pacer.borrow().idle() {
-                        if let Some(timer) = stop.upgrade() {
-                            timer.stop();
-                        }
-                    }
-                });
+            let now = Instant::now();
+            if pacer.borrow().idle() {
+                last.set(now);
             }
+            pacer.borrow_mut().push(now, [x * LINE, y * LINE]);
+            window.with_winit_window(|w| w.request_redraw());
             EventResult::PreventDefault
+        }
+        // A frame is about to be drawn: the list moves first, and asks for
+        // the next one until it is at rest. Asked of the window itself, as
+        // Slint's own asking goes by a timer, not by the screen.
+        WinitEvent::RedrawRequested => {
+            if !pacer.borrow().idle() {
+                let now = Instant::now();
+                let [dx, dy] = pacer.borrow_mut().take(now, now - last.replace(now));
+                if dx != 0.0 || dy != 0.0 {
+                    settle.busy();
+                    window.dispatch_event(WindowEvent::PointerScrolled {
+                        position: cursor.get(),
+                        delta_x: dx,
+                        delta_y: dy,
+                    });
+                }
+                window.with_winit_window(|w| w.request_redraw());
+            }
+            EventResult::Propagate
         }
         // A touchpad that reports pixels scrolls the way Slint does it,
         // gliding a little after each step, which HOLD outlasts.
@@ -294,15 +347,15 @@ mod tests {
     fn touchpad_coasting_keeps_an_even_speed() {
         // As recorded from a precision touchpad: a quick stream while the
         // finger is down, then, coasting, a big step every 190 ms.
-        let mut steps: Vec<(u64, f32)> = (0..8).map(|i| (i * 8, -300.0)).collect();
-        steps.extend((1..=5).map(|i| (56 + i * 190, -3000.0)));
+        let mut steps: Vec<(u64, f32)> = (0..8).map(|i| (i * 8, -310.0)).collect();
+        steps.extend((1..=5).map(|i| (56 + i * 190, -3010.0)));
         let moved = run(&steps, 56 + 5 * 190);
         // From the flick to the last coasting step, the list never stops,
         // not even when the finger leaves the pad...
         let all = &moved[..((56 + 5 * 190) / 8)];
         assert!(all.iter().all(|m| *m < 0.0), "{moved:?}");
         // ...and while it coasts, it hardly changes speed.
-        let between = &moved[((56 + 190) / 8 + 1)..((56 + 5 * 190) / 8)];
+        let between = &moved[((56 + 190) / 8 + 5)..((56 + 5 * 190) / 8)];
         let fastest = between.iter().map(|m| m.abs()).fold(0.0, f32::max);
         let slowest = between.iter().map(|m| m.abs()).fold(f32::MAX, f32::min);
         assert!(fastest / slowest < 1.5, "{fastest} / {slowest}");
@@ -313,7 +366,7 @@ mod tests {
         // As recorded: the finger leaves the pad, and the first coasting
         // step comes 315 ms later, carrying the distance for the wait.
         // Then the coasting tails off, as it does, in ever smaller steps.
-        let mut steps: Vec<(u64, f32)> = (0..8).map(|i| (i * 8, -180.0)).collect();
+        let mut steps: Vec<(u64, f32)> = (0..8).map(|i| (i * 8, -181.0)).collect();
         let mut at = 56 + 315;
         for px in [-6000.0, -1500.0, -500.0, -150.0, -60.0, -30.0] {
             steps.push((at, px));
@@ -331,17 +384,17 @@ mod tests {
     fn credit_is_bounded_when_no_coasting_comes() {
         // A fast flick, then nothing (a touchpad always coasts after one,
         // but if not): the list goes on a little, then stops for good.
-        let steps: Vec<(u64, f32)> = (0..8).map(|i| (i * 8, -180.0)).collect();
+        let steps: Vec<(u64, f32)> = (0..8).map(|i| (i * 8, -181.0)).collect();
         let moved = run(&steps, 2000);
         let total: f32 = -moved.iter().sum::<f32>();
-        assert!((1440.0..1440.0 * 1.75).contains(&total), "{total}");
+        assert!((1448.0..1448.0 * 1.75).contains(&total), "{total}");
         let last = moved.iter().rposition(|m| *m != 0.0).unwrap() * 8;
-        assert!(last <= 56 + 350 + 8, "{last}");
+        assert!(last <= 56 + 350 + 120, "{last}");
     }
 
     #[test]
     fn turning_around_drops_the_rest() {
-        let steps = [(0, -120.0), (8, -400.0), (16, -900.0), (200, -3000.0), (390, 250.0)];
+        let steps = [(0, -121.0), (8, -400.0), (16, -900.0), (200, -3000.0), (390, 250.0)];
         let moved = run(&steps, 1000);
         // After the turn, nothing more goes down, and exactly the new
         // step goes up.
@@ -353,15 +406,34 @@ mod tests {
     #[test]
     fn slow_scrolling_is_exact() {
         // Mouse notches: no credit, every pixel arrives and no more.
-        let moved = run(&[(0, -60.0), (300, -60.0), (310, -60.0)], 1000);
-        assert!((moved.iter().sum::<f32>() + 180.0).abs() < 0.01);
+        let moved = run(&[(0, -100.0), (300, -100.0), (310, -100.0)], 1000);
+        assert!((moved.iter().sum::<f32>() + 300.0).abs() < 0.01);
     }
 
     #[test]
-    fn a_single_notch_glides_briefly() {
-        let moved = run(&[(0, -60.0)], 400);
-        let ticks = moved.iter().filter(|m| **m != 0.0).count();
-        // About 90 ms of 8 ms ticks.
-        assert!((10..=13).contains(&ticks), "{ticks}");
+    fn a_single_notch_eases_in_and_out() {
+        let moved = run(&[(0, -100.0)], 600);
+        let fastest = moved.iter().map(|m| m.abs()).fold(0.0, f32::max);
+        // It picks up speed, and most of it is there within 130 ms...
+        assert!(moved[0].abs() < fastest / 2.0, "{moved:?}");
+        assert!(moved[..130 / 8].iter().sum::<f32>() < -85.0, "{moved:?}");
+        // ...then it slows to a stop, never faster again.
+        let top = moved.iter().position(|m| m.abs() == fastest).unwrap();
+        assert!(moved[top..].windows(2).all(|w| w[1].abs() <= w[0].abs() + 0.2), "{moved:?}");
+        assert!(moved.iter().rposition(|m| *m != 0.0).unwrap() * 8 < 320, "{moved:?}");
+    }
+
+    #[test]
+    fn a_fast_wheel_does_not_run_on() {
+        let steps: Vec<(u64, f32)> = (0..10).map(|i| (i * 15, -300.0)).collect();
+        assert!((run(&steps, 1500).iter().sum::<f32>() + 3000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_list_keeps_with_the_finger() {
+        // A slow drag, 8 px every 8 ms: never more than 45 ms behind.
+        let moved = run(&(0..50).map(|i| (i * 8, -8.0)).collect::<Vec<_>>(), 392);
+        let behind = 50.0 * 8.0 + moved.iter().sum::<f32>();
+        assert!(behind < 45.0, "{behind}");
     }
 }

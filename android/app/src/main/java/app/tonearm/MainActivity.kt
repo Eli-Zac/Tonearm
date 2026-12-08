@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import kotlin.math.roundToInt
 
 @UnstableApi
@@ -117,6 +118,18 @@ class MainActivity : ComponentActivity() {
         }
         val link = intent.data?.toString() ?: return
         val core = (application as TonearmApp).core
+        // A shared transition: plays its two songs, mixed as shared.
+        core.transitionIdFrom(link)?.let { id ->
+            intent.data = null
+            lifecycleScope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { core.openSharedTransition(id) }
+                } catch (e: Exception) {
+                    android.widget.Toast.makeText(this@MainActivity, e.message ?: "Couldn't open the transition", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
         // A friend link, or a Friends notification.
         if (FriendLinks.take(core, link)) {
             intent.data = null
@@ -461,7 +474,7 @@ fun MiniPlayer(
             }
             // Devices: where it plays, as Now Playing's cast button.
             Box(
-                Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onDevices),
+                Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onDevices),
                 contentAlignment = Alignment.Center,
             ) {
                 val away = now.connect || (cast != null && (cast.active >= 0 || cast.connecting))
@@ -615,7 +628,7 @@ fun PlayerLine(now: NowPlaying) {
 @Composable
 fun IconButton(glyph: String, size: Int = 22, onClick: () -> Unit) {
     Box(
-        Modifier.size((size * 1.5f).coerceAtLeast(44f).dp).clip(CircleShape).clickable(onClick = onClick),
+        Modifier.size((size * 1.5f).coerceAtLeast(44f).dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(glyph, size = size.sp, filled = true)

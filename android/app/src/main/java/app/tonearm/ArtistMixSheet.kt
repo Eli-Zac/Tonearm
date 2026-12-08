@@ -161,7 +161,7 @@ private fun TopBar(
     ) {
         when {
             adjusting -> {
-                Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
                     Icon(Icons.back, size = 24.sp)
                 }
                 Title("Adjust", size = 28.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 12.dp))
@@ -179,7 +179,7 @@ private fun TopBar(
                 }
             }
         }
-        Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(18.dp)) {
                 val w = 2.2.dp.toPx()
                 drawLine(Color.White, Offset.Zero, Offset(size.width, size.height), w, StrokeCap.Round)
@@ -360,7 +360,7 @@ private fun BottomBar(adjusting: Boolean, making: Boolean, onAdjust: () -> Unit,
         Spacer(Modifier.width(16.dp))
         // Stays in place while the mix is made, faded.
         Box(
-            Modifier.weight(1f).height(64.dp).alpha(if (making) 0.5f else 1f).clip(RoundedCornerShape(Tonearm.button))
+            Modifier.weight(1f).height(64.dp).alpha(if (making) 0.5f else 1f).clip(Tonearm.iconShape)
                 .background(Color(0xFFF2F2F2)).clickable(onClick = onDone),
             contentAlignment = Alignment.Center,
         ) {

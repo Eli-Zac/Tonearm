@@ -37,6 +37,25 @@ fn decayed(score: f64, at: u64, now: u64) -> f64 {
     score * 0.5f64.powf(days / HALF_LIFE_DAYS)
 }
 
+/// An item as it was kept, with a cover that is still there. One kept as a
+/// file goes when its download is removed, and a Tonearm DJ mix's is drawn
+/// anew each day and the old one dropped.
+fn with_cover(mut item: Item) -> Item {
+    if let Some(id) = item.browse_id.as_deref().filter(|id| crate::dj::is_dj(id)) {
+        let (thumb, subtitle) = crate::dj::card(id);
+        item.thumb = thumb;
+        item.subtitle = subtitle.unwrap_or(item.subtitle);
+    } else if let Some(file) = item.thumb.strip_prefix("file:") {
+        if !std::path::Path::new(file).exists() {
+            item.thumb = match &item.video_id {
+                Some(id) => format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+                None => String::new(),
+            };
+        }
+    }
+    item
+}
+
 pub fn fold(s: &str) -> String {
     s.to_lowercase()
 }
@@ -254,7 +273,7 @@ impl History {
             .filter(|e| songs || e.item.browse_id.is_some())
             .collect();
         entries.sort_by(|a, b| b.at.cmp(&a.at));
-        entries.into_iter().take(limit).map(|e| e.item.clone()).collect()
+        entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
     }
 
     /// Songs played and pages opened together, newest first, as YouTube
@@ -266,7 +285,7 @@ impl History {
             .filter(|e| e.item.video_id.is_some() || e.item.browse_id.is_some())
             .collect();
         entries.sort_by(|a, b| b.at.cmp(&a.at));
-        entries.into_iter().take(limit).map(|e| e.item.clone()).collect()
+        entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
     }
 
     /// The artists you play most, best first, as folded names.

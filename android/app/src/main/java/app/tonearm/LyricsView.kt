@@ -743,6 +743,78 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, on
     }
 }
 
+/**
+ * The line being sung along a fullscreen music video's foot: the Now
+ * playing preview's lines and moves, centred, in a window one line tall.
+ * The next line ripples up into place and the sung one fills syllable by
+ * syllable, as under the cover. White whatever the theme: it sits on the
+ * video, over a shade that keeps it readable.
+ */
+@Composable
+fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Modifier = Modifier) {
+    val singing by remember(lyrics) { derivedStateOf { lineAt(lyrics, time.longValue) } }
+    val current by remember(lyrics) { derivedStateOf { singing.coerceAtLeast(0) } }
+    val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
+    val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
+    val clock = remember { mutableLongStateOf(0L) }
+    val moves = remember(lyrics) { mutableStateListOf<Move>() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos { frame ->
+                clock.longValue = frame
+                if (moves.isNotEmpty() && frame - moves.first().at > 2_100_000_000L) moves.removeAt(0)
+            }
+        }
+    }
+    var shown by remember(lyrics) { mutableIntStateOf(current) }
+    if (shown != current) {
+        val delta = ((tops[current] ?: 0) - (tops[shown] ?: 0)).toFloat()
+        if (delta != 0f && kotlin.math.abs(current - shown) <= 3) moves.add(Move(delta, clock.longValue, current))
+        else moves.clear()
+        shown = current
+    }
+    // As tall as the sung line, which a long one can wrap past.
+    val window by androidx.compose.animation.core.animateDpAsState(
+        with(LocalDensity.current) { (heights[current] ?: 0).toDp() },
+        tween(300, easing = EaseOut),
+        label = "window",
+    )
+    Box(modifier.fillMaxWidth().height(window).clipToBounds()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .wrapContentHeight(Alignment.Top, unbounded = true)
+                .offset { IntOffset(0, -(tops[current] ?: 0)) },
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            lyrics.lines.forEachIndexed { i, line ->
+                val sung = i == singing
+                val color by animateColorAsState(if (sung) Color.White else Color.White.copy(alpha = 0.5f), tween(300))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .onPlaced {
+                            tops[i] = it.positionInParent().y.toInt()
+                            heights[i] = it.size.height
+                        }
+                        .graphicsLayer { translationY = shiftOf(i, moves, clock.longValue) },
+                ) {
+                    if (sung && line.syllables.isNotEmpty()) {
+                        Words(line.syllables, 2, size, active = true, time = time)
+                    } else {
+                        Text(
+                            line.text,
+                            style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = size, textAlign = TextAlign.Center),
+                            color = color,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Fades the lyrics out at the top and bottom edges rather than cutting
  *  them off there: whole from `top` to `bottom`, as shares of the height. */
 private fun Modifier.fadeEdges(top: Float = 0.06f, bottom: Float = 0.88f) = this

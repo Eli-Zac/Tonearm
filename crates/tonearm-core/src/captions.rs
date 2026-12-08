@@ -10,8 +10,13 @@ use std::time::Duration;
 /// The caption track YouTube offers for `video_id`, as lines. None when it
 /// has no captions someone wrote, or they hold no words.
 pub fn fetch(client: &Client, video_id: &str) -> Option<Vec<Line>> {
-    let player = client.post_youtube("player", json!({ "videoId": video_id })).ok()?;
-    let url = track_url(&player)?;
+    // The iOS player lists the tracks; the web one, asked the same, now
+    // answers UNPLAYABLE without them. Kept as a second try.
+    let url = client
+        .ios_player(video_id)
+        .ok()
+        .and_then(|player| track_url(&player))
+        .or_else(|| track_url(&client.post_youtube("player", json!({ "videoId": video_id })).ok()?))?;
     let http = agent(Duration::from_secs(6));
     let body = http
         .get(&url)

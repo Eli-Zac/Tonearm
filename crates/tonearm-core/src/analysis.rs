@@ -582,8 +582,15 @@ pub fn submit_at(video_id: &str, bytes: &[u8], priority: Priority) {
 
 // ---------------------------------------------------------------- decoding
 
+/// The onset curve of a whole audio file, and its frames a second: what
+/// `video_sync` lines a song and its music video up by.
+pub(crate) fn onsets_of(bytes: Vec<u8>) -> Result<(Vec<f32>, f32), String> {
+    let (native, native_rate) = decode_mono(Box::new(std::io::Cursor::new(bytes)))?;
+    let (samples, rate) = decimate(&native, native_rate);
+    Ok(onset_curve(&samples, rate))
+}
+
 /// The onset curve of mono samples, and its frames a second.
-#[cfg(test)]
 pub fn onset_curve(samples: &[f32], rate: f32) -> (Vec<f32>, f32) {
     let mut flux = Vec::new();
     let mut previous = vec![0.0f32; FRAME / 2];

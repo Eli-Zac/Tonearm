@@ -268,7 +268,7 @@ impl App {
                 // A collaborative playlist opens, ready to invite people to,
                 // as YouTube Music does.
                 Ok(id) if collaborate => {
-                    app.toast(format!("Made {title}"));
+                    app.toast_icon(crate::ToastIcon::Playlist, format!("Made {title}"));
                     app.open(Route::Browse { id: format!("VL{id}"), params: None }, true);
                 }
                 Ok(_) => {
@@ -280,7 +280,7 @@ impl App {
                         app.reload_page();
                     }
                 }
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -423,8 +423,8 @@ impl App {
     pub(crate) fn collab_invite(self: &Rc<Self>) {
         let link = self.collab.borrow().panel.as_ref().and_then(|p| p.invite_link.clone());
         match link {
-            Some(link) if crate::party::copy_text(&link) => self.toast("Invite link copied".to_string()),
-            Some(_) => self.toast("Couldn't copy the invite link".to_string()),
+            Some(link) if crate::party::copy_text(&link) => self.toast_icon(crate::ToastIcon::Link, "Invite link copied".to_string()),
+            Some(_) => self.toast_problem("Couldn't copy the invite link".to_string()),
             None => {}
         }
     }
@@ -551,10 +551,10 @@ impl App {
                 });
             on_ui(move |app| match result {
                 Ok(()) => {
-                    app.toast(format!("Saved {title}"));
+                    app.toast_icon(crate::ToastIcon::Done, format!("Saved {title}"));
                     app.reload_page();
                 }
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -576,7 +576,7 @@ impl App {
             on_ui(move |app| match result {
                 Ok((Some(invite), _, _)) => app.show_invite(invite),
                 Ok((None, id, params)) => app.open(Route::Browse { id, params }, true),
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -617,7 +617,7 @@ impl App {
                         app.ui.set_invite_open(false);
                         app.open(Route::Browse { id: invite.browse_id.clone(), params: invite.browse_params.clone() }, true);
                     }
-                    Err(message) => app.toast(message),
+                    Err(message) => app.toast_problem(message),
                 }
             });
         });

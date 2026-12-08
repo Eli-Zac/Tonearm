@@ -130,7 +130,7 @@ pub fn picture_data(
     inn: Option<&Analysis>,
     snap_step: f64,
 ) -> Picture {
-    Picture::new(plan, out_length, out, inn, snap_step)
+    Picture::new(plan, out_length, out, inn, snap_step, PICTURE_WIDTH)
 }
 
 pub fn incoming_speed(plan: &Transition) -> f64 {
@@ -159,12 +159,29 @@ pub fn editor_data(
     snap_step: f64,
     voices: Option<&transition::Voices>,
 ) -> EditorData {
+    editor_data_at(settings, saved, out, out_length, inn, seconds, snap_step, voices, PICTURE_WIDTH)
+}
+
+/// `editor_data` with the picture drawn `width` units across (it is always
+/// `PICTURE_HEIGHT` tall), for a picture shown wider than 340 by 230: its
+/// paths keep their shape when drawn, so they are drawn at the shape shown.
+pub fn editor_data_at(
+    settings: Settings,
+    saved: Settings,
+    out: Option<&Analysis>,
+    out_length: f64,
+    inn: Option<&Analysis>,
+    seconds: f64,
+    snap_step: f64,
+    voices: Option<&transition::Voices>,
+    width: f64,
+) -> EditorData {
     use transition::*;
     let why_unmatched =
         transition::why_unmatched_riding(out, out_length, inn, seconds, settings.bars, settings.ride).unwrap_or_default();
     // As it will play: a mix not dragged keeps the voices apart.
     let plan = transition::plan_with(settings, out, out_length, inn, seconds, voices);
-    let picture = Picture::new(&plan, out_length, out, inn, snap_step);
+    let picture = Picture::new(&plan, out_length, out, inn, snap_step, width);
     let choices = vec![
         choice("Length", &LENGTH_CHOICES, settings.bars, 0xff8a_8a92),
         choice("Volume", &VOLUME_CHOICES, settings.volume, 0xff4f_b3ff),
@@ -282,6 +299,24 @@ pub fn drag(
     // Shifts always count from the mix found without voices, so lyrics
     // learned later never move a mix dragged by hand.
     if settings.out_shift == 0.0 && settings.in_shift == 0.0 && plan.out_at.is_some() {
+        // An Auto length chosen to keep the voices apart stays as shown:
+        // the drag counts without voices, which would choose again.
+        if settings.bars == 0 {
+            let as_shown = transition::LENGTH_CHOICES
+                .iter()
+                .map(|&(bars, _)| bars)
+                .filter(|&bars| bars > 0)
+                .map(|bars| {
+                    let length = transition::plan(Settings { bars, ..settings }, out, out_length, inn, seconds).length;
+                    (bars, (length - plan.length).abs())
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((bars, off)) = as_shown {
+                if off < 0.05 {
+                    settings.bars = bars;
+                }
+            }
+        }
         let plain = transition::plan(settings, out, out_length, inn, seconds);
         if let (Some(shown), Some(bare)) = (plan.out_at, plain.out_at) {
             settings.out_shift = shown - bare;
@@ -336,30 +371,31 @@ impl Picture {
         out: Option<&Analysis>,
         inn: Option<&Analysis>,
         snap_step: f64,
+        w: f64,
     ) -> Self {
         let pad = margin(plan.length);
         let from = -pad;
         let to = plan.length + pad;
-        let x = |t: f64| (t - from) / (to - from) * PICTURE_WIDTH;
+        let x = |t: f64| (t - from) / (to - from) * w;
         let speed = in_speed(plan);
         let out_start = plan.out_at.unwrap_or(out_length - plan.length);
-        let (out_wave, out_low) = wave(plan, out_length, from, to, speed, out, Side::Out);
-        let (in_wave, in_low) = wave(plan, out_length, from, to, speed, inn, Side::In);
-        let out_marks = marks(plan, out_length, from, to, speed, out, Side::Out);
-        let in_marks = marks(plan, out_length, from, to, speed, inn, Side::In);
-        let (bars, beats) = grid(from, to, snap_step);
+        let (out_wave, out_low) = wave(plan, out_length, from, to, speed, out, Side::Out, w);
+        let (in_wave, in_low) = wave(plan, out_length, from, to, speed, inn, Side::In, w);
+        let out_marks = marks(plan, out_length, from, to, speed, out, Side::Out, w);
+        let in_marks = marks(plan, out_length, from, to, speed, inn, Side::In, w);
+        let (bars, beats) = grid(from, to, snap_step, w);
         Self {
-            card_from: (x(0.0) / PICTURE_WIDTH) as f32,
-            card_to: (x(plan.length) / PICTURE_WIDTH) as f32,
+            card_from: (x(0.0) / w) as f32,
+            card_to: (x(plan.length) / w) as f32,
             span: (to - from) as f32,
             out_wave,
             out_low,
             in_wave,
             in_low,
-            volume: lanes(plan, from, to, Param::Volume),
-            bass: lanes(plan, from, to, Param::Bass),
-            filter: filters(plan, from, to),
-            effect: lanes(plan, from, to, Param::Send),
+            volume: lanes(plan, from, to, Param::Volume, w),
+            bass: lanes(plan, from, to, Param::Bass, w),
+            filter: filters(plan, from, to, w),
+            effect: lanes(plan, from, to, Param::Send, w),
             bars,
             beats,
             left: from,
@@ -407,12 +443,13 @@ fn line(
     to: f64,
     side: Side,
     value: impl Fn(f64) -> Option<f32>,
+    w: f64,
 ) -> String {
     let mut path = String::new();
     for i in 0..=STEPS {
         let t = plan.length * i as f64 / STEPS as f64;
         let Some(v) = value(t) else { return String::new() };
-        let x = (t - from) / (to - from) * PICTURE_WIDTH;
+        let x = (t - from) / (to - from) * w;
         path.push_str(&format!("{} {:.1} {:.1} ", if path.is_empty() { 'M' } else { 'L' }, x, y(side, v)));
     }
     path
@@ -422,24 +459,24 @@ fn value(plan: &Transition, side: Side, param: Param, t: f64) -> Option<f32> {
     plan.lanes.iter().find(|lane| lane.side == side && lane.param == param)?.value(t)
 }
 
-fn lanes(plan: &Transition, from: f64, to: f64, param: Param) -> String {
+fn lanes(plan: &Transition, from: f64, to: f64, param: Param, w: f64) -> String {
     nonempty(format!(
         "{}{}",
-        line(plan, from, to, Side::Out, |t| value(plan, Side::Out, param, t)),
-        line(plan, from, to, Side::In, |t| value(plan, Side::In, param, t)),
+        line(plan, from, to, Side::Out, |t| value(plan, Side::Out, param, t), w),
+        line(plan, from, to, Side::In, |t| value(plan, Side::In, param, t), w),
     ))
 }
 
-fn filters(plan: &Transition, from: f64, to: f64) -> String {
+fn filters(plan: &Transition, from: f64, to: f64, w: f64) -> String {
     let span = (1000.0f32).ln();
     let out = line(plan, from, to, Side::Out, |t| {
         let hz = value(plan, Side::Out, Param::HighPass, t)?;
         Some(1.0 - (hz.max(20.0) / 20.0).ln() / span)
-    });
+    }, w);
     let inn = line(plan, from, to, Side::In, |t| {
         let hz = value(plan, Side::In, Param::LowPass, t)?;
         Some((hz.clamp(20.0, 20_000.0) / 20.0).ln() / span)
-    });
+    }, w);
     nonempty(format!("{out}{inn}"))
 }
 
@@ -470,15 +507,15 @@ pub fn grid_major(every: i64) -> i64 {
     major
 }
 
-fn grid(from: f64, to: f64, step: f64) -> (String, String) {
+fn grid(from: f64, to: f64, step: f64, w: f64) -> (String, String) {
     let (mut bars, mut beats) = (String::new(), String::new());
     if step > 0.0 && to > from {
-        let every = grid_every(step / (to - from) * PICTURE_WIDTH);
+        let every = grid_every(step / (to - from) * w);
         let major = grid_major(every);
         let first = (from / step).ceil() as i64;
         let last = (to / step).floor() as i64;
         for n in (first..=last).filter(|n| n.rem_euclid(every) == 0) {
-            let x = (n as f64 * step - from) / (to - from) * PICTURE_WIDTH;
+            let x = (n as f64 * step - from) / (to - from) * w;
             let path = format!("M {x:.1} 0 L {x:.1} {PICTURE_HEIGHT} ");
             if n.rem_euclid(major) == 0 { bars.push_str(&path) } else { beats.push_str(&path) }
         }
@@ -494,6 +531,7 @@ fn wave(
     speed: f64,
     analysis: Option<&Analysis>,
     side: Side,
+    w: f64,
 ) -> (String, String) {
     let nothing = || (nonempty(String::new()), nonempty(String::new()));
     let Some(a) = analysis.filter(|a| a.waveform.len() >= 3 && a.length > 0.0) else { return nothing() };
@@ -504,7 +542,7 @@ fn wave(
         Side::Out => start + t,
         Side::In => plan.in_from + t * speed,
     };
-    let step = (to - from) / PICTURE_WIDTH;
+    let step = (to - from) / w;
     let left = from - (to - from);
     // A column each picture unit, cut on the song's own timeline (every
     // `width` seconds of the song from its start) rather than the picture's,
@@ -529,8 +567,8 @@ fn wave(
             low = low.max(bands[0]);
         }
         let t = ((a0 + a1) / 2.0 - base) / factor;
-        let x = ((t - from) / (to - from) * PICTURE_WIDTH) + PICTURE_WIDTH;
-        if !(0.0..=3.0 * PICTURE_WIDTH).contains(&x) { continue; }
+        let x = ((t - from) / (to - from) * w) + w;
+        if !(0.0..=3.0 * w).contains(&x) { continue; }
         levels.push((x, all as f64 / 255.0, low as f64 / 255.0));
     }
     if levels.is_empty() { return nothing(); }
@@ -559,7 +597,7 @@ fn wave(
 /// number counted from a bar's first beat near where the transition starts,
 /// so a bar falls every 4. They move with the song, so they stay on its
 /// beats however it is dragged.
-fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, analysis: Option<&Analysis>, side: Side) -> Vec<(f32, i32)> {
+fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, analysis: Option<&Analysis>, side: Side, w: f64) -> Vec<(f32, i32)> {
     let Some(a) = analysis.filter(|a| !a.beats.is_empty()) else { return Vec::new() };
     let start = plan.out_at.unwrap_or(out_length - plan.length);
     let speed = if speed > 0.0 { speed } else { 1.0 };
@@ -569,7 +607,7 @@ fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, ana
             Side::Out => s - start,
             Side::In => (s - plan.in_from) / speed,
         };
-        (t - from) / (to - from) * PICTURE_WIDTH
+        (t - from) / (to - from) * w
     };
     let zero = match side {
         Side::Out => start,
@@ -586,7 +624,7 @@ fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, ana
         .iter()
         .enumerate()
         .map(|(i, &b)| (x(b as f64) as f32, i as i32 - first as i32))
-        .filter(|(x, _)| (-PICTURE_WIDTH as f32..=2.0 * PICTURE_WIDTH as f32).contains(x))
+        .filter(|(x, _)| (-w as f32..=2.0 * w as f32).contains(x))
         .collect()
 }
 
@@ -613,7 +651,7 @@ mod tests {
         // a line each beat, a long one no more lines than that.
         let lines = |s: &str| s.matches('M').count();
         for beats_long in [16.0, 32.0, 64.0, 128.0, 256.0] {
-            let (bars, beats) = grid(0.0, beats_long * 0.5 * 1.09, 0.5);
+            let (bars, beats) = grid(0.0, beats_long * 0.5 * 1.09, 0.5, PICTURE_WIDTH);
             let n = lines(&bars) + lines(&beats);
             assert!((8..=19).contains(&n), "{beats_long} beats: {n} lines");
         }
@@ -624,11 +662,11 @@ mod tests {
         let plan = Transition::fade(8.0);
         let pad = margin(plan.length);
         let (from, to) = (-pad, plan.length + pad);
-        let path = lanes(&plan, from, to, Param::Volume);
+        let path = lanes(&plan, from, to, Param::Volume, PICTURE_WIDTH);
         for number in path.split_whitespace().filter_map(|w| w.parse::<f64>().ok()) {
             assert!((0.0..=PICTURE_WIDTH).contains(&number), "{number} in {path}");
         }
-        assert_eq!(lanes(&plan, from, to, Param::Bass), "M 0 0");
+        assert_eq!(lanes(&plan, from, to, Param::Bass, PICTURE_WIDTH), "M 0 0");
     }
 
     #[test]
@@ -720,7 +758,7 @@ mod tests {
             let mut plan = Transition::fade(8.0);
             plan.out_at = Some(out_at);
             let pad = margin(plan.length);
-            let (path, _) = wave(&plan, 200.0, -pad, plan.length + pad, 1.0, Some(&song), Side::Out);
+            let (path, _) = wave(&plan, 200.0, -pad, plan.length + pad, 1.0, Some(&song), Side::Out, PICTURE_WIDTH);
             // The top edge's heights, in order, without where they are.
             path.split(['M', 'L']).filter_map(|p| p.split_whitespace().nth(1).map(str::to_string)).collect()
         };
@@ -775,5 +813,28 @@ mod tests {
         // And voices learned later leave the dragged mix where it is.
         let later = transition::plan_with(dragged, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
         assert_eq!(later.out_at, Some(now));
+    }
+
+    #[test]
+    fn a_first_drag_keeps_the_length_auto_chose_for_the_voices() {
+        let (out, inn) = (steady(128.0), steady(128.0));
+        let mut auto = Settings::preset(Preset::Blend);
+        auto.bars = 0;
+        let long = transition::plan(auto, Some(&out), 200.0, Some(&inn), 8.0);
+        let at = long.out_at.unwrap();
+        // The old song sings through most of the long mix, and the new one
+        // from its start: Auto takes a shorter mix instead.
+        let voices = transition::Voices {
+            out: Some(std::sync::Arc::new(vec![(0.0, at + long.length - 4.0)])),
+            inn: Some(std::sync::Arc::new(vec![(0.0, 100.0)])),
+        };
+        let shown = transition::plan_with(auto, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
+        assert!(shown.length < long.length * 0.75, "the voices kept the long mix: {} of {}", shown.length, long.length);
+        let beat = 60.0 / 128.0;
+        for side in 0..2 {
+            let dragged = drag(auto, side, beat, false, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices)).unwrap();
+            let now = transition::plan_with(dragged, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
+            assert!((now.length - shown.length).abs() < 1e-3, "side {side}: {} after {}", now.length, shown.length);
+        }
     }
 }

@@ -45,8 +45,25 @@ fn suggestions(typed: &str, found: &suggest::Suggested) -> Suggestions {
     }
 }
 
+/// A song named from the microphone: what to search for to find it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct HeardSong {
+    pub title: String,
+    pub artist: String,
+    pub cover: String,
+}
+
 #[uniffi::export]
 impl Tonearm {
+    /// The song in `pcm`, heard through the microphone: 16 bit little
+    /// endian, mono, 16 kHz. `None` while nothing is recognised, which more
+    /// sound may change.
+    pub fn recognise_song(&self, pcm: Vec<u8>) -> Result<Option<HeardSong>, TonearmError> {
+        let samples: Vec<i16> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let heard = tonearm_core::recognise::recognise(&samples)?;
+        Ok(heard.map(|h| HeardSong { title: h.title, artist: h.artist, cover: h.cover }))
+    }
+
     /// How long typing pauses before `suggestions` is worth asking.
     pub fn suggest_delay_ms(&self) -> u64 {
         suggest::DELAY.as_millis() as u64

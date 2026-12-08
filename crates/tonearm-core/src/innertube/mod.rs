@@ -911,6 +911,30 @@ impl Client {
         Ok((items, lyrics))
     }
 
+    /// The song a music video is of, and its length, for the song's lyrics:
+    /// the same title and artist at any length, as a video's intro and skits
+    /// make it longer. `video_sync` then checks it is the same recording by
+    /// its sound. None when no song has that title and artist.
+    pub fn song_of_video(&self, video_id: &str, title: &str, artist: &str) -> Result<Option<(Item, f32)>, String> {
+        use crate::song_version::{clean_title, same_artist, same_title};
+        let clean = clean_title(title, artist);
+        if clean.is_empty() || artist.is_empty() {
+            return Ok(None);
+        }
+        let page = self.search_in(&format!("{clean} {artist}"), 1)?;
+        for song in page.shelves.iter().flat_map(|s| s.items.iter()).take(5) {
+            if song.video_id.is_none() || song.video_id.as_deref() == Some(video_id) {
+                continue;
+            }
+            if !same_title(title, artist, &song.title) || !same_artist(artist, &crate::history::artist_of(song)) {
+                continue;
+            }
+            let seconds = self.length_of(song)?;
+            return Ok(Some((song.clone(), seconds)));
+        }
+        Ok(None)
+    }
+
     /// The song of a music video, found by search and kept only when it is
     /// surely the same recording: the same title (less "Official Video" and
     /// the like), the same artist and a length within a few seconds. None
@@ -1048,23 +1072,29 @@ impl Client {
         ))
     }
 
-    /// The song's measured loudness in LKFS, for volume levelling. Asked of
-    /// YouTube's iOS player, the one client that states it without a sign
-    /// in or a proof of being a browser. None when it gives no figure.
-    pub fn loudness(&self, video_id: &str) -> Result<Option<f32>, String> {
+    /// What YouTube's iOS player is told about a video: its loudness, its
+    /// caption tracks. The web player now holds those back without a proof
+    /// of being a browser (it answers UNPLAYABLE).
+    pub fn ios_player(&self, video_id: &str) -> Result<Value, String> {
         let body = json!({
             "videoId": video_id,
             "context": {"client": {
                 "clientName": "IOS", "clientVersion": IOS_VERSION, "hl": "en"
             }},
         });
-        let response: Value = self
-            .http()
+        self.http()
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .send_json(body)
             .map_err(|e| format!("Network error: {e}"))?
             .into_json()
-            .map_err(|e| format!("Bad response: {e}"))?;
+            .map_err(|e| format!("Bad response: {e}"))
+    }
+
+    /// The song's measured loudness in LKFS, for volume levelling. Asked of
+    /// YouTube's iOS player, the one client that states it without a sign
+    /// in or a proof of being a browser. None when it gives no figure.
+    pub fn loudness(&self, video_id: &str) -> Result<Option<f32>, String> {
+        let response = self.ios_player(video_id)?;
         let config = &response["playerConfig"]["audioConfig"];
         Ok(config["trackAbsoluteLoudnessLkfs"]
             .as_f64()

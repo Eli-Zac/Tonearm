@@ -198,7 +198,7 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
                     modifier = Modifier.weight(1f),
                 )
                 Box(
-                    Modifier.height(32.dp).clip(RoundedCornerShape(CHIP_RADIUS))
+                    Modifier.height(32.dp).clip(Tonearm.iconShape)
                         .clickable { byName = !byName }
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,

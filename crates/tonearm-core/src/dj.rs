@@ -686,6 +686,15 @@ fn cover(mix: &Mix) -> String {
     }
 }
 
+/// A mix's cover and artists today, for a card of it kept from another
+/// day: the mood's cover with no art, and no artists, when there is none.
+pub fn card(id: &str) -> (String, Option<String>) {
+    match current().iter().find(|m| m.id == id) {
+        Some(mix) => (cover(mix), Some(artists(mix))),
+        None => (format!("{STILL}{}.png", id.strip_prefix(PREFIX).unwrap_or(id)), None),
+    }
+}
+
 /// Draws one mix's cover: its first song's art, cut square, the band over it.
 fn draw_cover(http: &ureq::Agent, mix: &Mix, file: &std::path::Path) -> Result<(), String> {
     use std::io::Read;

@@ -236,7 +236,7 @@ impl App {
             on_ui(move |app| match result {
                 Ok(set_video_id) => {
                     app.list_added(generation, id, set_video_id);
-                    app.toast(format!("Added {} to this playlist", item.title));
+                    app.toast_icon(crate::ToastIcon::Playlist, format!("Added {} to this playlist", item.title));
                 }
                 Err(message) => {
                     app.forget_adding(generation, id);

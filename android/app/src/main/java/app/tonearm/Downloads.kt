@@ -125,7 +125,7 @@ fun HeaderDownload(songs: List<Item>, onDownload: () -> Unit) {
     val saved = ids.count { it in downloads.saved }
     val busy = ids.any { it in downloads.busy }
     Box(
-        Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onDownload),
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onDownload),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -243,7 +243,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
         }
         StatusBar(listState.scrolledDown())
         Box(
-            Modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(RoundedCornerShape(20.dp))
+            Modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(Tonearm.iconShape)
                 .background(Color(0x9908080A)).clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {

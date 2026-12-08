@@ -32,11 +32,7 @@ impl Tonearm {
         if item.video_id.is_some() {
             return self.radio_songs(item);
         }
-        let items = match (&item.playlist_id, &item.browse_id) {
-            (Some(playlist), _) => self.client.queue(None, Some(playlist))?.0,
-            (None, Some(browse)) => songs_of(&self.client.browse(browse, item.params.as_deref())?),
-            (None, None) => Vec::new(),
-        };
+        let items = tonearm_core::menu::card_songs(&self.client, &pages::core_item(&item))?;
         let songs: Vec<Song> = items.iter().filter_map(song).collect();
         if songs.is_empty() {
             return Err("Nothing to play".to_string().into());

@@ -33,6 +33,8 @@ pub enum Action {
     Like(Item),
     /// Likes or unlikes the song that is playing.
     LikePlaying,
+    /// Shares the mix into or out of the song playing as a link.
+    ShareTransition,
     /// Fetches an album or playlist, then plays or downloads its songs.
     Collection(Item, Then),
     /// Fetches an artist page and plays its shuffle, or its radio.
@@ -208,6 +210,7 @@ impl App {
             liked: self.player.borrow().liked,
             in_library: self.on_library_page(),
             downloads: true,
+            mix: playing && self.share_pair().is_some(),
         };
         for line in core_menu::lines(item, &context) {
             let icon = lines.icon(line.icon);
@@ -222,6 +225,7 @@ impl App {
                 core_menu::Action::SaveToFile => Action::SaveToFile(item.clone()),
                 core_menu::Action::Like => Action::Like(item.clone()),
                 core_menu::Action::LikePlaying => Action::LikePlaying,
+                core_menu::Action::ShareTransition => Action::ShareTransition,
                 core_menu::Action::AddToPlaylist => Action::AddToPlaylist(item.clone()),
                 core_menu::Action::Play => Action::Collection(item.clone(), Then::Play),
                 core_menu::Action::Shuffle => Action::Collection(item.clone(), Then::Shuffle),
@@ -415,6 +419,12 @@ impl App {
     pub fn menu_picked(self: &Rc<Self>, index: usize) {
         let action = self.menu.borrow().get(index).cloned();
         let Some(action) = action else { return };
+        self.run_action(action);
+    }
+
+    /// Does what a menu line says; also a toast's Undo, with the line that
+    /// puts things back.
+    pub(crate) fn run_action(self: &Rc<Self>, action: Action) {
         match action {
             Action::PlayNext(item) => self.play_next(item),
             Action::AddToQueue(item) => self.add_to_queue(item),
@@ -434,15 +444,16 @@ impl App {
                         on_ui(move |app| match result {
                             Ok(()) => {
                                 app.lastfm_love_song(&item, true);
-                                app.toast(format!("Liked {}", item.title));
+                                app.toast_icon(crate::ToastIcon::Liked, format!("Liked {}", item.title));
                                 app.sync_soon(crate::syncing::LIKED_MUSIC);
                             }
-                            Err(message) => app.toast(message),
+                            Err(message) => app.toast_problem(message),
                         });
                     });
                 }
             }
             Action::LikePlaying => self.toggle_like(),
+            Action::ShareTransition => self.share_playing_transition(),
             Action::Collection(item, then) => self.collection(item, then),
             Action::Artist(id, shuffle) => self.artist_mix(id, shuffle),
             Action::Endpoint(endpoint) => self.play_endpoint(endpoint),
@@ -455,12 +466,12 @@ impl App {
                     let result = client.add_to_playlist_placed(&playlist, &video_id);
                     on_ui(move |app| match result {
                         Ok(set_video_id) => {
-                            app.toast(format!("Added {} to {title}", item.title));
+                            app.toast_icon(crate::ToastIcon::Playlist, format!("Added {} to {title}", item.title));
                             app.sync_soon(&playlist);
                             // Shows at once on the playlist, if it is open.
                             app.added_to_playlist(&playlist, item, set_video_id);
                         }
-                        Err(message) => app.toast(message),
+                        Err(message) => app.toast_problem(message),
                     });
                 });
             }
@@ -475,11 +486,11 @@ impl App {
                     let result = client.remove_from_playlist(&playlist, &video_id, &set);
                     on_ui(move |app| match result {
                         Ok(()) => {
-                            app.toast(format!("Removed {} from the playlist", item.title));
+                            app.toast_icon(crate::ToastIcon::Removed, format!("Removed {} from the playlist", item.title));
                             app.reload_page();
                             app.sync_soon(&playlist);
                         }
-                        Err(message) => app.toast(message),
+                        Err(message) => app.toast_problem(message),
                     });
                 });
             }
@@ -489,16 +500,22 @@ impl App {
                     let result = client.rate_playlist(&playlist, save);
                     on_ui(move |app| match result {
                         Ok(()) => {
-                            app.toast(if save {
-                                format!("Saved {title} to your library")
+                            if save {
+                                app.toast_icon(crate::ToastIcon::Done, format!("Saved {title} to your library"));
                             } else {
-                                format!("Removed {title} from your library")
-                            });
+                                let (playlist, title2) = (playlist.clone(), title.clone());
+                                app.toast_icon_with(
+                                    crate::ToastIcon::Removed,
+                                    format!("Removed {title} from your library"),
+                                    "Undo",
+                                    move |app| app.run_action(Action::Library(playlist.clone(), true, title2.clone())),
+                                );
+                            }
                             if app.on_library_page() {
                                 app.reload_page();
                             }
                         }
-                        Err(message) => app.toast(message),
+                        Err(message) => app.toast_problem(message),
                     });
                 });
             }
@@ -517,7 +534,7 @@ impl App {
                                 app.reload_page();
                             }
                         }
-                        Err(message) => app.toast(message),
+                        Err(message) => app.toast_problem(message),
                     });
                 });
             }
@@ -613,7 +630,7 @@ impl App {
                         // The page of a deleted playlist has nothing left
                         // to show, so go back to where it was opened from.
                         Ok(()) => {
-                            app.toast(format!("Deleted {title}"));
+                            app.toast_icon(crate::ToastIcon::Removed, format!("Deleted {title}"));
                             app.forget_page(&playlist);
                             if app.history.borrow().len() > 1 {
                                 app.back();
@@ -621,7 +638,7 @@ impl App {
                                 app.open(crate::Route::Library, true);
                             }
                         }
-                        Err(message) => app.toast(message),
+                        Err(message) => app.toast_problem(message),
                     });
                 });
             }
@@ -643,7 +660,7 @@ impl App {
                     Then::Download => app.download_items(songs),
                 },
                 Ok(_) => app.toast("There are no songs in it"),
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -657,7 +674,7 @@ impl App {
             on_ui(move |app| match result {
                 Ok(items) if !items.is_empty() => app.set_queue(items, 0),
                 Ok(_) => app.toast("Nothing to play"),
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -687,7 +704,7 @@ impl App {
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast(format!("{title} plays next"));
+        self.toast_icon(crate::ToastIcon::PlayNext, format!("{title} plays next"));
     }
 
     /// Add to queue, as on Spotify: after the songs queued by hand, ahead
@@ -711,7 +728,7 @@ impl App {
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast(format!("Added {title} to the queue"));
+        self.toast_icon(crate::ToastIcon::Queue, format!("Added {title} to the queue"));
     }
 
     /// Remove from queue: the song at `at` in the queue, if it is still

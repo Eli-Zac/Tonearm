@@ -37,6 +37,7 @@ mod quick;
 mod resume;
 mod search;
 mod settings;
+mod share;
 mod sleep;
 mod spotify_library;
 mod status;
@@ -651,11 +652,9 @@ impl Tonearm {
             let songs: Vec<Song> = songs_of(&page).iter().filter_map(song).collect();
             return self.set_queue_from_playlist(songs, 0, Some(id));
         }
-        let items = match (&item.playlist_id, &item.browse_id) {
-            (Some(playlist), _) => self.client.queue(None, Some(playlist))?.0,
-            (None, Some(browse)) => songs_of(&self.client.browse(browse, item.params.as_deref())?),
-            (None, None) => Vec::new(),
-        };
+        // Its playlist's queue, or the songs listed on its page; an
+        // upcoming album plays the songs already out.
+        let items = tonearm_core::menu::card_songs(&self.client, &pages::core_item(&item))?;
         let songs: Vec<Song> = items.iter().filter_map(song).collect();
         if songs.is_empty() {
             return Err("Nothing to play".to_string().into());
@@ -868,6 +867,7 @@ impl Tonearm {
             liked,
             in_library,
             downloads: true,
+            mix: playing && self.share_pair().is_some(),
         };
         let mut lines = menu::lines(&item, &context);
         // Pin or unpin, as the desktop's menu offers.
@@ -1273,6 +1273,7 @@ impl Tonearm {
             None => (title, artist),
         };
         let playing_there = remote.as_ref().filter(|r| r.songs.first().is_some_and(|s| s.video_id == video_id));
+        let video = queued.as_ref().is_some_and(|s| s.is_video);
         let seconds = if seconds > 0.0 {
             seconds
         } else {
@@ -1287,6 +1288,7 @@ impl Tonearm {
             title: &title,
             artist: &artist,
             seconds,
+            video,
         };
         let found = tonearm_core::lyrics::fetch(&self.client, &query)?;
         if found.lines.is_empty() {

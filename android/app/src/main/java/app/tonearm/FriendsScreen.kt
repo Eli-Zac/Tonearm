@@ -335,12 +335,7 @@ private fun PartyCard(onClose: () -> Unit, onStart: () -> Unit) {
             Dim("Invite friends to a Party, and listen together from anywhere.", 14.sp, lines = 3)
             PillButton("Start a Party", primary = true, onClick = onStart)
         }
-        Box(
-            Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp).size(36.dp).clip(CircleShape).clickable(onClick = onClose),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("✕", color = Tonearm.dim, fontSize = 15.sp)
-        }
+        CloseButton(onClose, Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-10).dp), color = Tonearm.dim)
     }
 }
 
@@ -386,7 +381,7 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
             }
         }
         Box {
-            Box(Modifier.size(36.dp).clip(CircleShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
+            Box(Modifier.size(36.dp).clip(Tonearm.iconShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
                 Icon(Icons.dots, size = 18.sp, color = Tonearm.dim, filled = true)
             }
             androidx.compose.material3.DropdownMenu(
@@ -481,7 +476,7 @@ private fun Bars(color: Color) {
 @Composable
 private fun SmallPill(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.height(28.dp).clip(RoundedCornerShape(Tonearm.button))
+        Modifier.height(28.dp).clip(Tonearm.iconShape)
             .background(if (active) Color(0xFFF0F0F3) else Color(0x14FFFFFF))
             .clickable(onClick = onClick).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
@@ -592,12 +587,7 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
                 }
             }
         }
-        Box(
-            Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp).size(32.dp).clip(CircleShape).clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("✕", color = Tonearm.dim, fontSize = 14.sp)
-        }
+        CloseButton(onDismiss, Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-12).dp), color = Tonearm.dim)
     }
 }
 

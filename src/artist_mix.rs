@@ -232,7 +232,7 @@ impl App {
                         app.open(Route::Browse { id: format!("VL{id}"), params: None }, true);
                     }
                     Ok(_) => app.toast("Nothing to play".to_string()),
-                    Err(message) => app.toast(message),
+                    Err(message) => app.toast_problem(message),
                 }
             });
         });

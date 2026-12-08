@@ -19,6 +19,10 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Shared transitions' MP3s (src/transitions.ts), deleted after 30 days by
+  // the daily cron below.
+  "r2_buckets": [{ "binding": "CLIPS", "bucket_name": "tonearm-transitions" }],
+  "triggers": { "crons": ["17 4 * * *"] },
   // One PartyRoom per Party (src/party.ts) and one ConnectHub per account
   // (src/connect.ts), with SQLite storage, which the free plan includes.
   "durable_objects": {
@@ -34,6 +38,8 @@
   "vars": {
     // Where Party links point: the landing page, which opens the app.
     "PARTY_LINK": "https://tonearm.eli-zac.dev/party/",
+    // Where shared transition links point: the page that plays the clip.
+    "TRANSITION_LINK": "https://tonearm.eli-zac.dev/t/",
     // Public address of this server, and the sender of sign-in emails.
     "BASE_HOST": "api.tonearm.eli-zac.dev",
     "MAIL_FROM": "Tonearm <no-reply@tonearm.eli-zac.dev>",

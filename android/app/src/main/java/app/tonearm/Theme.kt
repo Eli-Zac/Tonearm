@@ -18,6 +18,11 @@ import androidx.compose.ui.unit.sp
 /** The desktop app's look, from `Theme` in ui/app.slint. Keep the two the
  *  same: change a colour there, change it here. */
 object Tonearm {
+    /** Every button's shape, with words or an icon, and every chip: corners
+     *  a quarter of its height, as the desktop's, so short and tall ones
+     *  look the same. Circles only for what is round itself (a profile
+     *  picture, a filled round button). */
+    val iconShape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 25)
     val bg = Color(0xFF08080A)
     val island = Color(0xFF131316)
     val raised = Color(0xFF1C1C21)
@@ -89,6 +94,11 @@ object Icons {
     const val speakerHigh = "\ue44a"
     const val connections = "\ueb5a"
     const val sparkle = "\ue6a2"
+    /** For the toasts: done, a problem, a copied link, undone. */
+    const val checkCircle = "\ue184"
+    const val warningCircle = "\ue4e2"
+    const val link = "\ue2e2"
+    const val undo = "\ue038"
     /** The sleep timer. */
     const val moon = "\ue330"
     /** Quick access: pin and unpin. */

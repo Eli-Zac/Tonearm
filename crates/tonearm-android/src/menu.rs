@@ -47,6 +47,8 @@ pub enum MenuAction {
     Follow { channel: String, follow: bool },
     /// Pins the album, artist or playlist to Quick access, or unpins it.
     TogglePin,
+    /// Shares the mix into or out of the song playing as a link.
+    ShareTransition,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -102,5 +104,6 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::DownloadAll => MenuAction::DownloadAll,
         core::Action::Library { playlist, save } => MenuAction::Library { playlist, save },
         core::Action::Follow { channel, follow } => MenuAction::Follow { channel, follow },
+        core::Action::ShareTransition => MenuAction::ShareTransition,
     }
 }

@@ -14,10 +14,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -479,6 +482,18 @@ fun App(core: Core, controller: MediaController?) {
         }
         override fun mixRows(playlistId: String, songs: List<Item>) = core.mixRows(playlistId, songs)
         override fun editMix(from: Item, to: Item) { mixEdit = from to to }
+        override fun previewMix(from: Item, to: Item) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val editor = core.mixEditor(from, to)
+                        core.previewTransition(from, to, editor.settings)
+                    }
+                } catch (e: Exception) {
+                    toast = e.message ?: "Couldn't play the transition"
+                }
+            }
+        }
         override fun follow(channelId: String, follow: Boolean, name: String) =
             libraryCall { core.follow(channelId, follow, name) }
         override fun notify(text: String) { toast = text }
@@ -1022,7 +1037,19 @@ fun App(core: Core, controller: MediaController?) {
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
         val belowDp = with(LocalDensity.current) { below.toDp() }
         FriendsPopups(core, partyUi, Modifier.align(Alignment.BottomCenter).padding(bottom = belowDp + 8.dp)) { toast = it }
-        toast?.let { Toast(it, Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp)) }
+        // The last words stay while the toast slides away.
+        var lastToast by remember { mutableStateOf("") }
+        toast?.let { lastToast = it }
+        AnimatedVisibility(
+            toast != null,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp),
+            enter = slideInVertically(
+                androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 500f),
+            ) { it / 2 } + fadeIn(tween(160)),
+            exit = slideOutVertically(tween(160)) { it / 3 } + fadeOut(tween(160)),
+        ) {
+            Toast(lastToast)
+        }
         // Asked before joining a Party, however the code came; Not now joins nothing.
         partyUi.asking?.let { look ->
             PartyJoinSheet(
@@ -1155,13 +1182,47 @@ fun TabBar(tab: Tab, onPick: (Tab) -> Unit) {
     }
 }
 
+/** The icon a toast's words call for, and its colour: as the desktop's,
+ *  where each place says which. Here the words tell. */
+private fun toastIcon(text: String): Pair<String, Color>? {
+    val t = text.lowercase()
+    return when {
+        t.startsWith("couldn't") || t.startsWith("could not") || t.startsWith("you're offline") ||
+            t.contains("didn't work") || t.contains("failed") -> Icons.warningCircle to Color(0xFFD93036)
+        t.startsWith("liked") || t.contains("liked songs") -> Icons.heart to Color(0xFF12A150)
+        t.contains("plays next") -> Icons.playNext to Color(0xFF08080A)
+        t.contains("to the queue") || t.contains("to queue") -> Icons.addQueue to Color(0xFF08080A)
+        t.startsWith("download") -> Icons.download to Color(0xFF08080A)
+        t.startsWith("removed") || t.startsWith("deleted") -> Icons.trash to Color(0xFF08080A)
+        t.contains("copied") -> Icons.link to Color(0xFF08080A)
+        t.startsWith("mix mode") -> Icons.sparkle to Color(0xFF7C4DFF)
+        t.startsWith("undid") -> Icons.undo to Color(0xFF08080A)
+        t.startsWith("added") || t.startsWith("saved") || t.startsWith("made") ||
+            t.startsWith("invited") || t.contains("request sent") || t.contains("cleared") ->
+            Icons.checkCircle to Color(0xFF12A150)
+        else -> null
+    }
+}
+
+/** A light card over the player, as Spotify's and the desktop's: an icon
+ *  for what happened, then the words. */
 @Composable
 fun Toast(text: String, modifier: Modifier = Modifier) {
-    Box(
-        modifier.padding(horizontal = 24.dp).clip(RoundedCornerShape(Tonearm.radius))
-            .background(Tonearm.raised).padding(horizontal = 16.dp, vertical = 12.dp),
+    val icon = toastIcon(text)
+    Row(
+        modifier.padding(horizontal = 24.dp)
+            .shadow(16.dp, Tonearm.iconShape)
+            .clip(Tonearm.iconShape)
+            .background(Color(0xFFF2F2F5))
+            .heightIn(min = 48.dp)
+            .padding(start = if (icon != null) 14.dp else 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Title(text, size = 14.sp, weight = FontWeight.Medium, lines = 3)
+        if (icon != null) {
+            Icon(icon.first, size = 20.sp, filled = icon.first == Icons.heart, color = icon.second)
+            Spacer(Modifier.width(10.dp))
+        }
+        Title(text, size = 14.sp, weight = FontWeight.SemiBold, lines = 3, color = Color(0xFF08080A))
     }
 }
 
@@ -1213,7 +1274,7 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
                 TabHeading("Home") {
                     // Friend activity, with a dot while a friend request waits.
                     Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(onClick = onFriends),
+                        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onFriends),
                         contentAlignment = Alignment.Center,
                     ) {
                         FriendsIcon(24.dp, Tonearm.text)
@@ -1222,7 +1283,7 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
                         }
                     }
                     Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(onClick = onSettings),
+                        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSettings),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.settings, size = 24.sp, color = Tonearm.text)
@@ -1230,10 +1291,10 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
                     // The account's picture right of the gear, as the
                     // desktop's account box; opens the account page.
                     Box(
-                        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onAccount),
+                        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onAccount),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AccountPhoto(account, 32.dp)
+                        AccountPhoto(account, 32.dp, Tonearm.iconShape)
                     }
                 }
                 val chips = page?.chips ?: lastChips
@@ -1377,8 +1438,66 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
     // app's own Back does (the user asked).
     LaunchedEffect(focused) { if (focused) suggesting = true }
     val listing = suggesting && (query.isNotBlank() || recent.isNotEmpty())
+    // The song button: the microphone is asked for the first time, and what
+    // is playing pauses while it listens, so it isn't the song it hears.
+    val context = LocalContext.current
+    var listening by remember { mutableStateOf(false) }
+    var resumeAfter by remember { mutableStateOf(false) }
+    fun startListening() {
+        putAway()
+        resumeAfter = actions.playingNow
+        if (resumeAfter) actions.togglePlay()
+        listening = true
+    }
+    val microphone = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> 
+        if (granted) startListening()
+        else android.widget.Toast.makeText(context, "Tonearm needs the microphone to hear the song", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    if (listening) {
+        fun wordsOf(heard: uniffi.tonearm_android.HeardSong) =
+            listOf(heard.title, heard.artist).filter { it.isNotBlank() }.joinToString(" ")
+        SongListener(
+            core,
+            // Play: the first song YouTube Music finds for it, with its radio.
+            // (The listener has looked it up already, unless that failed.)
+            onPlay = { heard, found ->
+                listening = false
+                resumeAfter = false
+                val words = wordsOf(heard)
+                search(words)
+                scope.launch {
+                    val first = found ?: withContext(Dispatchers.IO) {
+                        runCatching { core.searchTab(words, 1u) }.getOrNull()
+                    }?.shelves?.flatMap { it.items }?.firstOrNull { it.videoId != null }
+                    if (first != null) actions.playRadio(first)
+                }
+            },
+            onResults = { heard ->
+                listening = false
+                resumeAfter = false
+                search(wordsOf(heard))
+            },
+            onClose = {
+                listening = false
+                if (resumeAfter && !actions.playingNow) actions.togglePlay()
+                resumeAfter = false
+            },
+        )
+    }
     Column(Modifier.fillMaxSize()) {
-        SearchBox(query, { query = it; suggesting = true }, { focused = it }) { search(query) }
+        SearchBox(
+            query,
+            { query = it; suggesting = true },
+            { focused = it },
+            onListen = {
+                val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, android.Manifest.permission.RECORD_AUDIO,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (granted) startListening() else microphone.launch(android.Manifest.permission.RECORD_AUDIO)
+            },
+        ) { search(query) }
         val words = searched
         if (listing) {
             SuggestList(
@@ -1439,15 +1558,29 @@ fun SearchTabs(picked: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-fun SearchBox(query: String, onChange: (String) -> Unit, onFocus: (Boolean) -> Unit, onSearch: () -> Unit) {
+fun SearchBox(
+    query: String,
+    onChange: (String) -> Unit,
+    onFocus: (Boolean) -> Unit,
+    onListen: (() -> Unit)? = null,
+    onSearch: () -> Unit,
+) {
+    // The field keeps its own text. A query set from outside, such as a
+    // suggestion picked or the box cleared, is put into it; what is typed
+    // goes out.
+    val field = rememberTextFieldState(query)
+    val focusing = remember { FocusRequester() }
+    Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
     Row(
         Modifier
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .fillMaxWidth()
+            .weight(1f)
             .height(48.dp)
             .clip(RoundedCornerShape(Tonearm.radius))
             .background(Tonearm.island)
-            .padding(horizontal = 14.dp),
+            .padding(start = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.search, color = Tonearm.dim, size = 20.sp)
@@ -1456,10 +1589,6 @@ fun SearchBox(query: String, onChange: (String) -> Unit, onFocus: (Boolean) -> U
             if (query.isEmpty()) {
                 Text("Search", color = Tonearm.faint, fontFamily = Tonearm.font, fontSize = 16.sp)
             }
-            // The field keeps its own text. A query set from outside, such
-            // as a suggestion picked or the box cleared, is put into it;
-            // what is typed goes out.
-            val field = rememberTextFieldState(query)
             LaunchedEffect(query) {
                 if (field.text.toString() != query) field.setTextAndPlaceCursorAtEnd(query)
             }
@@ -1475,9 +1604,48 @@ fun SearchBox(query: String, onChange: (String) -> Unit, onFocus: (Boolean) -> U
                 cursorBrush = SolidColor(Tonearm.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 onKeyboardAction = { onSearch() },
-                modifier = Modifier.fillMaxWidth().onFocusChanged { onFocus(it.isFocused) },
+                modifier = Modifier.fillMaxWidth().focusRequester(focusing).onFocusChanged { onFocus(it.isFocused) },
             )
         }
+        // An X while something is typed: empties the box and leaves the
+        // cursor in it for the next search, as YouTube Music's.
+        if (query.isNotEmpty()) {
+            Box(
+                Modifier.size(48.dp).clickable {
+                    field.setTextAndPlaceCursorAtEnd("")
+                    focusing.requestFocus()
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                CrossMark(Modifier.size(14.dp), Tonearm.dim)
+            }
+        } else {
+            Spacer(Modifier.width(14.dp))
+        }
+    }
+    // Names a song playing nearby, in its own button beside the box, in the
+    // box's shape so the two read as one row.
+    if (onListen != null) {
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier.size(48.dp).clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.island)
+                .clickable(onClick = onListen),
+            contentAlignment = Alignment.Center,
+        ) {
+            SoundBars(0.6f, Modifier.size(20.dp), Tonearm.text)
+        }
+    }
+    }
+}
+
+/** An X of two strokes, for clearing a box. */
+@Composable
+fun CrossMark(modifier: Modifier, color: Color) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val w = 2.dp.toPx()
+        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+        drawLine(color, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, size.height), w, cap)
+        drawLine(color, androidx.compose.ui.geometry.Offset(size.width, 0f), androidx.compose.ui.geometry.Offset(0f, size.height), w, cap)
     }
 }
 

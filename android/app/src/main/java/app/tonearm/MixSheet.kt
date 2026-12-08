@@ -237,17 +237,48 @@ fun MixSheet(
         )
     }
 
+    // Undo and redo, as the desktop's: earlier settings, newest last. A drag
+    // goes in once, when it is let go, so it is one step.
+    val undo = remember(from.videoId, to.videoId) { mutableStateListOf<MixSettings>() }
+    val redo = remember(from.videoId, to.videoId) { mutableStateListOf<MixSettings>() }
+
+    suspend fun show(next: MixSettings) {
+        settings = next
+        data = withContext(Dispatchers.IO) { core.mixEditorView(from, to, next) }
+        if (previewing) {
+            withContext(Dispatchers.IO) { core.previewTransition(from, to, next) }
+        }
+    }
+
     fun update(change: suspend (MixSettings) -> MixSettings) {
         scope.launch {
             mutex.withLock {
                 val old = settings ?: return@withLock
                 try {
                     val next = withContext(Dispatchers.IO) { change(old) }
-                    settings = next
-                    data = withContext(Dispatchers.IO) { core.mixEditorView(from, to, next) }
-                    if (previewing) {
-                        withContext(Dispatchers.IO) { core.previewTransition(from, to, next) }
+                    if (next != old) {
+                        undo.add(old)
+                        redo.clear()
                     }
+                    show(next)
+                } catch (e: Exception) {
+                    onError(e.message ?: "Couldn't update the transition")
+                }
+            }
+        }
+    }
+
+    /** Back one step (`back`), or forward one again. */
+    fun step(back: Boolean) {
+        scope.launch {
+            mutex.withLock {
+                val current = settings ?: return@withLock
+                val source = if (back) undo else redo
+                val onto = if (back) redo else undo
+                val target = source.removeLastOrNull() ?: return@withLock
+                onto.add(current)
+                try {
+                    show(target)
                 } catch (e: Exception) {
                     onError(e.message ?: "Couldn't update the transition")
                 }
@@ -271,21 +302,53 @@ fun MixSheet(
             .padding(top = 6.dp),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            // Two rows, as the desktop's: the title with the way out, then
+            // the editor's tools.
             Row(
                 Modifier.fillMaxWidth().height(46.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Title("Edit transition", size = 18.sp, weight = FontWeight.Bold)
-                // The editor is new, and still changing, as the desktop says.
+                Spacer(Modifier.weight(1f))
+                CloseButton(::leave)
+            }
+            Row(
+                Modifier.fillMaxWidth().height(46.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Greyed when there is nothing to go back or forward to.
                 Box(
-                    Modifier.height(20.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF1ED760))
-                        .padding(horizontal = 6.dp),
+                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = undo.isNotEmpty()) { step(back = true) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Title("Beta", size = 12.sp, color = Color(0xFF08080A), weight = FontWeight.Bold)
+                    PathMark(UNDO_SHAPE, if (undo.isNotEmpty()) Tonearm.dim else Tonearm.dim.copy(alpha = 0.35f))
+                }
+                Box(
+                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = redo.isNotEmpty()) { step(back = false) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PathMark(REDO_SHAPE, if (redo.isNotEmpty()) Tonearm.dim else Tonearm.dim.copy(alpha = 0.35f))
                 }
                 Spacer(Modifier.weight(1f))
+                // A link to the transition as it is on screen, to send.
+                val shareContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+                var sharing by remember { mutableStateOf(false) }
+                PillButton(if (sharing) "Sharing…" else "Share") {
+                    val current = settings ?: return@PillButton
+                    if (sharing) return@PillButton
+                    sharing = true
+                    scope.launch {
+                        try {
+                            val link = withContext(Dispatchers.IO) { core.shareEditedTransition(from, to, current) }
+                            TransitionShare.send(shareContext, link)
+                        } catch (e: Exception) {
+                            onError(e.message ?: "Couldn't share the transition")
+                        } finally {
+                            sharing = false
+                        }
+                    }
+                }
                 PillButton("Save", primary = data?.changed == true) {
                     val current = settings ?: return@PillButton
                     scope.launch {
@@ -301,12 +364,6 @@ fun MixSheet(
                             onError(e.message ?: "Couldn't save the transition")
                         }
                     }
-                }
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable(onClick = ::leave),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Title("×", size = 25.sp, color = Tonearm.dim, weight = FontWeight.Normal)
                 }
             }
 
@@ -532,7 +589,7 @@ private fun ChoiceRow(choice: MixEditorChoice, onPick: (Int) -> Unit) {
 private fun LengthPill(choice: MixEditorChoice, modifier: Modifier, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(
-        modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xFF3A3A3F))
+        modifier.height(30.dp).clip(Tonearm.iconShape).background(Color(0xFF3A3A3F))
             .clickable { open = true }.padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {

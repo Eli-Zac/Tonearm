@@ -9,6 +9,9 @@
 //! 4. The captions a video's uploader wrote, whole line timings
 //! 5. YouTube Music's own Lyrics tab, plain text
 //!
+//! A music video first gets its song's lyrics from 1 to 3, moved to fit the
+//! video by matching the two by sound (`video_sync`), then its captions.
+//!
 //! LyricsPlus is another such service. Its community mirrors were down when
 //! we built this, so it is not wired in yet.
 
@@ -91,6 +94,10 @@ pub struct Query<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub seconds: f32,
+    /// A music video: its song's lyrics come first, moved to fit the video
+    /// (an intro or a skit puts them out of step otherwise), then its own
+    /// captions.
+    pub video: bool,
 }
 
 /// The song's lyrics from the first source that has them. Synced ones also
@@ -110,6 +117,16 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
         synced: true,
         source,
     };
+    if q.video {
+        if let Some(found) = video_lyrics(client, &http, q) {
+            return Some(found);
+        }
+        // A video with no song (a live set, a cover) can still be synced by
+        // the captions its uploader wrote.
+        if let Some(lines) = crate::captions::fetch(client, q.video_id) {
+            return Some(wrap(lines, CAPTIONS));
+        }
+    }
     if let Some(lines) = lrc_red(&http, q) {
         return Some(wrap(lines, "lrc.red"));
     }
@@ -119,10 +136,12 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
     if let Some(lines) = lrclib(&http, q) {
         return Some(wrap(lines, "LRCLIB"));
     }
-    // A video no service knows (a live set, a cover) can still be synced
-    // by the captions its uploader wrote.
-    if let Some(lines) = crate::captions::fetch(client, q.video_id) {
-        return Some(wrap(lines, "YouTube captions"));
+    // A video no service knows that YouTube Music files as a song can
+    // still be synced by its captions.
+    if !q.video {
+        if let Some(lines) = crate::captions::fetch(client, q.video_id) {
+            return Some(wrap(lines, CAPTIONS));
+        }
     }
     let text = client.plain_lyrics(q.video_id).ok()??;
     let lines = text
@@ -137,6 +156,33 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
         synced: false,
         source: "YouTube Music",
     })
+}
+
+/// The source of lyrics from a video's own captions.
+pub const CAPTIONS: &str = "YouTube captions";
+
+/// Whether lyrics from `source` are timed to the music video itself, not
+/// to its song: its captions, or its song's lyrics moved to fit it.
+pub fn timed_to_video(source: &str) -> bool {
+    source == CAPTIONS || source.ends_with(TO_VIDEO)
+}
+
+const TO_VIDEO: &str = ", timed to the video";
+
+/// A music video's lyrics: its song's synced lyrics, moved to where the
+/// video has each moment (`video_sync`). None when the video has no song,
+/// the song no synced lyrics, or the two don't sound the same.
+fn video_lyrics(client: &Client, http: &ureq::Agent, q: &Query) -> Option<Lyrics> {
+    let (song, seconds) = client.song_of_video(q.video_id, q.title, q.artist).ok()??;
+    let song_id = song.video_id.as_deref()?;
+    let artist = crate::history::artist_of(&song);
+    let sq = Query { video_id: song_id, title: &song.title, artist: &artist, seconds, video: false };
+    let (lines, source) = lrc_red(http, &sq)
+        .map(|l| (l, "lrc.red, timed to the video"))
+        .or_else(|| better_lyrics(http, &sq).map(|l| (l, "BetterLyrics, timed to the video")))
+        .or_else(|| lrclib(http, &sq).map(|l| (l, "LRCLIB, timed to the video")))?;
+    let map = crate::video_sync::map(song_id, q.video_id)?;
+    Some(Lyrics { lines: map.retime(lines), synced: true, source })
 }
 
 fn get(http: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Option<String> {
@@ -873,6 +919,7 @@ mod tests {
             title: "One More Time",
             artist: "Daft Punk",
             seconds: 321.0,
+            video: false,
         };
         assert_eq!(best_hit(&hits, &q).as_deref(), Some("GBDUW0000053"));
         let live = Query {

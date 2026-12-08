@@ -21,6 +21,7 @@ mod party;
 mod play_status;
 mod recommend;
 mod save_file;
+mod share_transition;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
@@ -576,6 +577,9 @@ struct App {
     mixed_playlists: RefCell<HashSet<String>>,
     /// The transition open in the editor.
     editing: RefCell<Option<mixing::Editing>>,
+    /// The editor picture's shape, units across at 230 tall, as it is on
+    /// screen: what its paths are drawn at.
+    mix_shape: Cell<f32>,
     /// Unsaved choices from the editor, played in place of the saved ones
     /// between these two songs, for a preview.
     previewing: RefCell<Option<(String, String, transition::Settings)>>,
@@ -805,9 +809,39 @@ fn credits_with_album(item: &Item) -> (String, String, f32) {
     (artist, album, seconds)
 }
 
+/// What a toast is about, shown as an icon at its start. The numbers are
+/// the window's `toast-icon`.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToastIcon {
+    #[default]
+    None = 0,
+    Done = 1,
+    Problem = 2,
+    Liked = 3,
+    Queue = 4,
+    PlayNext = 5,
+    Download = 6,
+    Removed = 7,
+    Link = 8,
+    Mix = 9,
+    Undone = 10,
+    Playlist = 11,
+}
+
 impl App {
     fn toast(self: &Rc<Self>, message: impl Into<SharedString>) {
-        self.show_toast(message.into(), "", None, Duration::from_secs(5));
+        self.show_toast(ToastIcon::None, message.into(), "", None, Duration::from_secs(5));
+    }
+
+    /// A toast with an icon for what happened.
+    fn toast_icon(self: &Rc<Self>, icon: ToastIcon, message: impl Into<SharedString>) {
+        self.show_toast(icon, message.into(), "", None, Duration::from_secs(5));
+    }
+
+    /// Something went wrong: the toast says so with a warning sign, and
+    /// stays a little longer to be read.
+    fn toast_problem(self: &Rc<Self>, message: impl Into<SharedString>) {
+        self.show_toast(ToastIcon::Problem, message.into(), "", None, Duration::from_secs(7));
     }
 
     /// A toast with a button. It stays longer, so there is time to click.
@@ -817,17 +851,30 @@ impl App {
         label: &str,
         action: impl Fn(&Rc<App>) + 'static,
     ) {
-        self.show_toast(message.into(), label, Some(Box::new(action)), Duration::from_secs(12));
+        self.toast_icon_with(ToastIcon::None, message, label, action);
+    }
+
+    fn toast_icon_with(
+        self: &Rc<Self>,
+        icon: ToastIcon,
+        message: impl Into<SharedString>,
+        label: &str,
+        action: impl Fn(&Rc<App>) + 'static,
+    ) {
+        self.show_toast(icon, message.into(), label, Some(Box::new(action)), Duration::from_secs(10));
     }
 
     fn show_toast(
         self: &Rc<Self>,
+        icon: ToastIcon,
         message: SharedString,
         label: &str,
         action: Option<Box<dyn Fn(&Rc<App>)>>,
         lasts: Duration,
     ) {
         self.ui.set_toast(message);
+        self.ui.set_toast_icon(icon as i32);
+        self.ui.set_toast_shown(true);
         self.ui.set_toast_action(label.into());
         *self.toast_action.borrow_mut() = action;
         let weak = Rc::downgrade(self);
@@ -838,9 +885,10 @@ impl App {
         });
     }
 
+    /// Lets the toast fade away. Its words and icon stay while it does;
+    /// its button stops working at once.
     fn hide_toast(&self) {
-        self.ui.set_toast("".into());
-        self.ui.set_toast_action("".into());
+        self.ui.set_toast_shown(false);
         self.toast_action.borrow_mut().take();
     }
 
@@ -1175,6 +1223,9 @@ impl App {
         if push {
             self.ui.set_np_expanded(false);
         }
+        // And a full-screen mix editor goes back to the side panel, so the
+        // page shows.
+        self.ui.set_mix_full(false);
         // Library's "Connect Spotify" card: the steps in Settings.
         if matches!(&route, Route::Browse { id, .. } if id == spotify::CONNECT) {
             self.ui.invoke_show_connections();
@@ -1506,7 +1557,7 @@ impl App {
                     }
                     app.match_spotify(id, tracks);
                 }
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -1697,7 +1748,7 @@ impl App {
                         let playlist = format!("VL{}", done.playlist);
                         app.toast_with(text, "Open", move |app| app.open_browse(&playlist));
                     }
-                    Err(message) => app.toast(format!("Could not copy {title}: {message}")),
+                    Err(message) => app.toast_problem(format!("Could not copy {title}: {message}")),
                 }
             });
         });
@@ -1938,7 +1989,7 @@ impl App {
             Ok(report) => report,
             Err(message) => {
                 if !quiet {
-                    self.toast(format!("Could not sync: {message}"));
+                    self.toast_problem(format!("Could not sync: {message}"));
                 } else {
                     eprintln!("sync {key}: {message}");
                 }
@@ -2014,7 +2065,7 @@ impl App {
             };
             on_ui(move |app| match paired {
                 Ok(pair) => app.sync_pair(pair.spotify, false),
-                Err(message) => app.toast(format!("Could not set up sync for {title}: {message}")),
+                Err(message) => app.toast_problem(format!("Could not set up sync for {title}: {message}")),
             });
         });
     }
@@ -2032,8 +2083,8 @@ impl App {
             on_ui(move |app| {
                 app.sync_done();
                 match result {
-                    Ok(n) => app.toast(format!("Undid the last sync: {n} changes put back")),
-                    Err(message) => app.toast(format!("Could not undo the sync: {message}")),
+                    Ok(n) => app.toast_icon(crate::ToastIcon::Undone, format!("Undid the last sync: {n} changes put back")),
+                    Err(message) => app.toast_problem(format!("Could not undo the sync: {message}")),
                 }
             });
         });
@@ -2063,7 +2114,7 @@ impl App {
                         app.toast_with(format!("Removed {n} songs"), "Undo", move |app| app.undo_sync(key.clone()));
                         app.back();
                     }
-                    Err(message) => app.toast(format!("Could not remove them: {message}")),
+                    Err(message) => app.toast_problem(format!("Could not remove them: {message}")),
                 }
             });
         });
@@ -2715,6 +2766,7 @@ impl App {
     }
 
     fn back(self: &Rc<Self>) {
+        self.ui.set_mix_full(false);
         if matches!(self.ui.get_nav(), 3 | 5) {
             // Settings and the profile sit on top of the page. Leaving them
             // shows the page again.
@@ -2741,6 +2793,7 @@ impl App {
 
     /// Forward again to the page last gone back from.
     fn forward(self: &Rc<Self>) {
+        self.ui.set_mix_full(false);
         let Some(route) = self.forward.borrow_mut().pop() else { return };
         self.history.borrow_mut().push(route.clone());
         self.open(route, false);
@@ -2801,6 +2854,16 @@ impl App {
                 2 => data.item.album.to_lowercase(),
                 3 => mixing::bpm_sort_key(&data.bpm),
                 4 => mixing::key_sort_key(&data.camelot),
+                // "3:08" or "1:02:10" as seconds, padded so they sort as
+                // numbers.
+                5 => {
+                    let secs = data
+                        .item
+                        .duration
+                        .split(':')
+                        .try_fold(0u64, |total, part| part.trim().parse::<u64>().ok().map(|n| total * 60 + n));
+                    secs.map(|n| format!("{n:010}")).unwrap_or_default()
+                }
                 _ => String::new(),
             };
             list.push((id, key, data));
@@ -2890,7 +2953,7 @@ impl App {
                 on_ui(move |app| match result {
                     Ok((items, _)) if !items.is_empty() => app.set_queue(items, 0),
                     Ok(_) => app.toast("That mix is empty"),
-                    Err(message) => app.toast(message),
+                    Err(message) => app.toast_problem(message),
                 });
             });
         }
@@ -3003,7 +3066,7 @@ impl App {
             suggest::save_recent("");
         });
         self.show_recent_searches();
-        self.toast("Listening history cleared");
+        self.toast_icon(crate::ToastIcon::Done, "Listening history cleared");
     }
 
     /// Tailors a page of search results by what you play, as the phone
@@ -3275,26 +3338,20 @@ impl App {
             self.remember(&item, 0.5);
             match tonearm_core::dj::page(&browse) {
                 Ok(page) => self.set_queue_from(songs_of(&page), 0, key),
-                Err(message) => self.toast(message),
+                Err(message) => self.toast_problem(message),
             }
             return;
         }
         self.remember(&item, 0.5);
         let client = self.client.clone();
         self.api.run(move || {
-            // A playlist id plays albums, playlists and mixes alike. Others,
-            // such as artists, play the songs listed on their page.
-            let result = match (&item.playlist_id, &item.browse_id) {
-                (Some(playlist), _) => client.queue(None, Some(playlist)).map(|(items, _)| items),
-                (None, Some(browse)) => client
-                    .browse(browse, item.params.as_deref())
-                    .map(|page| songs_of(&page)),
-                (None, None) => Ok(Vec::new()),
-            };
+            // Its playlist's queue, or the songs listed on its page; an
+            // upcoming album plays the songs already out.
+            let result = tonearm_core::menu::card_songs(&client, &item);
             on_ui(move |app| match result {
                 Ok(items) if !items.is_empty() => app.set_queue_from(items, 0, key),
                 Ok(_) => app.toast("Nothing to play"),
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -3366,6 +3423,29 @@ impl App {
             // so a transition's play button starts there too.
             let mix = self.mixed_playlists.borrow().contains(&from);
             if self.party_guest_play(item) || self.connect_play_list(&items, index, at, mix) {
+                return;
+            }
+        }
+        // A transition's preview out of the song playing, with the same song
+        // after it (here or from a remote's editor): only a seek, so Now
+        // playing keeps its lyrics, credits and seek bar as they are.
+        if let (Some(at), false) = (at, shuffle) {
+            let same = {
+                let player = self.player.borrow();
+                let queue = &player.queue;
+                let id = |item: Option<&Item>| item.and_then(|i| i.video_id.clone());
+                let playing = id(queue.current());
+                playing.is_some()
+                    && playing == id(items.get(index))
+                    && id(queue.follows().and_then(|n| queue.items().get(n))) == id(items.get(index + 1))
+            };
+            if same {
+                *self.playing_from.borrow_mut() = from;
+                self.seek_to(at);
+                if self.audio.status.state.load(Ordering::SeqCst) == audio::PAUSED {
+                    self.play_hold.set(true);
+                    self.audio.play();
+                }
                 return;
             }
         }
@@ -3841,10 +3921,11 @@ impl App {
         ui.set_duration_text(clock_text(seconds));
         ui.set_playing(false);
         *self.cover.borrow_mut() = None;
-        // Large enough for the Now playing panel. The player scales it down.
-        // Until the big cover comes, a smaller copy fetched for a list
-        // stands in for it.
-        let art = self.thumb(&item.thumb, 544, Target::Track { generation }).or_else(|| {
+        // Large enough for the Now playing panel, which fills its card with
+        // the cover (taller than wide, so cropped from a bigger square), and
+        // for the expanded view. The player scales it down. Until the big
+        // cover comes, a smaller copy fetched for a list stands in for it.
+        let art = self.thumb(&item.thumb, 900, Target::Track { generation }).or_else(|| {
             let held = self.cache.borrow().largest(&item.thumb)?;
             Some(Image::from_rgba8(held))
         });
@@ -3869,7 +3950,8 @@ impl App {
             analysis::request_at(video_id, analysis::Priority::Playing);
         }
         self.show_sound();
-        if matches!(ui.get_panel(), 2 | 3) {
+        // A fullscreen video shows them too, from its captions.
+        if matches!(ui.get_panel(), 2 | 3) || ui.get_video_full() {
             self.load_lyrics();
         }
         #[cfg(windows)]
@@ -4273,7 +4355,7 @@ impl App {
                     self.ui.set_prompt_open(false);
                 } else if self.ui.get_np_expanded() {
                     self.ui.set_np_expanded(false);
-                } else {
+                } else if !self.ui.invoke_mix_escape() {
                     return false;
                 }
             }
@@ -5220,6 +5302,10 @@ impl App {
         }
         self.ui.set_video_full(full);
         self.ui.window().set_fullscreen(full);
+        // The sung line along the bottom comes from the video's captions.
+        if full {
+            self.load_lyrics();
+        }
         let video = self.video.borrow().clone();
         if let Some((stream, generation)) = video {
             if self.player.borrow().generation == generation {
@@ -5492,7 +5578,7 @@ impl App {
             let result = client.rate(&video_id, liked);
             on_ui(move |app| match result {
                 Ok(()) => app.sync_soon(syncing::LIKED_MUSIC),
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -5522,20 +5608,30 @@ impl App {
         self.ui.set_lyrics_state(1);
         self.ui.set_lyrics_synced(false);
         let client = self.client.clone();
-        self.api.run(move || {
+        let video = innertube::wide_art(&item);
+        let job = move || {
             let (artist, seconds) = credits(&item);
             let query = lyrics::Query {
                 video_id: item.video_id.as_deref().unwrap_or(""),
                 title: &item.title,
                 artist: &artist,
                 seconds,
+                video,
             };
             let found = lyrics::fetch(&client, &query);
             on_ui(move |app| {
                 app.show_lyrics(generation, found);
                 app.translate_lyrics();
             });
-        });
+        };
+        // A video's lyrics can mean fetching it and its song whole to line
+        // them up (`video_sync`): a thread of its own, not one of the few
+        // the rest of the app asks YouTube with.
+        if video {
+            let _ = std::thread::Builder::new().name("video-lyrics".into()).spawn(job);
+        } else {
+            self.api.run(job);
+        }
     }
 
     /// The lyrics' space changed width, as when Now playing expands: break
@@ -5763,6 +5859,7 @@ impl App {
         self.ui.set_lyrics(ModelRc::from(rows.clone()));
         self.ui.set_lyrics_synced(found.synced);
         self.ui.set_lyrics_source(found.source.into());
+        self.ui.set_lyrics_video_timed(lyrics::timed_to_video(found.source));
         self.ui.set_lyrics_focus(0.0);
         self.ui.set_lyrics_line(-1);
         self.ui.set_lyrics_state(2);
@@ -5997,7 +6094,7 @@ impl App {
         *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
 
         self.show_chapter(time as u64);
-        let lyrics_live = seen && matches!(ui.get_panel(), 2 | 3) && self.lyrics.borrow().synced;
+        let lyrics_live = (seen && matches!(ui.get_panel(), 2 | 3) || ui.get_video_full()) && self.lyrics.borrow().synced;
         if lyrics_live {
             ui.set_lyrics_time(time as i32);
             let lyrics = self.lyrics.borrow();
@@ -6659,7 +6756,7 @@ impl App {
             resolver.set_cookie(Some(cookie.to_string()));
         }
         if let Err(message) = store::save("session", cookie) {
-            self.toast(format!("Could not save the sign in: {message}"));
+            self.toast_problem(format!("Could not save the sign in: {message}"));
         }
         if own {
             let _ = store::save(OWN_SESSION, "1");
@@ -6811,6 +6908,7 @@ impl App {
     /// is signed in, what the history on this computer says you play, and
     /// the services Tonearm reports to.
     fn show_profile(self: &Rc<Self>) {
+        self.ui.set_mix_full(false);
         let (played, artists, (songs, artist_count, opened)) = {
             let taste = self.taste.borrow();
             (taste.recent(true, 12), taste.top_artist_names(5), taste.counts())
@@ -7815,6 +7913,7 @@ fn probe(args: &[String]) {
                 title: arg(1),
                 artist: arg(2),
                 seconds: arg(3).parse().unwrap_or(0.0),
+                video: false,
             };
             match lyrics::fetch(&client, &query) {
                 Some(found) => {
@@ -7958,12 +8057,17 @@ fn is_app_link(text: &str) -> bool {
     text.starts_with("tonearm://")
         || tonearm_core::party::code_from(text).is_some()
         || text.starts_with(tonearm_core::friends::LINK_BASE)
+        || tonearm_core::transition_share::id_from_link(text).is_some()
 }
 
 impl App {
     /// Opens a link Tonearm was started with, or handed by a second start.
     fn open_link(self: &Rc<Self>, link: &str) {
         if self.friends_link(link) {
+            return;
+        }
+        if let Some(id) = tonearm_core::transition_share::id_from_link(link) {
+            self.open_shared_transition(id);
             return;
         }
         if tonearm_core::party::code_from(link).is_some() {
@@ -8118,6 +8222,7 @@ fn main() -> Result<(), slint::PlatformError> {
         planned: RefCell::new(next_song::PlanCache::default()),
         mixed_playlists: RefCell::new(tonearm_core::dj::mixed_playlists()),
         editing: RefCell::new(None),
+        mix_shape: Cell::new(tonearm_core::mix_editor::PICTURE_WIDTH as f32),
         previewing: RefCell::new(None),
         preview_track: RefCell::new(None),
         playhead_clock: Cell::new(None),
@@ -8188,6 +8293,7 @@ translate: Cell::new(load_translate()),
         4 => app.open(Route::Downloads, true),
         6 => app.open(Route::Browse { id: syncing::ALL.into(), params: None }, true),
         _ => {
+            app.ui.set_mix_full(false);
             app.ui.set_nav(3);
             app.show_storage();
         }
@@ -8425,10 +8531,17 @@ translate: Cell::new(load_translate()),
     on!(on_mix_beatmatch_toggled, |app| app.mix_beatmatch_toggled());
     on!(on_mix_key_lock_toggled, |app| app.mix_key_lock_toggled());
     on!(on_mix_save, |app| app.mix_save());
+    on!(on_mix_share, |app| app.share_editing());
+    on!(on_mix_picture_shape, |app, shape| app.set_picture_shape(shape));
     on!(on_mix_undo, |app| app.mix_undo());
     on!(on_mix_redo, |app| app.mix_redo());
     on!(on_mix_dragged, |app, side, seconds, exact| app.mix_dragged(side, seconds as f64, exact));
     on!(on_translate_choice_changed, |app, choice| app.set_translate_choice(choice));
+    on!(on_video_lyrics_changed, |app, on| {
+        app.ui.set_video_lyrics(on);
+        app.disk.run(move || tonearm_core::settings::set_video_lyrics(on));
+        app.sync_settings_soon();
+    });
     // detail pages, links and the right click menu
     on!(on_show_all, |app, id| app.show_all(id as usize));
     on!(on_play_shelf, |app, from, count| app.play_shelf(from as usize, count as usize));
@@ -8456,6 +8569,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_crossfade_mode_choice(i32::from(app.crossfade_automix.get()));
     app.ui.set_automix_style_choice(i32::from(tonearm_core::settings::automix_experimental()));
     app.ui.set_translate_choice(app.translate.get() as i32);
+    app.ui.set_video_lyrics(tonearm_core::settings::video_lyrics());
     app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());
     app.ui.set_videos_choice(tonearm_core::settings::videos());
@@ -8516,6 +8630,7 @@ translate: Cell::new(load_translate()),
     app.friends_begin();
     app.repair_downloads();
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
+    app.test_mix_editor();
     app.schedule_syncs();
     app.schedule_dj();
     app.start_cast_search();
@@ -8571,8 +8686,8 @@ translate: Cell::new(load_translate()),
 mod tests {
     use super::*;
 
-    /// Buttons with words on them have Theme.button-radius corners, as on
-    /// the phone, never a pill's. A clickable shape whose corners are half
+    /// Buttons with words on them have corners a quarter of their height
+    /// (`self.height / 4`), as on the phone, never a pill's. A clickable shape whose corners are half
     /// its height and that holds words fails here; an icon-only one (a
     /// round play button, a picture) says so with `// round` on its line.
     #[test]
@@ -8611,11 +8726,11 @@ mod tests {
                 pills.push(format!("ui/app.slint:{}: {}", i + 1, line.trim()));
             }
         }
-        assert!(pills.is_empty(), "worded buttons shaped as pills (use Theme.button-radius, or mark an icon-only one // round):\n{}", pills.join("\n"));
+        assert!(pills.is_empty(), "worded buttons shaped as pills (use self.height / 4, or mark an icon-only one // round):\n{}", pills.join("\n"));
     }
 
     /// The phone's half of the same rule: a clickable shape with words in it
-    /// uses Tonearm.button, never a circle or half its height.
+    /// uses Tonearm.iconShape, never a circle or half its height.
     #[test]
     fn phone_worded_buttons_are_not_pills() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("android/app/src/main/java/app/tonearm");

@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Downloads finishing with the app closed. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Search's song button: names a song playing nearby (SongListener.kt). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Its taps: as it starts listening, and as a song is found. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Android Auto's provider that says whether the phone is on a car's
          screen (CarConnection.kt), for the mini player's line. -->
@@ -48,6 +52,8 @@
                 <data android:scheme="https" android:host="tonearm.eli-zac.dev" android:pathPrefix="/party/" />
                 <!-- Friend links open Add friend on them (docs/friends.md). -->
                 <data android:scheme="https" android:host="tonearm.eli-zac.dev" android:pathPrefix="/u/" />
+                <!-- Shared transitions play in the app (docs/transition-share.md). -->
+                <data android:scheme="https" android:host="tonearm.eli-zac.dev" android:pathPrefix="/t/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -56,6 +62,7 @@
                 <data android:scheme="tonearm" android:host="party" />
                 <data android:scheme="tonearm" android:host="friend" />
                 <data android:scheme="tonearm" android:host="friends" />
+                <data android:scheme="tonearm" android:host="t" />
             </intent-filter>
             <!-- Invites to a collaborative playlist (docs/collab-playlists.md):
                  offered for YouTube Music playlist links, and as a place to

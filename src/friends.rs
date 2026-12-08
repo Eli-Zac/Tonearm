@@ -332,7 +332,7 @@ impl App {
             on_ui(move |app| match result {
                 Ok(()) if kind == AskKind::Ask && yes => app.toast(format!("{host} can join now")),
                 Ok(()) => {}
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }
@@ -605,8 +605,8 @@ impl App {
             on_ui(move |app| {
                 match &result {
                     Ok(Standing::Friends) => app.toast(format!("You and @{username} are friends")),
-                    Ok(_) => app.toast(format!("Friend request sent to @{username}")),
-                    Err(message) => app.toast(message.clone()),
+                    Ok(_) => app.toast_icon(crate::ToastIcon::Done, format!("Friend request sent to @{username}")),
+                    Err(message) => app.toast_problem(message.clone()),
                 }
                 if let Ok(standing) = result {
                     for user in app.friends.borrow_mut().results.iter_mut().filter(|u| u.profile.username == username) {
@@ -692,7 +692,7 @@ impl App {
                 match result {
                     Ok(friends::Standing::Friends) if !name.is_empty() => app.toast(format!("You and {name} are already friends")),
                     Ok(_) => {}
-                    Err(message) => app.toast(message),
+                    Err(message) => app.toast_problem(message),
                 }
                 app.friends_refresh();
             });
@@ -719,7 +719,7 @@ impl App {
                         app.friends.borrow_mut().asked.insert(account_id);
                         app.toast(format!("Asked {name} to let you in"));
                     }
-                    Err(message) => app.toast(message),
+                    Err(message) => app.toast_problem(message),
                 }
                 app.show_friends();
             });
@@ -735,9 +735,9 @@ impl App {
                 match result {
                     Ok(()) => {
                         app.friends.borrow_mut().invited.insert(account_id);
-                        app.toast(format!("Invited {name}"));
+                        app.toast_icon(crate::ToastIcon::Done, format!("Invited {name}"));
                     }
-                    Err(message) => app.toast(message),
+                    Err(message) => app.toast_problem(message),
                 }
                 app.show_friends();
             });
@@ -757,7 +757,7 @@ impl App {
     pub(crate) fn friends_copy_link(self: &Rc<Self>) {
         let link = self.ui.get_me_link().to_string();
         if !link.is_empty() && crate::party::copy_text(&link) {
-            self.toast("Link copied");
+            self.toast_icon(crate::ToastIcon::Link, "Link copied");
         }
     }
 
@@ -866,7 +866,7 @@ impl App {
                     app.friends.borrow_mut().book.me = Some(me);
                     app.show_friends();
                 }
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }

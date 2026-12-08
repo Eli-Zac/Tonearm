@@ -11,18 +11,20 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,11 @@ object VideoScreen {
     /** Left by the button while the phone was sideways: no going back in
      *  until it has been upright, or it would at once. */
     var waitUpright by mutableStateOf(false)
+
+    /** The playing song's lyrics and the time into it, from Now playing,
+     *  for the line along the fullscreen video's foot. */
+    var lyrics by mutableStateOf<uniffi.tonearm_android.Lyrics?>(null)
+    var time by mutableStateOf<androidx.compose.runtime.LongState?>(null)
 
     fun enter(activity: Activity?, byButton: Boolean) {
         if (stream == null) return
@@ -148,30 +155,37 @@ private fun Modifier.watchTaps(shown: TapShown) = pointerInput(shown) {
     }
 }
 
-/** A round dark button over a picture. */
+/** What sits over a picture: a see-through grey, lighter than a dark
+ *  picture, as the chips are on a page, and still there on a white one. */
+private fun Modifier.overPicture() = clip(Tonearm.iconShape).background(Color(0x995C5C5C))
+    .border(1.dp, Color(0x1AFFFFFF), Tonearm.iconShape)
+
+/** A button over a picture, in the shape of every button. */
 @Composable
 private fun OverButton(size: Dp = 40.dp, onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
-        Modifier.size(size).clip(CircleShape).background(Color(0x99000000)).clickable(onClick = onClick),
+        Modifier.size(size).overPicture().clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
 
 /** Song | Video, as YouTube Music's app switches a song for its music video
  *  and back: the lit half is the one playing; a tap plays the other from
- *  the same moment. */
+ *  the same moment. As tall as the fullscreen button beside it and the
+ *  same grey, with the lit half a chip set inside it. */
 @Composable
 private fun VersionSwitch(isVideo: Boolean, onSwitch: () -> Unit) {
-    val lit = androidx.compose.animation.core.animateDpAsState(if (isVideo) 64.dp else 0.dp, label = "switch").value
+    val lit = androidx.compose.animation.core.animateDpAsState(if (isVideo) 68.dp else 0.dp, label = "switch").value
     Box(
-        Modifier.size(width = 128.dp, height = 36.dp).clip(CircleShape).background(Color(0xA8000000))
-            .clickable(onClick = onSwitch),
+        Modifier.size(width = 142.dp, height = 40.dp).overPicture()
+            .clickable(onClick = onSwitch).padding(3.dp),
     ) {
-        Box(Modifier.padding(start = lit).size(width = 64.dp, height = 36.dp).clip(CircleShape).background(Color.White))
+        Box(Modifier.padding(start = lit).size(width = 68.dp, height = 34.dp).clip(RoundedCornerShape(CHIP_RADIUS)).background(Tonearm.text))
         androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
             for ((label, on) in listOf("Song" to !isVideo, "Video" to isVideo)) {
-                Box(Modifier.size(width = 64.dp, height = 36.dp), contentAlignment = Alignment.Center) {
-                    Text(label, color = if (on) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.size(width = 68.dp, height = 34.dp), contentAlignment = Alignment.Center) {
+                    Text(label, color = if (on) Tonearm.bg else Tonearm.text, fontFamily = Tonearm.font,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -215,9 +229,12 @@ fun CoverTapControls(video: Boolean, other: Boolean, isVideo: Boolean, onFull: (
 private fun FullscreenControls(
     core: uniffi.tonearm_android.Tonearm,
     controller: androidx.media3.session.MediaController?,
+    shown: TapShown,
+    lyricsTimed: Boolean,
+    lyricsOn: Boolean,
+    onLyrics: () -> Unit,
     onExit: () -> Unit,
 ) {
-    val shown = rememberTapShown()
     LaunchedEffect(Unit) { shown.poke() }
     // Where the song is, read while the controls show.
     var playback by remember { mutableStateOf<uniffi.tonearm_android.Playback?>(null) }
@@ -277,6 +294,19 @@ private fun FullscreenControls(
                     ),
                 )
                 Text(clock(duration), color = Color.White, fontSize = 13.sp)
+                // The sung line over the video, on or off; greyed when no
+                // lyrics are timed to this video.
+                OverButton(onClick = { shown.poke(); if (lyricsTimed) onLyrics() }) {
+                    Icon(
+                        Icons.lyrics,
+                        size = 20.sp,
+                        color = when {
+                            !lyricsTimed -> Color(0x40FFFFFF)
+                            lyricsOn -> Tonearm.accent
+                            else -> Color.White
+                        },
+                    )
+                }
                 OverButton(onClick = onExit) { FullscreenGlyph(exit = true) }
             }
         }
@@ -359,12 +389,58 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
 
     if (!full || stream == null) return
     BackHandler { VideoScreen.exit(activity, upright = !landscape) }
+    val shown = rememberTapShown()
+    var lyricsOn by remember(Prefs.version) { mutableStateOf(core.videoLyrics()) }
+    val lyrics = VideoScreen.lyrics?.takeIf { it.synced && it.videoTimed }
+    val time = VideoScreen.time
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         VideoCover(
             stream,
             core,
             Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = landscape),
         )
-        FullscreenControls(core, controller) { VideoScreen.exit(activity, upright = !landscape) }
+        // The line being sung, centred along the foot, as on the desktop:
+        // no box, the foot of the picture darkens behind it instead. It
+        // rises over the controls while they show.
+        if (lyricsOn && lyrics != null && time != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.33f)
+                    .background(Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.45f to Color(0x60000000),
+                        1f to Color(0xC0000000),
+                    )),
+            )
+            val lift by androidx.compose.animation.core.animateDpAsState(
+                if (shown.visible) 76.dp else 24.dp,
+                androidx.compose.animation.core.tween(250),
+                label = "lift",
+            )
+            VideoLyricLine(
+                lyrics,
+                time,
+                size = if (landscape) 24.sp else 20.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 48.dp, end = 48.dp, bottom = lift),
+            )
+        }
+        FullscreenControls(
+            core,
+            controller,
+            shown,
+            lyricsTimed = lyrics != null,
+            lyricsOn = lyricsOn,
+            onLyrics = {
+                lyricsOn = !lyricsOn
+                core.setVideoLyrics(lyricsOn)
+                // Not Prefs.changed(): that looks the lyrics up again.
+                Prefs.syncSoon(core)
+            },
+        ) { VideoScreen.exit(activity, upright = !landscape) }
     }
 }

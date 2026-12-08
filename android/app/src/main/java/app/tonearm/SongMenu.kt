@@ -192,6 +192,7 @@ private fun Entries(
         ?: if (id == item.albumId) item.album else item.title
     fun radioOf(name: String) =
         name.takeIf { it.isNotBlank() }?.let { uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "$it Radio") }
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     fun pick(line: MenuLine) {
         when (val action = line.action) {
             is MenuAction.AddToPlaylist -> return onPick()
@@ -225,6 +226,12 @@ private fun Entries(
             // Its songs are fetched first, which takes a moment.
             is MenuAction.DownloadAll -> host.run { core.downloadCollection(item) }
             is MenuAction.AddToPlaylist -> {}
+            // The clip is made and sent first, which takes a few seconds.
+            is MenuAction.ShareTransition -> host.run {
+                val link = core.sharePlayingTransition()
+                android.os.Handler(android.os.Looper.getMainLooper()).post { TransitionShare.send(context, link) }
+                "Making a link to the transition"
+            }
             // Synced after, so the pin reaches the account's other devices.
             is MenuAction.TogglePin -> host.run {
                 core.togglePin(item).also {

@@ -1,10 +1,69 @@
 // The landing page is static files (public/). This only runs for Party links,
-// /party/<code>, which all show public/party.html, and friend links,
-// /u/<username>, which show public/user.html; each page reads the code or
+// /party/<code>, which all show public/party.html, friend links,
+// /u/<username>, which show public/user.html, and shared transitions,
+// /t/<id>, which show public/transition.html; each page reads the code or
 // name from the address. Phones with Tonearm open these links in the app
 // instead (public/.well-known/assetlinks.json).
+//
+// A shared transition's page is filled in here, before it is sent: a link
+// preview (Discord, a chat app) reads only the HTML, so the titles, the
+// cover and the clip go in its meta tags.
+
+interface Env {
+  ASSETS: { fetch(req: Request): Promise<Response> };
+}
+
+const API = "https://api.tonearm.eli-zac.dev";
+
+async function transition(req: Request, env: Env, url: URL): Promise<Response> {
+  const page = await env.ASSETS.fetch(new Request(new URL("/transition", url), req));
+  const id = url.pathname.split("/").filter(Boolean)[1] ?? "";
+  if (!/^[A-Za-z0-9]{6,20}$/.test(id)) return page;
+  const answer = await fetch(`${API}/v1/transitions/${id}`).catch(() => null);
+  const t: any = answer?.ok ? await answer.json() : null;
+  if (!t?.out) return page;
+  const title = `${t.out.title} → ${t.in.title}`;
+  const description = [
+    `${t.out.artist || t.out.title} into ${t.in.artist || t.in.title}`,
+    t.by ? `shared by ${t.by}` : t.auto ? "mixed by Auto mix" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const cover = t.out.cover || t.in.cover || "";
+  const meta: [string, string][] = [
+    ["og:title", title],
+    ["og:description", description],
+    ["og:url", `${url.origin}/t/${id}`],
+    ["og:type", "music.song"],
+    ["twitter:title", title],
+    ["twitter:description", description],
+  ];
+  if (cover) meta.push(["og:image", cover], ["twitter:image", cover]);
+  if (t.clip) {
+    meta.push(
+      ["og:audio", t.clip],
+      ["og:audio:secure_url", t.clip],
+      ["og:audio:type", "audio/mpeg"],
+      ["twitter:card", "player"],
+      ["twitter:player:stream", t.clip],
+      ["twitter:player:stream:content_type", "audio/mpeg"],
+    );
+  } else {
+    meta.push(["twitter:card", "summary"]);
+  }
+  const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const tags = meta.map(([k, v]) => `<meta ${k.startsWith("og:") ? "property" : "name"}="${k}" content="${escape(v)}">`).join("");
+  // The share itself, so the page needn't ask again. "<" escaped keeps it inside its script tag.
+  const data = `<script type="application/json" id="data">${JSON.stringify(t).replace(/</g, "\\u003c")}</script>`;
+  return new HTMLRewriter()
+    .on('meta[property^="og:"]', { element: (e) => e.remove() })
+    .on("title", { element: (e) => e.setInnerContent(`${title} · Tonearm`) })
+    .on("head", { element: (e) => e.append(tags + data, { html: true }) })
+    .transform(page);
+}
+
 export default {
-  async fetch(req: Request, env: { ASSETS: { fetch(req: Request): Promise<Response> } }): Promise<Response> {
+  async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname.startsWith("/party/")) {
       return env.ASSETS.fetch(new Request(new URL("/party", url), req));
@@ -12,6 +71,7 @@ export default {
     if (url.pathname.startsWith("/u/")) {
       return env.ASSETS.fetch(new Request(new URL("/user", url), req));
     }
+    if (url.pathname.startsWith("/t/")) return transition(req, env, url);
     return env.ASSETS.fetch(req);
   },
 };

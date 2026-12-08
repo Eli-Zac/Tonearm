@@ -294,7 +294,7 @@ impl App {
             on_ui(move |app| match result {
                 Ok((items, _)) if !items.is_empty() => app.set_queue(items, 0),
                 Ok(_) => app.toast("Nothing to play"),
-                Err(message) => app.toast(message),
+                Err(message) => app.toast_problem(message),
             });
         });
     }

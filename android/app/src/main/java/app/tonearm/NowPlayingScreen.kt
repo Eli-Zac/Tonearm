@@ -98,7 +98,7 @@ fun NowPlayingScreen(
     // on a skip the session moves before the core does: looked up again as
     // the core's queue moves on, so the song is found once it has.
     val playing = remember(now.id, now.queueVersion) { core.nowPlaying()?.takeIf { it.videoId == now.id } }
-    val cover = playing?.cover?.ifEmpty { null } ?: ArtProvider.source(now.meta?.artworkUri)
+    val cover = playing?.cover?.ifEmpty { null }?.let(::bigCover) ?: ArtProvider.source(now.meta?.artworkUri)
     // Each song's lyrics are looked for as it comes on, so they are ready
     // when the button is pressed. The core keeps those found.
     val title = now.meta?.title?.toString() ?: ""
@@ -124,6 +124,11 @@ fun NowPlayingScreen(
     }
     // The time into the song, every frame, for the lyrics.
     val time = rememberSongTime(controller, now.playing, now.id ?: "")
+    // Handed to the fullscreen video, which shows the sung line.
+    SideEffect {
+        VideoScreen.lyrics = (lyrics as? LyricsState.Found)?.lyrics
+        VideoScreen.time = time
+    }
     // Swiped down, the screen follows the finger. Let go past a quarter of
     // the way, or with a downward flick, it slides the rest of the way off;
     // otherwise it springs back.
@@ -184,7 +189,7 @@ fun NowPlayingScreen(
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClose),
+                    Modifier.size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.down, size = 24.sp) }
                 // Where the queue came from, as Spotify's top line: "PLAYING
@@ -221,7 +226,7 @@ fun NowPlayingScreen(
                 // the same room, so the title never shifts.
                 val showX by animateFloatAsState(if (panel != Panel.Cover) 1f else 0f, tween(220), label = "x")
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable {
+                    Modifier.size(40.dp).clip(Tonearm.iconShape).clickable {
                         if (panel != Panel.Cover) onPanel(Panel.Cover)
                         else playing?.let { onMenu(it.asItem()) }
                     },
@@ -417,7 +422,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.weight(1f))
                 // The sleep timer: lit, with a dot, while one runs, as the desktop's.
                 Box(
-                    Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSleep),
+                    Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onSleep),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.moon, size = 22.sp, color = if (sleeping) Tonearm.accent else Tonearm.dim)
@@ -431,7 +436,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.weight(1f))
                 // Lit while the music plays on a device, or is reaching one.
                 Box(
-                    Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onCast),
+                    Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onCast),
                     contentAlignment = Alignment.Center,
                 ) {
                     CastMark(if (cast != null && (cast.active >= 0 || cast.connecting)) Tonearm.accent else Tonearm.dim)
@@ -459,14 +464,24 @@ private fun LyricsSkeleton(height: androidx.compose.ui.unit.Dp) {
     }
 }
 
-/** An X drawn as two strokes, the weight of the icon font's down arrow
- *  (the font is cut down to the glyphs the app uses, and has none). */
+/** The app's one X: two strokes, the weight of the icon font's down arrow
+ *  (the font is cut down to the glyphs the app uses, and has none). Every
+ *  close button draws this, at this size, through `CloseButton`. */
 @Composable
-internal fun CloseMark() {
+internal fun CloseMark(color: Color = Tonearm.text) {
     androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
         val w = 2.dp.toPx()
-        drawLine(Tonearm.text, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
-        drawLine(Tonearm.text, androidx.compose.ui.geometry.Offset(size.width, 0f), androidx.compose.ui.geometry.Offset(0f, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, androidx.compose.ui.geometry.Offset(size.width, 0f), androidx.compose.ui.geometry.Offset(0f, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+/** The app's one close button: `CloseMark` in a round 44 dp tap target.
+ *  `color` is the X's, dim where the close is secondary to a card. */
+@Composable
+internal fun CloseButton(onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Tonearm.text) {
+    Box(modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        CloseMark(color)
     }
 }
 
@@ -513,7 +528,7 @@ private fun LikeButton(liked: Boolean, onClick: () -> Unit) {
         }
     }
     Box(
-        Modifier.size(48.dp).clip(CircleShape).clickable {
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable {
             pressed++
             onClick()
         },
@@ -539,7 +554,7 @@ private val panelEasing = androidx.compose.animation.core.CubicBezierEasing(0.22
 @Composable
 private fun PanelButton(glyph: String, color: Color, onClick: () -> Unit) {
     Box(
-        Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick),
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(glyph, size = 22.sp, color = color) }
 }
@@ -899,7 +914,7 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
 /** Shuffle or repeat: the accent and a dot under it while on. */
 @Composable
 private fun ModeButton(glyph: String, on: Boolean, faint: Boolean = false, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled = !faint, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(enabled = !faint, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(glyph, size = 22.sp, color = if (faint) Tonearm.faint else if (on) Tonearm.accent else Tonearm.dim)
         if (on) {
             Box(
@@ -915,3 +930,13 @@ fun clock(ms: Long): String = uniffi.tonearm_android.clockText(ms)
 
 private fun Modifier.onSizeChangedWidth(set: (Int) -> Unit) =
     this.onSizeChanged { set(it.width.coerceAtLeast(1)) }
+
+/** The cover as the full-screen view needs it: songs' links come sized for
+ *  lists (544 square), which the screen-wide cover blew up soft. A YouTube
+ *  Music cover is asked for at 1200; any other link is left as it is. */
+internal fun bigCover(url: String): String {
+    if (!url.contains("googleusercontent.com") && !url.contains("ggpht.com")) return url
+    val at = url.lastIndexOf('=')
+    if (at < 0) return url
+    return url.substring(0, at) + "=w1200-h1200-l90-rj"
+}

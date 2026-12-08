@@ -19,6 +19,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 sha1 = "0.10"
 sha2 = "0.10"
+mp3lame-encoder = "0.2"
 rodio = { version = "0.20", default-features = false, features = ["symphonia-aac", "symphonia-isomp4"] }
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "flac", "alac", "pcm", "wav", "aiff"] }
 dirs = "6"

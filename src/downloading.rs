@@ -22,11 +22,11 @@ impl crate::App {
                 total,
             } => {
                 match result {
-                    Ok(()) if total == 1 => self.toast(format!("Downloaded {}", item.title)),
-                    Ok(()) if n + 1 == total => self.toast(format!("Downloaded {total} songs")),
+                    Ok(()) if total == 1 => self.toast_icon(crate::ToastIcon::Download, format!("Downloaded {}", item.title)),
+                    Ok(()) if n + 1 == total => self.toast_icon(crate::ToastIcon::Download, format!("Downloaded {total} songs")),
                     Ok(()) => {}
                     Err(message) => {
-                        self.toast(format!("Could not download {}: {message}", item.title))
+                        self.toast_problem(format!("Could not download {}: {message}", item.title))
                     }
                 }
                 self.downloads_changed();
@@ -40,8 +40,8 @@ impl crate::App {
         let fresh = offline::queue(self.resolver.clone(), &self.http, items);
         match fresh.as_slice() {
             [] => self.toast("Already downloaded"),
-            [one] => self.toast(format!("Downloading {}", one.title)),
-            all => self.toast(format!("Downloading {} songs", all.len())),
+            [one] => self.toast_icon(crate::ToastIcon::Download, format!("Downloading {}", one.title)),
+            all => self.toast_icon(crate::ToastIcon::Download, format!("Downloading {} songs", all.len())),
         }
         if !fresh.is_empty() {
             self.downloads_changed();
@@ -77,7 +77,7 @@ impl crate::App {
         self.disk.run(move || {
             offline::remove(&video_id);
             crate::on_ui(move |app| {
-                app.toast(format!("Removed {title} from downloads"));
+                app.toast_icon(crate::ToastIcon::Removed, format!("Removed {title} from downloads"));
                 app.downloads_changed();
             });
         });
@@ -127,7 +127,7 @@ impl crate::App {
             offline::clear_cache();
             crate::on_ui(|app| {
                 app.show_storage();
-                app.toast("Cache cleared");
+                app.toast_icon(crate::ToastIcon::Done, "Cache cleared");
             });
         });
     }

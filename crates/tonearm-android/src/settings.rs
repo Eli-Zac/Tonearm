@@ -311,6 +311,16 @@ impl Tonearm {
         core::set_translate(choice as i32);
     }
 
+    /// Whether a fullscreen music video shows the line being sung along its
+    /// foot. Synced with the account, as on the desktop.
+    pub fn video_lyrics(&self) -> bool {
+        core::video_lyrics()
+    }
+
+    pub fn set_video_lyrics(&self, on: bool) {
+        core::set_video_lyrics(on);
+    }
+
     // ------------------------------------------------- storage and history
 
     pub fn cache_choices(&self) -> Choices {

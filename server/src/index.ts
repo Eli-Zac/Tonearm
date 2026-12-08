@@ -6,15 +6,17 @@ import { PartyRoom, partyCode, cleanPartyCode } from "./party";
 import { ConnectHub } from "./connect";
 import * as discord from "./discord";
 import * as friends from "./friends";
+import * as transitions from "./transitions";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv {
+interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
   BASE_HOST: string;
   PARTY_LINK: string;
+  TRANSITION_LINK: string;
 }
 
 const CODE_TTL_MS = 10 * 60_000;
@@ -593,9 +595,14 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (answer) return answer;
   }
 
+  if (path.startsWith("/v1/transitions/")) {
+    const answer = await transitions.openRoute(req, env, path, `https://${env.BASE_HOST}`);
+    if (answer) return answer;
+  }
+
   if (path.startsWith("/v1/")) {
     const s = await session(req, env);
-    const answer = await friends.route(req, env, path, s);
+    const answer = (await friends.route(req, env, path, s)) ?? (await transitions.route(req, env, path, s, env.TRANSITION_LINK));
     if (answer) return answer;
     if (path === "/v1/me" && method === "GET") {
       return json({ account_id: s.account_id, device_id: s.device_id, email: s.email });
@@ -636,5 +643,11 @@ export default {
       console.error("unhandled:", e);
       return json({ error: "something went wrong" }, 500);
     }
+  },
+
+  // The daily cron (wrangler.jsonc): shared transitions past their 30 days.
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    const gone = await transitions.sweep(env);
+    if (gone) console.log(`deleted ${gone} expired shared transitions`);
   },
 };

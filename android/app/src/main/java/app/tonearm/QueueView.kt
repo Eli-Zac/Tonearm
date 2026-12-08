@@ -97,16 +97,14 @@ private fun QueueSheetBody(
             // Not in a Party: the Party button opens Start or Join over the
             // queue. In one, the Party bar under the header opens its sheet.
             if (party.party == null) {
-                Box(Modifier.size(44.dp).clip(CircleShape).clickable { party.chooser = true }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(Tonearm.iconShape).clickable { party.chooser = true }, contentAlignment = Alignment.Center) {
                     androidx.compose.foundation.Image(
                         androidx.compose.ui.res.painterResource(R.drawable.ic_button_party), "Party",
                         Modifier.size(22.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Tonearm.text),
                     )
                 }
             }
-            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-                CloseMark()
-            }
+            CloseButton(onClose)
         }
         // In a Party: the Party as one button, held above the list, opening
         // its sheet.

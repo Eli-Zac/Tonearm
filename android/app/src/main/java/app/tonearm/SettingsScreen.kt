@@ -191,7 +191,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable
             // The heading beside the back button.
             Row(Modifier.padding(top = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.offset(x = (-8).dp).size(40.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onBack), // round: the back arrow
+                    Modifier.offset(x = (-8).dp).size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.back, size = 20.sp)
@@ -220,7 +220,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable
 @Composable
 fun BackButton(onBack: () -> Unit) {
     Box(
-        Modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(RoundedCornerShape(20.dp))
+        Modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(Tonearm.iconShape)
             .background(Color(0x9908080A)).clickable(onClick = onBack),
         contentAlignment = Alignment.Center,
     ) {
@@ -338,12 +338,12 @@ internal sealed interface AccountState {
  * a person when signed out or there is no picture.
  */
 @Composable
-internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.Dp) {
+internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.Dp, shape: androidx.compose.ui.graphics.Shape = CircleShape) {
     val a = (account as? AccountState.SignedIn)?.account
     when {
-        account is AccountState.Loading -> Bone(Modifier.size(size), CircleShape)
-        a != null && a.photo.isNotEmpty() -> Art(a.photo, size, CircleShape)
-        else -> Box(Modifier.size(size).clip(CircleShape).background(Color(0x14FFFFFF)), contentAlignment = Alignment.Center) {
+        account is AccountState.Loading -> Bone(Modifier.size(size), shape)
+        a != null && a.photo.isNotEmpty() -> Art(a.photo, size, shape)
+        else -> Box(Modifier.size(size).clip(shape).background(Color(0x14FFFFFF)), contentAlignment = Alignment.Center) {
             Icon(Icons.artist, size = (size.value * 0.43f).sp, color = Tonearm.dim)
         }
     }
@@ -552,6 +552,18 @@ private fun CustomizationPage(core: Core) {
             ) {
                 core.setTranslate(it.toUInt())
                 Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            var videoLyrics by remember(Prefs.version) { mutableStateOf(core.videoLyrics()) }
+            SwitchSetting(
+                "Lyrics on fullscreen videos",
+                videoLyrics,
+                Modifier.padding(20.dp),
+                subtitle = "Shows the line being sung along the bottom of a music video while it fills the screen. The lyrics button beside the seek bar there turns it on and off too.",
+            ) {
+                videoLyrics = it
+                core.setVideoLyrics(it)
                 Prefs.syncSoon(core)
             }
             SettingsDivider()
@@ -1467,7 +1479,7 @@ internal fun ChoicePicker(
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
                 Text(
                     "Cancel", color = Tonearm.accent, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(Tonearm.button)).clickable(onClick = onDismiss)
+                    modifier = Modifier.clip(Tonearm.iconShape).clickable(onClick = onDismiss)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }

@@ -213,7 +213,7 @@ private fun ProfileHeader(account: AccountState, core: Core, onOpenSettings: (St
         Spacer(Modifier.height(16.dp))
         Box(Modifier.height(36.dp)) {
             when (account) {
-                AccountState.Loading -> Bone(Modifier.width(150.dp).height(36.dp), RoundedCornerShape(18.dp))
+                AccountState.Loading -> Bone(Modifier.width(150.dp).height(36.dp), Tonearm.iconShape)
                 is AccountState.SignedIn -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Every account (Tonearm, YouTube Music, Spotify, ...), not only this one.
                     PillButton("Account settings") { onOpenSettings(SettingsPages.accounts) }

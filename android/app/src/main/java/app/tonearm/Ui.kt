@@ -22,6 +22,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -146,6 +147,9 @@ interface Actions {
     fun mixRows(playlistId: String, songs: List<Item>): List<MixRow> = emptyList()
     /** Opens the editor for the transition from one song into the next. */
     fun editMix(from: Item, to: Item) {}
+    /** Plays the transition from one song into the next, from just before
+     *  it starts, as the desktop's play button beside the chip does. */
+    fun previewMix(from: Item, to: Item) {}
     /** Follows an artist, or stops. */
     fun follow(channelId: String, follow: Boolean, name: String) {}
     /** Tells the user something, in a toast. */
@@ -459,7 +463,7 @@ private fun PlaylistSongRow(
             if (showPeople) SongPeople(item) { showPeople = false }
         }
         Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu),
+            Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onMenu),
             contentAlignment = Alignment.Center,
         ) {
             // Spotify's ⋮: the three dots stood upright.
@@ -593,7 +597,7 @@ private fun VoteArrows(given: SongVote, actions: Actions) {
 @Composable
 private fun VoteArrow(up: Boolean, cast: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick),
+        Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(14.dp, 14.dp)) {
@@ -695,7 +699,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
             }
         }
         Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu),
+            Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onMenu),
             contentAlignment = Alignment.Center,
         ) {
             // The three dots stood upright, as YouTube Music's ⋮. Only the
@@ -885,7 +889,7 @@ fun SectionHeader(title: String, onShowAll: (() -> Unit)?, onPlayAll: (() -> Uni
 @Composable
 fun ShowAllArrow(onClick: () -> Unit) {
     Box(
-        Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "Show all" },
+        Modifier.size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onClick).semantics { contentDescription = "Show all" },
         contentAlignment = Alignment.Center,
     ) { Icon(Icons.right, size = 22.sp) }
 }
@@ -894,8 +898,8 @@ fun ShowAllArrow(onClick: () -> Unit) {
 @Composable
 fun PlayAllPill(onClick: () -> Unit) {
     Box(
-        Modifier.padding(end = 4.dp).height(34.dp).clip(RoundedCornerShape(Tonearm.button))
-            .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(Tonearm.button))
+        Modifier.padding(end = 4.dp).height(34.dp).clip(Tonearm.iconShape)
+            .border(1.dp, Color(0x40FFFFFF), Tonearm.iconShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
@@ -989,7 +993,21 @@ fun LazyListScope.shelf(
           // Blend, a Taste match) is a playlist, laid out as one.
           val people = shelf.items.any { it.addedBy.isNotEmpty() }
           itemsIndexed(shelf.items, contentType = { _, _ -> "row" }) { i, item ->
-            Column {
+            // In mix mode, the line from the transition above runs on over
+            // this row's top margin to its cover: drawn over the row, as
+            // the row's own background hides the line drawn above it.
+            val prev = shelf.items.getOrNull(i - 1)?.videoId
+            val joinAbove = mixing && item.videoId != null && prev != null &&
+                mixRows[prev].let { it == null || it.toVideoId != null }
+            Column(
+                Modifier.drawWithContent {
+                    drawContent()
+                    if (joinAbove) {
+                        val x = 41.dp.toPx()
+                        drawLine(Color(0x33FFFFFF), Offset(x, 0f), Offset(x, 7.dp.toPx()), 1.dp.toPx())
+                    }
+                },
+            ) {
                 // A Spotify song not matched yet has no menu to offer.
                 val viewOnly = item.videoId == null && item.browseId == null && item.playlistId == null
                 // A song swipes right into the queue, and on the user's
@@ -1027,7 +1045,16 @@ fun LazyListScope.shelf(
                 )
                 }
                 if (mixing && item.videoId != null) {
-                    MixRowLine(mixRows[item.videoId]) { row ->
+                    MixRowLine(
+                        mixRows[item.videoId],
+                        onPreview = { row ->
+                            row.toVideoId?.let { next ->
+                                val from = mixItems[row.fromVideoId]
+                                val to = mixItems[next]
+                                if (from != null && to != null) actions.previewMix(from, to)
+                            }
+                        },
+                    ) { row ->
                         row.toVideoId?.let { next ->
                             val from = mixItems[row.fromVideoId]
                             val to = mixItems[next]
@@ -1259,7 +1286,7 @@ fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Action
 @Composable
 fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
-        modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(RoundedCornerShape(20.dp))
+        modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(Tonearm.iconShape)
             .background(Color(0x9908080A)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1570,7 +1597,7 @@ fun MemberStack(avatars: List<String>, onClick: () -> Unit) {
 @Composable
 fun HeroIcon(glyph: String, filled: Boolean = false, color: Color? = null, onClick: () -> Unit) {
     Box(
-        Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick),
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(glyph, size = 26.sp, filled = filled, color = color ?: Color(0xB3FFFFFF))
@@ -1580,7 +1607,7 @@ fun HeroIcon(glyph: String, filled: Boolean = false, color: Color? = null, onCli
 @Composable
 private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.size(48.dp).clip(CircleShape).clickable(
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(
             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
             indication = null,
             onClick = onClick,
@@ -1605,69 +1632,91 @@ private fun SlidersMark(color: Color) {
 }
 
 @Composable
-private fun MixRowLine(row: MixRow?, onEdit: (MixRow) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().height(32.dp).padding(start = 80.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (row == null) {
-            Bone(Modifier.width(28.dp).height(12.dp))
-            Spacer(Modifier.width(10.dp))
-            Bone(Modifier.width(26.dp).height(12.dp))
-        } else if (row.analysisState.toInt() != 0) {
-            // No tempo or key yet: say why, as the desktop's playlist does.
-            // The words and the bar take the same room whichever shows, so
-            // the row doesn't move as the analysis goes on.
-            val state = row.analysisState.toInt()
-            Column(Modifier.width(100.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (state == 1) {
-                    Title("Analysing ${(row.analysisFraction.coerceIn(0f, 1f) * 100).toInt()}%", size = 12.sp, weight = FontWeight.Medium)
-                } else {
-                    Dim(if (state == 2) "Queued" else "After a play", 12.sp, lines = 1)
-                }
+private fun MixRowLine(row: MixRow?, onPreview: (MixRow) -> Unit, onEdit: (MixRow) -> Unit) {
+    // Between the two songs' covers, as the desktop's list: a line from one
+    // cover down to the next with the transition's chip on it under the
+    // covers, and the song's tempo and key at the right.
+    val next = row == null || row.toVideoId != null
+    Box(Modifier.fillMaxWidth().height(36.dp)) {
+        // Down the middle of the covers (16 in, 50 wide).
+        // It runs on over the rows' own 7 dp margins, cover to cover.
+        if (next) Box(Modifier.offset(x = 40.5.dp, y = (-7).dp).width(1.dp).height(50.dp).background(Color(0x33FFFFFF)))
+        Row(
+            Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (row == null) {
+                Bone(Modifier.width(84.dp).height(28.dp), Tonearm.iconShape)
+            } else if (row.toVideoId != null) {
+                // Plays the transition, the chip's height so the two line up.
                 Box(
-                    Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
-                        .background(if (state == 1) Color(0x40FFFFFF) else Color.Transparent),
+                    Modifier.size(28.dp).clip(Tonearm.iconShape)
+                        .background(Color(0xFF26262C))
+                        .border(1.dp, Color(0x14FFFFFF), Tonearm.iconShape)
+                        .clickable { onPreview(row) },
+                    contentAlignment = Alignment.Center,
                 ) {
+                    Icon(Icons.play, size = 13.sp, filled = true, color = Tonearm.text)
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    Modifier.height(28.dp).clip(Tonearm.iconShape)
+                        .background(Color(0xFF26262C))
+                        .border(1.dp, Color(0x14FFFFFF), Tonearm.iconShape)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                        ) { onEdit(row) }
+                        .padding(start = 10.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (row.transition == "Auto") Icon(Icons.sparkle, size = 13.sp, color = Tonearm.accent)
+                    else WaveMark(Tonearm.text)
+                    Spacer(Modifier.width(6.dp))
+                    Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (row == null) {
+                Bone(Modifier.width(28.dp).height(12.dp))
+                Spacer(Modifier.width(10.dp))
+                Bone(Modifier.width(26.dp).height(12.dp))
+            } else if (row.analysisState.toInt() != 0) {
+                // No tempo or key yet: say why, as the desktop's playlist does.
+                // The words and the bar take the same room whichever shows, so
+                // the row doesn't move as the analysis goes on.
+                val state = row.analysisState.toInt()
+                Column(Modifier.width(100.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (state == 1) {
-                        Box(
-                            Modifier.fillMaxWidth(row.analysisFraction.coerceIn(0f, 1f)).fillMaxHeight()
-                                .background(Tonearm.accent),
-                        )
+                        Title("Analysing ${(row.analysisFraction.coerceIn(0f, 1f) * 100).toInt()}%", size = 12.sp, weight = FontWeight.Medium)
+                    } else {
+                        Dim(if (state == 2) "Queued" else "After a play", 12.sp, lines = 1)
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                            .background(if (state == 1) Color(0x40FFFFFF) else Color.Transparent),
+                    ) {
+                        if (state == 1) {
+                            Box(
+                                Modifier.fillMaxWidth(row.analysisFraction.coerceIn(0f, 1f)).fillMaxHeight()
+                                    .background(Tonearm.accent),
+                            )
+                        }
                     }
                 }
+            } else {
+                Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
+                Spacer(Modifier.width(10.dp))
+                if (row.key.isNotEmpty()) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(5.dp))
+                            .background(Color(row.keyColor.toInt()))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Title(row.key, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
+                    }
+                } else Spacer(Modifier.width(26.dp))
             }
-        } else {
-            Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
-            Spacer(Modifier.width(10.dp))
-            if (row.key.isNotEmpty()) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(5.dp))
-                        .background(Color(row.keyColor.toInt()))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
-                    Title(row.key, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
-                }
-            } else Spacer(Modifier.width(26.dp))
-        }
-        Spacer(Modifier.weight(1f))
-        if (row == null) {
-            Bone(Modifier.width(58.dp).height(22.dp), RoundedCornerShape(11.dp))
-        } else if (row.toVideoId != null) {
-            Box(
-                Modifier.height(22.dp).clip(RoundedCornerShape(11.dp))
-                    .background(Color(0x14FFFFFF))
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null,
-                    ) { onEdit(row) }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Title(row.transition, size = 11.sp, weight = FontWeight.Medium, color = Tonearm.dim)
-            }
-        } else {
-            Spacer(Modifier.width(58.dp))
         }
     }
 }
@@ -1935,7 +1984,7 @@ fun Chip(label: String, selected: Boolean = false, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Box(
-        Modifier.height(34.dp).clip(RoundedCornerShape(CHIP_RADIUS))
+        Modifier.height(34.dp).clip(Tonearm.iconShape)
             .background(if (selected) Tonearm.text else if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF))
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp),
@@ -1967,7 +2016,7 @@ fun PillButton(
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
     Box(
-        modifier.height(36.dp).clip(RoundedCornerShape(Tonearm.button)).background(background)
+        modifier.height(36.dp).clip(Tonearm.iconShape).background(background)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
@@ -2646,7 +2695,7 @@ fun Message(text: String) {
 @Composable
 fun FloatingButton(label: String, compact: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        modifier.height(48.dp).clip(RoundedCornerShape(Tonearm.button)).background(Tonearm.text)
+        modifier.height(48.dp).clip(Tonearm.iconShape).background(Tonearm.text)
             .clickable(onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2662,6 +2711,20 @@ fun FloatingButton(label: String, compact: Boolean, modifier: Modifier = Modifie
         ) {
             Title(label, size = 15.sp, weight = FontWeight.Bold, color = Tonearm.bg,
                 modifier = Modifier.padding(start = 10.dp, end = 4.dp))
+        }
+    }
+}
+
+/** A small sound wave, as five bars, for a transition set by hand: the
+ *  desktop's WaveIcon. */
+@Composable
+private fun WaveMark(color: Color) {
+    Canvas(Modifier.size(13.dp, 14.dp)) {
+        val bar = 1.5.dp.toPx()
+        listOf(0.45f, 0.8f, 1f, 0.65f, 0.4f).forEachIndexed { i, h ->
+            val x = i * 2.75.dp.toPx() + bar / 2
+            val half = size.height * h / 2
+            drawLine(color, Offset(x, size.height / 2 - half), Offset(x, size.height / 2 + half), bar, StrokeCap.Round)
         }
     }
 }

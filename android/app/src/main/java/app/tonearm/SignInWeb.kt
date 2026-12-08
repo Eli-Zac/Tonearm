@@ -207,7 +207,7 @@ private fun SignInWeb(
 private fun BackButtonInline(onBack: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp))
+            Modifier.size(40.dp).clip(Tonearm.iconShape)
                 .background(androidx.compose.ui.graphics.Color(0x14FFFFFF))
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,

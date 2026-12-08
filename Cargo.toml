@@ -67,3 +67,8 @@ lto = false
 codegen-units = 16
 incremental = true
 strip = false
+
+# LAME for shared transitions, with a fix to build it on Windows for Android
+# (third_party/mp3lame-sys/README.md).
+[patch.crates-io]
+mp3lame-sys = { path = "third_party/mp3lame-sys" }

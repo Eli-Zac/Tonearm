@@ -224,8 +224,8 @@ class PartyUi {
 fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
     val p = ui.party ?: return
     Row(
-        modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(Tonearm.button))
-            .background(Tonearm.hover).border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.button))
+        modifier.fillMaxWidth().height(60.dp).clip(Tonearm.iconShape)
+            .background(Tonearm.hover).border(1.dp, Tonearm.line, Tonearm.iconShape)
             .clickable { ui.sheet = true }
             .padding(start = 12.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -342,12 +342,12 @@ fun PartySheet(core: Core, ui: PartyUi) {
                 Spacer(Modifier.weight(1f))
                 Box(
                     // Just the icon, as the queue's Party button.
-                    Modifier.size(40.dp).clip(CircleShape).clickable { ui.settings = true }, // round: settings
+                    Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = true }, // round: settings
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.settings, size = 22.sp) }
                 Spacer(Modifier.width(6.dp))
                 Box(
-                    Modifier.height(36.dp).clip(RoundedCornerShape(Tonearm.button)).background(Tonearm.hover)
+                    Modifier.height(36.dp).clip(Tonearm.iconShape).background(Tonearm.hover)
                         .clickable { ending = true }
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
@@ -408,7 +408,7 @@ private fun PartySettings(core: Core, ui: PartyUi, p: PartyView) {
     var here by remember { mutableStateOf(core.partyListeningHere()) }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.size(40.dp).clip(CircleShape).clickable { ui.settings = false }, // round: the back arrow
+            Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = false }, // round: the back arrow
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.back, size = 20.sp) }
         Title("Party settings", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
@@ -485,9 +485,7 @@ private fun InviteCard(p: PartyView, qr: QrMatrix?, onCopy: () -> Unit, onClose:
                 Spacer(Modifier.height(4.dp))
                 Dim("Copy and share the link, or ask them to scan the QR code with their phone's camera.", 13.sp, lines = 3)
             }
-            Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-                Text("✕", color = Tonearm.dim, fontSize = 16.sp)
-            }
+            CloseButton(onClose, color = Tonearm.dim)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -543,9 +541,9 @@ private fun PartyToggle(title: String, on: Boolean, onToggle: () -> Unit) {
 private fun CodeBox(value: String, onChange: (String) -> Unit, modifier: Modifier, onDone: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier.height(40.dp).clip(RoundedCornerShape(20.dp))
+        modifier.height(40.dp).clip(Tonearm.iconShape)
             .background(if (focused) Color(0x1CFFFFFF) else Color(0x10FFFFFF))
-            .border(1.dp, if (focused) Color(0x40FFFFFF) else Color.Transparent, RoundedCornerShape(20.dp))
+            .border(1.dp, if (focused) Color(0x40FFFFFF) else Color.Transparent, Tonearm.iconShape)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -612,7 +610,7 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
             val press = remember { MutableInteractionSource() }
             val pressed by press.collectIsPressedAsState()
             Box(
-                Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp))
+                Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
                     .background(if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent)
                     .clickable(interactionSource = press, indication = null) {
                         if (!busy) { error = ""; onJoin(here) { error = it } }
@@ -622,7 +620,7 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
                 Text(if (busy) "Joining…" else "Join", color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
             Box(
-                Modifier.padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(Tonearm.button))
+                Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
                     .clickable { if (!busy) onCancel() }.padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -693,8 +691,8 @@ fun PartyChooser(core: Core, ui: PartyUi) {
                 CodeBox(ui.code, { ui.code = it }, Modifier.fillMaxWidth()) { join(ui.code) }
                 Spacer(Modifier.height(8.dp))
                 Box(
-                    Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(Tonearm.button))
-                        .background(Tonearm.hover).border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.button))
+                    Modifier.fillMaxWidth().height(44.dp).clip(Tonearm.iconShape)
+                        .background(Tonearm.hover).border(1.dp, Tonearm.line, Tonearm.iconShape)
                         .clickable {
                             // Google's scanner screen reads it; no camera permission here.
                             val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
@@ -719,7 +717,7 @@ fun PartyChooser(core: Core, ui: PartyUi) {
                 val pressed by press.collectIsPressedAsState()
                 val ready = ui.code.isNotBlank()
                 Box(
-                    Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(Tonearm.button))
+                    Modifier.fillMaxWidth().height(46.dp).clip(Tonearm.iconShape)
                         .background((if (pressed) Tonearm.accent.copy(alpha = 0.8f) else Tonearm.accent).copy(alpha = if (ready) 1f else 0.4f))
                         .clickable(interactionSource = press, indication = null) { if (ready) join(ui.code) },
                     contentAlignment = Alignment.Center,
@@ -728,7 +726,7 @@ fun PartyChooser(core: Core, ui: PartyUi) {
                 }
             }
             Box(
-                Modifier.padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(Tonearm.button))
+                Modifier.padding(top = 6.dp).height(44.dp).clip(Tonearm.iconShape)
                     .clickable { if (ui.joining) { ui.joining = false; ui.error = "" } else close() }
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,

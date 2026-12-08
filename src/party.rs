@@ -429,9 +429,9 @@ impl App {
     pub(crate) fn party_copy_link(self: &Rc<Self>) {
         let Some(code) = self.party.borrow().as_ref().map(|h| h.ticket.code.clone()) else { return };
         if copy_text(&party::link(&code)) {
-            self.toast("Link copied");
+            self.toast_icon(crate::ToastIcon::Link, "Link copied");
         } else {
-            self.toast("Couldn't copy the link");
+            self.toast_problem("Couldn't copy the link");
         }
     }
 
@@ -504,7 +504,7 @@ impl App {
         here.live.send(json!({ "type": "add", "item": party::song_json(item), "next": next }));
         let name = here.ticket.name.clone();
         drop(party);
-        self.toast(format!("Added {} to {name}", item.title));
+        self.toast_icon(crate::ToastIcon::Queue, format!("Added {} to {name}", item.title));
         true
     }
 

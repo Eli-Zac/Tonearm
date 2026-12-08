@@ -31,8 +31,8 @@ impl App {
             let http = innertube::agent(Duration::from_secs(20));
             let result = offline::save_to_file(resolver.as_deref(), &http, &item, &path);
             on_ui(move |app| match result {
-                Ok(()) => app.toast(format!("Saved {title}")),
-                Err(e) => app.toast(format!("Couldn't save {title}: {e}")),
+                Ok(()) => app.toast_icon(crate::ToastIcon::Done, format!("Saved {title}")),
+                Err(e) => app.toast_problem(format!("Couldn't save {title}: {e}")),
             });
         });
     }

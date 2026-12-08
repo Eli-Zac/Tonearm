@@ -196,7 +196,7 @@ fun ChipsSkeleton(widths: List<Int> = List(6) { i -> 78 + 16 * (i * 2 % 3) }, mo
         modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        widths.forEach { w -> Bone(Modifier.width(w.dp).height(34.dp), RoundedCornerShape(CHIP_RADIUS)) }
+        widths.forEach { w -> Bone(Modifier.width(w.dp).height(34.dp), Tonearm.iconShape) }
     }
 }
 

@@ -22,6 +22,9 @@ pub struct Context {
     pub in_library: bool,
     /// The app keeps downloads, so offers to download.
     pub downloads: bool,
+    /// The song playing mixes into the next, or just mixed in from the
+    /// last: its menu offers Share transition.
+    pub mix: bool,
 }
 
 /// A line's icon, which each app draws from its own set.
@@ -72,6 +75,9 @@ pub enum Action {
     Library { playlist: String, save: bool },
     /// Follows an artist's channel, or stops.
     Follow { channel: String, follow: bool },
+    /// Shares the mix into or out of the song playing as a link
+    /// (docs/transition-share.md).
+    ShareTransition,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +137,9 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
             line("Go to album", Icon::Album, Action::Browse(id.clone()));
         }
         line("Song radio", Icon::Radio, Action::SongRadio);
+        if context.playing && context.mix {
+            line("Share transition", Icon::Open, Action::ShareTransition);
+        }
         // Each linked artist's own radio, as Spotify offers.
         for (name, id) in &linked {
             let label = if several { format!("{name} radio") } else { "Artist radio".into() };
@@ -217,11 +226,67 @@ pub fn songs_of(page: &Page) -> Vec<Item> {
         .collect()
 }
 
+/// The songs a card's play button plays: its playlist's queue, which plays
+/// albums, playlists and mixes alike, or the songs listed on its page
+/// (an artist's). Blocks.
+///
+/// An upcoming album with a song or two already out has a playlist that
+/// YouTube Music won't queue until the album is out (it answers 400), but
+/// its page lists the songs already out, so those play instead.
+pub fn card_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
+    // Through `upcoming`, which knows the pages of releases not out yet:
+    // YouTube Music answers 400 to their ids.
+    let page_songs = |browse: &str| crate::upcoming::browse(client, browse, item.params.as_deref()).map(|page| songs_of(&page));
+    match (&item.playlist_id, &item.browse_id) {
+        (Some(playlist), browse) => match client.queue(None, Some(playlist)) {
+            Ok((items, _)) if !items.is_empty() => Ok(items),
+            queued => match browse {
+                Some(browse) => match page_songs(browse) {
+                    Ok(songs) if !songs.is_empty() => Ok(songs),
+                    listed => queued.map(|(items, _)| items).or_else(|e| listed.map_err(|_| e)),
+                },
+                None => queued.map(|(items, _)| items),
+            },
+        },
+        (None, Some(browse)) => page_songs(browse),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    /// Plays the upcoming release of the artist in TONEARM_ARTIST from its
+    /// card, as the play button does: the songs already out. Run by hand:
+    /// it goes to Apple's catalogue and YouTube Music.
+    #[test]
+    #[ignore]
+    fn plays_an_upcoming_card() {
+        let name = std::env::var("TONEARM_ARTIST").expect("TONEARM_ARTIST");
+        let client = Client::new();
+        let artist = client.search(&name).expect("search").shelves[0].items[0].browse_id.clone().expect("an artist");
+        let next = crate::upcoming::for_artist(&name).expect("an upcoming release");
+        let card = crate::upcoming::card(&next, &artist);
+        println!("{} | {:?}", card.title, card.browse_id);
+        let songs = card_songs(&client, &card).expect("songs");
+        for s in &songs {
+            println!("  {}", s.title);
+        }
+        assert!(!songs.is_empty());
+    }
+}
+
 /// The songs of an album or playlist, every page of them, for Play and
 /// Shuffle. Blocks.
 pub fn collection_songs(client: &Client, item: &Item) -> Result<Vec<Item>, String> {
     if let Some(id) = &item.browse_id {
-        let page = client.browse(id, item.params.as_deref())?;
+        // An upcoming release has a page of its own here, not on YouTube Music.
+        let page = if id.starts_with(crate::upcoming::PREFIX) {
+            crate::upcoming::page(client, id)?
+        } else {
+            client.browse(id, item.params.as_deref())?
+        };
         let mut songs = songs_of(&page);
         // A long playlist comes in pages. Fetch them all, within reason.
         let mut token = page.continuation;

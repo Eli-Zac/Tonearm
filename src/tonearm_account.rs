@@ -256,6 +256,9 @@ impl App {
                     self.show_cast_parts();
                     self.cast_parts_changed();
                 }
+                "video-lyrics" => {
+                    self.ui.set_video_lyrics(settings::video_lyrics());
+                }
                 "music-videos" => {
                     self.ui.set_videos_choice(settings::videos());
                     self.restart_canvas();
