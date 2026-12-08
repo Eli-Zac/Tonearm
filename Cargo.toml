@@ -1,6 +1,6 @@
 [package]
 name = "tonearm"
-version = "0.22.4"
+version = "0.23.0"
 edition = "2021"
 description = "Native Windows client for YouTube Music. No web views."
 license = "GPL-3.0-only"
