@@ -51,6 +51,10 @@ pub enum Action {
     AddToQueue,
     /// Opens a page: an artist's, an album's, the item's own.
     Browse(String),
+    /// Opens the album of a song that came without one (Home's cards,
+    /// search rows, music videos), found first by
+    /// `song_version::album_of`.
+    FindAlbum,
     /// The song, then its radio.
     SongRadio,
     /// An artist's radio, by their page's id.
@@ -135,6 +139,9 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
         }
         if let Some((_, id)) = &item.album {
             line("Go to album", Icon::Album, Action::Browse(id.clone()));
+        } else if !item.subtitle.split(" • ").any(|p| p == "Episode") {
+            // An episode has a show, not an album.
+            line("Go to album", Icon::Album, Action::FindAlbum);
         }
         line("Song radio", Icon::Radio, Action::SongRadio);
         if context.playing && context.mix {
@@ -163,8 +170,8 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
             line("Add to playlist", Icon::AddQueue, Action::AddToPlaylist);
         }
     } else if item.kind == Kind::Artist {
+        // No Open: tapping the artist opens them.
         if let Some(id) = &item.browse_id {
-            line("Open", Icon::Open, Action::Browse(id.clone()));
             line("Shuffle", Icon::Shuffle, Action::ArtistShuffle(id.clone()));
             line("Start radio", Icon::Radio, Action::ArtistRadio(id.clone()));
             // An artist's page id is their channel. The menu does not say
@@ -197,9 +204,8 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
             let label = if several { format!("Go to {name}") } else { "Go to artist".into() };
             line(&label, Icon::Artist, Action::Browse(id.to_string()));
         }
-        if let Some(id) = &item.browse_id {
-            line("Open", Icon::Open, Action::Browse(id.clone()));
-        }
+        // No Open: tapping it opens it. The user's own playlists add Edit
+        // playlist instead, where the app knows them to be theirs.
         if let Some((playlist, saved)) = item.library.clone().filter(|_| context.signed_in) {
             let (label, icon) = if saved {
                 ("Remove from library", Icon::Trash)
@@ -353,10 +359,10 @@ mod tests {
             ..Item::default()
         };
         let context = Context { signed_in: true, ..Context::default() };
-        assert_eq!(labels(&artist, &context), ["Open", "Shuffle", "Start radio", "Follow"]);
+        assert_eq!(labels(&artist, &context), ["Shuffle", "Start radio", "Follow"]);
         let library = Context { in_library: true, ..context };
         assert_eq!(labels(&artist, &library).last().unwrap(), "Unfollow");
-        assert_eq!(labels(&artist, &Context::default()), ["Open", "Shuffle", "Start radio"]);
+        assert_eq!(labels(&artist, &Context::default()), ["Shuffle", "Start radio"]);
     }
 
     #[test]
@@ -369,7 +375,7 @@ mod tests {
             ..Item::default()
         };
         let context = Context { signed_in: true, ..Context::default() };
-        assert_eq!(labels(&album, &context), ["Play", "Shuffle", "Go to A", "Go to B", "Open", "Remove from library"]);
+        assert_eq!(labels(&album, &context), ["Play", "Shuffle", "Go to A", "Go to B", "Remove from library"]);
         let downloads = Context { downloads: true, ..context };
         assert_eq!(labels(&album, &downloads)[2], "Download all");
     }
@@ -382,6 +388,6 @@ mod tests {
             artists: vec![("Someone".into(), Some("UCa".into()))],
             ..Item::default()
         };
-        assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle", "Open"]);
+        assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle"]);
     }
 }

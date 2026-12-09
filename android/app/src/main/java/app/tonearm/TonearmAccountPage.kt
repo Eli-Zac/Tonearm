@@ -50,7 +50,7 @@ internal fun TonearmAccountPage(core: Core, onToast: (String) -> Unit) {
 @Composable
 private fun TonearmHeader() {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(brandTonearm), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).clip(Tonearm.iconShape).background(brandTonearm), contentAlignment = Alignment.Center) {
             Image(painterResource(R.drawable.logo_tonearm), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(Color.White))
         }
         Title("Tonearm", size = 16.sp, modifier = Modifier.padding(start = 12.dp))
@@ -61,7 +61,7 @@ private fun TonearmHeader() {
 @Composable
 internal fun QrView(qr: QrMatrix, modifier: Modifier = Modifier) {
     val size = qr.size.toInt()
-    Canvas(modifier.background(Color.White, RoundedCornerShape(12.dp))) {
+    Canvas(modifier.background(Color.White, Tonearm.panelShape)) {
         val quiet = 2
         val module = this.size.width / (size + quiet * 2)
         for (y in 0 until size) for (x in 0 until size) {
@@ -275,7 +275,7 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
                 list.forEach { d ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x14FFFFFF)),
+                            Modifier.size(40.dp).clip(Tonearm.iconShape).background(Color(0x14FFFFFF)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, size = 22.sp, filled = true)

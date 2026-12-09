@@ -254,6 +254,12 @@ fn songs(history: &History) -> Vec<Song> {
         let affinity = history.affinity(&item) as f32;
         found.push((item, feel, affinity, artist));
     }
+    compared(found)
+}
+
+/// Songs with how much they are played and their artist, compared with each
+/// other.
+fn compared(found: Vec<(Item, Feel, f32, String)>) -> Vec<Song> {
     let tempos: Vec<f32> = found.iter().map(|(_, f, _, _)| if f.bpm < 75.0 { f.bpm * 2.0 } else { f.bpm }).collect();
     let fullness = ranks(&found.iter().map(|(_, f, _, _)| f.fullness).collect::<Vec<_>>());
     let drums = ranks(&found.iter().map(|(_, f, _, _)| f.drums).collect::<Vec<_>>());
@@ -303,7 +309,7 @@ fn make(songs: &[Song], day: &str) -> Vec<Mix> {
         if scored.len() < FEWEST {
             continue;
         }
-        let order = chain(songs, &scored, mood.rising, &mut dice);
+        let order = chain(songs, &scored, mood.rising, LENGTH, PER_ARTIST, &mut dice);
         if order.len() < FEWEST {
             continue;
         }
@@ -320,9 +326,10 @@ fn make(songs: &[Song], day: &str) -> Vec<Mix> {
 
 /// Puts the `candidates` (song, score) in an order that mixes: each next
 /// song the one that best follows the last, by tempo, key and energy, of
-/// those that fit the mood best. `rising` builds from calm to full.
-fn chain(songs: &[Song], candidates: &[(usize, f32)], rising: bool, dice: &mut Dice) -> Vec<usize> {
-    let length = LENGTH.min(candidates.len());
+/// those that fit the mood best. `rising` builds from calm to full. At most
+/// `length` songs, and `most` by one artist.
+fn chain(songs: &[Song], candidates: &[(usize, f32)], rising: bool, length: usize, most: usize, dice: &mut Dice) -> Vec<usize> {
+    let length = length.min(candidates.len());
     let first = if rising {
         // The calmest of the ten best.
         candidates.iter().take(10).min_by(|a, b| songs[a.0].energy.total_cmp(&songs[b.0].energy))
@@ -341,7 +348,7 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], rising: bool, dice: &mut D
         let mut costs: Vec<(usize, f32)> = candidates
             .iter()
             .filter(|(n, _)| !order.contains(n))
-            .filter(|(n, _)| per_artist.get(songs[*n].artist.as_str()).copied().unwrap_or(0) < PER_ARTIST)
+            .filter(|(n, _)| per_artist.get(songs[*n].artist.as_str()).copied().unwrap_or(0) < most)
             .map(|&(n, score)| {
                 let song = &songs[n];
                 let energy = if rising {
@@ -385,6 +392,37 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], rising: bool, dice: &mut D
         order.push(next);
     }
     order
+}
+
+/// All of `items` in an order that mixes, starting with the first, or with
+/// `rising` the calmest of them, building up. Then the ones with no known
+/// beat, which can't be placed.
+pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
+    let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
+    let feels = library::feels(&ids);
+    let feel_of = |i: &Item| i.video_id.as_ref().and_then(|id| feels.get(id)).filter(|f| f.bpm > 0.0).copied();
+    let (known, unknown): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| feel_of(i).is_some());
+    let found = known
+        .into_iter()
+        .filter_map(|item| {
+            let feel = feel_of(&item)?;
+            let artist = history::fold(&item.artists.first().map(|(n, _)| n.clone()).unwrap_or_else(|| history::artist_of(&item)));
+            Some((item, feel, 0.0, artist))
+        })
+        .collect();
+    let mut songs: Vec<Option<Song>> = Vec::new();
+    let order = {
+        let all = compared(found);
+        let mut candidates: Vec<(usize, f32)> = (0..all.len()).map(|n| (n, 0.0)).collect();
+        if rising {
+            // `chain` starts from the calmest of the first few.
+            candidates.sort_by(|a, b| all[a.0].energy.total_cmp(&all[b.0].energy));
+        }
+        let order = chain(&all, &candidates, rising, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"));
+        songs.extend(all.into_iter().map(Some));
+        order
+    };
+    (order.into_iter().filter_map(|n| songs[n].take()).map(|s| s.item).collect(), unknown)
 }
 
 /// The best by the summary at each step that the planner checks.
@@ -846,7 +884,7 @@ mod tests {
             .map(|n| song(n, if n % 2 == 0 { 100.0 } else { 140.0 }, 0, 0.5, &format!("artist {n}")))
             .collect();
         let candidates: Vec<(usize, f32)> = (0..20).map(|n| (n, 0.5)).collect();
-        let order = chain(&songs, &candidates, false, &mut Dice::new("2026-12-03", "x"));
+        let order = chain(&songs, &candidates, false, LENGTH, PER_ARTIST, &mut Dice::new("2026-12-03", "x"));
         assert_eq!(order.len(), 20);
         let jumps = order.windows(2).filter(|w| stretch(songs[w[0]].feel.bpm, songs[w[1]].feel.bpm) > MOST_STRETCH).count();
         assert_eq!(jumps, 1);

@@ -29,6 +29,9 @@ pub enum MenuAction {
     AddToQueue,
     /// Opens a page.
     Browse { id: String },
+    /// Opens the album of a song that came without one, found first
+    /// (`Core::album_of`).
+    FindAlbum,
     SongRadio,
     ArtistRadio { id: String },
     ArtistShuffle { id: String },
@@ -91,6 +94,7 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::PlayNext => MenuAction::PlayNext,
         core::Action::AddToQueue => MenuAction::AddToQueue,
         core::Action::Browse(id) => MenuAction::Browse { id },
+        core::Action::FindAlbum => MenuAction::FindAlbum,
         core::Action::SongRadio => MenuAction::SongRadio,
         core::Action::ArtistRadio(id) => MenuAction::ArtistRadio { id },
         core::Action::ArtistShuffle(id) => MenuAction::ArtistShuffle { id },

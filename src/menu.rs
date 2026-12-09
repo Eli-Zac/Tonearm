@@ -9,7 +9,20 @@ use crate::innertube::model::{Header, Item, Kind, PageKind};
 use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry};
 use tonearm_core::menu::{self as core_menu, artist_songs, collection_songs, is_collection};
 use slint::{ComponentHandle, ModelRc, VecModel};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+
+thread_local! {
+    /// Playlists seen to be the user's own (their page said editable), by
+    /// browse id, so a list's right-click offers Edit playlist for them.
+    static OWN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// Remembers a playlist page that said it is the user's own.
+pub(crate) fn remember_own(browse_id: &str) {
+    OWN.with(|own| own.borrow_mut().insert(browse_id.to_string()));
+}
 
 /// What to do with the songs of an album or playlist once they are fetched.
 #[derive(Clone, Copy)]
@@ -60,6 +73,13 @@ pub enum Action {
     Follow(String, bool, String),
     /// Opens Edit playlist for the playlist on the page.
     EditPlaylist,
+    /// Opens Edit playlist for one of the user's own playlists in a list,
+    /// by its browse id ("VL…"), once its page has loaded.
+    EditPlaylistOf(String),
+    /// Opens the album of a song that came without one, found first.
+    FindAlbum(Item),
+    /// Opens Edit order for the playlist on the page.
+    EditOrder,
     /// Pins an album, artist or playlist to the side menu's Quick access,
     /// or unpins it.
     Pin(Item),
@@ -218,6 +238,7 @@ impl App {
                 core_menu::Action::PlayNext => Action::PlayNext(item.clone()),
                 core_menu::Action::AddToQueue => Action::AddToQueue(item.clone()),
                 core_menu::Action::Browse(id) => Action::Browse(id),
+                core_menu::Action::FindAlbum => Action::FindAlbum(item.clone()),
                 core_menu::Action::SongRadio => Action::Radio(item.clone()),
                 core_menu::Action::ArtistRadio(id) => Action::Artist(id, false),
                 core_menu::Action::ArtistShuffle(id) => Action::Artist(id, true),
@@ -234,6 +255,12 @@ impl App {
                 core_menu::Action::Follow { channel, follow } => Action::Follow(channel, follow, item.title.clone()),
             };
             lines.glyph(line.label, icon, action);
+        }
+        // The user's own playlist in a list: Edit playlist, as its page's
+        // menu has. Known as theirs from its page, or by their name under it.
+        if let Some(id) = item.browse_id.as_deref().filter(|_| item.video_id.is_none() && self.is_own(item)) {
+            let edit = lines.icons.get_edit();
+            lines.glyph("Edit playlist", edit, Action::EditPlaylistOf(id.to_string()));
         }
         // Anything else with a page: a Spotify playlist can be copied.
         let other = item.video_id.is_none() && item.kind != Kind::Artist && !is_collection(item);
@@ -366,6 +393,11 @@ impl App {
         if header.playlist_id.is_some() && header.editable {
             let edit = lines.icons.get_edit();
             lines.glyph("Edit playlist", edit, Action::EditPlaylist);
+            // Liked Music keeps the order songs were liked in.
+            if songs.len() > 1 && header.playlist_id.as_deref() != Some("LM") {
+                let edit = lines.icons.get_edit();
+                lines.glyph("Edit order", edit, Action::EditOrder);
+            }
         }
         self.copy_line(lines, &open, &header.title);
         self.sync_lines(lines, &open, &header.title);
@@ -400,6 +432,20 @@ impl App {
     }
 
     /// The library or one of its lists, where everything shown is saved.
+    /// Whether a playlist in a list is the user's own: its page said so
+    /// before, or its subtitle names them ("Playlist • Eli Zac • 5 tracks").
+    fn is_own(&self, item: &Item) -> bool {
+        let Some(id) = item.browse_id.as_deref().filter(|id| id.starts_with("VL")) else { return false };
+        if !self.client.signed_in() || matches!(id, "VLLM" | "VLSE") {
+            return false;
+        }
+        if OWN.with(|own| own.borrow().contains(id)) {
+            return true;
+        }
+        let name = self.ui.get_account_name();
+        !name.is_empty() && item.subtitle.split(" • ").any(|part| part.trim() == name.as_str())
+    }
+
     pub(crate) fn on_library_page(&self) -> bool {
         match self.history.borrow().last() {
             Some(crate::Route::Library) => true,
@@ -539,6 +585,20 @@ impl App {
                 });
             }
             Action::EditPlaylist => self.edit_playlist_show(),
+            Action::EditPlaylistOf(id) => self.edit_playlist_of(id),
+            Action::FindAlbum(item) => {
+                // Home's cards and search rows name no album: the song's
+                // up-next list does (`song_version::album_of`).
+                let client = self.client.clone();
+                self.api.run(move || {
+                    let found = tonearm_core::song_version::album_of(&client, &item);
+                    on_ui(move |app| match found {
+                        Some((_, id)) => app.open_browse(&id),
+                        None => app.toast_problem(format!("No album found for {}", item.title)),
+                    });
+                });
+            }
+            Action::EditOrder => self.reorder_open(),
             Action::Pin(item) => self.toggle_pin(&item),
             Action::CopyToYouTube(id, title) => self.copy_spotify(id, title),
             Action::StartSync(id, title) => self.start_sync(id, title),

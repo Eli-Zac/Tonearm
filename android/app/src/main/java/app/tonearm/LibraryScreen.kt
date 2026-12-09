@@ -3,8 +3,10 @@ package app.tonearm
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,16 +30,39 @@ import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.ItemKind
 import uniffi.tonearm_android.Tonearm as Core
 
-/** Liked Music and Episodes for later: shortcuts at the top, not rows. */
-private const val LIKED = "VLLM"
+/** Episodes for later: under the Podcasts chip. */
 private const val EPISODES = "VLSE"
+
+/** How Library orders its list, as Spotify's "Sort by". */
+private enum class Sort(val label: String) {
+    /** YouTube Music's own order: what was played or changed last first. */
+    Recents("Recents"),
+    Alphabetical("Alphabetical"),
+    /** By who made it: the artist, or the playlist's maker. */
+    Creator("Creator"),
+}
+
+/** Library's sort and list or grid, kept on the phone between visits. */
+private object LibraryLook {
+    private const val PREFS = "library"
+    fun sort(context: android.content.Context) =
+        Sort.entries.getOrNull(context.getSharedPreferences(PREFS, 0).getInt("sort", 0)) ?: Sort.Recents
+    fun grid(context: android.content.Context) = context.getSharedPreferences(PREFS, 0).getBoolean("grid", false)
+    fun save(context: android.content.Context, sort: Sort, grid: Boolean) {
+        context.getSharedPreferences(PREFS, 0).edit().putInt("sort", sort.ordinal).putBoolean("grid", grid).apply()
+    }
+}
 
 /** What the library's chips show. */
 private enum class Shown(val label: String, val kind: ItemKind?) {
     All("All", null),
     Playlists("Playlists", ItemKind.PLAYLIST),
+    /** Episodes for later and saved shows, as Spotify's Podcasts. */
+    Podcasts("Podcasts", null),
     Albums("Albums", ItemKind.ALBUM),
     Artists("Artists", ItemKind.ARTIST),
+    /** The songs saved on the phone, listed here as Spotify does. */
+    Downloads("Downloads", null),
     /** A list of its own, and a chip only while Spotify is signed in. */
     Spotify("Spotify", null),
 }
@@ -113,17 +140,39 @@ private object LibraryStore {
  * list, with Downloads above both.
  */
 @Composable
-fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
+fun LibraryScreen(
+    core: Core,
+    actions: Actions,
+    epoch: Int,
+    buttons: @Composable RowScope.() -> Unit,
+    onNew: () -> Unit,
+    onSpotifySignIn: () -> Unit,
+    onSignIn: () -> Unit,
+) {
     var items by remember(epoch) { mutableStateOf(LibraryStore.kept(epoch)) }
     var error by remember(epoch) { mutableStateOf<String?>(null) }
     var shown by rememberSaveable { mutableStateOf(Shown.All) }
-    var byName by rememberSaveable { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var sort by remember { mutableStateOf(LibraryLook.sort(context)) }
+    var grid by remember { mutableStateOf(LibraryLook.grid(context)) }
+    LaunchedEffect(sort, grid) { LibraryLook.save(context, sort, grid) }
     val spotifyLinked = remember { core.connections().canvasLinked }
+    // Signed in to YouTube Music: checked again as the library is.
+    val signedIn = remember(epoch) { core.signedIn() }
     if (!spotifyLinked) {
         LibraryStore.spotify = null
         if (shown == Shown.Spotify) shown = Shown.All
     }
     val onSpotify = shown == Shown.Spotify
+    val onDownloads = shown == Shown.Downloads
+    // The Downloads chip's songs, read again as songs land or go.
+    val saved = LocalDownloads.current.saved
+    var downloaded by remember { mutableStateOf<List<Item>?>(null) }
+    LaunchedEffect(onDownloads, saved) {
+        if (!onDownloads) return@LaunchedEffect
+        downloaded = withContext(Dispatchers.IO) { core.downloadsPage() }
+            .shelves.flatMap { it.items }.filter { it.videoId != null }
+    }
     var spotify by remember { mutableStateOf(LibraryStore.spotify) }
     var spotifyError by remember { mutableStateOf<String?>(null) }
     // Read only once its chip is chosen. The core keeps it a few minutes.
@@ -147,16 +196,39 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
         }
     }
     val all = items.orEmpty()
-    val liked = all.firstOrNull { it.browseId == LIKED }
-    val episodes = all.firstOrNull { it.browseId == EPISODES }
-    // The list the chip shows: YouTube Music's library, or Spotify's.
-    val loaded = if (onSpotify) spotify else items
+    // The list the chip shows: YouTube Music's library, Spotify's, or the
+    // downloads. Liked Music and Episodes for later are rows like the rest.
+    val loaded = when {
+        onSpotify -> spotify
+        onDownloads -> downloaded
+        else -> items
+    }
     // What was shown stays up when a newer Spotify list will not load.
-    val failure = if (onSpotify) spotifyError.takeIf { spotify == null } else error
-    val rows = remember(all, spotify, shown, byName) {
-        val from = if (onSpotify) spotify.orEmpty() else all.filter { it.browseId != LIKED && it.browseId != EPISODES }
-        from.filter { shown.kind == null || it.kind == shown.kind }
-            .let { list -> if (byName) list.sortedBy { it.title.lowercase() } else list }
+    val failure = when {
+        onSpotify -> spotifyError.takeIf { spotify == null }
+        onDownloads -> null
+        else -> error
+    }
+    val rows = remember(all, spotify, downloaded, shown, sort) {
+        val from = when {
+            onSpotify -> spotify.orEmpty()
+            onDownloads -> downloaded.orEmpty()
+            else -> all
+        }
+        from.filter {
+            when (shown) {
+                Shown.Podcasts -> it.isPodcast()
+                // Episodes for later is a podcast list, under Podcasts.
+                Shown.Playlists -> it.kind == ItemKind.PLAYLIST && !it.isPodcast()
+                else -> shown.kind == null || it.kind == shown.kind
+            }
+        }.let { list ->
+            when (sort) {
+                Sort.Recents -> list
+                Sort.Alphabetical -> list.sortedBy { it.title.lowercase() }
+                Sort.Creator -> list.sortedBy { it.creator().lowercase() }
+            }
+        }
     }
 
     val state = rememberLazyListState(LibraryStore.index, LibraryStore.offset)
@@ -166,48 +238,63 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
             LibraryStore.offset = state.firstVisibleItemScrollOffset
         }
     }
-    val scrolled by remember { derivedStateOf { state.scrolledDown() } }
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp + LocalUnderPlayer.current)) {
-        item(contentType = "heading") { Box(Modifier.statusBarsPadding()) { TabHeading("Library") } }
-        item(contentType = "chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(Shown.entries.filter { it != Shown.Spotify || spotifyLinked }) { s ->
-                    Chip(s.label, selected = s == shown) { shown = if (s == shown) Shown.All else s }
-                }
+    // The title and chips stay put as the list scrolls, as Spotify's.
+    PinnedHeaderPage("library", state, header = {
+        TabHeading("Library", buttons)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(Shown.entries.filter { it != Shown.Spotify || spotifyLinked }) { s ->
+                Chip(s.label, selected = s == shown) { shown = if (s == shown) Shown.All else s }
             }
         }
-        item(contentType = "shortcuts") {
-            Shortcuts(core, liked, episodes, loading = items == null && error == null, actions)
+    }) {
+    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp + LocalUnderPlayer.current)) {
+        item(contentType = "space") { PinnedSpace() }
+        // Not signed in: a way in from here, as on Windows.
+        if (!signedIn) item(contentType = "signin") {
+            SignInBanner(brandYouTube, R.drawable.logo_youtubemusic, "Sign in to YouTube Music",
+                "Your library, playlists and liked songs here", "Sign in", onSignIn)
         }
-        item(contentType = "sort") {
+        if (!spotifyLinked) item(contentType = "spotify") {
+            SignInBanner(brandSpotify, R.drawable.logo_spotify, "Connect Spotify",
+                "Your playlists here, synced with YouTube Music", "Connect", onSpotifySignIn)
+        }
+        // Signed out, YouTube Music's list has nothing to show: the banner
+        // above stands for it.
+        if (signedIn || onSpotify || onDownloads) item(contentType = "sort") {
             Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 18.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Dim(
-                    when {
-                        loaded == null -> " "
-                        rows.size == 1 -> "1 item"
-                        else -> "${rows.size} items"
-                    },
-                    13.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    Modifier.height(32.dp).clip(Tonearm.iconShape)
-                        .clickable { byName = !byName }
+                Row(
+                    Modifier.height(40.dp).clip(Tonearm.iconShape)
+                        .clickable {
+                            Choices.open = ChoiceRequest("Sort by", Sort.entries.map { it.label }, sort.ordinal) { sort = Sort.entries[it] }
+                        }
                         .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(painterResource(R.drawable.ic_sort), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Tonearm.text))
+                    Title(sort.label, size = 14.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { grid = !grid },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Title(if (byName) "A to Z" else "Recent activity", size = 13.sp, color = Tonearm.dim)
+                    Image(
+                        painterResource(if (grid) R.drawable.ic_view_list else R.drawable.ic_view_grid),
+                        if (grid) "Show as a list" else "Show as a grid",
+                        Modifier.size(22.dp), colorFilter = ColorFilter.tint(Tonearm.text),
+                    )
                 }
             }
         }
         when {
+            !signedIn && !onSpotify && !onDownloads -> {}
             failure != null -> item { Message(failure) }
             loaded == null -> items(8) { RowSkeleton(it + 2) }
             rows.isEmpty() -> item {
@@ -216,8 +303,35 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
                 )
             }
+            grid -> items(rows.chunked(3), key = { line -> line.first().let { it.browseId ?: it.videoId ?: it.title } }, contentType = { "grid" }) { line ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    line.forEach { item ->
+                        GridTile(
+                            item, Modifier.weight(1f),
+                            onClick = {
+                                when {
+                                    onDownloads -> actions.playList(rows, rows.indexOf(item))
+                                    onSpotify -> actions.open(item.browseId!!, null, item.title)
+                                    else -> actions.tap(item)
+                                }
+                            },
+                            onLongClick = if (onSpotify) null else ({ actions.menu(item) }),
+                        )
+                    }
+                    repeat(3 - line.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
             else -> items(rows, key = { it.browseId ?: it.videoId ?: it.title }, contentType = { "row" }) { item ->
-                if (onSpotify) {
+                if (onDownloads) {
+                    // Plays from it, the downloads after it next, as the
+                    // Downloads page does.
+                    SwipeRow(onQueue = { actions.addToQueue(item) }) {
+                        ItemRow(item, playing = false, onClick = { actions.playList(rows, rows.indexOf(item)) }, onPlay = { actions.menu(item) })
+                    }
+                } else if (onSpotify) {
                     // Only to open: Quick access and the menu would offer
                     // to play it.
                     ItemRow(item, playing = false, onClick = { actions.open(item.browseId!!, null, item.title) })
@@ -230,7 +344,7 @@ fun LibraryScreen(core: Core, actions: Actions, epoch: Int, onNew: () -> Unit) {
             }
         }
     }
-    StatusBar(scrolled)
+    }
     FloatingButton("New", compact = scrollingDown(state), Modifier.align(Alignment.BottomEnd).padding(16.dp).padding(bottom = LocalUnderPlayer.current), onNew)
     }
 }
@@ -254,56 +368,60 @@ private fun scrollingDown(state: LazyListState): Boolean {
     return down
 }
 
-/** Liked Music and Downloads side by side, and Episodes for later under
- *  them when the library has it. Downloads is there even when the library
- *  can't load, so offline songs are always a tap away. */
+
+
+/** A service's sign in, offered in Library while it is not connected
+ *  (YouTube Music, Spotify): the brand colour, its logo large and faint at
+ *  the right, and a button, as the desktop's strip. */
 @Composable
-private fun Shortcuts(core: Core, liked: Item?, episodes: Item?, loading: Boolean, actions: Actions) {
-    val downloads = LocalDownloads.current
-    val summary by produceState("", downloads.saved) {
-        value = withContext(Dispatchers.IO) { core.downloadsSummary() }
-    }
-    Column(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+private fun SignInBanner(brand: Color, logo: Int, title: String, line: String, button: String, onConnect: () -> Unit) {
+    Box(
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp).fillMaxWidth()
+            .clip(Tonearm.panelShape).background(brand)
+            .clickable(onClick = onConnect),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val half = Modifier.weight(1f)
-            when {
-                liked != null -> Shortcut(liked.title, "", half, art = { Art(liked.thumb, 56.dp, RoundedCornerShape(0.dp)) }) {
-                    actions.tap(liked)
-                }
-                loading -> Bone(half.height(56.dp), RoundedCornerShape(CHIP_RADIUS))
-                else -> Spacer(half)
-            }
-            Shortcut("Downloads", summary, half, art = { DownloadsTile(56.dp, RoundedCornerShape(0.dp)) }) {
-                actions.open(DOWNLOADS_ROUTE, null, "Downloads")
-            }
+        // In a box the banner's size, so the big faint logo never sets
+        // its height.
+        Box(Modifier.matchParentSize()) {
+            Image(
+                painterResource(logo), null,
+                Modifier.align(Alignment.CenterEnd).offset(x = 36.dp).requiredSize(140.dp),
+                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.12f)),
+            )
         }
-        if (episodes != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Shortcut(episodes.title, "", Modifier.weight(1f), art = { Art(episodes.thumb, 56.dp, RoundedCornerShape(0.dp)) }) {
-                    actions.tap(episodes)
-                }
-                Spacer(Modifier.weight(1f))
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painterResource(logo), null, Modifier.size(40.dp),
+                colorFilter = ColorFilter.tint(Color.White),
+            )
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Title(title, 17.sp, Color.White, FontWeight.Bold)
+                Title(line, 13.sp, Color.White.copy(alpha = 0.85f), FontWeight.Normal, lines = 2)
             }
+            PillButton(button, primary = true, onClick = onConnect)
         }
     }
 }
 
-/** A shortcut: art at the left of a faintly lit tile, as the chips are. */
+/** Episodes for later, or a saved show. */
+private fun Item.isPodcast() =
+    browseId == EPISODES || browseId?.startsWith("MPSP") == true || subtitle.startsWith("Podcast")
+
+/** Who made it, for the Creator order: the artist, else the part of the
+ *  line under the title after its kind ("Playlist • Eli" gives "Eli"). */
+private fun Item.creator(): String =
+    artist.ifEmpty { subtitle.split(" • ").getOrNull(1) ?: subtitle }
+
+/** One of the grid's covers, with its title and line under it. Artists
+ *  are round, as in the list. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Shortcut(title: String, line: String, modifier: Modifier, art: @Composable () -> Unit, onClick: () -> Unit) {
-    Row(
-        modifier.height(56.dp).clip(RoundedCornerShape(CHIP_RADIUS)).background(Color(0x14FFFFFF)).clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        art()
-        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            // "Auto playlist" says nothing here, so those have no line and
-            // their titles get two.
-            Title(title, size = 14.sp, lines = if (line.isEmpty()) 2 else 1)
-            if (line.isNotEmpty()) Dim(line, 12.sp)
+private fun GridTile(item: Item, modifier: Modifier, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
+    Column(modifier.clip(Tonearm.rowShape).combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            Art(item.thumb, maxWidth, if (item.round()) androidx.compose.foundation.shape.CircleShape else Tonearm.artShape(maxWidth))
         }
+        Title(item.title, size = 14.sp, modifier = Modifier.padding(top = 8.dp))
+        Dim(item.subtitle, 12.sp, modifier = Modifier.padding(bottom = 6.dp))
     }
 }

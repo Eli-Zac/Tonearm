@@ -36,7 +36,7 @@ private var moodsPage: Page? = null
  * stripe down its left edge. A button opens that mood's page.
  */
 @Composable
-fun MoodsGrid(core: Core, onOpen: (Item) -> Unit) {
+fun MoodsGrid(core: Core, state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(), onOpen: (Item) -> Unit) {
     val page by produceState(moodsPage) {
         if (value == null) {
             value = withContext(Dispatchers.IO) { runCatching { core.browse(MOODS, null) }.getOrNull() }
@@ -44,16 +44,19 @@ fun MoodsGrid(core: Core, onOpen: (Item) -> Unit) {
         }
     }
     val shown = page
+    // Under a pinned header (Search's box): it starts below it, and scrolls
+    // up under it.
+    val pinned = LocalPinnedHeight.current
     if (shown == null) {
-        MoodsSkeleton()
+        Box(Modifier.padding(top = pinned)) { MoodsSkeleton() }
         return
     }
     val shelves = shown.shelves.filter { s -> s.items.any { it.color != null } }
     if (shelves.isEmpty()) {
-        Message("Search songs, albums, artists and playlists")
+        Box(Modifier.padding(top = pinned)) { Message("Search songs, albums, artists and playlists") }
         return
     }
-    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+    LazyColumn(state = state, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pinned, bottom = 24.dp)) {
         shelves.forEach { shelf ->
             if (shelf.title.isNotEmpty()) {
                 item(contentType = "title") {
@@ -86,7 +89,7 @@ private fun MoodButton(item: Item, modifier: Modifier, onClick: () -> Unit) {
         )
     }
     Box(
-        modifier.height(64.dp).clip(RoundedCornerShape(Tonearm.radius)).background(fill).clickable(onClick = onClick)
+        modifier.height(64.dp).clip(Tonearm.tileShape).background(fill).clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -98,11 +101,11 @@ private fun MoodButton(item: Item, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 private fun MoodsSkeleton() {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Bone(Modifier.padding(top = 22.dp, bottom = 12.dp).width(170.dp).height(20.dp), RoundedCornerShape(7.dp))
+        Bone(Modifier.padding(top = 22.dp, bottom = 12.dp).width(170.dp).height(20.dp), Tonearm.textBone)
         repeat(7) {
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Bone(Modifier.weight(1f).height(64.dp), RoundedCornerShape(Tonearm.radius))
-                Bone(Modifier.weight(1f).height(64.dp), RoundedCornerShape(Tonearm.radius))
+                Bone(Modifier.weight(1f).height(64.dp), Tonearm.tileShape)
+                Bone(Modifier.weight(1f).height(64.dp), Tonearm.tileShape)
             }
         }
     }

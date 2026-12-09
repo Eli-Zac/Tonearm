@@ -241,7 +241,7 @@ fun SongListener(
            DragToClose(true, onClose) {
             Box(
                 Modifier.fillMaxSize()
-                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .clip(Tonearm.sheetShape)
                     .background(Tonearm.bg)
             ) {
             // Once found, Now playing's flowing wash of the cover's colours
@@ -307,9 +307,9 @@ fun SongListener(
                                     scaleX = s
                                     scaleY = s
                                 }
-                                .clip(RoundedCornerShape(18.dp)).background(Tonearm.raised),
+                                .clip(Tonearm.artShape(COVER)).background(Tonearm.raised),
                         ) {
-                            Art(song.cover.ifEmpty { match?.thumb }, COVER, RoundedCornerShape(18.dp))
+                            Art(song.cover.ifEmpty { match?.thumb }, COVER, Tonearm.artShape(COVER))
                             // The album's moving cover, as Now playing shows it.
                             motion?.let { MotionCover(it, Modifier.fillMaxSize()) }
                         }
@@ -366,10 +366,7 @@ fun SongListener(
                 }
             }
             // The sheet's handle.
-            Box(
-                Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.35f)),
-            )
+            GrabBar(Modifier.align(Alignment.TopCenter).padding(top = 10.dp), Color.White.copy(alpha = 0.35f))
             }
            }
           }

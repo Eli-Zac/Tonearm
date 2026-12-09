@@ -1,0 +1,8 @@
+# Code Android compiles ahead of time, on top of the libraries' own
+# profiles. Without it a freshly installed Tonearm runs its screens through
+# the interpreter until the phone's overnight compile, and stutters.
+# All of the app and its bindings to the core: small enough to compile whole.
+HSPLapp/tonearm/**->**(**)**
+Lapp/tonearm/**;
+HSPLuniffi/**->**(**)**
+Luniffi/**;

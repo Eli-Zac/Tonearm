@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<!-- The cards Tonearm shows in a chat with an AI assistant (MCP Apps,
+     modelcontextprotocol.io/extensions/apps). assistants.rs serves this page
+     and sends what it shows as "tonearm/card" in a tool's answer's _meta.
+     Claude passes _meta on only for calls the page itself makes, so without
+     it the page asks for it (card_player's "shown"). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tonearm</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --text: var(--color-text-primary, light-dark(#1b1b1f, #f5f5f7));
+    --dim: var(--color-text-secondary, light-dark(#62626c, #a6a6b0));
+    --panel: var(--color-background-secondary, light-dark(#f5f4f2, #1d1d21));
+    --line: var(--color-border-tertiary, light-dark(#0000001a, #ffffff1a));
+    --hover: light-dark(#0000000d, #ffffff12);
+    --accent: light-dark(#d9294a, #ff4f6d);
+    --in: light-dark(#2674cf, #5aa9ff);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: transparent; }
+  body { font: 400 14px/20px var(--font-sans, system-ui, sans-serif); color: var(--text); }
+  [hidden] { display: none !important; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  svg { display: block; fill: currentColor; }
+  .card { position: relative; overflow: hidden; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
+  .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dim { color: var(--dim); }
+  .strong { font-weight: 600; }
+  .small { font-size: 12px; line-height: 16px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .logo { width: 20px; height: 20px; flex: none; }
+  .cover { position: relative; flex: none; overflow: hidden; border-radius: 6px; background: #80808033; display: grid; place-items: center; }
+  .cover svg { width: 40%; opacity: .5; }
+  .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .round { border-radius: 50%; }
+
+  /* The player: white on the cover's own colours, in either theme. */
+  .player { color: #fff; background: #26262c; border: 0; padding: 16px; --dim: #ffffffc4; }
+  .player .back { position: absolute; inset: -40px; width: calc(100% + 80px); height: calc(100% + 80px); object-fit: cover; filter: blur(36px) saturate(1.5); }
+  .player .shade { position: absolute; inset: 0; background: #0000008c; }
+  .player .in { position: relative; display: flex; gap: 16px; align-items: center; }
+  .player .cover { width: 112px; height: 112px; border-radius: 10px; }
+  .player .side { flex: 1; min-width: 0; }
+  .player .top { display: flex; align-items: flex-start; gap: 12px; }
+  .player .top > div { flex: 1; min-width: 0; }
+  .player .title { font-size: 18px; line-height: 24px; font-weight: 600; }
+  .player .top .dim { min-height: 20px; }
+  .player .top .facts { min-height: 16px; margin-top: 2px; }
+  .player .bottom { display: flex; align-items: center; gap: 8px; margin: 8px 0 0 -8px; }
+  .icon { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+  .icon:hover { background: #ffffff24; }
+  .icon svg { width: 20px; height: 20px; }
+  .icon.main { background: #fff; color: #111; }
+  .icon.main:hover { background: #ffffffd9; }
+  .off .bottom .icon, .off .seek { opacity: .35; pointer-events: none; }
+  .seek { flex: 1; min-width: 0; height: 20px; margin: 0 4px; appearance: none; background: none; cursor: pointer; }
+  .seek::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, #fff var(--at, 0%), #ffffff4d var(--at, 0%)); }
+  .seek::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: #fff; opacity: 0; }
+  .seek:hover::-webkit-slider-thumb, .seek:focus-visible::-webkit-slider-thumb { opacity: 1; }
+  .seek::-moz-range-track { height: 4px; border-radius: 2px; background: #ffffff4d; }
+  .seek::-moz-range-progress { height: 4px; border-radius: 2px; background: #fff; }
+  .seek::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: #fff; }
+
+  .head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; }
+  .head .one { flex: 1; min-width: 0; }
+  .row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px 16px; text-align: left; }
+  .row:hover, .more:hover { background: var(--hover); }
+  .row:focus-visible, .more:focus-visible { outline-offset: -2px; }
+  .row .cover { width: 44px; height: 44px; }
+  .row .cover.round { border-radius: 50%; }
+  .row .what { flex: 1; min-width: 0; }
+  .row .over { position: absolute; inset: 0; display: grid; place-items: center; background: #0000008c; color: #fff; opacity: 0; }
+  .row .over svg { width: 20px; height: 20px; opacity: 1; }
+  .row:hover .over, .row:focus-visible .over { opacity: 1; }
+  .row.on .name { color: var(--accent); }
+  .more { width: 100%; height: 44px; margin-top: 4px; border-top: 1px solid var(--line); }
+  .list { padding-bottom: 8px; }
+  .list.cut { padding-bottom: 0; }
+
+  .song, .mix { padding: 16px; }
+  .song .in { display: flex; gap: 16px; align-items: center; }
+  .song .cover { width: 72px; height: 72px; border-radius: 10px; }
+  .song .in > div:nth-child(2) { flex: 1; min-width: 0; }
+  .facts4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 12px; margin-top: 16px; }
+  .facts4 b { display: block; font-size: 18px; line-height: 24px; font-weight: 600; }
+  .parts { position: relative; height: 28px; margin-top: 16px; border-radius: 6px; background: var(--hover); overflow: hidden; }
+  .parts i { position: absolute; top: 0; bottom: 0; }
+  .parts .sung { top: 8px; bottom: 8px; border-radius: 4px; background: var(--accent); opacity: .75; }
+  .parts .cut { width: 1px; background: var(--dim); opacity: .6; }
+  .under { display: flex; gap: 16px; margin-top: 6px; }
+  .under span { display: inline-flex; align-items: center; gap: 6px; }
+  .under i { width: 12px; height: 8px; border-radius: 3px; background: var(--accent); opacity: .75; }
+  .under i.cut { width: 1px; height: 12px; border-radius: 0; background: var(--dim); }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pair > div { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .pair > div > div:last-child { flex: 1; min-width: 0; }
+  .pair .cover { width: 56px; height: 56px; border-radius: 8px; }
+  .lanes { position: relative; height: 44px; margin: 16px 0 12px; }
+  .lanes i { position: absolute; height: 18px; border-radius: 5px; }
+  .lanes .a { left: 0; width: 65%; top: 0; background: linear-gradient(to right, var(--accent) 54%, transparent); }
+  .lanes .b { right: 0; width: 65%; bottom: 0; background: linear-gradient(to left, var(--in) 54%, transparent); }
+  .foot { display: flex; align-items: center; gap: 12px; }
+  .foot > div { flex: 1; min-width: 0; }
+  .word { height: 36px; padding: 0 16px; border-radius: 10px; font-weight: 600; background: var(--text); color: var(--panel); flex: none; }
+  .word:hover { opacity: .85; }
+  .problem { padding: 8px 4px 0; color: var(--dim); }
+  @media (max-width: 420px) {
+    .player .cover { width: 72px; height: 72px; }
+    .player .in { gap: 12px; }
+    .player .time { display: none; }
+    .pair { grid-template-columns: 1fr; gap: 10px; }
+  }
+</style>
+</head>
+<body>
+<main id="main"></main>
+<div id="problem" class="problem small" role="status" hidden></div>
+<script>
+"use strict";
+const PATHS = {
+  play: "M7 4.6v14.8c0 .8.9 1.3 1.6.9l11.6-7.4c.6-.4.6-1.4 0-1.8L8.600 3.700C7.900 3.300 7 3.800 7 4.600z",
+  pause: "M7.500 4h2A1.500 1.500 0 0 1 11 5.500v13A1.500 1.500 0 0 1 9.500 20h-2A1.500 1.500 0 0 1 6 18.500v-13A1.500 1.500 0 0 1 7.500 4zm7 0h2A1.500 1.500 0 0 1 18 5.500v13a1.500 1.500 0 0 1-1.500 1.500h-2a1.500 1.500 0 0 1-1.500-1.500v-13A1.500 1.500 0 0 1 14.500 4z",
+  next: "M5 5.400v13.200c0 .8.900 1.200 1.500.800L16 13v5.500a1 1 0 0 0 2 0v-13a1 1 0 0 0-2 0V11L6.500 4.600C5.900 4.200 5 4.600 5 5.400z",
+  previous: "M19 5.400v13.200c0 .8-.9 1.200-1.500.8L8 13v5.500a1 1 0 0 1-2 0v-13a1 1 0 0 1 2 0V11l9.500-6.400c.6-.4 1.500 0 1.500.8z",
+  note: "M9 17.500V6.200c0-.5.300-.9.800-1l8-1.700c.6-.1 1.200.3 1.200 1v10.800a3 3 0 1 1-2-2.800V8.200l-6 1.300v8a3 3 0 1 1-2-2.800z",
+};
+
+// Everything shown is set as text or as an attribute, never as HTML: titles
+// come from YouTube.
+function el(tag, set = {}, ...inside) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(set)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  e.append(...inside.filter((x) => x != null));
+  return e;
+}
+function drawn(tag, set, ...inside) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(set)) e.setAttribute(k, v);
+  e.append(...inside);
+  return e;
+}
+const icon = (name) => drawn("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, drawn("path", { d: PATHS[name] }));
+function logo() {
+  const bars = [[10.6, 28, 8], [19.8, 22, 20], [29, 16, 32], [38.2, 22, 20], [47.4, 28, 8]]
+    .map(([x, y, h]) => drawn("rect", { x, y: y - 3, width: 6, height: h + 6, rx: 3, fill: "#fff" }));
+  return drawn("svg", { viewBox: "0 0 64 64", class: "logo", role: "img", "aria-label": "Tonearm" },
+    drawn("circle", { cx: 32, cy: 32, r: 30, fill: "#ec3440" }), ...bars);
+}
+function picture(url, set = {}) {
+  if (!/^https:/.test(url || "")) return null;
+  return el("img", { src: url, alt: "", referrerpolicy: "no-referrer", onerror: (e) => e.target.remove(), ...set });
+}
+const cover = (song, round) => el("div", { class: round ? "cover round" : "cover" }, icon("note"), picture(song.cover));
+const seconds = (clock) => (clock || "0").split(":").reduce((all, part) => all * 60 + (+part || 0), 0);
+const clock = (s) => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, two = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+};
+const sound = (song) => [song.bpm && `${Math.round(song.bpm)} BPM`, song.key && (song.camelot ? `${song.key} (${song.camelot})` : song.key)].filter(Boolean).join(" · ");
+
+const main = document.getElementById("main"), problem = document.getElementById("problem");
+function tell(message) {
+  problem.textContent = message || "";
+  problem.hidden = !message;
+}
+
+// ------------------------------------------------------------ the chat app
+
+let last = 0;
+const waiting = new Map();
+const post = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+const request = (method, params) => new Promise((done, failed) => {
+  waiting.set(++last, { done, failed });
+  post({ id: last, method, params });
+});
+async function call(name, args, quiet) {
+  if (!quiet) tell();
+  try {
+    const result = await request("tools/call", { name, arguments: args });
+    if (result.isError) throw new Error(result.content?.[0]?.text);
+    return result;
+  } catch (e) {
+    if (!quiet) tell(e?.message || "Tonearm didn't answer.");
+    return null;
+  }
+}
+
+function dress(context) {
+  const root = document.documentElement;
+  if (context?.theme) root.style.colorScheme = context.theme;
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) {
+    if (name.startsWith("--") && value) root.style.setProperty(name, value);
+  }
+  const fonts = context?.styles?.css?.fonts;
+  if (fonts && !document.getElementById("fonts")) {
+    const style = el("style", { id: "fonts" });
+    style.textContent = fonts;
+    document.head.append(style);
+  }
+}
+
+addEventListener("message", (event) => {
+  const m = event.data;
+  if (event.source !== parent || m?.jsonrpc !== "2.0") return;
+  if (!m.method) {
+    const asked = waiting.get(m.id);
+    waiting.delete(m.id);
+    if (m.error) asked?.failed(new Error(m.error.message));
+    else asked?.done(m.result || {});
+  } else if (m.method === "ui/notifications/tool-input") {
+    given = m.params?.arguments || {};
+  } else if (m.method === "ui/notifications/tool-result") {
+    show(m.params);
+  } else if (m.method === "ui/notifications/host-context-changed") {
+    dress(m.params);
+  } else if (m.id != null) {
+    if (m.method === "ui/resource-teardown") stopPlayer();
+    post(["ui/resource-teardown", "ping"].includes(m.method) ? { id: m.id, result: {} } : { id: m.id, error: { code: -32601, message: "Method not found" } });
+  }
+});
+
+// --------------------------------------------------------------- the cards
+
+// What the tool was asked.
+let given = {};
+const cardOf = (result) => result?._meta?.["tonearm/card"];
+
+// The tool an answer came from, and as much of its card as the answer says:
+// all but the covers.
+function guess(text) {
+  let said = {};
+  try { said = JSON.parse(text) || {}; } catch {}
+  if (given.from_id) return { tool: "set_transition" };
+  if (said.sound !== undefined) return { tool: "song_info", card: { kind: "song", song: { ...said.song, sound: said.sound } } };
+  if (said.current !== undefined) return { tool: "get_queue", card: { kind: "queue", title: "Queue", rows: [said.current, ...(said.next || [])].filter(Boolean) } };
+  if (given.title) return { tool: "show_songs", card: said.shown && { kind: "list", title: given.title, rows: said.shown } };
+  if (said.playing !== undefined) return { tool: "now_playing", card: { kind: "player", ...said } };
+  // Just started: what the answer names, until Tonearm says more.
+  const named = /^Playing (?:\d+ songs, starting with )?(.+?)(?: by (.+))?\.$/.exec(text.trim());
+  return { tool: "play", card: { kind: "player", playing: true, song: { title: named?.[1] || "\u00a0", artist: named?.[2] || "" } } };
+}
+
+function draw(card) {
+  stopPlayer();
+  const make = { player, list, queue: list, song: about, mix }[card?.kind];
+  main.replaceChildren(...(make ? [make(card)] : []));
+}
+
+async function show(result) {
+  if (!result || result.isError) return draw(null);
+  const whole = cardOf(result);
+  if (whole) return draw(whole);
+  const text = result.content?.find((c) => c.type === "text")?.text || "";
+  const { tool, card } = guess(text);
+  if (card) draw(card);
+  // The player asks for itself.
+  if (card?.kind === "player") return;
+  const filled = cardOf(await call("card_player", { shown: { tool, arguments: given, text } }, true));
+  // Tonearm forgets what it listed once closed: an old chat's list stays
+  // whole rather than lose rows.
+  if (filled && (filled.rows?.length ?? 0) >= (card?.rows?.length ?? 0)) draw(filled);
+}
+
+let ticking = 0, polling = 0;
+function stopPlayer() {
+  clearInterval(ticking);
+  clearTimeout(polling);
+}
+
+function player(first) {
+  let now, dragging = false, live = false, busy = false, reached = false;
+  const back = el("div"), art = el("div"), title = el("div", { class: "title one" }), artist = el("div", { class: "dim one" });
+  const facts = el("div", { class: "facts small dim one" });
+  const at = el("span", { class: "time small dim num" }), length = el("span", { class: "time small dim num" });
+  const seek = el("input", { class: "seek", type: "range", min: 0, max: 1000, value: 0, "aria-label": "Seek" });
+  const button = (name, label, action, main) => el("button", { class: main ? "icon main" : "icon", "aria-label": label, onclick: () => press({ action }) }, icon(name));
+  const toggle = button("play", "Play", "toggle", true);
+
+  function place() {
+    const total = seconds(now.length), since = now.playing && now.at ? (Date.now() - now.at) / 1000 : 0;
+    // An old card in an old chat: the song ended long ago.
+    const over = total > 0 && seconds(now.position) + since > total + 2;
+    return { total, over, here: over ? 0 : Math.min(seconds(now.position) + since, total || Infinity) };
+  }
+  function tick() {
+    const { total, over, here } = place();
+    const playing = now.playing && !over;
+    if (toggle.dataset.playing !== String(playing)) {
+      toggle.dataset.playing = playing;
+      toggle.setAttribute("aria-label", playing ? "Pause" : "Play");
+      toggle.replaceChildren(icon(playing ? "pause" : "play"));
+    }
+    if (dragging) return;
+    at.textContent = clock(here);
+    length.textContent = clock(total);
+    seek.value = total ? (here / total) * 1000 : 0;
+    seek.style.setProperty("--at", seek.value / 10 + "%");
+  }
+  function set(card) {
+    const song = card.song || { title: "Nothing is playing" };
+    if (!now || now.song?.cover !== song.cover || now.song?.id !== song.id) {
+      back.replaceChildren(...[picture(song.cover, { class: "back" })].filter(Boolean));
+      art.replaceChildren(cover(song));
+    }
+    now = { ...card, song };
+    title.textContent = song.title;
+    artist.textContent = song.artist || "";
+    facts.textContent = sound(song);
+    tick();
+  }
+  async function press(args, quiet) {
+    if (busy || !card.isConnected) return;
+    busy = true;
+    clearTimeout(polling);
+    const began = Date.now();
+    const answer = await call("card_player", args, quiet);
+    busy = false;
+    if (!card.isConnected) return;
+    // Claude can't reach Tonearm from this chat (the connector is off here,
+    // or another chat played it): the controls would only fail.
+    if (!answer && quiet && !reached) {
+      card.classList.add("off");
+      tell("Turn on the Tonearm connector in this chat to control it from here.");
+      return;
+    }
+    if (answer) {
+      reached = true;
+      card.classList.remove("off");
+      tell();
+    }
+    const got = cardOf(answer);
+    if (got?.kind === "player") set(got);
+    // It follows along while calls come back too fast for anyone to have
+    // been asked to allow them.
+    live = !!answer && Date.now() - began < 1500;
+    if (live) polling = setTimeout(follow, 1000);
+  }
+  function follow() {
+    if (!live) return;
+    if (document.hidden || !seen) polling = setTimeout(follow, 2000);
+    else press({}, true).then(() => {
+      clearTimeout(polling);
+      if (live) polling = setTimeout(follow, 3000);
+    });
+  }
+  seek.addEventListener("input", () => {
+    dragging = true;
+    seek.style.setProperty("--at", seek.value / 10 + "%");
+    at.textContent = clock((seek.value / 1000) * seconds(now.length));
+  });
+  seek.addEventListener("change", () => {
+    dragging = false;
+    press({ action: "seek", seconds: (seek.value / 1000) * seconds(now.length) });
+  });
+
+  let seen = true;
+  const card = el("section", { class: "card player" }, back, el("div", { class: "shade" }),
+    el("div", { class: "in" }, art,
+      el("div", { class: "side" },
+        el("div", { class: "top" }, el("div", {}, title, artist, facts), logo()),
+        el("div", { class: "bottom" }, button("previous", "Previous", "previous"), toggle, button("next", "Next", "next"), at, seek, length))));
+  new IntersectionObserver((all) => { seen = all[all.length - 1].isIntersecting; }).observe(card);
+  set(first);
+  ticking = setInterval(tick, 500);
+  // Once it is on the page.
+  polling = setTimeout(() => press({}, true), 0);
+  return card;
+}
+
+const FIRST_ROWS = 6;
+function list(card) {
+  const rows = card.rows || [], isSong = (r) => r.type === "song" || r.type === "video";
+  const lines = rows.map((r, i) => {
+    const line = el("button", { class: card.kind === "queue" && i === 0 ? "row on" : "row", "aria-label": `Play ${r.title}`, onclick: async () => {
+      // A song goes on with the songs under it.
+      const ids = isSong(r) ? rows.slice(i).filter(isSong).map((s) => s.id) : [r.id];
+      const done = await (card.kind === "queue" ? call("card_player", { action: "jump", id: r.id }) : call("play", { ids }));
+      if (done) lines.forEach((l) => l.classList.toggle("on", l === line));
+    } },
+      el("div", { class: r.type === "artist" ? "cover round" : "cover" }, icon("note"), picture(r.cover), el("span", { class: "over" }, icon("play"))),
+      el("div", { class: "what" }, el("div", { class: "name one" }, r.title), el("div", { class: "small dim one" }, r.about || r.type || "")),
+      el("div", { class: "small dim num" }, [r.bpm && `${Math.round(r.bpm)} BPM`, r.camelot].filter(Boolean).join(" · ")));
+    return line;
+  });
+  const out = el("section", { class: "card list" }, el("div", { class: "head" }, el("div", { class: "strong one" }, card.title || "Songs"), logo()), ...lines);
+  // One row over isn't worth a button.
+  if (lines.length > FIRST_ROWS + 1) {
+    const rest = lines.slice(FIRST_ROWS);
+    rest.forEach((l) => { l.hidden = true; });
+    out.classList.add("cut");
+    out.append(el("button", { class: "more small strong", onclick: (e) => {
+      rest.forEach((l) => { l.hidden = false; });
+      out.classList.remove("cut");
+      e.currentTarget.remove();
+    } }, `Show all ${lines.length}`));
+  }
+  return out;
+}
+
+function about({ song }) {
+  const s = song.sound, fact = (name, value) => value ? el("div", {}, el("b", { class: "one num" }, value), el("span", { class: "small dim" }, name)) : null;
+  const total = s?.length, part = (t) => `${(t / total) * 100}%`;
+  const sung = s?.sung || [], cuts = s?.sections_start || [];
+  return el("section", { class: "card song" },
+    el("div", { class: "in" }, cover(song),
+      el("div", {}, el("div", { class: "strong one" }, song.title), el("div", { class: "dim one" }, song.about || "")),
+      el("button", { class: "word", onclick: () => call("play", { ids: [song.id] }) }, "Play")),
+    el("div", { class: "facts4" }, fact("BPM", song.bpm && String(Math.round(song.bpm))), fact("Key", song.key), fact("Camelot", song.camelot), fact("Length", total ? clock(total) : song.length)),
+    total ? el("div", { class: "parts", "aria-hidden": "true" },
+      ...sung.map(([a, b]) => el("i", { class: "sung", style: `left:${part(a)};width:${part(b - a)}` })),
+      ...cuts.map((t) => el("i", { class: "cut", style: `left:${part(t)}` }))) : null,
+    total ? el("div", { class: "under small dim" },
+      sung.length ? el("span", {}, el("i"), "Singing") : null,
+      cuts.length ? el("span", {}, el("i", { class: "cut" }), "Sections") : null) : null);
+}
+
+function mix({ from, to, mix }) {
+  const side = (song) => el("div", {}, cover(song),
+    el("div", {}, el("div", { class: "strong one" }, song.title), el("div", { class: "small dim one" }, song.about || ""), el("div", { class: "small dim one num" }, sound(song))));
+  const how = [mix.style, `${Math.round(mix.seconds_long)} seconds`, mix.beat_matched && "beat matched"].filter(Boolean).join(" · ");
+  return el("section", { class: "card mix" },
+    el("div", { class: "pair" }, side(from), side(to)),
+    el("div", { class: "lanes", "aria-hidden": "true" }, el("i", { class: "a" }), el("i", { class: "b" })),
+    el("div", { class: "foot" },
+      el("div", {}, el("div", { class: "one" }, how), el("div", { class: "small dim one num" }, `Starts at ${clock(mix.starts_at)}`)),
+      el("button", { class: "word", onclick: () => call("preview_transition", { from_id: from.id, to_id: to.id }) }, "Hear it")));
+}
+
+// ---------------------------------------------------------------- starting
+
+request("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  clientInfo: { name: "tonearm-card", version: "1.0.0" },
+  appInfo: { name: "tonearm-card", version: "1.0.0" },
+  capabilities: {},
+  appCapabilities: { availableDisplayModes: ["inline"] },
+}).then((result) => {
+  dress(result.hostContext);
+  post({ method: "ui/notifications/initialized", params: {} });
+  const size = () => {
+    const height = Math.ceil(document.body.getBoundingClientRect().height);
+    if (height) post({ method: "ui/notifications/size-changed", params: { width: Math.ceil(innerWidth), height } });
+  };
+  new ResizeObserver(size).observe(document.body);
+}, () => {});
+</script>
+</body>
+</html>

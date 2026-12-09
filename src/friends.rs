@@ -762,7 +762,7 @@ impl App {
     }
 
     /// One of the profile's settings changed in Settings.
-    fn friends_change(self: &Rc<Self>, changes: serde_json::Value) {
+    pub(crate) fn friends_change(self: &Rc<Self>, changes: serde_json::Value) {
         std::thread::spawn(move || {
             let result = friends::change(changes);
             on_ui(move |app| match result {

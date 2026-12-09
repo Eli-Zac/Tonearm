@@ -49,7 +49,7 @@ import kotlin.math.roundToInt
 
 private val ROW = 60.dp
 /** How the rows passed by a dragged one slide aside, as on desktop. */
-private val slideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+internal val slideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * The queue as a full-screen sheet over Now playing, as Spotify's phone
@@ -88,10 +88,7 @@ private fun QueueSheetBody(
     onClose: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
         Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 20.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Title("Queue", size = 22.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
             // Not in a Party: the Party button opens Start or Join over the
@@ -121,7 +118,7 @@ private fun QueueSheetBody(
 private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: () -> Unit) {
     Column(
         Modifier.padding(horizontal = 8.dp, vertical = 6.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.island).clickable(onClick = onOpen),
+            .clip(Tonearm.tileShape).background(Tonearm.island).clickable(onClick = onOpen),
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Art(ArtProvider.source(now.meta?.artworkUri), 44.dp)
@@ -398,7 +395,7 @@ private fun QueueRow(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = Tonearm.rowShape
     Row(
         modifier
             .fillMaxWidth()
@@ -422,7 +419,7 @@ private fun QueueRow(
     ) {
         // A video shows its frame 16:9, as in search.
         val wide = song.isVideo || song.cover.contains("i.ytimg.com/vi")
-        PlayingArt(song.cover, 44.dp, RoundedCornerShape(6.dp), playing = current, width = if (wide) 78.dp else 44.dp)
+        PlayingArt(song.cover, 44.dp, Tonearm.artShape(44.dp), playing = current, width = if (wide) 78.dp else 44.dp)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(song.title, size = 16.sp, weight = FontWeight.Medium, color = if (current) Tonearm.accent else Tonearm.text)
             if (song.artist.isNotEmpty()) {

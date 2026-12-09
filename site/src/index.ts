@@ -15,6 +15,29 @@ interface Env {
 
 const API = "https://api.tonearm.eli-zac.dev";
 
+/** /t/<id>.mp3: the clip as a file to keep, named after its two songs. */
+async function download(id: string): Promise<Response> {
+  const [answer, clip] = await Promise.all([
+    fetch(`${API}/v1/transitions/${id}`).catch(() => null),
+    fetch(`${API}/v1/transitions/${id}/clip`).catch(() => null),
+  ]);
+  if (!answer?.ok || !clip?.ok) return new Response("This link has expired", { status: 404 });
+  const t: any = await answer.json();
+  // No characters Windows or a header refuses.
+  const name = `${t.out.title} into ${t.in.title}`.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim().slice(0, 120).toWellFormed();
+  const plain = name.replace(/[^\x20-\x7e]/g, "_");
+  const exact = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const headers = new Headers({
+    "content-type": "audio/mpeg",
+    "content-disposition": `attachment; filename="${plain}.mp3"; filename*=UTF-8''${exact}.mp3`,
+    "cache-control": "no-store",
+    "x-robots-tag": "noindex",
+  });
+  const length = clip.headers.get("content-length");
+  if (length) headers.set("content-length", length);
+  return new Response(clip.body, { headers });
+}
+
 async function transition(req: Request, env: Env, url: URL): Promise<Response> {
   const page = await env.ASSETS.fetch(new Request(new URL("/transition", url), req));
   const id = url.pathname.split("/").filter(Boolean)[1] ?? "";
@@ -71,6 +94,8 @@ export default {
     if (url.pathname.startsWith("/u/")) {
       return env.ASSETS.fetch(new Request(new URL("/user", url), req));
     }
+    const clip = url.pathname.match(/^\/t\/([A-Za-z0-9]{6,20})\.mp3$/);
+    if (clip) return download(clip[1]);
     if (url.pathname.startsWith("/t/")) return transition(req, env, url);
     return env.ASSETS.fetch(req);
   },

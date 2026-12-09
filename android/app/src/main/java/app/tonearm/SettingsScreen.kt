@@ -122,7 +122,7 @@ object SettingsPages {
 
 /** The middle of the logo's red gradient (assets/logo.svg). */
 internal val brandTonearm = Color(0xFFEC343A)
-private val brandYouTube = Color(0xFFFF0000)
+internal val brandYouTube = Color(0xFFFF0000)
 internal val brandLastfm = Color(0xFFD51007)
 internal val brandSpotify = Color(0xFF1DB954)
 private val brandDiscord = Color(0xFF5865F2)
@@ -149,7 +149,7 @@ fun SettingsScreen(
         SettingsPages.spotifySignIn -> SpotifySignIn(core, onBack, onToast)
         else -> SettingsPage(
             title = when (page) {
-                SettingsPages.accounts -> "Accounts"
+                SettingsPages.accounts -> "Connections"
                 SettingsPages.tonearm -> "Tonearm"
                 SettingsPages.youtube -> "YouTube Music"
                 SettingsPages.spotify -> "Spotify"
@@ -256,7 +256,7 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
     ) { onOpen(SettingsPages.youtube) }
     SubpageRow(
         title = "Spotify",
-        subtitle = if (connections.spotifyLinked) "Linked" else "Not linked",
+        subtitle = if (connections.canvasLinked) "Library, sync and Canvas" else "Not signed in",
         logo = R.drawable.logo_spotify,
         brand = brandSpotify,
     ) { onOpen(SettingsPages.spotify) }
@@ -276,7 +276,7 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
 
 @Composable
 private fun RootPage(core: Core, onOpen: (String) -> Unit) {
-    SubpageRow(title = "Accounts", subtitle = "", icon = Icons.artist) {
+    SubpageRow(title = "Connections", subtitle = "", icon = Icons.connections) {
         onOpen(SettingsPages.accounts)
     }
     SubpageRow(title = "Playback", subtitle = "", icon = Icons.speakerHigh) {
@@ -349,16 +349,23 @@ internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.
     }
 }
 
-/** Who is signed in. Asked again when the sign in changes. */
+/** Who is signed in. Asked again when the sign in changes. Starts from
+ *  the last answer, so a header drawn again (every tab has its own) keeps
+ *  the picture up instead of loading it again. */
 @Composable
 internal fun rememberAccount(core: Core): AccountState {
-    val state by produceState<AccountState>(AccountState.Loading, Prefs.version) {
+    val state by produceState(AccountKept.last ?: AccountState.Loading, Prefs.version) {
         value = withContext(Dispatchers.IO) {
             if (!core.signedIn()) AccountState.SignedOut
             else core.account()?.let { AccountState.SignedIn(it) } ?: AccountState.SignedOut
-        }
+        }.also { AccountKept.last = it }
     }
     return state
+}
+
+/** The last answer to who is signed in, while the app runs. */
+private object AccountKept {
+    @Volatile var last: AccountState? = null
 }
 
 @Composable
@@ -676,38 +683,6 @@ private fun ConnectionsPage(core: Core, onOpen: (String) -> Unit, spotify: Boole
     val c = shown
     var lastfmKey by remember { mutableStateOf(c.lastfmKey) }
     var lastfmSecret by remember { mutableStateOf(c.lastfmSecret) }
-    var spotifyId by remember { mutableStateOf(c.spotifyId) }
-    var spotifySecret by remember { mutableStateOf(c.spotifySecret) }
-    if (spotify) Section(
-        title = "Spotify",
-        logo = R.drawable.logo_spotify,
-        brand = brandSpotify,
-        about = "Optional. With credentials from developer.spotify.com, Tonearm looks each track up on Spotify and reports Spotify's title, artist and album to Last.fm.",
-    ) {
-        if (!c.spotifyLinked) {
-            Field(spotifyId, { spotifyId = it }, "Spotify client ID")
-            Field(spotifySecret, { spotifySecret = it }, "Spotify client secret", secret = true)
-        }
-        AccountRow(
-            linked = c.spotifyLinked,
-            title = if (c.spotifyLinked) "Linked" else "Not linked",
-            subtitle = if (c.spotifyLinked) "Track details come from Spotify." else "",
-            onLink = {
-                if (spotifyId.isBlank() || spotifySecret.isBlank()) {
-                    Prefs.servicesNote = "Enter your Spotify client ID and secret first."
-                } else {
-                    core.saveSpotify(spotifyId, spotifySecret)
-                    Prefs.servicesNote = "Saved"
-                }
-                shown = core.connections()
-            },
-            onUnlink = {
-                core.spotifyUnlink()
-                Prefs.servicesNote = "Spotify is unlinked"
-                shown = core.connections()
-            },
-        )
-    }
     // The Spotify sign in, in a card of its own: the desktop copies the
     // sp_dc cookie by hand; a phone has a web view to sign in with.
     if (spotify) Card {
@@ -985,7 +960,7 @@ private fun linkLastfm(core: Core, context: android.content.Context, key: String
 
 @Composable
 internal fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(card)) { content() }
+    Box(modifier.fillMaxWidth().clip(Tonearm.panelShape).background(card)) { content() }
 }
 
 /** A row that opens a sub page: an icon tile (or a logo on its brand
@@ -1002,14 +977,14 @@ internal fun SubpageRow(
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     Row(
-        Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(Tonearm.panel))
+        Modifier.fillMaxWidth().height(68.dp).clip(Tonearm.panelShape)
             .background(if (pressed) pressedCard else card)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(brand ?: Color(0x14FFFFFF)),
+            Modifier.size(36.dp).clip(Tonearm.iconShape).background(brand ?: Color(0x14FFFFFF)),
             contentAlignment = Alignment.Center,
         ) {
             if (logo != null) {
@@ -1047,7 +1022,7 @@ private fun Section(
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(brand), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(32.dp).clip(Tonearm.iconShape).background(brand), contentAlignment = Alignment.Center) {
                     Image(painterResource(logo), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(Color.White))
                 }
                 Title(title, size = 16.sp, modifier = Modifier.padding(start = 12.dp))
@@ -1143,9 +1118,9 @@ internal fun Field(value: String, onChange: (String) -> Unit, placeholder: Strin
         Modifier.fillMaxWidth().height(40.dp)
             .onSizeChanged { size = it }
             .bringIntoViewRequester(requester)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(Tonearm.fieldShape)
             .background(if (focused) Color(0x1CFFFFFF) else Color(0x10FFFFFF))
-            .border(1.dp, if (focused) Color(0x40FFFFFF) else Color.Transparent, RoundedCornerShape(20.dp))
+            .border(1.dp, if (focused) Color(0x40FFFFFF) else Color.Transparent, Tonearm.fieldShape)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -1230,7 +1205,7 @@ internal fun ToggleSwitch(on: Boolean, onToggle: (Boolean) -> Unit) {
     val knob by animateDpAsState(if (on) 21.dp else 3.dp, tween(150), label = "knob")
     val track by animateColorAsState(if (on) Tonearm.accent else Color(0x30FFFFFF), tween(150), label = "track")
     Box(
-        Modifier.size(42.dp, 24.dp).clip(RoundedCornerShape(12.dp)).background(track)
+        Modifier.size(42.dp, 24.dp).clip(Tonearm.barShape).background(track)
             .clickable { onToggle(!on) },
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -1344,7 +1319,7 @@ internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex:
     val density = LocalDensity.current
     Box {
         Row(
-            Modifier.height(34.dp).widthIn(min = 140.dp).clip(RoundedCornerShape(10.dp))
+            Modifier.height(34.dp).widthIn(min = 140.dp).clip(Tonearm.fieldShape)
                 .background(if (pressed || open) Color(0x24FFFFFF) else Color(0x14FFFFFF))
                 .clickable(interactionSource = press, indication = null) { open = true }
                 .onSizeChanged { buttonWidth = it.width }
@@ -1442,8 +1417,8 @@ internal fun ChoicePicker(
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .padding(top = 20.dp, bottom = 8.dp),
         ) {
             Title(title, size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 24.dp))

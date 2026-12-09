@@ -175,6 +175,7 @@ impl TryFrom<&MixSettings> for Settings {
             bars: settings.bars,
             timing: settings.timing,
             ride: settings.ride,
+            assistant: false,
         })
     }
 }

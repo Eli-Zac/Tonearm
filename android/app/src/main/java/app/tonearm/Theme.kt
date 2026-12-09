@@ -11,6 +11,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -39,6 +40,41 @@ object Tonearm {
     /** A panel's corners: cards, dialogs and the sheets' tops, as the
      *  desktop's cards and pop-ups. */
     val panel = 12.dp
+
+    // Every shape in the app, by what it is for. Nothing outside this file
+    // writes its own corners: the build's checkShapes task fails on one, so
+    // two buttons can't end up looking different.
+
+    /** Big tiles: the mini player, mood tiles, cover cards, quick picks. */
+    val tileShape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
+    /** Cards, dialogs, panels and the rows of a choice list. */
+    val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(panel)
+    /** A sheet rising from the bottom: its top corners. */
+    val sheetShape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = panel, topEnd = panel)
+    /** A row tapped in a list or menu (a setting, a search line, a device):
+     *  the shape its press shows in. */
+    val rowShape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    /** Text boxes and the pickers beside them. */
+    val fieldShape = androidx.compose.foundation.shape.RoundedCornerShape(button)
+    /** Chips, and the shortcut tiles built like them. */
+    val chipShape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    /** What is round itself: thin bars and handles, switches, a row of
+     *  faces. */
+    val barShape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 50)
+    /** A small label on a row: the key, "was 4", Explicit. */
+    val tagShape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 25)
+    /** A loading placeholder for a line of text. */
+    val textBone = androidx.compose.foundation.shape.RoundedCornerShape(percent = 30)
+
+    /** A cover's corners, by its size: small covers small corners. */
+    fun artShape(size: Dp) = androidx.compose.foundation.shape.RoundedCornerShape(
+        when {
+            size < 40.dp -> 4.dp
+            size < 60.dp -> 6.dp
+            size < 100.dp -> 8.dp
+            else -> 12.dp
+        },
+    )
 
     val font = FontFamily(
         Font(R.font.figtree_regular, FontWeight.Normal),

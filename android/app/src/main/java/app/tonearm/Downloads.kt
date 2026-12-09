@@ -144,7 +144,7 @@ fun HeaderDownload(songs: List<Item>, onDownload: () -> Unit) {
 /** Downloads' art: the download icon on a tile of the accent, as the
  *  desktop's icon tile for the Downloads page. */
 @Composable
-fun DownloadsTile(size: Dp, shape: Shape = RoundedCornerShape(size * 0.16f)) {
+fun DownloadsTile(size: Dp, shape: Shape = Tonearm.artShape(size)) {
     Box(
         Modifier.size(size).clip(shape).background(
             Brush.linearGradient(listOf(Tonearm.accent, Color(0xFF7A5CFF))),

@@ -1,2 +1,7 @@
+# Rust's own copy of LLD links the Windows app faster than Microsoft's
+# link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"

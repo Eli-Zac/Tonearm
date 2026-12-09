@@ -71,22 +71,19 @@ fun NewSheet(signedIn: Boolean, onMix: () -> Unit = {}, onPlaylist: (Boolean) ->
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .clip(Tonearm.sheetShape)
             .background(Tonearm.raised)
             .navigationBarsPadding()
             .padding(top = 10.dp, bottom = 12.dp),
     ) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Title("New", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
         choices.forEach { choice ->
             Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(Tonearm.rowShape)
                     // A greyed row still takes the tap, so it doesn't fall
                     // through to the dimmed page and close the sheet.
                     .clickable(
@@ -121,7 +118,7 @@ internal val VISIBILITIES = listOf(
     Visibility(PlaylistPrivacy.PRIVATE, "Private", "Only you can view", R.drawable.ic_visibility_private),
 )
 
-internal val FIELD_SHAPE = RoundedCornerShape(10.dp)
+internal val FIELD_SHAPE = Tonearm.fieldShape
 internal val WRONG = Color(0xFFFF8095)
 
 /**
@@ -144,8 +141,8 @@ fun NewPlaylistDialog(
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         val focus = LocalFocusManager.current
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
         ) {
@@ -262,7 +259,9 @@ internal fun TextBox(
             ) {
                 val labelled = focused || value.isNotEmpty()
                 if (labelled) Dim(label, 12.sp)
-                Box {
+                // The full width: an editing area that shrank with its text
+                // left the cursor's handle behind as text was deleted.
+                Box(Modifier.fillMaxWidth()) {
                     // Left empty, a required box says so in its own place,
                     // so the gaps under every box stay alike.
                     if (wrong) Text("A title is required", color = WRONG, fontFamily = Tonearm.font, fontSize = 16.sp)
@@ -283,12 +282,9 @@ internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Tonearm.raised,
-        shape = RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel),
+        shape = Tonearm.sheetShape,
         dragHandle = {
-            Box(
-                Modifier.padding(top = 10.dp).size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF)),
-            )
+            GrabBar(Modifier.padding(top = 10.dp), Color(0x33FFFFFF))
         },
     ) {
         Title("Set visibility", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))

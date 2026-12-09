@@ -87,6 +87,10 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.13.0")
+    // Hands the baseline profile (src/main/baseline-prof.txt and the
+    // libraries) to Android on the first start, so an APK installed outside
+    // the Play Store still gets its code compiled ahead of time.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
@@ -107,3 +111,24 @@ dependencies {
     // notices are in libs/DISCORD-SDK-NOTICES.txt.
     implementation(files("libs/discord_partner_sdk.aar"))
 }
+
+// Every corner shape lives in Theme.kt (Tonearm.iconShape, panelShape and
+// the rest), so buttons can't drift apart: a shape written anywhere else
+// stops the build, naming where.
+val checkShapes by tasks.registering {
+    val sources = fileTree("src/main/java") { include("**/*.kt") }
+    inputs.files(sources)
+    doLast {
+        val found = sources.files.filter { it.name != "Theme.kt" }.flatMap { file ->
+            file.readLines().withIndex()
+                .filter { (_, line) -> "RoundedCornerShape(" in line || "CutCornerShape(" in line }
+                .map { (i, line) -> "${file.name}:${i + 1}: ${line.trim()}" }
+        }
+        if (found.isNotEmpty()) {
+            throw GradleException(
+                "Corner shapes belong in Theme.kt; use a Tonearm shape here instead:\n" + found.joinToString("\n"),
+            )
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkShapes) }

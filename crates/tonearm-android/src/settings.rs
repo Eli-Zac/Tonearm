@@ -70,10 +70,6 @@ pub struct Connections {
     pub lastfm_waiting: bool,
     /// Liking a song loves it on Last.fm. Off unless turned on.
     pub lastfm_love: bool,
-    pub spotify_id: String,
-    pub spotify_secret: String,
-    /// Spotify's client ID and secret are set: track details come from it.
-    pub spotify_linked: bool,
     /// The sp_dc cookie of a Spotify web sign in is set.
     pub canvas_linked: bool,
     /// Discord shows what is playing.
@@ -370,9 +366,6 @@ impl Tonearm {
             lastfm_secret: s.lastfm_secret.clone(),
             lastfm_waiting: !self.lastfm_token.lock().unwrap().is_empty(),
             lastfm_love: s.lastfm_love == "1",
-            spotify_id: s.spotify_id.clone(),
-            spotify_secret: s.spotify_secret.clone(),
-            spotify_linked: !s.spotify_id.is_empty() && !s.spotify_secret.is_empty(),
             canvas_linked: !s.spotify_cookie.is_empty(),
             discord_on: !s.discord_id().is_empty(),
             discord_builtin: !services::DISCORD_APP.is_empty(),
@@ -544,17 +537,6 @@ impl Tonearm {
         self.apply_services();
     }
 
-    /// Saves Spotify's client ID and secret, as the desktop's Connect does.
-    pub fn save_spotify(&self, id: String, secret: String) {
-        {
-            let mut s = self.service_settings.lock().unwrap();
-            s.spotify_id = id.trim().to_string();
-            s.spotify_secret = secret.trim().to_string();
-        }
-        self.apply_services();
-        spotify_token::forget_token();
-    }
-
     /// Takes the sp_dc cookie of a Spotify web sign in from a web view's
     /// cookies for open.spotify.com. False when they have none.
     pub fn spotify_sign_in(&self, cookies: String) -> bool {
@@ -570,16 +552,6 @@ impl Tonearm {
         spotify_token::forget_token();
         self.forget_spotify();
         true
-    }
-
-    /// Forgets the Spotify client ID and secret.
-    pub fn spotify_unlink(&self) {
-        {
-            let mut s = self.service_settings.lock().unwrap();
-            s.spotify_id.clear();
-            s.spotify_secret.clear();
-        }
-        self.apply_services();
     }
 
     /// Forgets the Spotify web sign in.

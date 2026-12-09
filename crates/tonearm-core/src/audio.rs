@@ -646,7 +646,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                         p.send(mix::Command::Unfollow);
                         p.follow_length = None;
                         let mut deck = mix::Deck::new(Box::new(track), 1.0);
-                        if plan.in_from > 0.0 {
+                        if plan.in_from != 0.0 {
                             if let Err(message) = deck.seek(plan.in_from) {
                                 // Not lined up any more, so a plain fade.
                                 eprintln!("crossfade: {message}");

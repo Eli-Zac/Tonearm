@@ -330,7 +330,7 @@ private fun Setup(core: Core, onToast: (String) -> Unit) {
 /** As Spotify asks you to start a Jam: start a Party, then invite friends from their rows. */
 @Composable
 private fun PartyCard(onClose: () -> Unit, onStart: () -> Unit) {
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0x12FFFFFF)).padding(16.dp)) {
+    Box(Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Color(0x12FFFFFF)).padding(16.dp)) {
         Column(Modifier.padding(end = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Dim("Invite friends to a Party, and listen together from anywhere.", 14.sp, lines = 3)
             PillButton("Start a Party", primary = true, onClick = onStart)
@@ -348,7 +348,7 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
     if (stats) FriendLastfmDialog(core, friend) { stats = false }
     val song = friend.song
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().clip(Tonearm.rowShape)
             .clickable(enabled = song != null) { song?.let(actions::playItem) }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.Top,
@@ -421,8 +421,8 @@ private fun FriendLastfmDialog(core: Core, friend: FriendLine, onDismiss: () -> 
     ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp)
-                .clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+                .clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .verticalScroll(rememberScrollState()).padding(vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
@@ -467,7 +467,7 @@ internal fun InviteFriends(core: Core) {
 private fun Bars(color: Color) {
     Row(Modifier.height(12.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         listOf(0.5f, 0.8f, 0.35f).forEach { h ->
-            Box(Modifier.width(3.dp).fillMaxHeight(h).clip(RoundedCornerShape(1.5.dp)).background(color))
+            Box(Modifier.width(3.dp).fillMaxHeight(h).clip(Tonearm.barShape).background(color))
         }
     }
 }
@@ -513,7 +513,7 @@ private fun LinkCard(core: Core, username: String, link: String, onToast: (Strin
     val context = LocalContext.current
     val qr = remember(username) { core.friendsQr(username) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x0DFFFFFF)).padding(16.dp),
+        Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Color(0x0DFFFFFF)).padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -572,8 +572,8 @@ fun FriendsPopups(core: Core, partyUi: PartyUi, modifier: Modifier = Modifier, o
 @Composable
 private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Boolean) -> Unit) {
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Tonearm.raised)
-            .border(1.dp, Tonearm.line, RoundedCornerShape(16.dp)).padding(14.dp),
+        Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+            .border(1.dp, Tonearm.line, Tonearm.panelShape).padding(14.dp),
     ) {
         Row {
             Face(popup.person, 44.dp)
@@ -591,7 +591,7 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
     }
 }
 
-/** The Friends card in Settings > Accounts > Tonearm: who friends see, with
+/** The Friends card in Settings > Connections > Tonearm: who friends see, with
  *  Edit profile, Share what I listen to, and a private session. */
 @Composable
 internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: () -> Unit) {
@@ -650,8 +650,8 @@ private fun EditProfileDialog(core: Core, person: FriendPerson, note: String, on
     var busy by remember { mutableStateOf(false) }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel)).padding(20.dp),
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Title("Edit profile", size = 18.sp, weight = FontWeight.Bold)

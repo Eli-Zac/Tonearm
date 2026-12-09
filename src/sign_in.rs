@@ -3,6 +3,11 @@
 //! signed-in cookie for music.youtube.com, the app signs in with every
 //! cookie it has, HttpOnly ones too, and the window closes.
 //!
+//! Spotify's sign in uses the same window: once open.spotify.com holds its
+//! sp_dc cookie, that is kept as the Spotify sign in, as if pasted by hand.
+//! It works for free accounts as much as Premium, and asks for no
+//! developer app.
+//!
 //! The web view keeps its files in a folder of Tonearm's own, apart from
 //! the computer's browsers, and clears them after, so the session is held
 //! by Tonearm alone. That is what lets the core rotate it as a browser
@@ -14,11 +19,22 @@ use wry::{WebContext, WebView, WebViewBuilder};
 /// Google's sign in, going on to YouTube Music once signed in.
 const YOUTUBE_SIGN_IN: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 const YOUTUBE_MUSIC: &str = "https://music.youtube.com";
+/// Spotify's sign in, going on to its web player once signed in.
+const SPOTIFY_SIGN_IN: &str = "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+const SPOTIFY_WEB: &str = "https://open.spotify.com";
+
+/// Which sign in the window is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    YouTube,
+    Spotify,
+}
 
 /// How often the page is looked at.
 const TICK: Duration = Duration::from_millis(500);
 
 struct Open {
+    service: Service,
     window: SignInWindow,
     /// Made once the window has a handle, which it gets a moment after it
     /// is shown.
@@ -49,37 +65,58 @@ fn data_folder() -> Option<std::path::PathBuf> {
     Some(store::data_dir()?.join("sign-in-webview"))
 }
 
-/// Opens the sign in window, or brings it forward when it is open.
+/// Opens YouTube Music's sign in window, or brings it forward when open.
 pub fn open(app: &Rc<App>) {
+    open_for(app, Service::YouTube);
+}
+
+/// Opens the sign in window for `service`, or brings it forward when it is
+/// open for it. Open for the other one, that one closes first.
+pub fn open_for(app: &Rc<App>, service: Service) {
     if let Some(open) = OPEN.with(|slot| slot.borrow().clone()) {
-        let _ = open.window.show();
-        return;
+        if open.service == service {
+            let _ = open.window.show();
+            return;
+        }
+        close(false);
     }
-    match start(app) {
+    match start(app, service) {
         Ok(open) => OPEN.with(|slot| *slot.borrow_mut() = Some(open)),
-        Err(message) => fail(app, message),
+        Err(message) => fail(app, service, message),
     }
 }
 
-/// Gives up on the window, and offers the cookie box instead.
-fn fail(app: &Rc<App>, message: String) {
+/// Gives up on the window, and offers pasting a cookie instead.
+fn fail(app: &Rc<App>, service: Service, message: String) {
     eprintln!("sign in window: {message}");
     close(false);
-    app.ui.set_settings_note(
-        format!("Could not open the sign in window: {message}. Paste a cookie instead.").into(),
-    );
-    app.ui.set_cookie_paste_open(true);
+    match service {
+        Service::YouTube => {
+            app.ui.set_settings_note(
+                format!("Could not open the sign in window: {message}. Paste a cookie instead.").into(),
+            );
+            app.ui.set_cookie_paste_open(true);
+        }
+        Service::Spotify => app.ui.set_services_note(
+            format!("Could not open Spotify's sign in: {message}. Paste the cookie by hand instead.").into(),
+        ),
+    }
 }
 
-fn start(app: &Rc<App>) -> Result<Rc<Open>, String> {
+fn start(app: &Rc<App>, service: Service) -> Result<Rc<Open>, String> {
     let folder = data_folder().ok_or("no data folder")?;
     OPENED.fetch_add(1, Ordering::SeqCst);
     // A fresh sign in each time, not the last one's.
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let window = SignInWindow::new().map_err(|e| e.to_string())?;
+    window.set_service(match service {
+        Service::YouTube => "YouTube Music".into(),
+        Service::Spotify => "Spotify".into(),
+    });
     window.show().map_err(|e| e.to_string())?;
     let open = Rc::new(Open {
+        service,
         window,
         web: RefCell::new(None),
         context: RefCell::new(WebContext::new(Some(folder))),
@@ -112,7 +149,10 @@ fn make_web(open: &Open) -> Result<Option<Rc<WebView>>, String> {
     }
     let mut context = open.context.borrow_mut();
     let web = WebViewBuilder::new_with_web_context(&mut context)
-        .with_url(YOUTUBE_SIGN_IN)
+        .with_url(match open.service {
+            Service::YouTube => YOUTUBE_SIGN_IN,
+            Service::Spotify => SPOTIFY_SIGN_IN,
+        })
         .with_background_color((8, 8, 10, 255))
         .build(&handle)
         .map_err(|e| e.to_string())?;
@@ -155,12 +195,27 @@ fn look(app: &Rc<App>, open: &Open) {
                 }
                 // No handle yet. Ten seconds is long enough to wait for one.
                 Ok(None) if open.ticks.get() < 20 => {}
-                Ok(None) => fail(app, "the window has no handle".into()),
-                Err(message) => fail(app, message),
+                Ok(None) => fail(app, open.service, "the window has no handle".into()),
+                Err(message) => fail(app, open.service, message),
             }
             return;
         }
     };
+    if open.service == Service::Spotify {
+        // Signed in once the web player's domain holds sp_dc, whichever
+        // page the sign in ends on.
+        let cookie = cookie_header(&web, SPOTIFY_WEB);
+        let sp_dc = cookie
+            .split(';')
+            .find_map(|c| c.trim().strip_prefix("sp_dc="))
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        if let Some(sp_dc) = sp_dc {
+            close(true);
+            app.spotify_signed_in(&sp_dc);
+        }
+        return;
+    }
     let url = web.url().unwrap_or_default();
     if url.starts_with(YOUTUBE_MUSIC) {
         open.stuck.set(0);

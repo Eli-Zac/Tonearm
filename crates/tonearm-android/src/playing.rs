@@ -522,7 +522,12 @@ impl Tonearm {
                     self.services.send(services::Event::Started(services::Track {
                         title: song.title.clone(),
                         lead_artist: tonearm_core::listen::lead_artist(&item.artists, &song.artist),
-                        artist: song.artist.clone(),
+                        // Every artist, as Spotify lists them on Discord.
+                        artist: if item.artists.len() > 1 {
+                            item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+                        } else {
+                            song.artist.clone()
+                        },
                         album: song.album.clone(),
                         seconds,
                         art: song.cover.clone(),

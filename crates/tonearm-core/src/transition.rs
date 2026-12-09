@@ -16,6 +16,7 @@
 use crate::analysis::{Analysis, LocalGrid};
 use crate::mix::{Curve, Effect, EffectKind, Lane, Param, Side, Transition};
 use crate::structure;
+use std::borrow::Cow;
 
 /// Default transition length for a mixed playlist when crossfade is off.
 pub const MIX_MODE_SECONDS: f64 = 8.0;
@@ -231,9 +232,23 @@ pub struct Settings {
     /// `RIDE_STRETCH`, still match, both changing speed together through
     /// the mix, key locked, from the old song's tempo to the new one's.
     pub ride: bool,
+    /// Made by an AI assistant, which may then change it again. Any change
+    /// in the editor makes it the user's own.
+    pub assistant: bool,
 }
 
-/// The newest way of finding mix points: as 5, with an Auto length mix
+/// The newest way of finding mix points: as 7, with a new song whose bass
+/// comes in after a quiet start (`bass_entry`) brought in so its bass lands
+/// halfway through the mix, as the bass swaps, rather than leaving its
+/// near silent start under the old song for most of the mix; and of mixes
+/// finishing at the same place, the one its bass comes in as it ends, or
+/// else the shorter, for less of that start. That landing is on the first
+/// bar at or after halfway, counted from the new song's music's first
+/// downbeat, so the bass is in as the basses swap and the intro under the
+/// old song is on its bars (`bass_halfway`).
+/// 7 was as 6, with a song whose beats
+/// were tracked half a beat off for part of it put back on its kick first
+/// (`Analysis::straightened`). 6 was as 5, with an Auto length mix
 /// as short as lets the old song play on later (`latest_ending`), not
 /// always the longest that fits, and the new song from its very top, its
 /// intro under the old song, when its beats run on its bars from there
@@ -247,7 +262,13 @@ pub struct Settings {
 /// group start. 3 was an Auto length mix as long as the songs let it be
 /// (`AUTO_LENGTHS`), on a phrase; 2 the same always `AUTO_BARS` long, and
 /// 1 the latest steady downbeat.
-pub const TIMING: u8 = 6;
+pub const TIMING: u8 = 8;
+
+/// The song as way `version` reads its beats.
+fn read_as(version: u8, a: &Analysis) -> Cow<'_, Analysis> {
+    let straight = if version >= 7 { a.straightened() } else { None };
+    straight.map_or(Cow::Borrowed(a), Cow::Owned)
+}
 
 /// How many bars an Auto length mix lasts at the least, and always by
 /// the older ways of timing.
@@ -356,6 +377,7 @@ impl Settings {
             bars: 0,
             timing: TIMING,
             ride: false,
+            assistant: false,
         }
     }
 
@@ -434,7 +456,7 @@ impl Settings {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "preset": self.preset.key(),
             "volume": name_of(&VOLUME_CHOICES, self.volume),
             "eq": name_of(&EQ_CHOICES, self.eq),
@@ -448,8 +470,11 @@ impl Settings {
             "bars": self.bars,
             "v": self.timing,
             "ride": self.ride,
-        })
-        .to_string()
+        });
+        if self.assistant {
+            out["assistant"] = true.into();
+        }
+        out.to_string()
     }
 
     pub fn from_json(text: &str) -> Option<Settings> {
@@ -492,6 +517,7 @@ impl Settings {
                 .unwrap_or(0),
             // Saved before tempo rides: none.
             ride: v["ride"].as_bool().unwrap_or(false),
+            assistant: v["assistant"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -677,6 +703,8 @@ fn timing_as(
     voices: Option<&Voices>,
     stretch: f64,
 ) -> Result<Timing, Unmatched> {
+    let (out, inn) = (read_as(version, out), read_as(version, inn));
+    let (out, inn) = (out.as_ref(), inn.as_ref());
     // Auto by way 6: of the lengths that suit, the one that lets the old
     // song play on latest.
     if version >= 6 && bars == 0 {
@@ -686,8 +714,13 @@ fn timing_as(
             .filter_map(|n| timing_at(version, out, out_length, inn, seconds, n, voices, stretch).ok())
             .filter(|t| t.out_loop.is_none() && known.is_none_or(|v| v.clash(t) <= LONG_CLASH))
             .collect();
-        if let Some(t) = latest_ending(&suit) {
-            return Ok(t);
+        // A new song coming in quietly: the mix its bass comes in as it
+        // ends, or else the shorter, for less of its quiet start.
+        let entry = if version >= 8 { bass_entry(inn) } else { None };
+        if let Some(t) = latest_ending(&suit, entry.is_some()) {
+            let as_late = |o: &&Timing| (o.out_at + o.length - (t.out_at + t.length)).abs() <= t.beat;
+            let at_end = |o: &&Timing| entry.is_some_and(|e| (0.9..=1.1).contains(&((e - o.in_from) / (o.length * o.speed))));
+            return Ok(suit.iter().filter(as_late).find(at_end).copied().unwrap_or(t));
         }
     }
     // Auto: the longest length that suits, by the newest way.
@@ -710,11 +743,14 @@ fn timing_as(
 /// latest in the old song, so it plays on as long as it can: a 16 bar mix
 /// that has to start half a minute early to fit loses to an 8 bar one
 /// starting on the old song's last part. The longer where they finish
-/// within a beat of each other.
-fn latest_ending(mixes: &[Timing]) -> Option<Timing> {
+/// within a beat of each other, or the shorter if `shorter`.
+fn latest_ending(mixes: &[Timing], shorter: bool) -> Option<Timing> {
     let mut best: Option<Timing> = None;
     for &t in mixes {
-        if best.is_none_or(|b| t.out_at + t.length > b.out_at + b.length + b.beat) {
+        let (end, then) = (t.out_at + t.length, best.map(|b| b.out_at + b.length));
+        let later = then.is_none_or(|b| end > b + t.beat);
+        let as_late = then.is_some_and(|b| (end - b).abs() <= t.beat);
+        if later || (shorter && as_late && best.is_some_and(|b| t.length < b.length)) {
             best = Some(t);
         }
     }
@@ -935,7 +971,85 @@ fn grouped(out: &Analysis, out_length: f64, inn: &Analysis, mut t: Timing, versi
             t.in_from = top;
         }
     }
+    if version >= 8 {
+        if let Some(from) = bass_halfway(inn, &t) {
+            t.in_from = from;
+        }
+    }
     t
+}
+
+/// Where a song's bass first comes in after a quiet start: the first bar
+/// at full bass, after at least four of the music with hardly any. Counted
+/// in bars on its one grid, the bar on its own downbeat there. None for a
+/// song with bass from the start, or with no steady beat to count by.
+fn bass_entry(a: &Analysis) -> Option<f64> {
+    let frames = a.waveform.len() / 3;
+    if frames < 100 || !a.steady() {
+        return None;
+    }
+    let fps = frames as f64 / a.length as f64;
+    let low = |x: f64, y: f64| {
+        let (f0, f1) = (((x.max(0.0) * fps) as usize).min(frames), ((y * fps) as usize).min(frames));
+        (f0..f1).map(|f| a.waveform[f * 3] as f64).sum::<f64>() / f1.saturating_sub(f0).max(1) as f64 / 255.0
+    };
+    let bar = 4.0 * a.beat();
+    let first = a.grid_start as f64 - ((a.grid_start as f64) / bar).floor() * bar;
+    let lows: Vec<f64> = (0..((a.length as f64 - first) / bar) as usize)
+        .map(|i| low(first + i as f64 * bar, first + (i + 1) as f64 * bar))
+        .collect();
+    if lows.len() < 16 {
+        return None;
+    }
+    // The song's usual bass, from its louder bars.
+    let mut sorted = lows.clone();
+    sorted.sort_by(f64::total_cmp);
+    let usual = sorted[sorted.len() * 3 / 4];
+    let start = structure::edges(a).start;
+    let entry = lows.iter().position(|&l| l >= 0.75 * usual)?;
+    let quiet = (0..entry).filter(|&i| first + (i + 1) as f64 * bar > start).filter(|&i| lows[i] < 0.45 * usual).count();
+    if quiet < 4 {
+        return None;
+    }
+    let t = first + entry as f64 * bar;
+    Some(steady_part(a, t - 8.0, t + 8.0).map_or(t, |p| p.nearest_downbeat(t)))
+}
+
+/// Where the new song comes in from so its bass (`bass_entry`) lands
+/// halfway through the mix, when it would come in elsewhere inside it; on
+/// a downbeat, and not before the music starts; also when it would come
+/// in after it, the new song's quiet start then going on alone. None when
+/// its bass comes in as the mix ends, or as it starts or before: that is
+/// how it should be.
+///
+/// The downbeat is the first at or after halfway, so the bass is in by the
+/// time Blend swaps the basses there, never a beat after with neither
+/// playing. It is counted in bars from the music's first downbeat
+/// (`music_downbeat`), the bars the new song's intro runs on under the old
+/// song: the grid of the stretch the mix covers takes its bars from the
+/// tracked downbeat in its middle, which is often the bass coming in, and a
+/// stray one there a beat off put the whole intro on the second beat.
+fn bass_halfway(inn: &Analysis, t: &Timing) -> Option<f64> {
+    let entry = bass_entry(inn)?;
+    let span = t.length * t.speed;
+    let share = (entry - t.in_from) / span;
+    if (0.9..=1.1).contains(&share) || share < 0.1 {
+        return None;
+    }
+    let want = entry - span / 2.0;
+    let part = steady_part(inn, want, want + span)?;
+    let from = match music_downbeat(inn) {
+        Some(d) => {
+            let bar = 4.0 * part.beat;
+            // A bar a hair before halfway still counts as halfway.
+            let at = d + ((want - d) / bar - 0.05).ceil() * bar;
+            // Onto the beat there, for a song drifting off its tempo.
+            steady_part(inn, at, entry).map_or(at, |p| p.nearest_beat(at))
+        }
+        None => part.nearest_downbeat(want),
+    };
+    let first = (inn.grid_start as f64).max(structure::edges(inn).start);
+    (from >= first - 0.25 * part.beat).then_some(from)
 }
 
 /// The new song's very top, for it to come in from there with its intro
@@ -1189,6 +1303,8 @@ fn matched(
     }
     let moved = settings.out_shift != 0.0 || settings.in_shift != 0.0;
     let voices = voices.filter(|_| !moved);
+    let (out, inn) = (read_as(settings.anchor(), out), read_as(settings.anchor(), inn));
+    let (out, inn) = (out.as_ref(), inn.as_ref());
     let mut t = timing_as(settings.anchor(), out, out_length, inn, seconds, settings.bars, voices, most_stretch(settings.ride)).ok()?;
     let beats = (t.length / t.beat).round();
     if settings.out_shift != 0.0 {
@@ -1200,9 +1316,9 @@ fn matched(
             t.length = beats * part.beat;
             at = part.nearest_beat(at);
         }
-        // The old song must last through the mix. Kept in range by whole
-        // beats, so a mix on the beat stays on it.
-        let latest = (out_length - t.length).max(0.0);
+        // The old song lasts at least half way through the mix. Kept in
+        // range by whole beats, so a mix on the beat stays on it.
+        let latest = latest_out(out_length, t.length);
         while at > latest && at - t.beat >= 0.0 {
             at -= t.beat;
         }
@@ -1211,7 +1327,8 @@ fn matched(
         }
         t.out_at = at.clamp(0.0, latest);
     }
-    // The new song cannot start before its top.
+    // The new song starts by half way through the mix at the latest: before
+    // that, a negative `in_from`, it waits in silence.
     let mut from = t.in_from + settings.in_shift;
     let mut in_beat = t.beat * t.speed;
     if let Some(part) = steady_part(inn, from.max(0.0), from.max(0.0) + t.length) {
@@ -1222,11 +1339,25 @@ fn matched(
         }
         from = part.nearest_beat(from);
     }
-    while from < 0.0 {
+    let earliest = earliest_in(t.length, t.speed);
+    while from < earliest {
         from += in_beat;
     }
-    t.in_from = from.max(0.0);
+    t.in_from = from.max(earliest);
     Some(t)
+}
+
+/// The latest a hand-dragged mix can start in the song going out: its
+/// end half way through the mix.
+pub fn latest_out(out_length: f64, length: f64) -> f64 {
+    (out_length - length / 2.0).max(0.0)
+}
+
+/// The earliest a hand-dragged mix can start the song coming in, in its
+/// own seconds at `speed`: negative, so it starts half way through the
+/// mix, after that long in silence.
+pub fn earliest_in(length: f64, speed: f64) -> f64 {
+    -(length / 2.0) * speed
 }
 
 /// The beat a drag snaps to, in seconds of the song going out, or of the
@@ -1678,6 +1809,64 @@ mod tests {
 
     /// `steady`, with its loudness at each time `level(t)`, so its parts
     /// and the start of its music are found as a real song's.
+    /// `steady`, with its bass at `low(t)` and the rest of it full.
+    fn bass_steady(bpm: f32, length: f32, low: impl Fn(f64) -> f32) -> Analysis {
+        let mut a = steady(bpm, 0.0, length);
+        let frames = (length as f64 * 43.0) as usize;
+        a.waveform = (0..frames)
+            .flat_map(|f| [(low(f as f64 / 43.0).clamp(0.0, 1.0) * 255.0) as u8, 160, 160])
+            .collect();
+        a
+    }
+
+    #[test]
+    fn a_bass_after_a_quiet_start_lands_halfway() {
+        // 120 BPM: a bar is 2 s. The new song's bass comes in at 20 s.
+        let inn = bass_steady(120.0, 200.0, |t| if t < 20.0 { 0.1 } else { 0.7 });
+        assert_eq!(bass_entry(&inn), Some(20.0));
+        let t = Timing { out_at: 100.0, in_from: 4.0, length: 32.0, speed: 1.0, beat: 0.5, out_loop: None };
+        // 16 bars from 4 s has it halfway already; from the top, 5/8 in,
+        // it moves to 4 s.
+        assert_eq!(bass_halfway(&inn, &t), Some(4.0));
+        let t = Timing { in_from: 0.0, ..t };
+        assert_eq!(bass_halfway(&inn, &t), Some(4.0));
+        // At the end, or before the mix, it is left alone; after it, moved.
+        assert_eq!(bass_halfway(&inn, &Timing { in_from: 20.0, length: 8.0, ..t }), None);
+        assert_eq!(bass_halfway(&inn, &Timing { in_from: 21.0, length: 8.0, ..t }), None);
+        assert_eq!(bass_halfway(&inn, &Timing { in_from: 2.0, length: 8.0, ..t }), Some(16.0));
+        // Halfway would be before the song starts.
+        assert_eq!(bass_halfway(&inn, &Timing { in_from: 0.0, length: 48.0, ..t }), None);
+        // Bass from the start, or quiet for under four bars, has no entry.
+        assert_eq!(bass_entry(&bass_steady(120.0, 200.0, |_| 0.7)), None);
+        assert_eq!(bass_entry(&bass_steady(120.0, 200.0, |t| if t < 6.0 { 0.1 } else { 0.7 })), None);
+        // Mixes ending together: the shorter for such a song, else the longer.
+        let long = Timing { out_at: 100.0, in_from: 4.0, length: 32.0, speed: 1.0, beat: 0.5, out_loop: None };
+        let short = Timing { out_at: 116.0, length: 16.0, ..long };
+        assert_eq!(latest_ending(&[long, short], true).map(|t| t.length), Some(16.0));
+        assert_eq!(latest_ending(&[long, short], false).map(|t| t.length), Some(32.0));
+        // One finishing later still wins.
+        let later = Timing { out_at: 120.0, length: 32.0, ..long };
+        assert_eq!(latest_ending(&[later, short], true).map(|t| t.length), Some(32.0));
+    }
+
+    #[test]
+    fn a_stray_downbeat_at_the_bass_keeps_the_intro_on_its_bars() {
+        // 120 BPM: a bar is 2 s, on 0, 2, 4... The tracker found a bar a
+        // beat off at 20.5 s, where the bass comes in, and none at 20 or 22.
+        let mut inn = bass_steady(120.0, 200.0, |t| if t < 20.0 { 0.1 } else { 0.7 });
+        inn.downbeats = (0..95).map(|n| n as f32 * 2.0).filter(|&t| t != 20.0 && t != 22.0).chain([20.5]).collect();
+        inn.downbeats.sort_by(f32::total_cmp);
+        let entry = bass_entry(&inn).unwrap();
+        // 16 s of mix from the top: halfway puts the new song in from 8 s
+        // before the bass. That is 12.5 s by the stray bar, the second beat
+        // of the intro's bar at 12; on the intro's bars it is 14 s, the first
+        // at or after halfway, so the bass is in as the basses swap.
+        let t = Timing { out_at: 100.0, in_from: 0.0, length: 16.0, speed: 1.0, beat: 0.5, out_loop: None };
+        let from = bass_halfway(&inn, &t).unwrap();
+        assert!((from - 14.0).abs() < 0.01, "entry {entry} from {from}");
+        assert!(entry - from <= 8.0 + 0.01);
+    }
+
     fn loud_steady(bpm: f32, length: f32, level: impl Fn(f64) -> f32) -> Analysis {
         let mut a = steady(bpm, 0.0, length);
         let frames = (length as f64 * 43.0) as usize;
@@ -1715,10 +1904,10 @@ mod tests {
         // 16 bars has to start at 146.7 to fit, finishing at 185.8; 8 bars
         // starts on the last part at 176.1 and finishes at 195.6.
         let (long, short) = (at(146.7, 39.1), at(176.1, 19.5));
-        assert_eq!(latest_ending(&[long, short]), Some(short));
+        assert_eq!(latest_ending(&[long, short], false), Some(short));
         // Finishing together, the longer.
         let (long, short) = (at(142.6, 38.0), at(161.6, 19.0));
-        assert_eq!(latest_ending(&[long, short]), Some(long));
+        assert_eq!(latest_ending(&[long, short], false), Some(long));
     }
 
     fn speed_of(plan: &Transition) -> f64 {
@@ -2205,10 +2394,11 @@ mod tests {
         moved.out_shift = -2.0 * beat + 0.05;
         let near = plan(moved, Some(&out), 200.0, Some(&inn), 8.0);
         assert!((near.out_at.unwrap() - (auto.out_at.unwrap() - 2.0 * beat)).abs() < 1e-6);
-        // The new song cannot start before its top, and stays on a beat.
-        moved.in_shift = -5.0 * beat;
+        // The new song starts half way through the mix at the latest, still
+        // on a beat.
+        moved.in_shift = -60.0;
         let early = plan(moved, Some(&out), 200.0, Some(&inn), 8.0);
-        assert!(early.in_from >= 0.0);
+        assert!(early.in_from >= -early.length / 2.0 - 1e-9 && early.in_from < -early.length / 2.0 + beat, "{}", early.in_from);
         let beats = (early.in_from - 1.1) / beat;
         assert!((beats - beats.round()).abs() < 1e-5);
         // Not beat matched: nothing to snap to, and it moves by the second.
@@ -2369,7 +2559,8 @@ mod tests {
             let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else {
                 continue;
             };
-            let Some(saved) = Settings::from_json(&json) else { continue };
+            // An assistant's is nobody's judgement by ear.
+            let Some(saved) = Settings::from_json(&json).filter(|s| !s.assistant) else { continue };
             let auto = Settings::auto(Some(&a), Some(&b), true);
             let length = a.length as f64;
             let (ps, pa) = (plan(saved, Some(&a), length, Some(&b), 8.0), plan(auto, Some(&a), length, Some(&b), 8.0));
@@ -2421,6 +2612,17 @@ mod tests {
                     println!("  new sections first 90 s: {:?}",
                         structure::boundaries(&b).iter().filter(|x| x.time < 90.0).map(|x| format!("{:.2}@{:.2}", x.time, x.strength)).collect::<Vec<_>>());
                     println!("  new music_downbeat {:?} grid_start {:.2} first beats {:?}", music_downbeat(&b), b.grid_start, span(&b.beats, 0.0, 2.0));
+                    if let Some(entry) = bass_entry(&b) {
+                        let width = pa.length * (a.bpm / b.bpm) as f64;
+                        let want = entry - width / 2.0;
+                        println!(
+                            "  new bass_entry {entry:.2} span {width:.2} want {want:.2} steady part {:?} local {:?}",
+                            steady_part(&b, want, want + width).map(|p| (p.nearest_downbeat(want), p.beat)),
+                            b.local(want, want + width)
+                        );
+                    } else {
+                        println!("  new bass_entry None");
+                    }
                     // The old song's parts from 60 s before the saved mix to
                     // its end, each with its loudness in the three bands.
                     let frames = a.waveform.len() / 3;
@@ -2449,6 +2651,61 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The library's songs whose beats `Analysis::straightened` puts back on
+    /// the kick, each with its tempo and some of its beats before and after.
+    /// For each saved mix, where the new song's bass first comes in after a
+    /// quiet start, and where in the mix the user put it. Run with
+    /// `cargo test -p tonearm-core --lib probe_bass -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe_bass() {
+        for (from, to, json) in crate::library::transitions() {
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else { continue };
+            let Some(saved) = Settings::from_json(&json).filter(|s| !s.assistant) else { continue };
+            let auto = Settings::auto(Some(&a), Some(&b), true);
+            let length = a.length as f64;
+            let (ps, pa) = (plan(saved, Some(&a), length, Some(&b), 8.0), plan(auto, Some(&a), length, Some(&b), 8.0));
+            let frames = b.waveform.len() / 3;
+            if frames < 100 {
+                continue;
+            }
+            let fps = frames as f64 / b.length as f64;
+            let low = |x: f64, y: f64| -> f64 {
+                let (f0, f1) = (((x * fps) as usize).min(frames), ((y * fps) as usize).min(frames));
+                (f0..f1).map(|f| b.waveform[f * 3] as f64).sum::<f64>() / (f1.saturating_sub(f0)).max(1) as f64 / 255.0
+            };
+            let bar = 4.0 * b.beat();
+            let mut bars: Vec<f64> = (0..(b.length as f64 / bar) as usize).map(|i| low(i as f64 * bar, (i + 1) as f64 * bar)).collect();
+            let profile: String = bars.iter().take(24).map(|v| char::from(b"0123456789"[((v * 10.0) as usize).min(9)])).collect();
+            bars.sort_by(f64::total_cmp);
+            let typical = bars[bars.len() * 3 / 4];
+            let span = |p: &crate::mix::Transition| (p.in_from, p.in_from + p.length * crate::mix_editor::incoming_speed(p));
+            let (s0, s1) = span(&ps);
+            let (a0, a1) = span(&pa);
+            // The first bar at full bass after two or more nearly without.
+            let lows: Vec<f64> = (0..(b.length as f64 / bar) as usize).map(|i| low(i as f64 * bar, (i + 1) as f64 * bar)).collect();
+            let entry = (2..lows.len()).find(|&i| lows[i] >= 0.75 * typical && lows[i - 1] < 0.45 * typical && lows[i - 2] < 0.45 * typical);
+            let at = entry.map(|i| i as f64 * bar);
+            let share = |x: f64, y: f64| at.map(|t| ((t - x) / (y - x) * 100.0).round());
+            println!(
+                "{from}->{to} t{} bars {:2} {:?} typ {:.2} lows/bar {profile} entry {:?} | saved new {s0:6.2}..{s1:6.2} at {:?}% | auto {a0:6.2}..{a1:6.2} at {:?}%",
+                saved.timing, saved.bars, saved.eq, typical, at.map(|t| (t * 100.0).round() / 100.0), share(s0, s1), share(a0, a1)
+            );
+        }
+    }
+
+    /// Run with `cargo test -p tonearm-core --lib probe_slips -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe_slips() {
+        for (id, _) in crate::library::analyses_after(0, (0, ""), 100_000) {
+            let Some(a) = crate::library::analysis(&id) else { continue };
+            let Some(b) = a.straightened() else { continue };
+            let some: Vec<String> = b.beats.iter().step_by(8).map(|t| format!("{t:.3}")).collect();
+            println!("SLIP {id} {:.3} {:.2} {:.3} {:.3} {}", a.bpm, a.bpm_confidence, a.grid_start, b.grid_start, some.join(","));
         }
     }
 

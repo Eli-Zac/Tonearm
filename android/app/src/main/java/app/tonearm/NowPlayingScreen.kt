@@ -633,7 +633,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF))) {
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(Tonearm.barShape).background(Color(0x33FFFFFF))) {
                 // In the bar's own place, so nothing moves.
                 if (waiting && dragging == null) {
                     LoadingSweep()

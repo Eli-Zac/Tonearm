@@ -108,7 +108,7 @@ fun ProfileScreen(
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     if (profile == null) {
                         Box(Modifier.height(28.dp), contentAlignment = Alignment.CenterStart) {
-                            Bone(Modifier.width(170.dp).height(22.dp), RoundedCornerShape(7.dp))
+                            Bone(Modifier.width(170.dp).height(22.dp), Tonearm.textBone)
                         }
                     } else {
                         Title("Your top artists", size = 22.sp, weight = FontWeight.ExtraBold)
@@ -127,7 +127,7 @@ fun ProfileScreen(
             if (profile == null || profile.played.isNotEmpty()) {
                 Column {
                     Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).height(28.dp), contentAlignment = Alignment.CenterStart) {
-                        if (profile == null) Bone(Modifier.width(150.dp).height(22.dp), RoundedCornerShape(7.dp))
+                        if (profile == null) Bone(Modifier.width(150.dp).height(22.dp), Tonearm.textBone)
                         else Title("Played lately", size = 22.sp, weight = FontWeight.ExtraBold)
                     }
                     if (profile == null) {
@@ -162,13 +162,7 @@ fun ProfileScreen(
                 ) { onOpenSettings(SettingsPages.lastfm) }
                 SubpageRow(
                     title = "Spotify",
-                    subtitle = connections?.let {
-                        when {
-                            !it.spotifyLinked -> "Not linked"
-                            it.canvasLinked -> "Track details and Canvas"
-                            else -> "Track details"
-                        }
-                    },
+                    subtitle = connections?.let { if (it.canvasLinked) "Library, sync and Canvas" else "Not signed in" },
                     logo = R.drawable.logo_spotify,
                     brand = brandSpotify,
                 ) { onOpenSettings(SettingsPages.spotify) }
@@ -293,7 +287,7 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, done: Boolean) {
 @Composable
 private fun StatTile(value: String?, label: String, modifier: Modifier = Modifier) {
     Column(
-        modifier.height(84.dp).clip(RoundedCornerShape(Tonearm.panel)).background(Color(0x0AFFFFFF))
+        modifier.height(84.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
             .padding(horizontal = 14.dp).padding(top = 12.dp),
     ) {
         Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
@@ -310,7 +304,7 @@ private fun StatTile(value: Int?, label: String, modifier: Modifier = Modifier) 
     Column(
         // Numbers on one line across the tiles: from the top, so a label
         // wrapping to two lines (narrow phones) only uses room below.
-        modifier.height(84.dp).clip(RoundedCornerShape(Tonearm.panel)).background(Color(0x0AFFFFFF))
+        modifier.height(84.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
             .padding(horizontal = 14.dp).padding(top = 12.dp),
     ) {
         Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
@@ -325,7 +319,7 @@ private fun StatTile(value: Int?, label: String, modifier: Modifier = Modifier) 
 @Composable
 private fun ArtistRank(rank: Int, artist: TopArtist, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        Modifier.fillMaxWidth().height(48.dp).clip(Tonearm.rowShape).clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

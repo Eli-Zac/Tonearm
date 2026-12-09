@@ -38,6 +38,8 @@ over plain HTTPS, so they start fast and stay small in memory.
   taskbar preview
 * Closes to the tray and keeps playing, if you want it to
 * Discord Rich Presence and Last.fm scrobbling
+* Claude and other AI assistants can play music, change the queue, make
+  playlists and mix songs together, if you let them
 * A phone app for Android, with Android Auto and Galaxy Watch controls
 * A Tonearm account: your settings and pins follow you from computer to
   phone
@@ -159,7 +161,7 @@ Release builds carry Tonearm's own Discord application and Last.fm keys,
 so you only press Connect. Discord needs no sign in. Last.fm opens a page
 in your browser where you approve Tonearm.
 
-On Android, Discord is under Settings, Accounts. It uses Discord's Social
+On Android, Discord is under Settings, Connections. It uses Discord's Social
 SDK, so the Discord app must be installed and signed in on the phone. The
 SDK is Discord's own and is not in this repository (its open source notices
 are, in `android/app/libs`). To build the phone app, download Discord's
@@ -174,6 +176,22 @@ clips also need a Spotify web sign in, which Connections explains.
 
 A track scrobbles after it has played for half its length or four minutes,
 as Last.fm asks.
+
+## AI assistants
+
+Tonearm on Windows is an MCP server, so Claude and other assistants that
+support MCP can control it: search, play, change the queue, like, and make
+or add to playlists. They can tell you a song's tempo, key and credits, put
+songs in an order that mixes well, and make the transition between two
+songs for you to hear. In apps that show MCP Apps, such as Claude Desktop,
+answers come with cards: a player, song lists, mixes. No tool deletes
+songs or playlists, and a transition you made is only replaced if you ask.
+
+Open Settings, Connections, AI assistants and turn it on. Add puts Tonearm in
+Claude Desktop, and there is a command to copy for Claude Code and a setup
+for other apps. It works while Tonearm is open. Assistants connect on your
+computer only, with a key only your Windows account can read. What they
+look up, such as your queue or listening history, goes to the assistant.
 
 ## Your data
 
@@ -262,6 +280,8 @@ app at the top and the phone app in `android/` (through
 | `src/casting.rs`, `src/downloading.rs` | The Devices panel, and download toasts and storage |
 | `src/media_keys.rs`, `src/taskbar.rs`, `src/shell.rs` | Media keys, taskbar buttons, tray and Start menu shortcut |
 | `src/update.rs` | In-app updates |
+| `src/assistants.rs` | The MCP server for AI assistants |
+| `src/assistant_card.html` | The cards it shows in the chat |
 | `crates/tonearm-core/src/innertube/` | YouTube Music API client and parsers |
 | `crates/tonearm-core/src/audio.rs`, `decode.rs` | Streaming download, decode and output |
 | `crates/tonearm-core/src/mix.rs`, `transition.rs`, `analysis.rs` | Mixes, and the tempo and key analyzer |

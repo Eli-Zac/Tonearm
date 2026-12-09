@@ -103,30 +103,40 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     var picking by remember(request) { mutableStateOf(false) }
     // Only locks inside the core, so cheap enough to read as it opens.
     val lines = remember(request) {
-        // From the page's own dots, Open would go nowhere, and Play and
-        // Shuffle are already the header's buttons.
+        // Opening the item itself is what tapping it does, so the menu has
+        // no Open for it. From the page's own dots, Play and Shuffle are
+        // already the header's buttons.
         core.menu(item, request.inLibrary).filterNot { line ->
-            request.onPage && (
-                (line.action as? MenuAction.Browse)?.id == item.browseId ||
-                    line.action is MenuAction.Play || line.action is MenuAction.Shuffle
-                )
+            (item.browseId != null && (line.action as? MenuAction.Browse)?.id == item.browseId) ||
+                (request.onPage && (line.action is MenuAction.Play || line.action is MenuAction.Shuffle))
         }
     }
+    // A playlist held down in a list: whether it is the user's own, from its
+    // page, for Edit playlist. One known to be theirs shows the entry at once.
+    val listId = item.browseId?.takeIf { it.startsWith("VL") && item.videoId == null }
+    var found by remember(request) { mutableStateOf<Header?>(null) }
+    if (request.edit == null && listId != null) {
+        LaunchedEffect(request) {
+            found = runCatching { withContext(Dispatchers.IO) { core.browse(listId, null) } }
+                .getOrNull()?.header
+                ?.takeIf { it.editable && it.playlistId != null && !it.banner }
+                ?.also { h -> h.playlistId?.let { OwnPlaylists.add(it) } }
+        }
+    }
+    val edit = request.edit ?: found
+    val ownList = edit != null || (request.edit == null && listId != null && OwnPlaylists.has(listId))
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .clip(Tonearm.sheetShape)
             .background(Tonearm.island)
             .navigationBarsPadding()
             .padding(top = 10.dp, bottom = 8.dp),
     ) {
         // A grab bar, as sheets have.
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Art(item.thumb, 48.dp, if (item.round()) CircleShape else RoundedCornerShape(6.dp))
+            Art(item.thumb, 48.dp, if (item.round()) CircleShape else Tonearm.artShape(48.dp))
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 Title(item.title, size = 16.sp)
                 val under = item.artist.ifEmpty { item.subtitle }
@@ -150,11 +160,23 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             // The user's own playlist: everything about it (title,
             // description, visibility, voting, Collaborate, delete) in one
             // sheet, as the desktop's.
-            request.edit?.let { header ->
+            if (ownList) {
                 Column(Modifier.padding(bottom = 6.dp)) {
                     Entry(Icons.edit, "Edit playlist") {
+                        // Still loading: it opens once the page is in.
+                        val header = edit ?: return@Entry
                         onClose()
                         host.editPlaylist(header)
+                    }
+                    // Only from the playlist's own page, whose songs it
+                    // reorders in place; Liked Music keeps the order songs
+                    // were liked in.
+                    val id = (edit?.playlistId ?: listId)?.removePrefix("VL")?.takeIf { request.onPage }
+                    if (id != null && id != "LM") {
+                        Entry(Icons.edit, "Edit order") {
+                            onClose()
+                            EditOrder.flow.tryEmit(id)
+                        }
                     }
                 }
             }
@@ -205,6 +227,13 @@ private fun Entries(
             // without them it was another page, cached apart, and Replay Mix
             // showed other songs than a tap did (issue #5).
             is MenuAction.Browse -> host.open(action.id, titleOf(action.id), item.params.takeIf { action.id == item.browseId })
+            // Home's cards and search rows name no album: found first,
+            // then opened on the main thread.
+            is MenuAction.FindAlbum -> host.run {
+                val album = core.albumOf(item) ?: return@run "No album found for ${item.title}"
+                android.os.Handler(android.os.Looper.getMainLooper()).post { host.open(album.id, album.name) }
+                null
+            }
             is MenuAction.SongRadio -> host.play(radioOf(item.title)) { core.playRadio(item) }
             is MenuAction.ArtistRadio -> host.play(radioOf(titleOf(action.id))) { core.playArtist(action.id, false) }
             is MenuAction.ArtistShuffle -> host.play(playingFromPage(action.id, titleOf(action.id))) {

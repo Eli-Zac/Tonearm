@@ -552,15 +552,17 @@ impl Deck {
         self.tone.get_or_insert_with(|| Tone::new(rate as f32))
     }
 
-    /// Keeps the song's pitch when its speed changes. Before it plays.
-    pub fn lock_key(&mut self) {
-        self.stretch = Some(Box::new(Stretch::new()));
+    /// Keeps the song's pitch when its speed changes, at the mixer's
+    /// `rate`. Before it plays.
+    pub fn lock_key(&mut self, rate: f64) {
+        self.stretch = Some(Box::new(Stretch::new(rate)));
     }
 
-    /// Moves to `seconds` in, before it plays.
+    /// Moves to `seconds` in, before it plays. Before 0, it waits that long
+    /// in silence (at its speed) before playing from the top.
     pub fn seek(&mut self, seconds: f64) -> Result<(), String> {
-        self.stream.seek(seconds)?;
-        self.position = seconds.max(0.0);
+        self.stream.seek(seconds.max(0.0))?;
+        self.position = seconds;
         self.ended = false;
         if let Some(stretch) = self.stretch.as_mut() {
             stretch.reset();
@@ -612,8 +614,11 @@ impl Deck {
         if fresh {
             self.position += speed / self.rate;
         }
-        // Back at its own speed, the stretch has handed over to the stream.
-        if self.stretch.as_ref().is_some_and(|s| s.done()) {
+        // Back at its own speed, the stretch has handed over to the stream,
+        // some milliseconds from where the speeds put it: the next mix is
+        // timed by where the song really is.
+        if let Some(ahead) = self.stretch.as_ref().filter(|s| s.done()).map(|s| s.ahead()) {
+            self.position += ahead / self.rate;
             self.stretch = None;
         }
         Some(frame)
@@ -625,6 +630,12 @@ impl Deck {
             return None;
         }
         self.rate = rate;
+        // Not started yet: silence, the clock running at its speed.
+        if self.position < 0.0 {
+            self.position += self.speed / rate;
+            self.dry = [0.0; 2];
+            return Some([0.0; 2]);
+        }
         let Some(mut frame) = self.source() else {
             self.ended = true;
             return None;
@@ -655,54 +666,73 @@ impl Deck {
 
 // ---------------------------------------------------------------- key lock
 
-/// Frames in each grain of the stretch, half of which overlap. About 43 ms.
-const GRAIN: usize = 2048;
-const HOP: usize = GRAIN / 2;
-/// How far either side each grain may move to line up with the last.
-const SEEK: i64 = 384;
-/// Frames compared when lining a grain up.
-const MATCH: usize = 512;
+/// How far the stretch may run ahead of or behind where its speed puts it,
+/// in seconds. A join can so jump twice this, one wave of a 42 Hz bass.
+const DRIFT: f64 = 0.012;
+/// It looks for a join from this far out, and takes a good one early.
+const DRIFT_LOOK: f64 = 0.005;
+/// How long a join fades from one place in the song to the other, seconds.
+const JOIN: f64 = 0.018;
+/// Seconds between looks for a join.
+const LOOK_EVERY: f64 = 0.004;
+/// How alike (1 the same) two places must be to join before they have to.
+const ALIKE: f32 = 0.92;
+/// Frames averaged into one for the first, rough search.
+const ROUGH: usize = 4;
 
-/// Plays a song faster or slower at the same pitch, by WSOLA: grains of
-/// the song are laid down overlapping, each taken from a little further
-/// on, or less far, than it is played, and moved a few milliseconds to
-/// where it best continues the grain before. The result runs at `speed`
-/// through the song and lines up with it to within `SEEK`.
+/// Plays a song faster or slower at the same pitch. The song plays as it is,
+/// and once it has drifted some milliseconds from where its speed puts it,
+/// fades across to another place in it that sounds the same: a wave or a few
+/// further on, or back. A few joins a second, each where the song repeats
+/// itself best. (Laying down grains all the time instead, some forty a
+/// second, made it flutter like a voice through a fan.)
 struct Stretch {
     /// The song's frames from `base` on.
     input: Vec<[f32; 2]>,
     base: u64,
-    /// Where in the song the next grain would come from, unmoved.
+    /// Where in the song its speed puts it.
     next: f64,
-    /// Where the last grain came from. None before the first.
-    prev: Option<u64>,
-    /// Grains overlapping, and how much of the first half has gone out.
-    acc: Vec<[f32; 2]>,
-    sent: usize,
-    window: Vec<f32>,
-    /// Once back at speed 1: the song continues from here, as is.
-    straight: Option<u64>,
-    /// No more stretching: what was read is used up and the stream plays on.
+    /// The frame that plays next.
+    at: u64,
+    /// The place a join under way is fading to, how far it has got, and how
+    /// alike the two are.
+    join: Option<(u64, usize, f32)>,
+    /// Frames until the next look for a join.
+    wait: usize,
+    /// The speed has been other than 1.
+    moved: bool,
+    /// Back at speed 1 with what was read used up: the stream plays on.
     finished: bool,
     ended: bool,
+    // The constants above, in frames.
+    drift: f64,
+    look: f64,
+    fade: usize,
+    every: usize,
+    /// Room for the rough search: the song around `at`, a frame in `ROUGH`.
+    rough: Vec<f32>,
 }
 
 impl Stretch {
-    fn new() -> Stretch {
-        let window = (0..GRAIN)
-            .map(|n| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / GRAIN as f32).cos())
-            .collect();
+    fn new(rate: f64) -> Stretch {
+        let rate = rate.max(8_000.0);
+        let fade = (JOIN * rate) as usize;
+        let drift = DRIFT * rate;
         Stretch {
-            input: Vec::with_capacity(GRAIN * 8),
+            input: Vec::with_capacity(fade * 12),
             base: 0,
             next: 0.0,
-            prev: None,
-            acc: vec![[0.0; 2]; GRAIN],
-            sent: HOP,
-            window,
-            straight: None,
+            at: 0,
+            join: None,
+            wait: 0,
+            moved: false,
             finished: false,
             ended: false,
+            drift,
+            look: DRIFT_LOOK * rate,
+            fade,
+            every: (LOOK_EVERY * rate) as usize,
+            rough: Vec::with_capacity((fade + drift as usize * 5) / ROUGH + 8),
         }
     }
 
@@ -710,10 +740,10 @@ impl Stretch {
         self.input.clear();
         self.base = 0;
         self.next = 0.0;
-        self.prev = None;
-        self.acc.iter_mut().for_each(|f| *f = [0.0; 2]);
-        self.sent = HOP;
-        self.straight = None;
+        self.at = 0;
+        self.join = None;
+        self.wait = 0;
+        self.moved = false;
         self.finished = false;
         self.ended = false;
     }
@@ -722,20 +752,26 @@ impl Stretch {
         self.finished
     }
 
+    /// Frames the song is ahead of where its speed puts it.
+    fn ahead(&self) -> f64 {
+        self.at as f64 - self.next
+    }
+
     /// Reads the song until frame `upto` is in, or it ends.
     fn fill(&mut self, upto: u64, pull: &mut dyn FnMut() -> Option<[f32; 2]>) {
-        while self.base + (self.input.len() as u64) < upto {
+        while !self.ended && self.base + (self.input.len() as u64) < upto {
             match pull() {
                 Some(frame) => self.input.push(frame),
-                None => {
-                    self.ended = true;
-                    return;
-                }
+                None => self.ended = true,
             }
         }
     }
 
-    fn at(&self, n: u64) -> [f32; 2] {
+    fn end(&self) -> u64 {
+        self.base + self.input.len() as u64
+    }
+
+    fn get(&self, n: u64) -> [f32; 2] {
         n.checked_sub(self.base)
             .and_then(|i| self.input.get(i as usize))
             .copied()
@@ -743,91 +779,143 @@ impl Stretch {
     }
 
     fn mono(&self, n: u64) -> f32 {
-        let f = self.at(n);
+        let f = self.get(n);
         f[0] + f[1]
     }
 
-    /// How well the grain at `candidate` continues the one at `natural`.
-    fn score(&self, natural: u64, candidate: u64) -> f32 {
-        let (mut dot, mut energy) = (0.0f32, 1e-9f32);
-        for i in (0..MATCH as u64).step_by(2) {
-            let c = self.mono(candidate + i);
-            dot += self.mono(natural + i) * c;
-            energy += c * c;
-        }
-        dot / energy.sqrt()
-    }
-
-    /// Lays down the next grain. False once the song has run out.
-    fn grain(&mut self, speed: f64, pull: &mut dyn FnMut() -> Option<[f32; 2]>) -> bool {
-        let first = self.prev.is_none();
-        let natural = self.prev.map_or(self.next.round() as u64, |p| p + HOP as u64);
-        // At its own speed again, the grain is the very next part of the
-        // song, so the song can carry on from it as is.
-        let back = !first && (speed - 1.0).abs() < 1e-6;
-        let at = if first || back {
-            natural
+    /// The place to join to that continues the song best, and how alike it
+    /// is, leaving the drift within bounds on its other side.
+    fn best(&mut self, pull: &mut dyn FnMut() -> Option<[f32; 2]>) -> Option<(u64, f32)> {
+        let ahead = self.ahead();
+        // Ahead of its place it goes back, behind it goes on.
+        let (from, to) = if ahead > 0.0 {
+            (-(ahead + self.drift), -ahead.min(self.look))
         } else {
-            let centre = self.next.round() as i64;
-            let lowest = (self.base as i64).max(centre - SEEK);
-            self.fill((centre + SEEK) as u64 + GRAIN as u64, pull);
-            let best = |from: i64, to: i64, step: usize| {
-                (from..=to)
-                    .step_by(step)
-                    .max_by(|&a, &b| self.score(natural, a as u64).total_cmp(&self.score(natural, b as u64)))
-                    .unwrap_or(centre)
-            };
-            let rough = best(lowest, centre + SEEK, 4);
-            best((rough - 3).max(lowest), rough + 3, 1) as u64
+            (-ahead.max(-self.look), self.drift - ahead)
         };
-        self.fill(at + GRAIN as u64, pull);
-        if self.ended && at >= self.base + self.input.len() as u64 {
-            return false;
+        let lowest = (self.at as i64 + from as i64).max(self.base as i64);
+        let highest = self.at as i64 + to as i64;
+        self.fill(highest.max(self.at as i64) as u64 + self.fade as u64 + 8, pull);
+        // Too near its end to join: the rest plays as it is.
+        if lowest > highest || (highest.max(self.at as i64) as usize + self.fade) as u64 > self.end() {
+            return None;
         }
-        self.acc.copy_within(HOP.., 0);
-        self.acc[HOP..].iter_mut().for_each(|f| *f = [0.0; 2]);
-        for j in 0..GRAIN {
-            // The first grain starts at full, as nothing comes before it.
-            let w = if first && j < HOP { 1.0 } else { self.window[j] };
-            let f = self.at(at + j as u64);
-            self.acc[j][0] += f[0] * w;
-            self.acc[j][1] += f[1] * w;
+
+        // Roughly first, on the song averaged down.
+        let start = lowest.min(self.at as i64) as u64;
+        let stop = highest.max(self.at as i64) as u64 + self.fade as u64;
+        let mut rough = std::mem::take(&mut self.rough);
+        rough.clear();
+        rough.extend((0..(stop - start) as usize / ROUGH).map(|i| {
+            let n = start + (i * ROUGH) as u64;
+            (0..ROUGH as u64).map(|k| self.mono(n + k)).sum::<f32>()
+        }));
+        let len = self.fade / ROUGH - 1;
+        let here = (self.at - start) as usize / ROUGH;
+        let first = (lowest as u64 - start) as usize / ROUGH;
+        let last = ((highest as u64 - start) as usize / ROUGH).min(rough.len().saturating_sub(len));
+        let found = (first..=last)
+            .map(|i| (i, alike(len, |k| rough[here + k], |k| rough[i + k])))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        self.rough = rough;
+        let (place, score) = found?;
+        // A poor match that can wait isn't worth looking at closer.
+        if score < ALIKE && ahead.abs() < self.drift {
+            return None;
         }
-        self.prev = Some(at);
-        self.next = if first { at as f64 } else { self.next } + HOP as f64 * speed;
-        if back {
-            self.straight = Some(at + HOP as u64);
-        }
-        // Frames no grain can reach again.
-        let keep = (self.next as i64 - SEEK).min(at as i64).max(0) as u64;
-        if keep > self.base + GRAIN as u64 * 4 {
-            let drop = ((keep - self.base) as usize).min(self.input.len());
-            self.input.drain(..drop);
-            self.base += drop as u64;
-        }
-        true
+
+        // Then to the frame.
+        let centre = self.at as i64 + (place as i64 - here as i64) * ROUGH as i64;
+        let near = ROUGH as i64;
+        ((centre - near).max(lowest)..=(centre + near).min(highest))
+            .map(|c| {
+                let score = alike(self.fade, |k| self.mono(self.at + k as u64), |k| self.mono(c as u64 + k as u64));
+                (c as u64, score)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     fn next(&mut self, speed: f64, pull: &mut dyn FnMut() -> Option<[f32; 2]>) -> Option<[f32; 2]> {
-        if self.sent >= HOP {
-            if let Some(from) = self.straight {
-                // The rest of what was read, then the stream itself.
-                if from < self.base + self.input.len() as u64 {
-                    self.straight = Some(from + 1);
-                    return Some(self.at(from));
-                }
+        let level = (speed - 1.0).abs() < 1e-6;
+        self.moved |= !level;
+        if self.join.is_none() {
+            if level && self.moved && self.at >= self.end() {
                 self.finished = true;
+                self.next += speed;
+                self.at += 1;
                 return pull();
             }
-            if !self.grain(speed, pull) {
-                return None;
+            if !level && self.ahead().abs() >= self.look {
+                if self.wait == 0 {
+                    self.wait = self.every;
+                    let must = self.ahead().abs() >= self.drift;
+                    if let Some((to, score)) = self.best(pull) {
+                        if to != self.at && (must || score >= ALIKE) {
+                            self.join = Some((to, 0, score.clamp(0.0, 1.0)));
+                        }
+                    }
+                }
+                self.wait -= 1;
             }
-            self.sent = 0;
         }
-        let frame = self.acc[self.sent];
-        self.sent += 1;
+        self.fill(self.at + 1, pull);
+        if self.at >= self.end() {
+            return None;
+        }
+        let mut frame = self.get(self.at);
+        if let Some((to, done, score)) = self.join {
+            let x = (done as f32 + 0.5) / self.fade as f32;
+            let b = 0.5 - 0.5 * (std::f32::consts::PI * x).cos();
+            let a = 1.0 - b;
+            // As loud through the join as either side of it: two places less
+            // alike add up to less.
+            let g = 1.0 / (a * a + b * b + 2.0 * a * b * score).sqrt();
+            let other = self.get(to);
+            for c in 0..2 {
+                frame[c] = (frame[c] * a + other[c] * b) * g;
+            }
+            if done + 1 >= self.fade {
+                self.at = to;
+                self.join = None;
+                self.wait = 0;
+            } else {
+                self.join = Some((to + 1, done + 1, score));
+            }
+        }
+        self.at += 1;
+        self.next += speed;
+        // What no join can go back to.
+        let keep = self.at.min(self.join.map_or(self.at, |j| j.0)).saturating_sub(self.drift as u64 * 3);
+        if keep > self.base + self.fade as u64 * 4 {
+            self.input.drain(..(keep - self.base) as usize);
+            self.base = keep;
+        }
         Some(frame)
     }
+}
+
+/// How alike two runs of sound are, 1 being the same. Half by the sound as
+/// it is, which is mostly its bass, and half by its changes, mostly the rest.
+fn alike(len: usize, a: impl Fn(usize) -> f32, b: impl Fn(usize) -> f32) -> f32 {
+    let (mut ab, mut aa, mut bb) = (0.0f32, 1e-9f32, 1e-9f32);
+    let (mut dab, mut daa, mut dbb) = (0.0f32, 1e-9f32, 1e-9f32);
+    let (mut la, mut lb) = (a(0), b(0));
+    for k in 1..len {
+        let (x, y) = (a(k), b(k));
+        let (dx, dy) = (x - la, y - lb);
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+        dab += dx * dy;
+        daa += dx * dx;
+        dbb += dy * dy;
+        (la, lb) = (x, y);
+    }
+    // Silence is like silence.
+    if aa < 1e-6 && bb < 1e-6 {
+        return 1.0;
+    }
+    0.5 * ab / (aa * bb).sqrt() + 0.5 * dab / (daa * dbb).sqrt()
 }
 
 // ------------------------------------------------------------------ loops
@@ -1036,7 +1124,7 @@ impl Command {
     /// Mixes into `deck` by `plan`, at the mixer's `rate`.
     pub fn start(mut deck: Deck, plan: Transition, rate: u32) -> Command {
         if plan.key_lock {
-            deck.lock_key();
+            deck.lock_key(rate as f64);
         }
         let extras = Extras {
             fx: plan.effect.map(|e| Box::new(FxUnit::new(e, rate))),
@@ -1168,7 +1256,7 @@ impl Mix {
             // stretch picks up exactly where the song is.
             let rides = plan.lanes.iter().any(|l| l.side == Side::Out && l.param == Param::Speed);
             if plan.key_lock && rides && out.stretch.is_none() {
-                out.lock_key();
+                out.lock_key(self.rate as f64);
             }
         }
         self.active = Some((plan, 0));
@@ -1438,6 +1526,18 @@ mod tests {
         Deck::new(Box::new(Flat { level, left: frames, speed: 1.0 }), 1.0)
     }
 
+    #[test]
+    fn a_song_seeked_before_its_top_waits_in_silence() {
+        let mut deck = flat(0.5, 1000);
+        deck.seek(-0.25).unwrap();
+        let played: Vec<f32> = (0..60).filter_map(|_| deck.frame(100.0)).map(|f| f[0]).collect();
+        // A quarter of a second at 100 frames a second: 25 silent, then the
+        // song from its top.
+        assert!(played[..24].iter().all(|&s| s == 0.0), "{played:?}");
+        assert!(played[27..].iter().all(|&s| s > 0.0), "{played:?}");
+        assert!((deck.position - 0.35).abs() < 0.02, "{}", deck.position);
+    }
+
     fn mixer(deck: Deck) -> (Mix, Sender<Command>, Arc<Monitor>) {
         let (tx, rx) = mpsc::channel();
         let (done, _) = mpsc::channel();
@@ -1533,7 +1633,7 @@ mod tests {
             let v = (2.0 * std::f32::consts::PI * 440.0 * n as f32 / RATE).sin();
             Some([v, v])
         };
-        let mut stretch = Stretch::new();
+        let mut stretch = Stretch::new(RATE as f64);
         let out: Vec<f32> = (0..48_000).map(|_| stretch.next(1.05, &mut sine).unwrap()[0]).collect();
         let heard = pitch(&out[4096..], RATE);
         assert!((heard - 440.0).abs() < 4.0, "{heard} Hz");
@@ -1547,6 +1647,51 @@ mod tests {
         assert!(stretch.done());
         let next = stretch.next(1.0, &mut sine).unwrap()[0];
         assert!((next - last).abs() < 0.1, "jumped from {last} to {next}");
+    }
+
+    #[test]
+    fn key_lock_leaves_most_of_the_song_as_it_is() {
+        const RATE: f64 = 48_000.0;
+        // A bass and a note over it, sped up 3% for 10 s.
+        let mut n = 0u64;
+        let mut song = || {
+            n += 1;
+            let t = n as f64 / RATE;
+            let v = (0.5 * (t * 50.0 * std::f64::consts::TAU).sin() + 0.2 * (t * 311.0 * std::f64::consts::TAU).sin()) as f32;
+            Some([v, v])
+        };
+        let mut stretch = Stretch::new(RATE);
+        let (mut joins, mut joining, mut furthest) = (0, false, 0.0f64);
+        let mut out = Vec::new();
+        for _ in 0..480_000 {
+            out.push(stretch.next(1.03, &mut song).unwrap()[0]);
+            joins += (stretch.join.is_some() && !joining) as usize;
+            joining = stretch.join.is_some();
+            furthest = furthest.max(stretch.ahead().abs());
+        }
+        // The grains before this made a join every 21 ms, over 460.
+        assert!(joins < 200, "{joins} joins");
+        assert!(furthest < 0.016 * RATE, "{furthest} frames out of place");
+        // As loud throughout, every 60 ms (three waves of the bass).
+        let level = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+        let levels: Vec<f32> = out.chunks_exact(2880).map(level).collect();
+        let (low, high) = levels.iter().fold((f32::MAX, 0.0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+        assert!(high / low < 1.1, "{low} to {high}");
+    }
+
+    #[test]
+    fn key_lock_waits_for_the_speed_to_move() {
+        // A ride starts at the song's own speed: that isn't being back at it.
+        let mut n = 0.0f32;
+        let mut ramp = || {
+            n += 1.0;
+            Some([n, n])
+        };
+        let mut stretch = Stretch::new(48_000.0);
+        for i in 0..5000 {
+            assert_eq!(stretch.next(1.0, &mut ramp).unwrap()[0], i as f32 + 1.0);
+        }
+        assert!(!stretch.done());
     }
 
     #[test]

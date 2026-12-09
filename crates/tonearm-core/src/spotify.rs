@@ -145,6 +145,18 @@ fn query(http: &ureq::Agent, token: &str, (name, hash): (&str, &str), variables:
             .send_string(&body)
     };
     let mut response = call();
+    // Spotify closes connections left idle, and a request sent down one
+    // fails at once ("forcibly closed", os error 10054). Queries only
+    // read, so it goes again, on a new connection.
+    if matches!(response, Err(ureq::Error::Transport(_))) {
+        response = call();
+    }
+    // Its servers fail now and then (500, 502, 503) and answer the same
+    // query a moment later.
+    if matches!(response, Err(ureq::Error::Status(500..=599, _))) {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        response = call();
+    }
     for _ in 0..3 {
         let wait = match &response {
             Err(ureq::Error::Status(429, r)) => r
@@ -875,7 +887,7 @@ pub fn connect_shelf() -> Shelf {
     Shelf {
         title: "Spotify".into(),
         carousel: true,
-        items: vec![card(CONNECT, "Connect Spotify", "See your Spotify playlists here and sync them with YouTube Music".into(), "")],
+        items: vec![card(CONNECT, "Connect Spotify", "Your Spotify playlists here, synced with YouTube Music".into(), "")],
         ..Shelf::default()
     }
 }

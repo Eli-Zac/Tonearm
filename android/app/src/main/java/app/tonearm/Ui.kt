@@ -124,6 +124,9 @@ interface Actions {
      *  question answered yes: takes that copy out. Blocks; says what to
      *  tell the user. */
     fun removeFromPlaylist(playlistId: String, item: Item): String = ""
+    /** Edit order's Save: the songs' places (`setVideoId`s) as the page has
+     *  them and as they should be. Blocks; throws when it fails. */
+    fun reorderPlaylist(playlistId: String, before: List<String>, after: List<String>) {}
     /** A page's own menu, from its dots, saying whether its artist is
      *  followed so the menu offers Follow or Unfollow to match. */
     fun pageMenu(item: Item, followed: Boolean) = menu(item)
@@ -207,7 +210,7 @@ fun Dim(text: String, size: TextUnit = 14.sp, lines: Int = 1, modifier: Modifier
 }
 
 @Composable
-fun Art(url: String?, size: Dp, shape: Shape = RoundedCornerShape(8.dp), modifier: Modifier = Modifier, width: Dp = size) {
+fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier: Modifier = Modifier, width: Dp = size) {
     // A bone sweeps where the cover is coming, as the desktop's
     // `ArtPending`; one that never comes stops it after a while, so an
     // idle screen stays idle.
@@ -299,7 +302,7 @@ fun Countdown(releaseAt: Long) {
         Modifier
             .padding(top = 12.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Tonearm.radius))
+            .clip(Tonearm.tileShape)
             .background(Tonearm.island)
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
@@ -397,7 +400,7 @@ fun ItemRow(
     ) {
         if (rank > 0) Rank(rank, item.trend, playing)
         // A video in search results keeps its own 16:9 shape.
-        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else RoundedCornerShape(8.dp),
+        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
             playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
@@ -439,7 +442,7 @@ private fun PlaylistSongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (rank > 0) Rank(rank, item.trend, playing)
-        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else RoundedCornerShape(6.dp),
+        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
             playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
@@ -457,7 +460,7 @@ private fun PlaylistSongRow(
             var showPeople by remember { mutableStateOf(false) }
             AvatarStack(
                 item.addedBy, size = 24.dp,
-                modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp))
+                modifier = Modifier.padding(start = 6.dp).clip(Tonearm.barShape)
                     .clickable { showPeople = true }.padding(4.dp),
             )
             if (showPeople) SongPeople(item) { showPeople = false }
@@ -487,12 +490,12 @@ private fun SongPeople(item: Item, onDismiss: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(
-                Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(RoundedCornerShape(12.dp))
+                Modifier.fillMaxWidth().widthIn(max = 420.dp).clip(Tonearm.panelShape)
                     .background(Tonearm.raised).padding(20.dp),
             ) {
                 val cover = remember(item.thumb) { uniffi.tonearm_android.artAt(item.thumb, 600u) }
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    Art(cover, maxWidth, RoundedCornerShape(4.dp))
+                    Art(cover, maxWidth, Tonearm.artShape(maxWidth))
                 }
                 Text(
                     item.title, color = Tonearm.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
@@ -523,7 +526,7 @@ private fun SongPeople(item: Item, onDismiss: () -> Unit) {
             }
             Text(
                 "Dismiss", color = Tonearm.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 20.dp).clip(RoundedCornerShape(20.dp))
+                modifier = Modifier.padding(top = 20.dp).clip(Tonearm.iconShape)
                     .clickable(onClick = onDismiss).padding(horizontal = 20.dp, vertical = 10.dp),
             )
         }
@@ -665,7 +668,7 @@ fun Rank(rank: Int, trend: Trend, playing: Boolean) {
 @Composable
 fun Explicit() {
     Box(
-        Modifier.padding(end = 6.dp).size(14.dp).clip(RoundedCornerShape(3.dp)).background(Tonearm.faint),
+        Modifier.padding(end = 6.dp).size(14.dp).clip(Tonearm.tagShape).background(Tonearm.faint),
         contentAlignment = Alignment.Center,
     ) {
         Text("E", color = Tonearm.bg, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 9.sp)
@@ -689,7 +692,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // A video keeps its 16:9 shape at the same height (issue #10).
-        PlayingArt(item.thumb, 56.dp, if (item.round()) CircleShape else RoundedCornerShape(6.dp),
+        PlayingArt(item.thumb, 56.dp, if (item.round()) CircleShape else Tonearm.artShape(56.dp),
             playing = playing && item.videoId != null, width = if (item.wide) 100.dp else 56.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
@@ -719,7 +722,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
 fun FeatureCard(item: Item, size: Dp, actions: Actions) {
     val song = item.videoId != null
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
+        Modifier.size(size).clip(Tonearm.panelShape).background(Tonearm.raised)
             .combinedClickable(onClick = { actions.tap(item) }, onLongClick = { actions.menu(item) }),
     ) {
         AsyncImage(
@@ -773,7 +776,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
 
 @Composable
 fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
-    val shape = if (item.round()) CircleShape else RoundedCornerShape(Tonearm.radius)
+    val shape = if (item.round()) CircleShape else Tonearm.tileShape
     val artHeight = if (wide) width * 9f / 16f else width
     Column(
         Modifier.width(width).combinedClickable(
@@ -1167,8 +1170,8 @@ class PinnedHeader {
     val playPinned: Boolean get() = play != null && barBottom > 0f && slotSize > 0f && playTop < barBottom
 }
 
-/** A page's bar at the top, as Spotify's: clear over the art, filling in
- *  as the title scrolls up to it; then the title slides up into it, on the
+/** A page's bar at the top, as Spotify's: clear over the art, the page
+ *  fading out under it as the title scrolls up to it (`fadeUnder`); then the title slides up into it, on the
  *  back button's line, and the play button, reaching it, slides up into
  *  its right end, shrinking as it goes, over the next 64dp of scrolling
  *  (and back out the same way). It takes no touches but the button's. */
@@ -1281,17 +1284,32 @@ fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Action
     }
 }
 
-/** A page's round button in a top corner (back, and the pen across from
- *  it): 40dp, see-through dark, 8dp from the edge under the status bar. */
+/** A sheet's grab bar: 36 by 4, round at the ends. The one every sheet
+ *  shows, so they all look alike. */
+@Composable
+fun GrabBar(modifier: Modifier = Modifier, color: Color = Tonearm.line) {
+    Box(modifier.size(width = 36.dp, height = 4.dp).clip(Tonearm.barShape).background(color))
+}
+
+/** What every button in a page's top corners sits on, alone or grouped:
+ *  40dp high, 8dp in from the edge under the status bar, see-through dark,
+ *  in the app's button shape. The one place their look is set, so the back
+ *  button and the group across from it can't drift apart. */
+private fun Modifier.cornerSurface() =
+    statusBarsPadding().padding(8.dp).height(40.dp).clip(Tonearm.iconShape).background(Color(0x9908080A))
+
+/** One icon in a top corner's surface, 40dp square. */
+@Composable
+private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false) {
+    Box(Modifier.size(40.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(glyph, size = 20.sp, filled = filled)
+    }
+}
+
+/** A page's button in a top corner, such as back. */
 @Composable
 fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier.statusBarsPadding().padding(8.dp).size(40.dp).clip(Tonearm.iconShape)
-            .background(Color(0x9908080A)).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(glyph, size = 20.sp)
-    }
+    Box(modifier.cornerSurface()) { CornerIcon(glyph, onClick) }
 }
 
 /** The page's buttons at the top right, grouped in one pill of the back
@@ -1313,29 +1331,17 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
     // Faded all the way, they are out of reach too.
     if (shown > 0.02f) {
         Row(
-            Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp).height(40.dp)
-                .graphicsLayer { alpha = shown }
-                .clip(RoundedCornerShape(20.dp)).background(Color(0x9908080A)),
+            Modifier.align(Alignment.TopEnd).graphicsLayer { alpha = shown }.cornerSurface(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            pin.edit?.let { edit ->
-                Box(Modifier.size(40.dp).clickable(onClick = edit), contentAlignment = Alignment.Center) {
-                    Icon(Icons.edit, size = 20.sp)
-                }
-            }
-            pin.menu?.let { menu ->
-                Box(Modifier.size(40.dp).clickable(onClick = menu), contentAlignment = Alignment.Center) {
-                    Icon(Icons.dots, size = 20.sp, filled = true)
-                }
-            }
+            pin.edit?.let { CornerIcon(Icons.edit, it) }
+            pin.menu?.let { CornerIcon(Icons.dots, it, filled = true) }
         }
     }
 }
 
 @Composable
 private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
-    // The bar fills in over the last 48dp before the title reaches it…
-    val fill by remember { derivedStateOf { ((pin.barBottom + fade - pin.titleBottom) / fade).coerceIn(0f, 1f) } }
     // …and the small title comes up over the next 28dp, once the big one
     // is under it.
     val rise by remember { derivedStateOf { ((pin.barBottom - pin.titleBottom) / slide).coerceIn(0f, 1f) } }
@@ -1343,7 +1349,6 @@ private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
     Box(
         Modifier.fillMaxWidth()
             .graphicsLayer { alpha = if (pin.barBottom > 0f) 1f else 0f }
-            .background(Tonearm.bg.copy(alpha = fill))
             .onGloballyPositioned { c -> pin.barBottom = c.positionInRoot().y + c.size.height },
     ) {
         Row(
@@ -1571,7 +1576,7 @@ fun PageHeader(
 @Composable
 fun MemberStack(avatars: List<String>, onClick: () -> Unit) {
     Row(
-        Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 2.dp),
+        Modifier.clip(Tonearm.barShape).clickable(onClick = onClick).padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         avatars.take(5).forEachIndexed { index, url ->
@@ -1693,7 +1698,7 @@ private fun MixRowLine(row: MixRow?, onPreview: (MixRow) -> Unit, onEdit: (MixRo
                         Dim(if (state == 2) "Queued" else "After a play", 12.sp, lines = 1)
                     }
                     Box(
-                        Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                        Modifier.fillMaxWidth().height(3.dp).clip(Tonearm.barShape)
                             .background(if (state == 1) Color(0x40FFFFFF) else Color.Transparent),
                     ) {
                         if (state == 1) {
@@ -1709,7 +1714,7 @@ private fun MixRowLine(row: MixRow?, onPreview: (MixRow) -> Unit, onEdit: (MixRo
                 Spacer(Modifier.width(10.dp))
                 if (row.key.isNotEmpty()) {
                     Box(
-                        Modifier.clip(RoundedCornerShape(5.dp))
+                        Modifier.clip(Tonearm.tagShape)
                             .background(Color(row.keyColor.toInt()))
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     ) {
@@ -1822,7 +1827,7 @@ fun PlayingBars(running: Boolean, color: Color = Color.White, height: Dp = 16.dp
             val share = if (running) {
                 0.25f + 0.75f * kotlin.math.abs(kotlin.math.sin(Math.toRadians((time * (0.33f + i * 0.07f) + i * 70f).toDouble())).toFloat())
             } else listOf(0.5f, 0.8f, 0.35f)[i]
-            Box(Modifier.width(3.5.dp).fillMaxHeight(share).clip(RoundedCornerShape(2.dp)).background(color))
+            Box(Modifier.width(3.5.dp).fillMaxHeight(share).clip(Tonearm.barShape).background(color))
         }
     }
 }
@@ -1834,7 +1839,7 @@ fun TopResultCard(
     /** It is the song playing and not paused: its button's bars move. */
     running: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = Tonearm.panelShape
     Box(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .clip(shape).background(Tonearm.raised)
@@ -1859,7 +1864,7 @@ fun TopResultCard(
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Art(
                 item.thumb, 56.dp,
-                if (item.round()) CircleShape else RoundedCornerShape(6.dp),
+                if (item.round()) CircleShape else Tonearm.artShape(56.dp),
                 width = if (item.wide) 100.dp else 56.dp,
             )
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
@@ -1976,6 +1981,126 @@ fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
 fun androidx.compose.foundation.lazy.LazyListState.scrolledDown(): Boolean =
     firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0
 
+/**
+ * The page fading out as it goes under a bar fixed over its top, rather
+ * than the bar filling in with a colour that cuts it off: nothing of it
+ * above `edge`, then more and more of it over `fade`, all of it below. By
+ * `amount`: 0 leaves the page whole (at its top), 1 is the full fade. A
+ * picture behind the page (Home's) keeps showing through the bar. Home's
+ * and Library's header (`PinnedHeaderPage`) and the list pages' bar
+ * (`PinnedBar`) both use it. Both read while drawing, so it keeps up with
+ * any fling.
+ */
+fun Modifier.fadeUnder(edge: () -> Float, amount: () -> Float, fade: Dp = 28.dp): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val s = amount().coerceIn(0f, 1f)
+        if (s <= 0f) return@drawWithContent
+        val top = edge().coerceAtLeast(0f)
+        val end = top + fade.toPx()
+        drawRect(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = 1f - s),
+                top / end to Color.Black.copy(alpha = 1f - s),
+                1f to Color.Black,
+                startY = 0f, endY = end,
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+        )
+    }
+
+/** How tall the pinned header over a page is, for `PinnedSpace`. */
+val LocalPinnedHeight = androidx.compose.runtime.compositionLocalOf { 0.dp }
+
+/** The pinned header's room at the top of the page's list: its first item
+ *  starts with it, so the page begins under the header. */
+@Composable
+fun PinnedSpace() {
+    Spacer(Modifier.height(LocalPinnedHeight.current))
+}
+
+/** Heights last measured, by page, so a page shown again has its room
+ *  from the first frame instead of jumping down into it. */
+private object PinnedHeights {
+    val known = HashMap<Any, Dp>()
+}
+
+/**
+ * A page whose header stays where it is while the page scrolls under it,
+ * as YouTube Music's Home: Home's, Explore's and Library's title and
+ * chips, Search's box. The header itself stays clear; whatever goes up
+ * under it fades out over its bottom edge, so the picture `behind` the
+ * page (Home's), which scrolls away with it, still shows through as it
+ * goes. The page starts just under the header, whole; scrolled, it is
+ * gone at the header's edge (a little under its chips) and fades back in
+ * below it. A page runs its list up under the header (`PinnedSpace`
+ * first, or `LocalPinnedHeight` added to its top padding) and hands that
+ * list over as `list`.
+ * Covers the status bar too, so it stands in for `StatusBar`.
+ */
+@Composable
+fun PinnedHeaderPage(
+    key: Any,
+    /** The page's list: the fade comes in as it scrolls (none at the top),
+     *  read while drawing so it keeps up with any fling; and `behind`
+     *  scrolls away with it. */
+    list: LazyListState?,
+    header: @Composable ColumnScope.() -> Unit,
+    /** Drawn under the page, from its top, and scrolled away with it. */
+    behind: (@Composable () -> Unit)? = null,
+    body: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    var height by remember(key) { mutableStateOf(PinnedHeights.known[key] ?: 0.dp) }
+    // The gap under the header's chips: the page is gone there once
+    // scrolled, so nothing comes up close to them.
+    val gap = 8.dp
+    val fade = 20.dp
+    val over = with(density) { 24.dp.toPx() }
+    val shut = { list?.let { if (it.firstVisibleItemIndex > 0) 1f else (it.firstVisibleItemScrollOffset / over).coerceIn(0f, 1f) } ?: 0f }
+    Box(Modifier.fillMaxSize()) {
+        if (behind != null) {
+            Box(
+                Modifier.fillMaxWidth().graphicsLayer {
+                    val l = list
+                    // Gone with the first item: it is far taller.
+                    if (l != null && l.firstVisibleItemIndex > 0) {
+                        alpha = 0f
+                    } else {
+                        alpha = 1f
+                        translationY = -(l?.firstVisibleItemScrollOffset ?: 0).toFloat()
+                    }
+                },
+            ) { behind() }
+        }
+        Box(
+            Modifier.fillMaxSize().fadeUnder(edge = { with(density) { height.toPx() } }, amount = shut, fade = fade),
+        ) {
+            CompositionLocalProvider(LocalPinnedHeight provides height) { body() }
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .onSizeChanged { size ->
+                    val h = with(density) { size.height.toDp() }
+                    if (h != height) {
+                        height = h
+                        PinnedHeights.known[key] = h
+                    }
+                }
+                // Taps on the header's empty parts stay on it, not on the
+                // rows scrolled under it.
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                ) {},
+        ) {
+            StatusBar(false)
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = gap), content = header)
+        }
+    }
+}
+
 /** A chip, as the desktop's: a rounded rectangle, faintly lit, lit
  *  further while pressed, and white when it is the one picked. Home's
  *  moods, Explore's pages and Search's tabs all use it. */
@@ -1996,7 +2121,7 @@ fun Chip(label: String, selected: Boolean = false, onClick: () -> Unit) {
 }
 
 /** A chip's corners, for its bones too. */
-val CHIP_RADIUS = 8.dp
+val CHIP_RADIUS = 8.dp // = Tonearm.chipShape's
 
 /** The app's one button, as the desktop's `PillButton`: a pill, faintly
  *  lit; white for the main action, red for one that undoes something. */
@@ -2129,13 +2254,39 @@ fun PageView(
     /** The page runs up under the status bar, and `StatusBar` goes over
      *  it: Home, Explore and the pages opened from them. */
     underStatusBar: Boolean = false,
+    /** Stays put over the page as it scrolls (`PinnedHeaderPage`): Home's
+     *  title and chips. Given null while the page loads. `top` then starts
+     *  with `PinnedSpace`. Stands in for `underStatusBar`. */
+    pinned: (@Composable ColumnScope.(Page?) -> Unit)? = null,
+    /** Under the page and its pinned header, scrolled away with the page:
+     *  Home's picture. */
+    behind: (@Composable (Page?) -> Unit)? = null,
+    /** The list's scroll, when the page sits under a header of the
+     *  screen's own (Search's box and tabs) that fades it. */
+    listState: LazyListState? = null,
 ) {
+    var scrolled by remember(key) { mutableStateOf(false) }
+    var shown by remember(key) { mutableStateOf<Page?>(null, referentialEqualityPolicy()) }
+    // One scroll for the page, loading or loaded, made here so a pinned
+    // header knows where the page is from its first frame: coming back to a
+    // tab scrolled down, it was clear for a frame over the page.
+    val list = listState ?: remember(key) { PageCache.get(key).let { LazyListState(it?.index ?: 0, it?.offset ?: 0) } }
+    if (pinned != null) {
+        PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, behind = behind?.let { b -> { b(shown) } }) {
+            PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, { shown = it }) { scrolled = it }
+        }
+        return
+    }
     Box(Modifier.fillMaxSize()) {
-        var scrolled by remember(key) { mutableStateOf(false) }
-        PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams) { scrolled = it }
-        if (underStatusBar) StatusBar(scrolled)
+        PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, { shown = it }) { scrolled = it }
+        // A page with a bar (`PinnedBar`) fades under it instead: the strip
+        // stays clear, never cutting to dark over the art.
+        if (underStatusBar) StatusBar(scrolled && shown?.header == null)
     }
 }
+
+/** One measured height for all of a tab's pages (Home and its chips). */
+private fun pinnedKey(key: Any): Any = if (key is Pair<*, *>) "home" else key
 
 @Composable
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -2149,6 +2300,10 @@ private fun PageViewBody(
     skeleton: PageSkeleton,
     pageId: String?,
     pageParams: String?,
+    /** Where the page is scrolled to. */
+    state: LazyListState,
+    /** The page once loaded, for a pinned header. */
+    onPage: (Page?) -> Unit,
     /** Whether the list is scrolled off its top, as it changes. */
     onScrolled: (Boolean) -> Unit,
 ) {
@@ -2183,9 +2338,9 @@ private fun PageViewBody(
     // More shelves scrolled into: kept with the page.
     LaunchedEffect(key, page) { page?.let { PageCache.update(key, it) } }
     val shown = page
-    // One scroll for the page, loading or loaded: the skeleton scrolls, and
-    // the page comes in where it was scrolled to, never back at the top.
-    val state = remember(key) { LazyListState(kept?.index ?: 0, kept?.offset ?: 0) }
+    SideEffect { onPage(shown) }
+    // `state`: one scroll for the page, loading or loaded. The skeleton
+    // scrolls, and the page comes in where it was scrolled to.
     LaunchedEffect(state) {
         snapshotFlow { state.scrolledDown() }
             .collect { onScrolled(it) }
@@ -2218,7 +2373,7 @@ private fun PageViewBody(
                 Bone(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
                         .size(width = if (own) 80.dp else 40.dp, height = 40.dp),
-                    RoundedCornerShape(20.dp),
+                    Tonearm.iconShape,
                 )
             }
         }
@@ -2241,6 +2396,61 @@ private fun PageViewBody(
             // The user's own YouTube Music playlist: songs can come out.
             val canRemove = header?.editable == true && playlistId != null && !(pageId?.startsWith("spotify:") ?: false)
             var removing by remember(key) { mutableStateOf<Item?>(null) }
+            // Edit order, from the page's menu: on this page, its song rows
+            // with handles and a bar over the list. Null when not editing.
+            var ordering by remember(key) { mutableStateOf<OrderEdit?>(null) }
+            var discardAsk by remember(key) { mutableStateOf(false) }
+            LaunchedEffect(key, playlistId) {
+                val bare = playlistId?.removePrefix("VL") ?: return@LaunchedEffect
+                EditOrder.flow.collect {
+                    val p = page ?: return@collect
+                    if (it != bare || !canRemove || ordering != null) return@collect
+                    if (p.continuation != null) {
+                        actions.notify("The rest of the playlist is still loading. Try again in a moment.")
+                        return@collect
+                    }
+                    val songs = p.songs()
+                    if (songs.size < 2 || songs.any { s -> s.setVideoId == null }) {
+                        actions.notify("The order of this playlist can't be changed here.")
+                        return@collect
+                    }
+                    ordering = OrderEdit(songs)
+                }
+            }
+            // Back with songs moved asks first.
+            androidx.activity.compose.BackHandler(enabled = ordering != null) {
+                val edit = ordering ?: return@BackHandler
+                if (edit.saving) return@BackHandler
+                if (edit.moved > 0) discardAsk = true else ordering = null
+            }
+            val orderScope = rememberCoroutineScope()
+            val saveOrder: (OrderEdit) -> Unit = { edit ->
+                val id = playlistId
+                if (id != null) {
+                    edit.saving = true
+                    orderScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                actions.reorderPlaylist(
+                                    id,
+                                    edit.songs.map { it.setVideoId!! },
+                                    edit.shown().map { it.setVideoId!! },
+                                )
+                            }
+                            actions.notify("Saved the new order")
+                            ordering = null
+                            // The page as YouTube Music has it now.
+                            runCatching { page = load().also { PageCache.loaded(key, it) } }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            actions.notify(e.message?.let { "Couldn't save the new order. $it" } ?: "Couldn't save the new order")
+                        } finally {
+                            edit.saving = false
+                        }
+                    }
+                }
+            }
             val scope = rememberCoroutineScope()
             var mixing by remember(key, mixId) { mutableStateOf<Boolean?>(if (canMix) null else false) }
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
@@ -2455,13 +2665,32 @@ private fun PageViewBody(
                     PullToRefreshDefaults.Indicator(
                         state = pull,
                         isRefreshing = refreshing,
-                        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
+                        modifier = Modifier.align(Alignment.TopCenter).let {
+                            val pinned = LocalPinnedHeight.current
+                            if (pinned > 0.dp) it.padding(top = pinned) else it.statusBarsPadding()
+                        },
                         containerColor = Tonearm.raised,
                         color = Tonearm.text,
                     )
                 },
             ) {
-            LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current)) {
+            val edit = ordering
+            // Where the list starts on the screen, for the bar's edge.
+            var listTop by remember { mutableFloatStateOf(0f) }
+            val barFade = with(LocalDensity.current) { 48.dp.toPx() }
+            val orderRowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
+            LazyColumn(
+                Modifier.orderDrag(edit, state)
+                    .onGloballyPositioned { c -> listTop = c.positionInRoot().y }
+                    .fadeUnder(
+                        edge = { pin.barBottom - listTop },
+                        amount = { if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f },
+                    ),
+                state = state,
+                userScrollEnabled = edit == null || edit.from < 0,
+                // Room under the last song for Edit order's bar.
+                contentPadding = PaddingValues(bottom = (if (edit != null) 96.dp else 24.dp) + LocalUnderPlayer.current),
+            ) {
                 // Only on a page without a header: every page with one draws
                 // nothing there, and an empty first item made the list
                 // count its top as scrolled past, so the status bar went
@@ -2497,7 +2726,15 @@ private fun PageViewBody(
                 // one long row as more comes.
                 val wrap = shown.header == null && shown.shelves.isNotEmpty() &&
                     shown.shelves.drop(1).all { it.title.isEmpty() }
+                // Edit order: the songs, in their new order, take the place
+                // of the playlist's lists of songs.
+                var orderShown = false
                 shown.shelves.forEach {
+                    if (edit != null && it.layout == ShelfLayout.LIST) {
+                        if (!orderShown) orderRows(edit, orderRowPx)
+                        orderShown = true
+                        return@forEach
+                    }
                     shelf(it, actions, onAlbum, mixing == true, mixRows, sourcePlaylist, mixItems, spotifyId,
                         onRemove = if (canRemove) ({ removing = it }) else null,
                         artist = shown.header?.label == "Artist", wrap = wrap)
@@ -2590,8 +2827,32 @@ private fun PageViewBody(
                     }
                 }
             }
+            // Edit order: the song being dragged, over the list, and the bar.
+            edit?.let { e ->
+                OrderLifted(e)
+                OrderBar(
+                    e,
+                    bottom = LocalUnderPlayer.current,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onDiscard = { ordering = null },
+                    onSave = { saveOrder(e) },
+                )
+            }
             }
             if (shown.header != null) PinnedBar(pin)
+            if (discardAsk) {
+                ConfirmDialog(
+                    title = "Discard the new order?",
+                    text = "The songs you moved go back where they were.",
+                    confirm = "Discard",
+                    danger = true,
+                    onDismiss = { discardAsk = false },
+                    onConfirm = {
+                        discardAsk = false
+                        ordering = null
+                    },
+                )
+            }
             // A row swiped left on the user's own playlist: asked first.
             removing?.let { item ->
                 ConfirmDialog(

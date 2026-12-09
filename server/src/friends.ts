@@ -239,6 +239,10 @@ export async function recordActivity(
   now: { song: unknown; playing: boolean } | null,
 ): Promise<void> {
   const at = Date.now();
+  // Hidden (not sharing, a private session, stealth mode): nothing played
+  // now is kept, so it can't show once they are seen again.
+  const profile = await profileOf(env, accountId);
+  if (now && profile && !shows(profile, at)) return;
   if (now) {
     await env.DB.prepare(
       `INSERT INTO activity (account_id, song, playing, at) VALUES (?, ?, ?, ?)
@@ -253,7 +257,7 @@ export async function recordActivity(
     if (!done.meta.changes) return;
   }
   // Only accounts with a profile have friends to tell.
-  if (await profileOf(env, accountId)) await pushActivity(env, accountId);
+  if (profile) await pushActivity(env, accountId);
 }
 
 /** A Party started: friends can see it and ask to join. */

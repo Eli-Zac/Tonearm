@@ -3,7 +3,7 @@
 //! votes on songs. The calls are the core's (`tonearm_core::collab`); see
 //! docs/collab-playlists.md.
 
-use crate::innertube::model::{Item, Vote, VoteMine};
+use crate::innertube::model::{Header, Item, Vote, VoteMine};
 use crate::{on_ui, App, CollabMember, Place, Route, SongPerson, Target};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -89,7 +89,8 @@ impl App {
         let model: Rc<VecModel<Image>> = Rc::new(VecModel::from(vec![Image::default(); urls.len()]));
         self.collab.borrow_mut().header_listeners = model.clone();
         for (index, url) in urls.iter().enumerate() {
-            if let Some(image) = self.thumb(url, 26, Target::HeaderListener { generation, index }) {
+            // Sharp at any screen scale, drawn 17 px across.
+            if let Some(image) = self.thumb(url, 64, Target::HeaderListener { generation, index }) {
                 model.set_row_data(index, image);
             }
         }
@@ -500,6 +501,28 @@ impl App {
     /// Collaborate when the playlist offers it.
     pub(crate) fn edit_playlist_show(self: &Rc<Self>) {
         let Some(header) = self.page.borrow().header.clone() else { return };
+        self.edit_playlist_with(header);
+    }
+
+    /// Edit playlist for a playlist in a list, by its browse id: its page
+    /// loads first, for what the dialog starts from. One that turns out not
+    /// to be the user's own says so.
+    pub(crate) fn edit_playlist_of(self: &Rc<Self>, browse_id: String) {
+        let client = self.client.clone();
+        self.api.run(move || {
+            let result = client.browse(&browse_id, None);
+            on_ui(move |app| match result.map(|page| page.header) {
+                Ok(Some(header)) if header.editable && header.playlist_id.is_some() => {
+                    crate::menu::remember_own(&browse_id);
+                    app.edit_playlist_with(header);
+                }
+                Ok(_) => app.toast_problem("Only playlists you made can be edited"),
+                Err(message) => app.toast_problem(message),
+            });
+        });
+    }
+
+    fn edit_playlist_with(self: &Rc<Self>, header: Header) {
         let Some(playlist_id) = header.playlist_id.clone() else { return };
         self.ui.set_ep_title(header.title.as_str().into());
         self.ui.set_ep_description(header.about.as_str().into());

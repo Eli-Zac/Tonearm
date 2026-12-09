@@ -124,7 +124,7 @@ private fun QuickAccessSkeleton() {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(3) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f), RoundedCornerShape(Tonearm.radius)) }
+                    repeat(3) { Bone(Modifier.weight(1f).aspectRatio(1f), Tonearm.tileShape) }
                 }
             }
         }
@@ -142,7 +142,7 @@ private fun QuickCard(tile: QuickTile, actions: Actions, modifier: Modifier) {
     Box(
         modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(Tonearm.radius))
+            .clip(Tonearm.tileShape)
             .background(Tonearm.raised)
             .combinedClickable(
                 onClick = { actions.tap(item) },

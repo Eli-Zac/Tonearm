@@ -8,7 +8,10 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -40,6 +43,34 @@ import kotlinx.coroutines.launch
  * empty part of the sheet fell through to the dimmed screen behind, whose
  * tap closed the sheet when the finger lifted, up or down.
  */
+/** A sheet over the whole app, as every one of App's sheets is: the
+ *  screen dimmed behind (a tap there closes it), the sheet rising from the
+ *  bottom, and dragged down to close (`DragToClose`). */
+@Composable
+fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
+    androidx.compose.animation.AnimatedVisibility(
+        open,
+        enter = androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.fadeOut(),
+    ) {
+        Box(
+            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)).clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            ),
+        )
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        open,
+        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
+        enter = androidx.compose.animation.slideInVertically { it },
+        exit = androidx.compose.animation.slideOutVertically { it },
+    ) {
+        DragToClose(open, onClose, content)
+    }
+}
+
 @Composable
 fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()

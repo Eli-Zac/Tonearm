@@ -120,10 +120,7 @@ impl Analysis {
 
     /// The key by name, like A minor.
     pub fn key_name(&self) -> Option<String> {
-        const NAMES: [&str; 12] = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
-        let key = self.key? as usize;
-        let mode = if key >= 12 { "minor" } else { "major" };
-        Some(format!("{} {mode}", NAMES[key % 12]))
+        self.key.map(key_name)
     }
 
     /// Each tracked beat's number, counting from the first. A gap of two
@@ -143,6 +140,144 @@ impl Analysis {
             numbers.push(n);
         }
         numbers
+    }
+
+    /// The song with its beats back on the kick, when the tracker slipped
+    /// half a beat for part of it: loud off-beat hats, as in house, pull it
+    /// over for half a minute at a time while the song's own beat never
+    /// moves. None when it didn't, or the kicks don't say which beats are
+    /// the real ones.
+    ///
+    /// Such a song's beats all sit on one grid of half beats, some on its
+    /// even places and some on its odd ones. The places where the bass
+    /// jumps are the beats.
+    ///
+    /// A live band's bass jumps between beats too, so moving more than half
+    /// of a song's beats takes a kick that is clear nearly all the way
+    /// through, and more than three quarters are never moved.
+    pub fn straightened(&self) -> Option<Analysis> {
+        /// How far off its place a beat may be, as a share of a beat.
+        const NEAR: f64 = 0.15;
+        /// The share of beats that must be on the half beat grid.
+        const ON: f64 = 0.9;
+        /// The fewest beats on the other places that make a slip.
+        const SLIPPED: f64 = 0.06;
+        /// Seconds either side a beat's place is evened out over.
+        const AROUND: f64 = 4.0;
+        let frames = self.waveform.len() / 3;
+        if self.beats.len() < 32 || self.bpm <= 0.0 || self.length <= 0.0 || frames < 8 {
+            return None;
+        }
+        let beat = self.beat();
+        let half = beat / 2.0;
+        // Where the grid of half beats sits: the average place of the beats
+        // around a half beat.
+        let (sin, cos) = self.beats.iter().fold((0.0, 0.0), |(s, c), &t| {
+            let turn = std::f64::consts::TAU * t as f64 / half;
+            (s + turn.sin(), c + turn.cos())
+        });
+        let start = f64::atan2(sin, cos) / std::f64::consts::TAU * half;
+        // Each beat on the grid: its time, its place, and how far off it.
+        let placed: Vec<(f64, i64, f64)> = self
+            .beats
+            .iter()
+            .map(|&t| {
+                let t = t as f64;
+                let place = ((t - start) / half).round();
+                (t, place as i64, t - start - place * half)
+            })
+            .filter(|(_, _, off)| off.abs() < NEAR * beat)
+            .collect();
+        let all = self.beats.len() as f64;
+        let odd = placed.iter().filter(|p| p.1.rem_euclid(2) == 1).count() as f64;
+        let even = placed.len() as f64 - odd;
+        if placed.len() as f64 / all < ON || odd.min(even) / all < SLIPPED {
+            return None;
+        }
+        // How much the bass jumps about a place.
+        let fps = frames as f64 / self.length as f64;
+        let jump = |place: i64| -> f64 {
+            let at = ((start + place as f64 * half) * fps) as i64;
+            (at - 2..=at + 2)
+                .filter(|&f| f >= 1 && f < frames as i64)
+                .map(|f| (self.waveform[f as usize * 3] as f64 - self.waveform[(f as usize - 1) * 3] as f64).max(0.0))
+                .sum()
+        };
+        // For the stretches tracked on even places, then those on odd ones:
+        // the jumps on even places and on odd ones.
+        let mut jumps = [[0.0f64; 2]; 2];
+        for &(_, place, _) in &placed {
+            let first = place.div_euclid(2) * 2;
+            let part = &mut jumps[place.rem_euclid(2) as usize];
+            part[0] += jump(first);
+            part[1] += jump(first + 1);
+        }
+        let total = [jumps[0][0] + jumps[1][0], jumps[0][1] + jumps[1][1]];
+        let real = usize::from(total[1] > total[0]);
+        let other = 1 - real;
+        let staying = if real == 0 { even } else { odd } / placed.len() as f64;
+        let (clear, most) = match staying {
+            s if s >= 0.5 => (1.4, 0.6),
+            s if s >= 0.25 => (2.0, 0.8),
+            _ => return None,
+        };
+        if total[real] < total[other] * clear {
+            return None;
+        }
+        // Every 4 bars say the same, but for those with hardly any bass.
+        let parts: Vec<[f64; 2]> = placed
+            .chunks_exact(16)
+            .map(|part| {
+                part.iter().fold([0.0; 2], |[a, b], p| {
+                    let first = p.1.div_euclid(2) * 2;
+                    [a + jump(first), b + jump(first + 1)]
+                })
+            })
+            .collect();
+        let usual = (total[0] + total[1]) / placed.len() as f64 * 16.0;
+        let heard = parts.iter().filter(|p| p[0] + p[1] > usual * 0.25);
+        let agree = heard.clone().filter(|p| p[real] > p[other] * 1.1).count();
+        if (agree as f64) < heard.count() as f64 * most {
+            return None;
+        }
+        // The slipped stretches' own kicks must say so too, or have next to
+        // none (an intro): a song that really moves half a beat keeps it.
+        let (kept, moved) = if real == 0 { (even, odd) } else { (odd, even) };
+        let (there, against) = (jumps[other][real] / moved, jumps[other][other] / moved);
+        if there < against * 1.3 && against > 0.25 * jumps[real][real] / kept {
+            return None;
+        }
+        // Every beat from the first tracked to the last, following the
+        // tracked ones where the song wanders a little off its tempo.
+        let (first, last) = (placed[0].1, placed[placed.len() - 1].1);
+        let first = first + (first - real as i64).rem_euclid(2);
+        let time = |place: i64| -> f64 {
+            let t = start + place as f64 * half;
+            let from = placed.partition_point(|p| p.0 < t - AROUND);
+            let to = placed.partition_point(|p| p.0 <= t + AROUND);
+            let mut off: Vec<f64> = placed[from..to].iter().map(|p| p.2).collect();
+            off.sort_by(f64::total_cmp);
+            (t + off.get(off.len() / 2).copied().unwrap_or(0.0)).max(0.0)
+        };
+        let beats: Vec<f32> = (first..=last).step_by(2).map(|p| time(p) as f32).collect();
+        // Which of every four starts a bar: what most found downbeats say. A
+        // slipped one is half a beat off, and speaks for the beat either side.
+        let mut votes = [0u32; 4];
+        let starts = if self.downbeats.is_empty() { std::slice::from_ref(&self.grid_start) } else { &self.downbeats };
+        for &d in starts {
+            let place = ((d as f64 - start) / half).round() as i64 - first;
+            votes[(place.div_euclid(2)).rem_euclid(4) as usize] += 1;
+            votes[((place + 1).div_euclid(2)).rem_euclid(4) as usize] += 1;
+        }
+        let bar = (0..4).rev().max_by_key(|&n| votes[n]).unwrap_or(0);
+        let downbeats: Vec<f32> = beats.iter().copied().skip(bar).step_by(4).collect();
+        Some(Analysis {
+            bpm_confidence: self.bpm_confidence.max((placed.len() as f64 / all) as f32),
+            grid_start: *downbeats.first()?,
+            downbeats: if self.downbeats.is_empty() { Vec::new() } else { downbeats },
+            beats,
+            ..self.clone()
+        })
     }
 
     /// The found downbeat nearest `t`, if one is within `reach` seconds.
@@ -237,6 +372,12 @@ impl Analysis {
             beats: picked.len(),
         })
     }
+}
+
+/// A key number's name (`Analysis::key`), like A minor.
+pub fn key_name(key: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
+    format!("{} {}", NAMES[key as usize % 12], if key >= 12 { "minor" } else { "major" })
 }
 
 /// The beat grid of one part of a song.
@@ -1537,6 +1678,70 @@ mod tests {
         let part = a.local(50.0, 58.0).unwrap();
         let d = part.nearest_downbeat(54.0);
         assert!(downs.iter().any(|t| (*t as f64 - d).abs() < 0.03), "local downbeat {d}");
+    }
+
+    /// 120 bpm from 0 with a kick on every beat, tracked on the off-beats
+    /// from `from` to `to`; `kick(t)` is whether a kick lands at `t`.
+    fn slipped(from: f32, to: f32, kick: impl Fn(f32) -> bool) -> Analysis {
+        let beats = (0..240).map(|n| n as f32 * 0.5).map(|t| if (from..to).contains(&t) { t + 0.25 } else { t }).collect();
+        let mut waveform = vec![0u8; 120 * 40 * 3];
+        for n in 0..480 {
+            let t = n as f32 * 0.25;
+            if kick(t) {
+                let f = (t * 40.0) as usize;
+                waveform[f.max(1) * 3] = 200;
+                waveform[(f.max(1) + 1) * 3] = 100;
+            }
+        }
+        Analysis {
+            length: 120.0,
+            bpm: 120.0,
+            bpm_confidence: 0.5,
+            grid_start: 0.0,
+            beats,
+            downbeats: (0..60).map(|n| n as f32 * 2.0).map(|t| if (from..to).contains(&t) { t + 0.25 } else { t }).collect(),
+            key: None,
+            key_confidence: 0.0,
+            waveform,
+        }
+    }
+
+    #[test]
+    fn beats_tracked_on_the_off_beat_go_back_to_the_kick() {
+        let on_beat = |t: f32| (t / 0.5).fract() == 0.0;
+        // Most of the song slipped, its end with it, as a house track's.
+        for (from, to) in [(40.0, 120.0), (20.0, 50.0), (0.0, 40.0)] {
+            let a = slipped(from, to, on_beat);
+            let b = a.straightened().expect("a slip");
+            assert!(b.steady());
+            for &t in &b.beats {
+                assert!(((t / 0.5).round() * 0.5 - t).abs() < 0.01, "{from}..{to}: beat at {t}");
+            }
+            for &t in &b.downbeats {
+                assert!(((t / 2.0).round() * 2.0 - t).abs() < 0.01, "{from}..{to}: bar at {t}");
+            }
+            let part = b.local(100.0, 110.0).unwrap();
+            assert!((part.nearest_downbeat(104.0) - 104.0).abs() < 0.01);
+            // Nothing left to do.
+            assert!(b.straightened().is_none());
+        }
+    }
+
+    #[test]
+    fn a_beat_that_really_moves_or_never_slipped_is_left_alone() {
+        // The kicks move with the tracked beats.
+        let moves = slipped(60.0, 120.0, |t| ((if t >= 60.0 { t - 0.25 } else { t }) / 0.5).fract() == 0.0);
+        assert!(moves.straightened().is_none());
+        // Nearly all of it tracked off what the bass does: the bass is
+        // playing between the beats.
+        assert!(slipped(15.0, 120.0, |t| (t / 0.5).fract() == 0.0).straightened().is_none());
+        // Most of it, and the bass only says so half the time, as a live
+        // band's.
+        let wanders = |t: f32| if (t / 8.0) as i32 % 3 == 0 { (t / 0.5).fract() != 0.0 } else { (t / 0.5).fract() == 0.0 };
+        assert!(slipped(40.0, 120.0, wanders).straightened().is_none());
+        // A kick on every half beat says nothing.
+        assert!(slipped(40.0, 120.0, |_| true).straightened().is_none());
+        assert!(slipped(0.0, 0.0, |t| (t / 0.5).fract() == 0.0).straightened().is_none());
     }
 
     #[test]

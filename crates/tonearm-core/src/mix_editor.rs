@@ -274,6 +274,33 @@ pub fn pick_choice(mut settings: Settings, part: usize, index: usize) -> Result<
         }
         _ => return Err("Unknown transition choice".into()),
     }
+    settings.assistant = false;
+    Ok(settings)
+}
+
+/// Moves the mix so it starts `out_at` seconds into the song going out, and
+/// the song coming in starts `in_from` seconds into itself, each on the
+/// nearest beat as a drag would land. None leaves that side where it is.
+pub fn place(
+    mut settings: Settings,
+    out_at: Option<f64>,
+    in_from: Option<f64>,
+    out: Option<&Analysis>,
+    out_length: f64,
+    inn: Option<&Analysis>,
+    seconds: f64,
+    voices: Option<&transition::Voices>,
+) -> Result<Settings, String> {
+    for (side, wanted) in [(0, out_at), (1, in_from)] {
+        let Some(wanted) = wanted else { continue };
+        let plan = transition::plan_with(settings, out, out_length, inn, seconds, voices);
+        let by = if side == 0 {
+            wanted - plan.out_at.unwrap_or(out_length - plan.length)
+        } else {
+            (wanted - plan.in_from) / in_speed(&plan)
+        };
+        settings = drag(settings, side, by, false, out, out_length, inn, seconds, voices)?;
+    }
     Ok(settings)
 }
 
@@ -337,7 +364,29 @@ pub fn drag(
     } else {
         settings.in_shift += transition::snap(delta * speed, step);
     }
+    // Past where a song can go (see `transition::latest_out` and
+    // `earliest_in`), the mix stops there: keep only the drag that moved it,
+    // so the arrows move it straight back rather than first using up the
+    // rest. A beat's leeway, as the plan lands on the nearest beat.
+    let beat = drag_step(&settings, out, out_length, inn, seconds, side == 1);
+    let moved = transition::plan(settings, out, out_length, inn, seconds);
+    if side == 0 {
+        let zero = transition::plan(Settings { out_shift: 0.0, ..settings }, out, out_length, inn, seconds);
+        if let (Some(m), Some(z)) = (moved.out_at, zero.out_at) {
+            let asked = z + settings.out_shift;
+            if asked > transition::latest_out(out_length, moved.length) + beat || asked < -beat {
+                settings.out_shift = m - z;
+            }
+        }
+    } else {
+        let zero = transition::plan(Settings { in_shift: 0.0, ..settings }, out, out_length, inn, seconds);
+        let asked = zero.in_from + settings.in_shift;
+        if asked < transition::earliest_in(moved.length, in_speed(&moved)) - beat {
+            settings.in_shift = moved.in_from - zero.in_from;
+        }
+    }
     settings.preset = Preset::Custom;
+    settings.assistant = false;
     Ok(settings)
 }
 
@@ -345,6 +394,7 @@ pub fn toggle_beatmatch(mut settings: Settings, can_beatmatch: bool) -> Settings
     if can_beatmatch {
         settings.beatmatch = !settings.beatmatch;
         settings.preset = Preset::Custom;
+        settings.assistant = false;
     }
     settings
 }
@@ -353,6 +403,7 @@ pub fn toggle_key_lock(mut settings: Settings, can_beatmatch: bool) -> Settings 
     if can_beatmatch && settings.beatmatch {
         settings.key_lock = !settings.key_lock;
         settings.preset = Preset::Custom;
+        settings.assistant = false;
     }
     settings
 }
@@ -599,6 +650,9 @@ fn wave(
 /// beats however it is dragged.
 fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, analysis: Option<&Analysis>, side: Side, w: f64) -> Vec<(f32, i32)> {
     let Some(a) = analysis.filter(|a| !a.beats.is_empty()) else { return Vec::new() };
+    // The beats as a mix goes by them.
+    let straight = a.straightened();
+    let a = straight.as_ref().unwrap_or(a);
     let start = plan.out_at.unwrap_or(out_length - plan.length);
     let speed = if speed > 0.0 { speed } else { 1.0 };
     // Song seconds to picture units.
@@ -613,6 +667,19 @@ fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, ana
         Side::Out => start,
         Side::In => plan.in_from,
     };
+    let shown = |x: &f32| (-w as f32..=2.0 * w as f32).contains(x);
+    // Where the song keeps a steady beat through the transition, that beat,
+    // which is what the mix goes by: through a breakdown the tracked beats
+    // wander off it, and every bar counted after them is out.
+    let length = plan.length * if side == Side::In { speed } else { 1.0 };
+    if let Some(part) = a.local(zero, zero + length).filter(|g| g.steady()) {
+        let anchor = part.nearest_downbeat(zero);
+        let number = |t: f32| ((t as f64 - anchor) / part.beat).round() as i32;
+        return (number(a.beats[0])..=number(a.beats[a.beats.len() - 1]))
+            .map(|n| (x(anchor + n as f64 * part.beat) as f32, n))
+            .filter(|(x, _)| shown(x))
+            .collect();
+    }
     // The bar's first beat nearest where the transition starts, or the
     // nearest beat when the bars aren't known.
     let nearest = |list: &[f32]| list.iter().copied().min_by(|p, q| (*p as f64 - zero).abs().total_cmp(&(*q as f64 - zero).abs()));
@@ -624,7 +691,7 @@ fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, ana
         .iter()
         .enumerate()
         .map(|(i, &b)| (x(b as f64) as f32, i as i32 - first as i32))
-        .filter(|(x, _)| (-w as f32..=2.0 * w as f32).contains(x))
+        .filter(|(x, _)| shown(x))
         .collect()
 }
 
@@ -655,6 +722,34 @@ mod tests {
             let n = lines(&bars) + lines(&beats);
             assert!((8..=19).contains(&n), "{beats_long} beats: {n} lines");
         }
+    }
+
+    #[test]
+    fn the_marks_keep_to_the_beat_through_a_breakdown() {
+        // 120 bpm; from 100 to 106 seconds the tracker runs fast and a
+        // quarter second off, with a bar found there.
+        let mut a = Analysis {
+            length: 200.0,
+            bpm: 120.0,
+            bpm_confidence: 0.95,
+            grid_start: 0.0,
+            beats: (0..390).map(|n| n as f32 * 0.5).filter(|t| !(100.0..106.0).contains(t)).collect(),
+            downbeats: (0..97).map(|n| n as f32 * 2.0).filter(|t| !(100.0..106.0).contains(t)).collect(),
+            key: None,
+            key_confidence: 0.0,
+            waveform: Vec::new(),
+        };
+        a.beats.extend((0..13).map(|n| 100.25 + n as f32 * 0.44));
+        a.beats.sort_by(f32::total_cmp);
+        a.downbeats.push(102.01);
+        a.downbeats.sort_by(f32::total_cmp);
+        // A 16 bar mix starting in it, on the song's own bar at 102.
+        let plan = Transition { out_at: Some(102.0), ..Transition::fade(32.0) };
+        let found = marks(&plan, 200.0, 0.0, 32.0, 1.0, Some(&a), Side::Out, 320.0);
+        for (x, n) in found.iter().filter(|(x, _)| (0.0..=320.0).contains(x)) {
+            assert!((x - *n as f32 * 5.0).abs() < 0.5, "beat {n} at {x}");
+        }
+        assert!(found.iter().any(|(_, n)| *n == 64));
     }
 
     #[test]
@@ -750,6 +845,23 @@ mod tests {
     }
 
     #[test]
+    fn a_mix_goes_where_it_is_placed() {
+        let (out, inn) = (steady(120.0), steady(124.0));
+        let length = out.length as f64;
+        let made = Settings { assistant: true, ..Settings::preset(Preset::Blend) };
+        let before = transition::plan(made, Some(&out), length, Some(&inn), 8.0);
+        let (at, from) = (before.out_at.unwrap() - 16.0, before.in_from + 8.0);
+        let placed = place(made, Some(at), Some(from), Some(&out), length, Some(&inn), 8.0, None).unwrap();
+        let plan = transition::plan(placed, Some(&out), length, Some(&inn), 8.0);
+        // On the nearest beat: within half of one.
+        assert!((plan.out_at.unwrap() - at).abs() < 0.3, "{:?} for {at}", plan.out_at);
+        assert!((plan.in_from - from).abs() < 0.3, "{} for {from}", plan.in_from);
+        // Moved by hand, it is no longer the assistant's.
+        assert!(!placed.assistant);
+        assert!(Settings::from_json(&made.to_json()).unwrap().assistant);
+    }
+
+    #[test]
     fn a_moved_song_keeps_its_shape() {
         let mut song = steady(128.0);
         // A waveform with plenty of detail: 100 frames a second.
@@ -836,5 +948,29 @@ mod tests {
             let now = transition::plan_with(dragged, Some(&out), 200.0, Some(&inn), 8.0, Some(&voices));
             assert!((now.length - shown.length).abs() < 1e-3, "side {side}: {} after {}", now.length, shown.length);
         }
+    }
+
+    #[test]
+    fn a_song_dragged_past_its_limit_keeps_only_the_drag_that_moved_it() {
+        let (out, inn) = (steady(128.0), steady(128.0));
+        let blend = Settings::preset(Preset::Blend);
+        let beat = 60.0 / 128.0;
+        let plan = |s: Settings| transition::plan(s, Some(&out), 200.0, Some(&inn), 8.0);
+        let last = plan(blend);
+        // Far later in the old song than it has room for: the mix stops with
+        // its end half way through.
+        let far = drag(blend, 0, 60.0, true, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        let held = plan(far).out_at.unwrap();
+        assert!((held + last.length / 2.0 - 200.0).abs() < 60.0 / 128.0, "its end half way: {held}");
+        // A beat back moves it a beat at once, not after using up the rest.
+        let back = drag(far, 0, -beat, false, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        let now = plan(back).out_at.unwrap();
+        assert!((held - beat - now).abs() < 1e-3, "{now} after {held}");
+        // The same for the new song dragged far later: it starts half way.
+        let early = drag(blend, 1, -60.0, true, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        let top = plan(early).in_from;
+        assert!((top + last.length / 2.0).abs() < beat, "it starts half way: {top}");
+        let on = drag(early, 1, beat, false, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        assert!((plan(on).in_from - (top + beat)).abs() < 1e-3, "{} after {top}", plan(on).in_from);
     }
 }

@@ -50,6 +50,7 @@ pub mod quick_access;
 pub mod recognise;
 pub mod recommend;
 pub mod releases;
+pub mod reorder;
 pub mod resolver;
 pub mod search_results;
 #[cfg(target_os = "android")]
@@ -60,6 +61,7 @@ pub mod session;
 pub mod settings;
 pub mod settings_sync;
 pub mod sleep;
+pub mod stealth;
 pub mod song_version;
 pub mod spotify;
 pub mod spotify_jam;

@@ -375,7 +375,7 @@ fun MixSheet(
 
             val picture = data?.picture
             if (picture == null) {
-                Bone(Modifier.fillMaxWidth().aspectRatio(340f / 230f), RoundedCornerShape(12.dp))
+                Bone(Modifier.fillMaxWidth().aspectRatio(340f / 230f), Tonearm.panelShape)
             } else {
                 Box(contentAlignment = Alignment.Center) {
                     MixPictureView(
@@ -436,7 +436,7 @@ fun MixSheet(
             Spacer(Modifier.height(6.dp))
             if (data == null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(4) { Bone(Modifier.width(68.dp).height(36.dp), RoundedCornerShape(10.dp)) }
+                    repeat(4) { Bone(Modifier.width(68.dp).height(36.dp), Tonearm.iconShape) }
                 }
             } else {
                 Row(
@@ -446,7 +446,7 @@ fun MixSheet(
                     data!!.presets.forEachIndexed { index, name ->
                         val selected = data!!.presetSelected == index
                         Row(
-                            Modifier.height(36.dp).clip(RoundedCornerShape(10.dp))
+                            Modifier.height(36.dp).clip(Tonearm.iconShape)
                                 .background(if (selected) Color(0xFFF0F0F3) else Color(0x14FFFFFF))
                                 .clickable {
                                     update { current -> core.mixEditorPreset(from, to, current, index.toUInt()) }
@@ -469,7 +469,7 @@ fun MixSheet(
             }
             Spacer(Modifier.height(12.dp))
             if (data == null) {
-                repeat(8) { Bone(Modifier.fillMaxWidth().height(52.dp), RoundedCornerShape(12.dp)); Spacer(Modifier.height(8.dp)) }
+                repeat(8) { Bone(Modifier.fillMaxWidth().height(52.dp), Tonearm.panelShape); Spacer(Modifier.height(8.dp)) }
                 Spacer(Modifier.height(6.dp))
             } else {
                 data!!.choices.forEachIndexed { index, choice ->
@@ -521,11 +521,11 @@ private fun PreviewButton(previewing: Boolean, starting: Boolean, loading: Boole
             }
         }
         Box(
-            Modifier.size(44.dp, 32.dp).clip(RoundedCornerShape(9.dp)).background(Color(0x26FFFFFF))
+            Modifier.size(44.dp, 32.dp).clip(Tonearm.iconShape).background(Color(0x26FFFFFF))
                 .clickable(enabled = !loading, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            if (previewing) Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+            if (previewing) Box(Modifier.size(11.dp).clip(Tonearm.tagShape).background(Color.White))
             else Icon(Icons.play, size = 16.sp, filled = true, color = Color.White)
         }
     }
@@ -541,7 +541,7 @@ private fun SongLine(
     warning: String?,
 ) {
     Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
-        Art(item.thumb, 32.dp, RoundedCornerShape(4.dp))
+        Art(item.thumb, 32.dp, Tonearm.artShape(32.dp))
         Spacer(Modifier.width(10.dp))
         Title(
             item.title + if (item.artist.isNotEmpty()) "  •  ${item.artist}" else "",
@@ -560,7 +560,7 @@ private fun SongLine(
             if (analyzing) Bone(Modifier.width(24.dp).height(14.dp)) else Spacer(Modifier.width(24.dp))
         } else {
             Box(
-                Modifier.clip(RoundedCornerShape(5.dp))
+                Modifier.clip(Tonearm.tagShape)
                     .background(Color((keyColor ?: 0xFF777777u).toInt()))
                     .padding(horizontal = 5.dp, vertical = 2.dp),
             ) {
@@ -573,11 +573,11 @@ private fun SongLine(
 @Composable
 private fun ChoiceRow(choice: MixEditorChoice, onPick: (Int) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().height(52.dp).clip(Tonearm.panelShape)
             .background(Color(0x0AFFFFFF)).padding(start = 14.dp, end = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(3.dp).height(16.dp).clip(RoundedCornerShape(2.dp)).background(Color(choice.accent.toInt())))
+        Box(Modifier.width(3.dp).height(16.dp).clip(Tonearm.barShape).background(Color(choice.accent.toInt())))
         Title(choice.title, size = 15.sp, modifier = Modifier.weight(1f).padding(start = 9.dp))
         ChoiceDropdown(choice.title, choice.options, choice.selected.toInt(), onPick)
     }
@@ -606,14 +606,14 @@ private fun LengthPill(choice: MixEditorChoice, modifier: Modifier, onPick: (Int
 @Composable
 private fun ToggleRow(title: String, on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().height(52.dp).clip(Tonearm.panelShape)
             .background(Color(0x0AFFFFFF)).clickable(enabled = enabled, onClick = onToggle)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Title(title, size = 15.sp, color = if (enabled) Tonearm.text else Tonearm.dim, modifier = Modifier.weight(1f))
         Box(
-            Modifier.width(42.dp).height(24.dp).clip(RoundedCornerShape(12.dp))
+            Modifier.width(42.dp).height(24.dp).clip(Tonearm.barShape)
                 .background(if (on && enabled) Tonearm.accent else Color(0x30FFFFFF)),
             contentAlignment = if (on && enabled) Alignment.CenterEnd else Alignment.CenterStart,
         ) {
@@ -865,7 +865,7 @@ private fun MixPictureView(
                     .padding(horizontal = 4.dp)
                     .graphicsLayer { alpha = on }
                     .size(28.dp, 32.dp)
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(Tonearm.iconShape)
                     .background(Color(0xFF48484D))
                     .clickable { nudge(side, if (right) 1 else -1) },
                 contentAlignment = Alignment.Center,

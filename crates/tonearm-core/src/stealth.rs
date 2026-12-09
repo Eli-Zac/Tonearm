@@ -1,0 +1,142 @@
+//! Stealth mode: for a while, what you play is hidden from your friends,
+//! from Discord and from Last.fm, as chosen. It is never on when the app
+//! starts, and turns itself off once nothing has played for a while, as
+//! Tonearm Connect lets go of a device (`connect::HOLD_MS`).
+
+use crate::store;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// What stealth mode hides, and how long without playing turns it off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Config {
+    pub friends: bool,
+    pub discord: bool,
+    pub lastfm: bool,
+    /// Minutes without playing before it turns off.
+    pub off_after: u32,
+}
+
+/// The choices for `off_after`, in minutes.
+pub const OFF_AFTER_CHOICES: [u32; 4] = [5, 10, 30, 60];
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { friends: true, discord: true, lastfm: true, off_after: (crate::connect::HOLD_MS / 60_000) as u32 }
+    }
+}
+
+impl Config {
+    fn from_json(v: &Value) -> Config {
+        let d = Config::default();
+        let flag = |name: &str, or: bool| v[name].as_bool().unwrap_or(or);
+        let off_after = v["off_after"].as_u64().map(|m| m as u32).filter(|m| OFF_AFTER_CHOICES.contains(m)).unwrap_or(d.off_after);
+        Config { friends: flag("friends", d.friends), discord: flag("discord", d.discord), lastfm: flag("lastfm", d.lastfm), off_after }
+    }
+
+    fn to_json(self) -> Value {
+        json!({ "friends": self.friends, "discord": self.discord, "lastfm": self.lastfm, "off_after": self.off_after })
+    }
+}
+
+/// The settings kept on this device (not synced: stealth is this device's).
+pub fn config() -> Config {
+    store::load("stealth").and_then(|t| serde_json::from_str::<Value>(&t).ok()).map_or_else(Config::default, |v| Config::from_json(&v))
+}
+
+pub fn set_config(config: Config) {
+    let _ = store::save("stealth", &config.to_json().to_string());
+}
+
+/// Whether stealth mode is on, and since when nothing has played.
+struct State {
+    on: bool,
+    quiet_since: Option<Instant>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { on: false, quiet_since: None });
+
+pub fn on() -> bool {
+    STATE.lock().unwrap().on
+}
+
+/// What is hidden right now: nothing while stealth mode is off.
+pub fn hidden() -> Config {
+    if on() { config() } else { Config { friends: false, discord: false, lastfm: false, ..config() } }
+}
+
+pub fn set_on(on: bool) {
+    let mut state = STATE.lock().unwrap();
+    state.on = on;
+    state.quiet_since = None;
+}
+
+/// Called every second or so with whether music plays. True when stealth
+/// mode turned itself off just now, after `off_after` minutes quiet.
+pub fn tick(playing: bool, now: Instant) -> bool {
+    let off_after = Duration::from_secs(config().off_after as u64 * 60);
+    let mut state = STATE.lock().unwrap();
+    turned_off(&mut state, playing, now, off_after)
+}
+
+fn turned_off(state: &mut State, playing: bool, now: Instant, off_after: Duration) -> bool {
+    if !state.on {
+        return false;
+    }
+    if playing {
+        state.quiet_since = None;
+        return false;
+    }
+    let since = *state.quiet_since.get_or_insert(now);
+    if now.duration_since(since) >= off_after {
+        state.on = false;
+        state.quiet_since = None;
+        return true;
+    }
+    false
+}
+
+/// A private session stealth mode started on the account, to end when the
+/// app starts again in case it quit with stealth mode on.
+pub fn note_private(set: bool) {
+    if set {
+        let _ = store::save("stealth-private", "1");
+    } else {
+        store::clear("stealth-private");
+    }
+}
+
+/// Whether the last run left a private session of stealth mode's.
+pub fn left_private() -> bool {
+    store::load("stealth-private").is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_turns_off_after_a_quiet_while_and_playing_keeps_it_on() {
+        let off_after = Duration::from_secs(600);
+        let start = Instant::now();
+        let mut state = State { on: true, quiet_since: None };
+        assert!(!turned_off(&mut state, false, start, off_after));
+        // Playing again starts the quiet over.
+        assert!(!turned_off(&mut state, true, start + Duration::from_secs(500), off_after));
+        assert!(!turned_off(&mut state, false, start + Duration::from_secs(550), off_after));
+        assert!(!turned_off(&mut state, false, start + Duration::from_secs(1100), off_after));
+        assert!(turned_off(&mut state, false, start + Duration::from_secs(1150), off_after));
+        assert!(!state.on);
+        // Off, it stays off.
+        assert!(!turned_off(&mut state, false, start + Duration::from_secs(3000), off_after));
+    }
+
+    #[test]
+    fn settings_read_back_and_odd_times_fall_back() {
+        let c = Config { friends: false, discord: true, lastfm: false, off_after: 30 };
+        assert_eq!(Config::from_json(&c.to_json()), c);
+        assert_eq!(Config::from_json(&json!({ "off_after": 7 })).off_after, Config::default().off_after);
+        assert_eq!(Config::default().off_after, 10);
+    }
+}

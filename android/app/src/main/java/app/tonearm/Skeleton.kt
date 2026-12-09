@@ -35,8 +35,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** One sweep across the screen and out the other side, as the desktop's. */
-private const val SWEEP_MS = 1600L
+/** How long the bands take to move up one gap, as the desktop's. */
+private const val SWEEP_MS = 2000L
 
 /**
  * The desktop's `Bone`, which every skeleton is built from: a faint block
@@ -44,7 +44,7 @@ private const val SWEEP_MS = 1600L
  * is worked out across the whole window from one shared clock, so a single
  * wave passes over every bone on the screen together, as on the desktop.
  *
- * The desktop's band is 800px wide and travels 3200px every 1.6 s over a
+ * The desktop's bands are 800px wide, 1100px apart, moving 550px a second over a
  * window about 1400px across; here the same proportions of the phone's
  * width. It moves in the draw phase only, so it costs no recomposition.
  *
@@ -53,7 +53,7 @@ private const val SWEEP_MS = 1600L
  * cache, so a skeleton never flashes up for a frame or two before them.
  */
 @Composable
-fun Bone(modifier: Modifier, shape: Shape = RoundedCornerShape(6.dp), appearAfterMs: Int = 0) {
+fun Bone(modifier: Modifier, shape: Shape = Tonearm.textBone, appearAfterMs: Int = 0) {
     val shown = remember { Animatable(if (appearAfterMs > 0) 0f else 1f) }
     if (appearAfterMs > 0) {
         LaunchedEffect(Unit) {
@@ -75,16 +75,22 @@ fun Bone(modifier: Modifier, shape: Shape = RoundedCornerShape(6.dp), appearAfte
             .onGloballyPositioned { left = it.positionInWindow().x }
             .drawBehind {
                 @Suppress("UNUSED_EXPRESSION") tick
+                // Bands one after another, a gap apart, moving one gap
+                // every SWEEP_MS: always one in sight, never a wait.
                 val phase = (SystemClock.uptimeMillis() % SWEEP_MS) / SWEEP_MS.toFloat()
                 val band = screen * 0.57f
-                val start = phase * screen * 2.3f - band - left
+                val gap = screen * 0.8f
+                var start = ((phase * gap - left) % gap + gap) % gap - gap
                 drawRect(BASE)
-                drawRect(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent, 0.5f to LIGHT, 1f to Color.Transparent,
-                        startX = start, endX = start + band,
-                    ),
-                )
+                while (start < size.width) {
+                    drawRect(
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent, 0.5f to LIGHT, 1f to Color.Transparent,
+                            startX = start, endX = start + band,
+                        ),
+                    )
+                    start += gap
+                }
             },
     )
 }
@@ -132,7 +138,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Bo
             PageSkeleton.Rows -> {
                 Bone(
                     Modifier.padding(start = 16.dp, top = 22.dp, bottom = 10.dp).width(130.dp).height(20.dp),
-                    RoundedCornerShape(7.dp),
+                    Tonearm.textBone,
                 )
                 repeat(rows) { RowSkeleton(it + 2) }
             }
@@ -158,7 +164,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Bo
                 ) {
                     if (artist) {
                         // Follow, then the page's menu.
-                        Bone(Modifier.padding(start = 12.dp, end = 4.dp).size(width = 96.dp, height = 36.dp), RoundedCornerShape(18.dp))
+                        Bone(Modifier.padding(start = 12.dp, end = 4.dp).size(width = 96.dp, height = 36.dp), Tonearm.chipShape)
                         IconBone()
                     } else if (kind == PageSkeleton.Detail) {
                         // Save, download, then the page's menu.
@@ -179,7 +185,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Bo
                     // Their "Popular" shelf's title, then its numbered songs.
                     Bone(
                         Modifier.padding(start = 16.dp, top = 22.dp, bottom = 10.dp).width(90.dp).height(20.dp),
-                        RoundedCornerShape(7.dp),
+                        Tonearm.textBone,
                     )
                 }
                 repeat(if (long) rows else 8) { RowSkeleton(it + 2) }
@@ -207,7 +213,7 @@ private fun ShelfSkeleton(seed: Int) {
     Column {
         Bone(
             Modifier.padding(start = 16.dp, top = 24.dp, bottom = 12.dp).width((130 + seed * 37 % 4 * 24).dp).height(20.dp),
-            RoundedCornerShape(7.dp),
+            Tonearm.textBone,
         )
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
@@ -222,7 +228,7 @@ private fun ShelfSkeleton(seed: Int) {
 @Composable
 internal fun CardSkeleton(seed: Int) {
     Column(Modifier.width(150.dp)) {
-        Bone(Modifier.size(150.dp), RoundedCornerShape(8.dp))
+        Bone(Modifier.size(150.dp), Tonearm.artShape(150.dp))
         Bone(Modifier.padding(top = 10.dp).fillMaxWidth(0.8f - (seed * 5 % 4) * 0.08f).height(11.dp))
         Bone(Modifier.padding(top = 8.dp).fillMaxWidth(0.5f - (seed * 3 % 3) * 0.07f).height(9.dp))
     }
@@ -233,7 +239,7 @@ internal fun CardSkeleton(seed: Int) {
 @Composable
 fun RowSkeleton(seed: Int) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Bone(Modifier.size(50.dp), RoundedCornerShape(8.dp))
+        Bone(Modifier.size(50.dp), Tonearm.artShape(50.dp))
         Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(12.dp))
             Bone(Modifier.fillMaxWidth(0.4f - (seed * 3 % 4) * 0.04f).height(10.dp))

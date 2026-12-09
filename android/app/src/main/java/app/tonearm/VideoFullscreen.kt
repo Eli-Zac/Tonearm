@@ -180,7 +180,7 @@ private fun VersionSwitch(isVideo: Boolean, onSwitch: () -> Unit) {
         Modifier.size(width = 142.dp, height = 40.dp).overPicture()
             .clickable(onClick = onSwitch).padding(3.dp),
     ) {
-        Box(Modifier.padding(start = lit).size(width = 68.dp, height = 34.dp).clip(RoundedCornerShape(CHIP_RADIUS)).background(Tonearm.text))
+        Box(Modifier.padding(start = lit).size(width = 68.dp, height = 34.dp).clip(Tonearm.chipShape).background(Tonearm.text))
         androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
             for ((label, on) in listOf("Song" to !isVideo, "Video" to isVideo)) {
                 Box(Modifier.size(width = 68.dp, height = 34.dp), contentAlignment = Alignment.Center) {

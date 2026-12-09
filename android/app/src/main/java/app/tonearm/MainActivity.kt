@@ -376,7 +376,7 @@ fun MiniPlayer(
         Modifier
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Tonearm.radius))
+            .clip(Tonearm.tileShape)
             .background(Tonearm.island)
             .pointerInput(controller) {
                 detectHorizontalDragGestures(

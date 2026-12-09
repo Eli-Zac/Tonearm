@@ -954,7 +954,15 @@ pub fn suggestions(v: &Value) -> (Vec<String>, Vec<Item>) {
     }
     let mut found = Vec::new();
     queries(v, &mut found);
-    let items = page(v).shelves.into_iter().flat_map(|s| s.items).collect();
+    // YouTube Music can suggest one song twice, as its single and as the
+    // album's track: the same title and line under it. The first stays.
+    let mut items: Vec<Item> = Vec::new();
+    for item in page(v).shelves.into_iter().flat_map(|s| s.items) {
+        let same = |o: &Item| o.title.eq_ignore_ascii_case(&item.title) && o.subtitle == item.subtitle;
+        if !items.iter().any(same) {
+            items.push(item);
+        }
+    }
     (found, items)
 }
 

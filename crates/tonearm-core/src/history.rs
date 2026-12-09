@@ -85,6 +85,13 @@ pub fn key_of(item: &Item) -> Option<String> {
         .clone()
         .or_else(|| item.browse_id.clone())
         .or_else(|| item.playlist_id.clone())
+        .filter(|key| !is_prompt(key))
+}
+
+/// Cards that only ask you to sign in or connect something: opening one
+/// is not something to jump back in to.
+fn is_prompt(key: &str) -> bool {
+    matches!(key, "tonearm:ytm-sign-in" | crate::spotify::CONNECT)
 }
 
 struct Entry {

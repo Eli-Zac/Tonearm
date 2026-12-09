@@ -384,7 +384,7 @@ private fun GraphicsLayerScope.mixOut(t: Float, length: Float, pad: Float) {
     scaleY = (size.height + (f.c - size.height) * f.oe) / size.height
     alpha = 1f - f.ol.coerceIn(0f, 1f)
     shadowElevation = 16f * f.hold
-    shape = RoundedCornerShape(Tonearm.radius)
+    shape = Tonearm.tileShape
     clip = true
 }
 
@@ -399,7 +399,7 @@ private fun GraphicsLayerScope.mixIn(t: Float, length: Float, pad: Float) {
     scaleX = (f.c + (size.width - f.c) * il) / size.width
     scaleY = (f.c + (size.height - f.c) * il) / size.height
     shadowElevation = 16f * f.hold
-    shape = RoundedCornerShape(Tonearm.radius)
+    shape = Tonearm.tileShape
     clip = true
 }
 
@@ -567,7 +567,7 @@ private fun CoverFace(
     /** The song playing, at rest: a tap shows its controls. */
     current: Boolean = false,
 ) {
-    Box(modifier.clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.raised)) {
+    Box(modifier.clip(Tonearm.tileShape).background(Tonearm.raised)) {
         AsyncImage(
             model = song.cover,
             contentDescription = null,

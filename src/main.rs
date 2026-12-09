@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod artist_mix;
+mod assistants;
 mod blur;
 mod canvas;
 mod casting;
@@ -20,16 +21,20 @@ mod mixing;
 mod party;
 mod play_status;
 mod recommend;
+mod reorder;
 mod save_file;
 mod share_transition;
 #[cfg(windows)]
 mod shell;
+mod stealth;
 #[cfg(windows)]
 mod sign_in;
 #[cfg(windows)]
 mod single;
 #[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
+mod touchpad;
 mod tonearm_account;
 mod tonearm_connect;
 mod motion;
@@ -51,7 +56,8 @@ use tonearm_core::{
     store, suggest, syncing, transition,
 };
 
-slint::include_modules!();
+// The window and its types, from the tonearm-ui crate.
+pub use tonearm_ui::*;
 
 use innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Trend};
 use innertube::Client;
@@ -132,6 +138,22 @@ thread_local! {
     /// Home ("") and each mood chip's page, by the chip's params, with
     /// when it was fetched.
     static HOME_PAGES: RefCell<HashMap<String, (Page, Instant)>> = RefCell::new(HashMap::new());
+}
+
+/// Library's card for signing in to YouTube Music, opened like a page.
+const YTM_SIGN_IN: &str = "tonearm:ytm-sign-in";
+
+/// Where Library's YouTube Music part goes while signed out of it: a card
+/// that opens the sign in, as Spotify's "Connect Spotify" card does.
+fn ytm_sign_in_shelf() -> innertube::model::Shelf {
+    let mut shelf = spotify::connect_shelf();
+    shelf.title = "YouTube Music".into();
+    if let Some(card) = shelf.items.first_mut() {
+        card.title = "Sign in to YouTube Music".into();
+        card.subtitle = "Your library, playlists and liked songs here".into();
+        card.browse_id = Some(YTM_SIGN_IN.into());
+    }
+    shelf
 }
 
 fn home_page_kept(key: &str) -> Option<Page> {
@@ -473,6 +495,9 @@ struct App {
     page: RefCell<PageState>,
     /// Collaborative playlists: the Collaborate panel, invites, new ones.
     collab: RefCell<collab::CollabUi>,
+    /// Edit order, while it is open.
+    reorder: RefCell<Option<reorder::Edit>>,
+    reorder_left: RefCell<reorder::Left>,
     /// Library's New > Mix: the artists offered and what is picked.
     artist_mix: RefCell<artist_mix::MixUi>,
     taste: RefCell<history::History>,
@@ -627,6 +652,8 @@ struct App {
     chapter_starts: RefCell<Vec<u64>>,
     /// Whether closing the window sends Tonearm to the tray.
     close_to_tray: Cell<bool>,
+    /// Open while AI assistants may control Tonearm.
+    assistants: RefCell<Option<assistants::Link>>,
     /// Whether the window is closed to the tray.
     hidden: Cell<bool>,
     /// Whether the taskbar buttons and tray are hooked up.
@@ -1188,6 +1215,18 @@ impl App {
             duration: item.duration.as_str().into(),
             has_art: art.is_some(),
             art: art.unwrap_or_default(),
+            tile: match item.browse_id.as_deref() {
+                _ if !item.thumb.is_empty() => 0,
+                Some(spotify::CONNECT) => 4,
+                Some(YTM_SIGN_IN) => 5,
+                Some("FEmusic_new_releases" | "FEmusic_new_releases_albums") => 1,
+                Some("FEmusic_charts") => 2,
+                Some("FEmusic_moods_and_genres") => 3,
+                _ if item.title == "New releases" => 1,
+                _ if item.title == "Charts" => 2,
+                _ if item.title == "Moods & genres" => 3,
+                _ => 0,
+            },
             round: item.kind == Kind::Artist,
             downloaded: item
                 .video_id
@@ -1226,17 +1265,16 @@ impl App {
         // And a full-screen mix editor goes back to the side panel, so the
         // page shows.
         self.ui.set_mix_full(false);
-        // Library's "Connect Spotify" card: the steps in Settings.
+        // Edit order closes, offering to come back to unsaved moves.
+        self.reorder_leave();
+        // Library's "Connect Spotify" card: Spotify's sign in, in a window.
         if matches!(&route, Route::Browse { id, .. } if id == spotify::CONNECT) {
-            self.ui.invoke_show_connections();
-            self.ui.set_nav(3);
-            self.show_storage();
+            sign_in::open_for(self, sign_in::Service::Spotify);
             return;
         }
-        if matches!(route, Route::Library) && !self.client.signed_in() {
-            self.ui.set_nav(3);
-            self.ui
-                .set_settings_note("Sign in to open your library.".into());
+        // Library's "Sign in to YouTube Music" card, there when signed out.
+        if matches!(&route, Route::Browse { id, .. } if id == YTM_SIGN_IN) {
+            self.open_sign_in();
             return;
         }
         if push {
@@ -1374,10 +1412,21 @@ impl App {
         // playlists when Spotify is signed in. Both are asked for at once.
         if let Route::Library = route {
             let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
+            let signed_in = self.client.signed_in();
             self.api.run(move || {
                 let spotify = (!cookie.is_empty())
                     .then(|| std::thread::spawn(move || spotify::library_shelf(&http, &cookie)));
-                let result = client.browse("FEmusic_library_landing", None);
+                // Signed out of YouTube Music: Spotify still shows, and a
+                // card to sign in stands where its library would be.
+                let result = if signed_in {
+                    client.browse("FEmusic_library_landing", None)
+                } else {
+                    Ok(Page {
+                        title: "Library".into(),
+                        shelves: vec![ytm_sign_in_shelf()],
+                        ..Page::default()
+                    })
+                };
                 let shelf = spotify.and_then(|s| s.join().ok());
                 on_ui(move |app| {
                     let result = result.map(|mut page| {
@@ -2259,6 +2308,10 @@ impl App {
             fill_countdown(&mut data, at);
         }
         self.ui.set_header(data);
+        // The user's own playlist: lists offer Edit playlist for it after.
+        if let Some(id) = header.playlist_id.as_deref().filter(|_| header.editable) {
+            menu::remember_own(&format!("VL{}", id.trim_start_matches("VL")));
+        }
         self.page.borrow_mut().header = Some(header);
         self.tick_countdown(release_at);
         if let Some(image) = art {
@@ -2370,6 +2423,8 @@ impl App {
                 8 => 104.0,
                 9 => 64.0,
                 10 => 248.0,
+                // Library's sign in strip.
+                17 => 104.0,
                 12 => 52.0,
                 // The hero and wrapped cards vary; counted below.
                 4 | 13 => 0.0,
@@ -2485,7 +2540,12 @@ impl App {
         let wrap = first && new.shelves.len() == 1;
         let searching = self.page.borrow().query.is_some();
         for shelf in new.shelves {
-            if !shelf.title.is_empty() {
+            // Library's sign in cards (Connect Spotify, Sign in to YouTube
+            // Music) are a short strip each, under no heading: the card
+            // names the service itself.
+            let sign_in = shelf.items.len() == 1
+                && matches!(shelf.items[0].browse_id.as_deref(), Some(spotify::CONNECT) | Some(YTM_SIGN_IN));
+            if !shelf.title.is_empty() && !sign_in {
                 // A grid of songs with no "Show all", like Song mixes, gets
                 // "Play all", as on the phone. Its items take the next ids.
                 let play_all = matches!(shelf.layout, Layout::Grid)
@@ -2514,8 +2574,27 @@ impl App {
                 _ => track_style,
             };
             if shelf.carousel {
-                let cards = Rc::new(VecModel::default());
+                // More of a wrapping grid with no title of its own, straight
+                // after one (Library's later parts): its cards go on in the
+                // same grid, rather than a new one under a half full row.
+                let carry_on = (shelf.layout == Layout::Wrapped && shelf.title.is_empty() && !first)
+                    .then(|| {
+                        let last = rows.row_count().checked_sub(1)?;
+                        if rows.row_data(last)?.kind != 13 {
+                            return None;
+                        }
+                        let page = self.page.borrow();
+                        page.places.iter().rev().find_map(|p| match p {
+                            Place::Card(model, _) => Some(model.clone()),
+                            _ => None,
+                        })
+                    })
+                    .flatten();
+                let joined = carry_on.is_some();
+                let cards = carry_on.unwrap_or_default();
+                let start = cards.row_count();
                 for (index, item) in shelf.items.into_iter().enumerate() {
+                    let index = start + index;
                     let target = Target::Page {
                         generation,
                         id: next_id,
@@ -2541,8 +2620,9 @@ impl App {
                     items.push(item);
                     next_id += 1;
                 }
-                rows.push(RowData {
+                if !joined { rows.push(RowData {
                     kind: match shelf.layout {
+                        _ if sign_in => 17,
                         Layout::Grid => 10,
                         Layout::Wide => 11,
                         Layout::Cards if wrap => 13,
@@ -2552,7 +2632,7 @@ impl App {
                     },
                     cards: ModelRc::from(cards),
                     ..RowData::default()
-                });
+                }); }
             } else {
                 // Videos show their frame 16:9, in search and in playlists,
                 // as on the phone. In search's Videos group they are videos
@@ -2621,8 +2701,11 @@ impl App {
             });
         }
         if new.continuation.is_some() {
+            // Under a grid of cards, its bones are cards too.
+            let cards = rows.row_count() > 0 && rows.row_data(rows.row_count() - 1).is_some_and(|r| r.kind == 13);
             rows.push(RowData {
                 kind: 3,
+                style: cards as i32,
                 ..RowData::default()
             });
         }
@@ -2699,8 +2782,16 @@ impl App {
                 client.more(&token)
             };
             on_ui(move |app| match result {
-                Ok(page) => {
+                Ok(mut page) => {
                     app.page.borrow_mut().more_failures = 0;
+                    // Library's first part comes as cards and the rest as
+                    // rows: the rest wraps on as cards too, one grid.
+                    if matches!(app.history.borrow().last(), Some(Route::Library)) {
+                        for shelf in &mut page.shelves {
+                            shelf.layout = Layout::Wrapped;
+                            shelf.carousel = true;
+                        }
+                    }
                     app.show(generation, Ok(page));
                 }
                 Err(_) => app.more_failed(generation, token),
@@ -2760,7 +2851,8 @@ impl App {
         };
         let last = rows.row_count().wrapping_sub(1);
         if rows.row_data(last).is_some_and(|r| r.kind == 14) {
-            rows.set_row_data(last, RowData { kind: 3, ..RowData::default() });
+            let cards = last > 0 && rows.row_data(last - 1).is_some_and(|r| r.kind == 13);
+            rows.set_row_data(last, RowData { kind: 3, style: cards as i32, ..RowData::default() });
         }
         self.load_more();
     }
@@ -3296,6 +3388,11 @@ impl App {
         }
     }
 
+    /// Whether the page with this id is the one open.
+    fn is_open(&self, id: &str) -> bool {
+        matches!(self.history.borrow().last(), Some(Route::Browse { id: open, .. }) if open == id)
+    }
+
     /// Whether the item keyed `key` is the song playing or what the queue
     /// was started from.
     fn is_current(&self, key: &str) -> bool {
@@ -3421,7 +3518,7 @@ impl App {
         if let Some(item) = items.get(index) {
             // A remote's list goes with where to start and whether it mixes,
             // so a transition's play button starts there too.
-            let mix = self.mixed_playlists.borrow().contains(&from);
+            let mix = from == tonearm_connect::CONNECT_MIX_KEY || self.mixed_playlists.borrow().contains(&from);
             if self.party_guest_play(item) || self.connect_play_list(&items, index, at, mix) {
                 return;
             }
@@ -3940,6 +4037,7 @@ impl App {
         }
         ui.set_track_art(art.unwrap_or_default());
         self.load_cover(&item.title, &artist, generation);
+        ui.set_video_held(ui.get_track_video() || (ui.get_video_held() && ui.get_video_coming()));
         self.stop_canvas();
         self.load_canvas(&item.title, &artist, generation);
         self.load_credits(item.video_id.clone(), generation);
@@ -4592,7 +4690,8 @@ impl App {
         if let Some(a) = found {
             if a.bpm > 0.0 {
                 let bpm = format!("{:.0} BPM", a.bpm);
-                let names = if a.steady() { bpm } else { format!("About {bpm}, and it moves") };
+                let steady = a.steady() || a.straightened().is_some();
+                let names = if steady { bpm } else { format!("About {bpm}, and it moves") };
                 rows.push(CreditData { role: "Tempo".into(), names: names.into() });
             }
             if let (Some(camelot), Some(name)) = (a.camelot(), a.key_name()) {
@@ -5023,6 +5122,7 @@ impl App {
     /// clip cannot be had. A clip both views show plays once for both.
     fn load_canvas(self: &Rc<Self>, title: &str, artist: &str, generation: u64) {
         self.find_other_version(generation);
+        self.ui.set_video_coming(false);
         // A music video, as Settings > Music videos allow on this
         // connection, plays in place of everything else. A song plays its
         // Canvas or moving cover as before.
@@ -5033,6 +5133,7 @@ impl App {
         let videos = tonearm_core::settings::videos();
         if let (Some(video_id), Some(resolver)) = (video, self.resolver.clone()) {
             if videos != tonearm_core::settings::VIDEOS_OFF {
+                self.ui.set_video_coming(true);
                 self.api.run(move || {
                     let allowed = tonearm_core::settings::videos_now(videos, music_video::metered());
                     let stream = if allowed { Some(resolver.resolve_video(&video_id, false)) } else { None };
@@ -5040,6 +5141,7 @@ impl App {
                         if app.player.borrow().generation != generation {
                             return;
                         }
+                        app.ui.set_video_coming(matches!(stream, Some(Ok(_))));
                         match stream {
                             Some(Ok(stream)) => app.start_video(stream, generation),
                             Some(Err(message)) => eprintln!("music video: {message}"),
@@ -5237,6 +5339,7 @@ impl App {
                 eprintln!("music video: {message}");
                 on_ui(move |app| {
                     if app.canvas.borrow().as_ref().is_some_and(|m| m.id == id) {
+                        app.ui.set_video_coming(false);
                         app.stop_canvas();
                     }
                 });
@@ -5947,6 +6050,7 @@ impl App {
             self.ui.invoke_focus_hotkeys();
         }
         self.sleep_tick();
+        self.stealth_tick();
         self.tick_play_status();
         self.show_editor_loading();
         let followed = self.audio.status.followed.swap(0, Ordering::SeqCst);
@@ -6244,6 +6348,11 @@ impl App {
         });
         if attached {
             self.attached.set(true);
+            // The touchpad through DirectManipulation, once the window is
+            // up; without it, its wheel messages go on through `wheel`.
+            if std::env::var_os("TONEARM_NO_DM").is_none() && !touchpad::attach(self.ui.window()) {
+                eprintln!("touchpad: scrolling by wheel messages");
+            }
             taskbar::set_playing(self.ui.get_playing());
             let player = self.player.borrow();
             if let Some(item) = player.queue.current() {
@@ -6306,6 +6415,13 @@ impl App {
                     if let Some(item) = player.queue.current() {
                         self.remember(item, 0.25);
                         let (artist, album, seconds) = credits_with_album(item);
+                        // Every artist, as Spotify lists them on Discord:
+                        // "Artist 1, Artist 2", not YouTube Music's "&".
+                        let artist = if item.artists.len() > 1 {
+                            item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+                        } else {
+                            artist
+                        };
                         let seconds = if duration > 0.0 { duration } else { seconds };
                         let position = self.heard_position();
                         let lead_artist = lead_artist(item, &artist);
@@ -6405,12 +6521,7 @@ impl App {
         self.ui.set_svc_lastfm_key(s.lastfm_key.as_str().into());
         self.ui
             .set_svc_lastfm_secret(s.lastfm_secret.as_str().into());
-        self.ui.set_svc_spotify_id(s.spotify_id.as_str().into());
-        self.ui
-            .set_svc_spotify_secret(s.spotify_secret.as_str().into());
         self.ui.set_lastfm_user(s.lastfm_user.as_str().into());
-        self.ui
-            .set_spotify_linked(!s.spotify_id.is_empty() && !s.spotify_secret.is_empty());
         self.ui
             .set_svc_spotify_cookie(s.spotify_cookie.as_str().into());
         self.ui.set_canvas_linked(!s.spotify_cookie.is_empty());
@@ -6460,8 +6571,6 @@ impl App {
             s.lastfm_key = key;
             s.lastfm_secret = secret;
             s.discord_app = self.ui.get_svc_discord().trim().to_string();
-            s.spotify_id = self.ui.get_svc_spotify_id().trim().to_string();
-            s.spotify_secret = self.ui.get_svc_spotify_secret().trim().to_string();
             // People paste "sp_dc=..." as often as the bare value.
             let cookie = self.ui.get_svc_spotify_cookie();
             let cookie = cookie.trim();
@@ -6469,6 +6578,19 @@ impl App {
         }
         self.apply_services("Saved");
         spotify_token::forget_token();
+    }
+
+    /// Spotify's sign in window found its sp_dc cookie: kept as if pasted,
+    /// and Library opened again so the playlists show.
+    fn spotify_signed_in(self: &Rc<Self>, sp_dc: &str) {
+        self.settings.borrow_mut().spotify_cookie = sp_dc.to_string();
+        self.ui.set_svc_spotify_cookie(sp_dc.into());
+        self.ui.set_spotify_paste_open(false);
+        spotify_token::forget_token();
+        self.apply_services("Signed in to Spotify");
+        if matches!(self.history.borrow().last(), Some(Route::Library)) {
+            self.open(Route::Library, false);
+        }
     }
 
     /// Forgets the Spotify cookie, which turns Canvas off.
@@ -6566,16 +6688,6 @@ impl App {
                 });
             });
         });
-    }
-
-    /// Forgets the Spotify client ID and secret.
-    fn spotify_unlink(self: &Rc<Self>) {
-        {
-            let mut s = self.settings.borrow_mut();
-            s.spotify_id.clear();
-            s.spotify_secret.clear();
-        }
-        self.apply_services("Spotify is unlinked");
     }
 
     /// Picks what Discord shows in the member list: 0 artist, 1 song, 2 app.
@@ -6701,6 +6813,9 @@ impl App {
 
     fn check_account(self: &Rc<Self>) {
         let client = self.client.clone();
+        // Just signed in (`sign_in_with` says "Checking"), rather than
+        // checking a sign in kept from before.
+        let fresh = self.ui.get_settings_note() == "Checking";
         self.api.run(move || {
             let result = client.account();
             on_ui(move |app| match result {
@@ -6728,6 +6843,31 @@ impl App {
                     app.ui.set_settings_note(
                         "YouTube Music did not accept that cookie. Copy a fresh one and try again."
                             .into(),
+                    );
+                }
+                // YouTube turned the sign in away. Kept, every page would
+                // ask with it and fail, Library blank, so the app goes on
+                // signed out. Just signed in, Google let the account in but
+                // YouTube didn't: an age check, or a school, work or child
+                // account with YouTube switched off, and signing in again
+                // would not help.
+                Err(message) if message.starts_with("YouTube Music rejected the sign in") => {
+                    app.client.set_cookie(None);
+                    store::clear("session");
+                    app.ui.set_signed_in(false);
+                    // A page that failed with the old sign in opens again
+                    // as it is signed out.
+                    let current = app.history.borrow().last().cloned();
+                    if let Some(route) = current {
+                        app.open(route, false);
+                    }
+                    app.ui.set_settings_note(
+                        if fresh {
+                            "YouTube won't let this account sign in. Open music.youtube.com in a browser with it to see why, for example an age check."
+                        } else {
+                            "YouTube Music no longer accepts your sign in. Sign in again in Settings."
+                        }
+                        .into(),
                     );
                 }
                 Err(message) => app.ui.set_settings_note(message.into()),
@@ -7729,6 +7869,46 @@ fn probe(args: &[String]) {
             }
             return;
         }
+        "shared-mix" => {
+            // `--probe shared-mix [id]` prints a shared transition's recipe
+            // (the newest of the account's, without an id) beside the plan
+            // made from it here, to find where a clip went off.
+            let id = match arg(1) {
+                id if !id.is_empty() => id.to_string(),
+                _ => match tonearm_core::transition_share::mine() {
+                    Ok(mine) => match mine.into_iter().next() {
+                        Some(m) => {
+                            println!("newest: {} {}", m.id, m.title);
+                            m.id
+                        }
+                        None => return println!("no shared transitions"),
+                    },
+                    Err(e) => return println!("error: {e}"),
+                },
+            };
+            let v = match tonearm_core::transition_share::recipe(&id) {
+                Ok(v) => v,
+                Err(e) => return println!("error: {e}"),
+            };
+            let (a, b) = (v["out"]["video_id"].as_str().unwrap_or_default().to_string(), v["in"]["video_id"].as_str().unwrap_or_default().to_string());
+            println!("out {a} length {} / in {b} length {}", v["out"]["length"], v["in"]["length"]);
+            println!("shared plan out_at {} in_from {} length {}", v["plan"]["out_at"], v["plan"]["in_from"], v["plan"]["length"]);
+            println!("shared span {}", v["span"]);
+            println!("shared settings {}", v["settings"]);
+            let Some(settings) = v["settings"].as_str().and_then(tonearm_core::transition::Settings::from_json) else {
+                return println!("no settings");
+            };
+            println!("settings {settings:?}");
+            let out_length = library::analysis(&a).map_or(0.0, |x| x.length as f64);
+            for seconds in [0.0, 6.0, 8.0, 10.0, 12.0] {
+                let plan = tonearm_core::transition_share::plan_for(&a, &b, settings, out_length, seconds);
+                println!("here (seconds {seconds}) out_at {:?} in_from {:.3} length {:.3}", plan.out_at, plan.in_from, plan.length);
+            }
+            for id in [&a, &b] {
+                println!("{id}: file {:?} local {:?}", tonearm_core::offline::local_file(id), tonearm_core::local_library::file_for(id));
+            }
+            return;
+        }
         "share" => {
             // `--probe share` serves the library already scanned (see
             // `--probe local`) on the home network for a minute and prints
@@ -8077,6 +8257,11 @@ impl App {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Started by an AI assistant: no window, only the conversation.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        assistants::serve_stdio();
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         shell::set_process_id();
@@ -8105,7 +8290,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.global::<Theme>().set_font(font.into());
     }
     {
-        let (weak, nav) = (ui.as_weak(), ui.as_weak());
+        let (weak, nav, stop) = (ui.as_weak(), ui.as_weak(), ui.as_weak());
         wheel::install(
             &ui,
             move |active| {
@@ -8121,6 +8306,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     } else {
                         ui.invoke_go_back();
                     }
+                }
+            },
+            // Escape, or the window losing focus: a drag in Edit order goes back.
+            move || {
+                if let Some(ui) = stop.upgrade() {
+                    ui.invoke_ro_cancel();
                 }
             },
         );
@@ -8171,6 +8362,8 @@ fn main() -> Result<(), slint::PlatformError> {
         forward: RefCell::default(),
         page: RefCell::default(),
         collab: RefCell::default(),
+        reorder: RefCell::default(),
+        reorder_left: RefCell::default(),
         artist_mix: RefCell::default(),
         taste: RefCell::new(history::History::load()),
         quick_access: RefCell::new(quick_access::QuickAccess::load()),
@@ -8244,6 +8437,7 @@ translate: Cell::new(load_translate()),
         backdrop_old: RefCell::new(None),
         chapter_starts: RefCell::new(Vec::new()),
         close_to_tray: Cell::new(load_close_to_tray()),
+        assistants: RefCell::default(),
         hidden: Cell::new(false),
         attached: Cell::new(false),
         minimized: Cell::new(false),
@@ -8370,6 +8564,8 @@ translate: Cell::new(load_translate()),
         }
     });
     on!(on_close_choice_changed, |app, choice| app.set_close_to_tray(choice == 0));
+    on!(on_assistants_changed, |app, on| app.set_assistants(on));
+    on!(on_assistants_set_up, |app, which| app.assistants_set_up(which));
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
             let _ = store::save("menu-collapsed", if collapsed { "1" } else { "0" });
@@ -8402,6 +8598,10 @@ translate: Cell::new(load_translate()),
         vote
     ));
     on!(on_ep_delete, |app| app.edit_playlist_delete());
+    on!(on_ro_dragged, |app, from, to| app.reorder_dragged(from as usize, to as usize));
+    on!(on_ro_undo, |app| app.reorder_undo());
+    on!(on_ro_discard, |app| app.reorder_discard());
+    on!(on_ro_save, |app| app.reorder_save());
     on!(on_new_mix, |app| app.mix_show());
     on!(on_artist_mix_pick, |app, index| app.mix_pick(index.max(0) as usize));
     on!(on_artist_mix_discovery_picked, |app, index| app.mix_discovery(index.max(0) as usize));
@@ -8445,7 +8645,6 @@ translate: Cell::new(load_translate()),
     on!(on_open_sign_in, |app| app.open_sign_in());
     on!(on_sign_out, |app| app.sign_out());
     on!(on_save_services, |app| app.save_services());
-    on!(on_spotify_unlink, |app| app.spotify_unlink());
     on!(on_lastfm_connect, |app| app.lastfm_connect());
     on!(on_tonearm_open, |app| app.tonearm_open());
     on!(on_tonearm_request_code, |app, email| app.tonearm_request_code(email.to_string()));
@@ -8472,6 +8671,7 @@ translate: Cell::new(load_translate()),
     on!(on_tonearm_remove_device, |app, index| app.tonearm_remove_device(index.max(0) as usize));
     app.show_tonearm_account();
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
+    on!(on_spotify_sign_in, |app| sign_in::open_for(&app, sign_in::Service::Spotify));
     on!(on_sync_open, |app, key, side| app.sync_open(&key, side));
     on!(on_sync_act, |app, key, action| app.sync_act(key.to_string(), action));
     on!(on_discord_toggle, |app| app.discord_toggle());
@@ -8518,6 +8718,7 @@ translate: Cell::new(load_translate()),
     on!(on_analyse_now, |app, id| app.analyse_now(id as usize));
     on!(on_preview_mix, |app, id| app.preview_row_mix(id as usize));
     on!(on_mix_preview, |app| app.preview_editing());
+    on!(on_mix_swap, |app, id, play| app.swap_mix(id as usize, play));
     on!(on_mix_preset_picked, |app, i| app.mix_preset_picked(i as usize));
     {
         use tonearm_core::mix_editor::*;
@@ -8535,6 +8736,9 @@ translate: Cell::new(load_translate()),
     on!(on_mix_picture_shape, |app, shape| app.set_picture_shape(shape));
     on!(on_mix_undo, |app| app.mix_undo());
     on!(on_mix_redo, |app| app.mix_redo());
+    on!(on_stealth_toggle, |app| app.stealth_toggle());
+    on!(on_stealth_hide, |app, which, on| app.stealth_hide(which, on));
+    on!(on_stealth_off_changed, |app, choice| app.stealth_off_changed(choice));
     on!(on_mix_dragged, |app, side, seconds, exact| app.mix_dragged(side, seconds as f64, exact));
     on!(on_translate_choice_changed, |app, choice| app.set_translate_choice(choice));
     on!(on_video_lyrics_changed, |app, on| {
@@ -8628,6 +8832,8 @@ translate: Cell::new(load_translate()),
     app.ui.set_connect_choice(i32::from(!tonearm_core::settings::connect_on()));
     app.connect_begin();
     app.friends_begin();
+    app.stealth_begin();
+    app.assistants_begin();
     app.repair_downloads();
     app.check_update(true, args.iter().any(|a| a == "--preview-update"));
     app.test_mix_editor();
@@ -8659,6 +8865,7 @@ translate: Cell::new(load_translate()),
     app.ui.show()?;
     let result = slint::run_event_loop_until_quit();
     let _ = app.ui.hide();
+    app.assistants.borrow_mut().take();
     app.finish_cast();
     // A status shown through the Tonearm account stays on Discord until
     // cleared (a Discord app here clears its own as Tonearm closes).

@@ -16,86 +16,107 @@
     @font-face { font-family: Figtree; font-weight: 600; font-display: swap; src: url(/fonts/Figtree-SemiBold.ttf) format("truetype"); }
     @font-face { font-family: Figtree; font-weight: 800; font-display: swap; src: url(/fonts/Figtree-ExtraBold.ttf) format("truetype"); }
     :root {
-      --bg: #08080a; --island: #131316; --raised: #1c1c21; --line: #ffffff14;
-      --text: #f5f5f7; --dim: #9c9ca6; --accent: #ff4f6d; --radius: 14px;
+      color-scheme: dark;
+      --bg: #08080a; --island: #131316; --line: #ffffff14;
+      --text: #f5f5f7; --dim: #a6a6b0; --accent: #ff4f6d;
+      /* Each song's colour, from its cover once that has loaded. */
+      --out: #ff4f6d; --in: #5aa9ff;
     }
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    * { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; }
     html { background: var(--bg); }
     body {
       margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px;
-      background: var(--bg); color: var(--text); font: 400 16px/1.5 Figtree, system-ui, sans-serif;
+      color: var(--text); font: 400 16px/1.45 Figtree, system-ui, sans-serif; overflow-x: clip;
+      background:
+        radial-gradient(60vw 70vh at 8% 20%, color-mix(in srgb, var(--out) 22%, transparent), transparent),
+        radial-gradient(60vw 70vh at 92% 80%, color-mix(in srgb, var(--in) 22%, transparent), transparent),
+        var(--bg);
     }
     [hidden] { display: none !important; }
-    main { width: 100%; max-width: 440px; text-align: center; }
-    .logo { width: 44px; height: 44px; margin-bottom: 16px; }
-    .card { background: var(--island); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
-    .eyebrow { color: var(--dim); font-size: 14px; margin: 0 0 18px; min-height: 21px; }
-    .songs { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; }
-    .song { min-width: 0; }
-    .cover { width: 100%; aspect-ratio: 1; border-radius: 10px; background: #ffffff10 center / cover; }
-    .title { font-weight: 700; margin-top: 10px; }
-    .artist { color: var(--dim); font-size: 14px; }
-    .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .arrow { color: var(--dim); font-size: 22px; }
-    .player { display: flex; align-items: center; gap: 14px; margin-top: 22px; }
+    a:focus-visible, button:focus-visible, .wave:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+    main { width: 100%; max-width: 640px; }
+    .top { display: flex; align-items: center; gap: 12px; margin: 0 4px 16px; }
+    .top img { width: 32px; height: 32px; display: block; }
+    .top p { margin: 0; color: var(--dim); }
+    .card { background: #131316e6; border: 1px solid var(--line); border-radius: 18px; padding: 24px; }
+    .songs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+    .song { display: flex; align-items: center; gap: 14px; transition: opacity 0.4s; }
+    .song.in { flex-direction: row-reverse; text-align: right; }
+    .song.quiet { opacity: 0.45; }
+    .cover { width: 96px; height: 96px; flex: none; border-radius: 10px; background: #ffffff10 center / cover; }
+    .name { flex: 1; }
+    .title { font-weight: 600; font-size: 18px; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .artist { color: var(--dim); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .wave { position: relative; height: 148px; margin-top: 22px; cursor: pointer; touch-action: pan-y; border-radius: 8px; }
+    .wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .times { display: grid; grid-template-columns: 1fr auto 1fr; color: var(--dim); font-size: 13px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .times span:last-child { text-align: right; }
+    .buttons { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
     .play {
-      width: 52px; height: 52px; border-radius: 50%; border: 0; flex: none; cursor: pointer;
-      background: var(--accent); color: #fff; display: grid; place-items: center;
+      width: 56px; height: 56px; border-radius: 50%; border: 0; flex: none; cursor: pointer;
+      background: var(--text); color: var(--bg); display: grid; place-items: center;
     }
-    .play:disabled { opacity: 0.5; cursor: default; }
-    .play svg { width: 22px; height: 22px; fill: currentColor; }
-    .track { flex: 1; min-width: 0; }
-    .bar { position: relative; height: 6px; border-radius: 3px; background: #ffffff1c; cursor: pointer; touch-action: none; }
-    .bar .mix { position: absolute; top: -3px; bottom: -3px; border-radius: 4px; background: #ff4f6d38; }
-    .bar .done { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--text); }
-    .times { display: flex; justify-content: space-between; color: var(--dim); font-size: 12px; margin-top: 8px; }
-    .times .label { color: var(--accent); }
+    .play:hover { background: #fff; }
+    .play:active { transform: scale(0.96); }
+    .play:disabled { opacity: 0.4; cursor: default; }
+    .play svg { width: 24px; height: 24px; fill: currentColor; }
     .btn {
-      display: block; width: 100%; padding: 14px; border-radius: 999px; border: 0; margin-top: 22px;
-      font-weight: 600; text-decoration: none; text-align: center; background: var(--text); color: var(--bg);
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 16px;
+      border-radius: 10px; font-weight: 600; text-decoration: none; white-space: nowrap; background: #ffffff14; color: var(--text);
     }
-    .btn.quiet { background: var(--raised); color: var(--text); margin-top: 10px; }
-    .note { color: var(--dim); font-size: 13px; margin: 16px 0 0; }
-    .gone h1 { font-weight: 800; font-size: 24px; margin: 0 0 6px; }
-    .gone p { color: var(--dim); margin: 0; }
+    .btn:hover { background: #ffffff22; }
+    .btn.main { background: var(--accent); color: #fff; }
+    .btn.main:hover { background: #ff6b85; }
+    .btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .note { color: var(--dim); font-size: 14px; margin: 16px 4px 0; }
+    .note a { color: var(--text); }
+    .gone h1 { font-weight: 800; font-size: 26px; line-height: 1.15; margin: 0 0 6px; }
+    .gone p { color: var(--dim); margin: 0 0 18px; }
+    @media (max-width: 560px) {
+      .card { padding: 18px; }
+      .songs { gap: 14px; }
+      .song, .song.in { flex-direction: column; align-items: stretch; text-align: left; gap: 10px; }
+      .cover { width: 100%; height: auto; aspect-ratio: 1; }
+      .name { flex: none; }
+      .title { font-size: 16px; }
+      .wave { height: 120px; }
+      .buttons { flex-wrap: wrap; }
+      .btn.main { flex-basis: calc(100% - 66px); }
+      .btn.save { flex-basis: 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) { .song { transition: none; } }
   </style>
 </head>
 <body>
   <main>
-    <img class="logo" src="/logo.svg" alt="Tonearm">
-    <div class="card" id="shared" hidden>
-      <p class="eyebrow" id="by"></p>
-      <div class="songs">
-        <div class="song">
-          <div class="cover" id="out-cover"></div>
-          <div class="title ellipsis" id="out-title"></div>
-          <div class="artist ellipsis" id="out-artist"></div>
+    <div id="shared" hidden>
+      <div class="top"><a href="/" aria-label="Tonearm"><img src="/logo.svg" alt=""></a><p id="by"></p></div>
+      <div class="card">
+        <div class="songs">
+          <div class="song out" id="out">
+            <div class="cover" id="out-cover"></div>
+            <div class="name"><div class="title" id="out-title"></div><div class="artist" id="out-artist"></div></div>
+          </div>
+          <div class="song in" id="in">
+            <div class="cover" id="in-cover"></div>
+            <div class="name"><div class="title" id="in-title"></div><div class="artist" id="in-artist"></div></div>
+          </div>
         </div>
-        <div class="arrow" aria-hidden="true">→</div>
-        <div class="song">
-          <div class="cover" id="in-cover"></div>
-          <div class="title ellipsis" id="in-title"></div>
-          <div class="artist ellipsis" id="in-artist"></div>
+        <div class="wave" id="wave" role="slider" tabindex="0" aria-label="Place in the clip" aria-valuemin="0"><canvas id="canvas"></canvas></div>
+        <div class="times"><span id="now">0:00</span><span id="label"></span><span id="total">0:00</span></div>
+        <div class="buttons">
+          <button class="play" id="play" aria-label="Play" disabled><svg viewBox="0 0 24 24" id="play-icon"><path d="M8 5v14l11-7z"/></svg></button>
+          <a class="btn main" id="open">Open in Tonearm</a>
+          <a class="btn save" id="save" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>Download</a>
         </div>
+        <audio id="audio" preload="metadata"></audio>
       </div>
-      <div class="player">
-        <button class="play" id="play" aria-label="Play" disabled>
-          <svg viewBox="0 0 24 24" id="play-icon"><path d="M8 5v14l11-7z"/></svg>
-        </button>
-        <div class="track">
-          <div class="bar" id="bar"><div class="mix" id="mix"></div><div class="done" id="done"></div></div>
-          <div class="times"><span id="now">0:00</span><span class="label" id="label"></span><span id="total">0:00</span></div>
-        </div>
-      </div>
-      <audio id="audio" preload="metadata"></audio>
-      <a class="btn" id="open">Open in Tonearm</a>
-      <a class="btn quiet" href="/">Get Tonearm</a>
-      <p class="note">Opens both songs in the app and mixes them the same way.</p>
+      <p class="note">Open in Tonearm plays both full songs, mixed the same way. <a href="/">Get Tonearm</a></p>
     </div>
     <div class="card gone" id="gone" hidden>
       <h1>This link has expired</h1>
       <p>Shared transitions last 30 days.</p>
-      <a class="btn quiet" href="/">Get Tonearm</a>
+      <a class="btn" href="/">Get Tonearm</a>
     </div>
   </main>
   <script>
@@ -104,62 +125,244 @@
     const $ = (id) => document.getElementById(id);
     const id = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] || "");
     const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    const clamp = (x) => Math.max(0, Math.min(1, x));
     const PLAY = '<path d="M8 5v14l11-7z"/>';
     const PAUSE = '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>';
+
+    // How loud a song is `t` seconds into the mix, 0 to 1, from the plan's
+    // volume lane, the shapes as the app's mixer has them (mix.rs). A plain
+    // crossfade for a plan without one.
+    const SHAPES = { linear: (x) => x, smooth: (x) => x * x * (3 - 2 * x), ease_in: (x) => 1 - Math.cos((x * Math.PI) / 2), ease_out: (x) => Math.sin((x * Math.PI) / 2) };
+    function loudness(plan, side, length) {
+      const lane = plan && Array.isArray(plan.lanes) && plan.lanes.find((l) => l.side === side && l.param === "volume");
+      const keys = lane && Array.isArray(lane.keys) ? lane.keys : [];
+      return (t) => {
+        if (side === "out" && t >= length) return 0;
+        if (side === "in" && t < 0) return 0;
+        if (!keys.length) {
+          if (side === "out" ? t < 0 : t >= length) return 1;
+          const x = (clamp(t / (length || 1)) * Math.PI) / 2;
+          return lane || (plan && plan.lanes) ? 1 : side === "out" ? Math.cos(x) : Math.sin(x);
+        }
+        if (t <= keys[0][0]) return keys[0][1];
+        for (let i = 1; i < keys.length; i++) {
+          const [a, b] = [keys[i - 1], keys[i]];
+          if (t < b[0]) return a[1] + (b[1] - a[1]) * (SHAPES[b[2]] || SHAPES.linear)((t - a[0]) / Math.max(b[0] - a[0], 1e-9));
+        }
+        return keys[keys.length - 1][1];
+      };
+    }
+
+    // A cover's strongest colour, lightened enough to show on the dark card,
+    // as [hue, saturation, lightness]. Null for a grey cover, or one that
+    // can't be read.
+    function colourOf(url) {
+      return new Promise((done) => {
+        const image = new Image();
+        image.crossOrigin = "anonymous";
+        image.onerror = () => done(null);
+        image.onload = () => {
+          try {
+            const c = document.createElement("canvas");
+            c.width = c.height = 24;
+            const g = c.getContext("2d", { willReadFrequently: true });
+            g.drawImage(image, 0, 0, 24, 24);
+            const p = g.getImageData(0, 0, 24, 24).data;
+            const bins = Array.from({ length: 24 }, () => [0, 0, 0]);
+            for (let i = 0; i < p.length; i += 4) {
+              const [r, gr, b] = [p[i] / 255, p[i + 1] / 255, p[i + 2] / 255];
+              const [hi, lo] = [Math.max(r, gr, b), Math.min(r, gr, b)];
+              const d = hi - lo;
+              if (d < 0.12) continue;
+              const h = (hi === r ? ((gr - b) / d + 6) % 6 : hi === gr ? (b - r) / d + 2 : (r - gr) / d + 4) * 60;
+              const bin = bins[Math.floor(h / 15) % 24];
+              bin[0] += d * d;
+              bin[1] += h * d * d;
+              bin[2] += (d / Math.max(hi, 0.01)) * d * d;
+            }
+            const best = bins.reduce((a, b) => (b[0] > a[0] ? b : a));
+            done(best[0] < 0.8 ? null : [best[1] / best[0], Math.round(55 + 40 * (best[2] / best[0])), 66]);
+          } catch {
+            done(null);
+          }
+        };
+        image.src = url;
+      });
+    }
+    const css = ([h, s, l]) => `hsl(${Math.round(h)} ${s}% ${l}%)`;
+    async function colours(t) {
+      let [a, b] = await Promise.all([t.out.cover ? colourOf(t.out.cover) : null, t.in.cover ? colourOf(t.in.cover) : null]);
+      a = a || [0, 0, 92];
+      b = b || (a[1] ? [0, 0, 92] : [350, 100, 66]);
+      // Two covers of one colour: the second goes white, so the songs tell apart.
+      const apart = Math.abs(((a[0] - b[0] + 540) % 360) - 180);
+      if (a[1] && b[1] && apart < 35) b = [b[0], 15, 92];
+      return [css(a), css(b)];
+    }
+
+    // The clip's loudness in `count` steps, 0 to 1.
+    async function peaks(url, count) {
+      const bytes = await (await fetch(url)).arrayBuffer();
+      const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const sound = await new Promise((yes, no) => {
+        const asked = new Offline(1, 1, 44100).decodeAudioData(bytes, yes, no);
+        if (asked && asked.catch) asked.catch(no);
+      });
+      const data = sound.getChannelData(0);
+      const step = data.length / count;
+      const out = [];
+      for (let i = 0; i < count; i++) {
+        let sum = 0;
+        let n = 0;
+        for (let j = Math.floor(i * step); j < (i + 1) * step && j < data.length; j += 4, n++) sum += data[j] * data[j];
+        out.push(Math.sqrt(sum / Math.max(n, 1)));
+      }
+      const top = Math.max(...out, 0.001);
+      return out.map((v) => Math.pow(v / top, 1.3));
+    }
 
     function show(t) {
       $("shared").hidden = false;
       $("by").textContent = t.by ? `${t.by} shared a transition` : t.auto ? "A transition Auto mix made" : "A shared transition";
       for (const side of ["out", "in"]) {
         const s = t[side];
+        // Covers come list sized; the same picture, larger.
+        if (s.cover) s.cover = s.cover.replace(/=w\d+-h\d+/, "=w544-h544");
         $(`${side}-title`).textContent = s.title;
         $(`${side}-artist`).textContent = s.artist;
-        if (s.cover) $(`${side}-cover`).style.backgroundImage = `url("${s.cover.replace(/"/g, "%22")}")`;
+        if (s.cover) $(`${side}-cover`).style.backgroundImage = `url("${s.cover.replace(/["\\]/g, encodeURIComponent)}")`;
       }
       $("open").href = `tonearm://t/${id}`;
+
       const span = t.span || { from: 0, to: 0, length: 0 };
       const audio = $("audio");
-      const length = () => (isFinite(audio.duration) && audio.duration > 0 ? audio.duration : span.length);
-      const place = () => {
-        const whole = length() || 1;
-        $("mix").style.left = `${(span.from / whole) * 100}%`;
-        $("mix").style.width = `${((span.to - span.from) / whole) * 100}%`;
-        $("total").textContent = clock(whole);
-      };
-      place();
-      if (!t.clip) {
-        $("label").textContent = "The clip isn't ready yet";
-        return;
+      const length = () => (isFinite(audio.duration) && audio.duration > 0 ? audio.duration : span.length) || 1;
+      const mixed = (t.plan && Number(t.plan.length)) || span.to - span.from;
+      const gain = { out: loudness(t.plan, "out", mixed), in: loudness(t.plan, "in", mixed) };
+      const FINE = 600;
+      let wave = null;
+      let tint = ["#ff4f6d", "#5aa9ff"];
+
+      // The wave: as tall as the clip is loud there, each bar shared between
+      // the songs' colours by how loud each is in the mix.
+      const canvas = $("canvas");
+      function draw() {
+        const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+        const dots = window.devicePixelRatio || 1;
+        if (canvas.width !== Math.round(w * dots) || canvas.height !== Math.round(h * dots)) {
+          canvas.width = Math.round(w * dots);
+          canvas.height = Math.round(h * dots);
+        }
+        const g = canvas.getContext("2d");
+        g.setTransform(dots, 0, 0, dots, 0, 0);
+        g.clearRect(0, 0, w, h);
+        const whole = length();
+        const [from, to] = [(span.from / whole) * w, (span.to / whole) * w];
+        g.fillStyle = "#ffffff0d";
+        g.beginPath();
+        if (g.roundRect) g.roundRect(from, 0, to - from, h, 8);
+        else g.rect(from, 0, to - from, h);
+        g.fill();
+        const gap = w < 420 ? 4 : 5;
+        const count = Math.floor(w / gap);
+        const head = (audio.currentTime / whole) * w;
+        for (let i = 0; i < count; i++) {
+          const x = i * gap + (w - count * gap) / 2;
+          let v = 0.12;
+          if (wave) {
+            const [a, b] = [Math.floor((i / count) * FINE), Math.max(Math.floor(((i + 1) / count) * FINE), Math.floor((i / count) * FINE) + 1)];
+            v = Math.max(...wave.slice(a, b));
+          }
+          const at = ((i + 0.5) / count) * whole - span.from;
+          const [first, second] = [gain.out(at), gain.in(at)];
+          const tall = Math.max(3, v * (h - 20));
+          const top = (h - tall) / 2;
+          // The old song's part of the bar on top, the new one's beneath.
+          const cut = first + second > 0 ? (tall * first) / (first + second) : at < mixed / 2 ? tall : 0;
+          g.globalAlpha = x + gap / 2 <= head ? 1 : 0.42;
+          g.fillStyle = tint[0];
+          g.fillRect(x, top, gap - 2, cut);
+          g.fillStyle = tint[1];
+          g.fillRect(x, top + cut, gap - 2, tall - cut);
+        }
+        g.globalAlpha = 1;
+        if (t.clip) {
+          g.fillStyle = "#fff";
+          g.fillRect(Math.min(Math.max(head - 1, 0), w - 2), 0, 2, h);
+        }
       }
+
+      function tell() {
+        const now = audio.currentTime;
+        const mixing = now >= span.from && now < span.to;
+        $("now").textContent = clock(now);
+        $("total").textContent = clock(length());
+        $("label").textContent = t.clip ? (mixing ? "Mixing" : "") : "The clip isn't ready yet";
+        $("out").classList.toggle("quiet", now >= span.to && span.to > 0);
+        $("in").classList.toggle("quiet", now < span.from);
+        $("wave").setAttribute("aria-valuemax", Math.round(length()));
+        $("wave").setAttribute("aria-valuenow", Math.round(now));
+        $("wave").setAttribute("aria-valuetext", `${clock(now)} of ${clock(length())}`);
+        draw();
+      }
+      new ResizeObserver(draw).observe(canvas);
+      tell();
+      colours(t).then((found) => {
+        tint = found;
+        document.documentElement.style.setProperty("--out", found[0]);
+        document.documentElement.style.setProperty("--in", found[1]);
+        draw();
+      });
+      if (!t.clip) return;
+
       audio.src = t.clip;
       $("play").disabled = false;
-      audio.addEventListener("loadedmetadata", place);
-      $("play").onclick = () => (audio.paused ? audio.play() : audio.pause());
-      audio.addEventListener("play", () => ($("play-icon").innerHTML = PAUSE));
-      audio.addEventListener("pause", () => ($("play-icon").innerHTML = PLAY));
-      audio.addEventListener("timeupdate", () => {
-        const now = audio.currentTime;
-        $("done").style.width = `${(now / (length() || 1)) * 100}%`;
-        $("now").textContent = clock(now);
-        $("label").textContent = now >= span.from && now < span.to ? "Mixing" : "";
-      });
-      const seek = (e) => {
-        const r = $("bar").getBoundingClientRect();
-        audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * length();
+      $("save").hidden = false;
+      $("save").href = `/t/${id}.mp3`;
+      // Without it the bars stay level, and everything else still works.
+      peaks(t.clip, FINE).then((found) => { wave = found; draw(); }).catch(() => {});
+      const toggle = () => (audio.paused ? audio.play().catch(() => {}) : audio.pause());
+      $("play").onclick = toggle;
+      const run = () => {
+        tell();
+        if (!audio.paused) requestAnimationFrame(run);
       };
-      $("bar").addEventListener("pointerdown", (e) => {
-        seek(e);
-        $("bar").setPointerCapture(e.pointerId);
-        $("bar").onpointermove = seek;
+      audio.addEventListener("play", () => {
+        $("play-icon").innerHTML = PAUSE;
+        $("play").setAttribute("aria-label", "Pause");
+        run();
       });
-      $("bar").addEventListener("pointerup", () => ($("bar").onpointermove = null));
+      audio.addEventListener("pause", () => {
+        $("play-icon").innerHTML = PLAY;
+        $("play").setAttribute("aria-label", "Play");
+      });
+      for (const event of ["loadedmetadata", "seeked", "timeupdate"]) audio.addEventListener(event, tell);
+
+      const seek = (e) => {
+        const r = $("wave").getBoundingClientRect();
+        audio.currentTime = clamp((e.clientX - r.left) / r.width) * length();
+        tell();
+      };
+      $("wave").addEventListener("pointerdown", (e) => {
+        seek(e);
+        $("wave").setPointerCapture(e.pointerId);
+        $("wave").onpointermove = seek;
+      });
+      for (const event of ["pointerup", "pointercancel"]) $("wave").addEventListener(event, () => ($("wave").onpointermove = null));
+      $("wave").addEventListener("keydown", (e) => {
+        const by = { ArrowLeft: -2, ArrowDown: -2, ArrowRight: 2, ArrowUp: 2 }[e.key];
+        if (by) audio.currentTime = Math.max(0, Math.min(length(), audio.currentTime + by));
+        else if (e.key === " " || e.key === "Enter") toggle();
+        else return;
+        e.preventDefault();
+      });
     }
 
     // The Worker puts the share in the page; a copy served without it asks.
     const given = document.getElementById("data");
     (given ? Promise.resolve(JSON.parse(given.textContent)) : fetch(`${API}/v1/transitions/${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null)))
       .then((t) => (t && t.out ? show(t) : ($("gone").hidden = false)))
-      .catch(() => ($("gone").hidden = false));
+      .catch(() => ($("gone").hidden = $("shared").hidden ? false : true));
   </script>
 </body>
 </html>

@@ -1,7 +1,5 @@
 fn main() {
     set_icon();
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("slint build failed");
 }
 
 /// Puts the logo in the exe, so Explorer, the taskbar, the Start menu

@@ -177,7 +177,7 @@ then each friend's name, time, "Song • Artist", and a line for a Party (Ask
 to join, or Invite while this computer hosts). Add friend searches
 usernames or a pasted link and shows this account's link and QR. The
 profile (name, username, YouTube Music picture, sharing, private session
-until midnight) is in Settings > Accounts > Tonearm, and the Party's Invite
+until midnight) is in Settings > Connections > Tonearm, and the Party's Invite
 card lists friends to invite. Popups sit above the player's right end; a
 Windows notification carries the same buttons as `tonearm://friends/yes|no/<id>`
 links while the window isn't in front. Without Tonearm Connect's link
@@ -194,7 +194,7 @@ Tonearm Connect isn't live) and `FriendsScreen.kt`: Friend activity from
 Home's people button (a red dot while a request waits), the same rows and
 Start a Party card as the computer, Add friend with search and the link
 (Copy, Share, QR), popups above the mini-player, the Friends card and Edit
-profile in Settings > Accounts > Tonearm, and friends to invite under the
+profile in Settings > Connections > Tonearm, and friends to invite under the
 Party's invite card. While the app is away, popups become notifications
 (channel "Friends", asked for on Android 13+ once Friends is set up) with
 the two buttons: an invite's Join opens the app on the Party's join sheet,

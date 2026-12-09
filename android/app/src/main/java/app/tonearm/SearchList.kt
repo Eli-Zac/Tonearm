@@ -49,8 +49,11 @@ fun SuggestList(
     onItem: (Item) -> Unit,
     onItemMenu: (Item) -> Unit,
     modifier: Modifier = Modifier,
+    state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+    // Under a pinned header (Search's box): starts below it, scrolls up
+    // under it.
+    LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp + LocalPinnedHeight.current, bottom = 2.dp)) {
         if (typed.isBlank()) {
             if (recent.isNotEmpty()) {
                 item("recent-title") {
@@ -84,7 +87,7 @@ fun SuggestList(
 @Composable
 private fun SearchRow(glyph: String, head: String, tail: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)
+        Modifier.fillMaxWidth().height(48.dp).clip(Tonearm.rowShape).clickable(onClick = onClick)
             .padding(start = 8.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -107,12 +110,12 @@ private fun SearchRow(glyph: String, head: String, tail: String, onClick: () -> 
 @Composable
 private fun SuggestItemRow(item: Item, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(8.dp))
+        Modifier.fillMaxWidth().height(60.dp).clip(Tonearm.rowShape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(start = 8.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Art(item.thumb, 44.dp, if (item.round()) CircleShape else RoundedCornerShape(6.dp))
+        Art(item.thumb, 44.dp, if (item.round()) CircleShape else Tonearm.artShape(44.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Title(item.title, size = 16.sp)
             Dim(item.subtitle, 13.sp)
@@ -128,8 +131,8 @@ private fun SkeletonRow(seed: Int) {
     Row(Modifier.fillMaxWidth().height(60.dp).padding(start = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Bone(Modifier.size(44.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(11.dp), RoundedCornerShape(4.dp))
-            Bone(Modifier.fillMaxWidth(0.34f - (seed * 3 % 4) * 0.035f).height(9.dp), RoundedCornerShape(4.dp))
+            Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(11.dp), Tonearm.textBone)
+            Bone(Modifier.fillMaxWidth(0.34f - (seed * 3 % 4) * 0.035f).height(9.dp), Tonearm.textBone)
         }
     }
 }

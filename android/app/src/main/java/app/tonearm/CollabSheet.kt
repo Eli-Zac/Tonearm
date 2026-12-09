@@ -96,15 +96,12 @@ fun CollabSheet(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .clip(Tonearm.sheetShape)
             .background(Tonearm.raised)
             .navigationBarsPadding()
             .padding(top = 10.dp, bottom = 12.dp),
     ) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Title("Collaborate", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
         val shown = panel
         // Keeps a steady height while it loads, so nothing jumps when it fills.
@@ -234,8 +231,8 @@ private fun MemberRow(member: uniffi.tonearm_android.CollabMember, onOpen: () ->
 fun InviteDialog(invite: CollabInvite, busy: Boolean, onDecline: () -> Unit, onJoin: () -> Unit) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDecline) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

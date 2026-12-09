@@ -108,15 +108,12 @@ fun CastSheet(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .clip(Tonearm.sheetShape)
             .background(Tonearm.raised)
             .navigationBarsPadding()
             .padding(top = 10.dp),
     ) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
             Title("Devices", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
             Label("Playing on")
@@ -205,7 +202,7 @@ private fun CastLine(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Tonearm.rowShape)
             .then(if (active) Modifier else Modifier.clickable(onClick = onClick))
             .heightIn(min = 56.dp)
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -273,7 +270,7 @@ private fun Volume(level: Float, onChange: (Float) -> Unit) {
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Tonearm.line)) {
+            Box(Modifier.fillMaxWidth().height(3.dp).clip(Tonearm.barShape).background(Tonearm.line)) {
                 Box(Modifier.fillMaxWidth(shown.coerceIn(0f, 1f)).fillMaxHeight().background(Tonearm.text))
             }
         }

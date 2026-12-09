@@ -144,7 +144,7 @@ fn open_track(bytes: Vec<u8>) -> Result<Box<dyn Stream>, String> {
 
 /// The plan of the mix from `out` into `inn` by `settings`, as the player
 /// plans it (voices and all), with the moment it starts filled in.
-fn plan_for(out: &str, inn: &str, settings: Settings, out_length: f64, seconds: f64) -> Transition {
+pub fn plan_for(out: &str, inn: &str, settings: Settings, out_length: f64, seconds: f64) -> Transition {
     let (a, b) = (crate::library::analysis(out), crate::library::analysis(inn));
     let voices = Voices::of(out, inn);
     let mut plan = crate::transition::plan_with(settings, a.as_ref(), out_length, b.as_ref(), seconds, Some(&voices));
@@ -229,9 +229,14 @@ fn item_from(v: &Value) -> Option<Item> {
     })
 }
 
+/// A shared link's recipe as the server keeps it. Blocks on the network.
+pub fn recipe(id: &str) -> Result<Value, String> {
+    crate::account::call("GET", &format!("/v1/transitions/{id}"), None, None)
+}
+
 /// Looks a shared link's id up. Needs no account. Blocks on the network.
 pub fn open(id: &str) -> Result<Opened, String> {
-    let v = crate::account::call("GET", &format!("/v1/transitions/{id}"), None, None)?;
+    let v = recipe(id)?;
     let out = item_from(&v["out"]).ok_or("This link has no songs")?;
     let inn = item_from(&v["in"]).ok_or("This link has no songs")?;
     // Shares from before settings went with them play as the plan's Blend.

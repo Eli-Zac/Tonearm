@@ -76,7 +76,7 @@ pub fn key_sort_key(camelot: &str) -> String {
 }
 
 /// The Camelot name of a key number, as `Analysis::camelot` gives it.
-fn camelot_of(key: u8) -> String {
+pub(crate) fn camelot_of(key: u8) -> String {
     let (tonic, minor) = (key as usize % 12, key >= 12);
     let major = if minor { (tonic + 3) % 12 } else { tonic };
     format!("{}{}", (major * 7 + 7) % 12 + 1, if minor { 'A' } else { 'B' })
@@ -108,6 +108,11 @@ impl App {
             return;
         }
         let on = !self.mixed_playlists.borrow().contains(&key);
+        self.set_playlist_mix(key, on);
+    }
+
+    /// Mix mode on or off for the playlist `key`, open or not.
+    pub(crate) fn set_playlist_mix(self: &Rc<Self>, key: String, on: bool) {
         if on {
             self.mixed_playlists.borrow_mut().insert(key.clone());
         } else {
@@ -119,12 +124,15 @@ impl App {
         }
         // To the Tonearm account, for the other devices.
         self.sync_settings_soon();
-        let mut header = self.ui.get_header();
-        header.mixing = on;
-        self.ui.set_header(header);
+        let open = self.page_key() == key;
+        if open {
+            let mut header = self.ui.get_header();
+            header.mixing = on;
+            self.ui.set_header(header);
+        }
         // Sorted by tempo or key, which only show in mix mode: back to the
         // playlist's own order.
-        if !on && self.page.borrow().sort.0 >= 3 {
+        if open && !on && self.page.borrow().sort.0 >= 3 {
             self.page.borrow_mut().sort = (0, false);
             self.ui.set_sort_column(0);
             self.ui.set_sort_descending(false);
@@ -133,7 +141,9 @@ impl App {
         if *self.playing_from.borrow() == key {
             self.forget_plan();
         }
-        self.show_mix_rows();
+        if open {
+            self.show_mix_rows();
+        }
         if on {
             self.toast_icon(crate::ToastIcon::Mix, "Mix mode on");
         }
@@ -320,6 +330,47 @@ impl App {
 
     /// The chip under a song: edits the transition into the song after it.
     pub fn edit_mix(self: &Rc<Self>, id: usize) {
+        if self.ask_to_swap(id, false) {
+            return;
+        }
+        self.open_row_editor(id);
+    }
+
+    /// Whether the editor is open on the transition after the song `id`.
+    /// None when the editor is not open.
+    fn editor_on(&self, id: usize) -> Option<bool> {
+        if self.ui.get_panel() != 4 {
+            return None;
+        }
+        let editing = self.editing.borrow();
+        let e = editing.as_ref()?;
+        let songs = self.page_songs();
+        let n = songs.iter().position(|(i, _)| *i == id);
+        let pair = n.and_then(|n| Some((&songs.get(n)?.1, &songs.get(n + 1)?.1)));
+        Some(pair.is_some_and(|(a, b)| a.video_id == e.from.video_id && b.video_id == e.to.video_id))
+    }
+
+    /// Before the editor moves to the transition after the song `id`: with
+    /// changes not saved on another, asks first, and true. A Discard comes
+    /// back to `swap_mix`.
+    fn ask_to_swap(&self, id: usize, play: bool) -> bool {
+        let ask = self.editor_on(id) == Some(false) && self.ui.get_mix_changed();
+        if ask {
+            self.ui.invoke_ask_mix_swap(id as i32, play);
+        }
+        ask
+    }
+
+    /// The changes in the editor discarded for the transition after the
+    /// song `id`: opens that one, and plays it when `play` was clicked.
+    pub fn swap_mix(self: &Rc<Self>, id: usize, play: bool) {
+        self.open_row_editor(id);
+        if play {
+            self.preview_mix(id, None);
+        }
+    }
+
+    fn open_row_editor(self: &Rc<Self>, id: usize) {
         let songs = self.page_songs();
         let Some(n) = songs.iter().position(|(i, _)| *i == id) else {
             return;
@@ -581,7 +632,10 @@ impl App {
                 Some((last, at)) => {
                     let predicted = last + if playing { at.elapsed().as_secs_f64() } else { 0.0 };
                     let off = target - predicted;
-                    if settling && off.abs() < 2.0 {
+                    // The new song still waiting to start says nothing.
+                    if target.is_nan() {
+                        predicted
+                    } else if settling && off.abs() < 2.0 {
                         predicted
                     } else if off.abs() > 1.5 {
                         target
@@ -589,6 +643,7 @@ impl App {
                         predicted + off * 0.05
                     }
                 }
+                None if target.is_nan() => 0.0,
                 None => target,
             };
             self.playhead_clock.set(Some((t, now)));
@@ -659,6 +714,9 @@ impl App {
         let playing = self.playing_id()?;
         let t = if playing == track.from {
             seconds - track.out_start
+        } else if playing == track.to && track.in_from < 0.0 && seconds <= 0.0 {
+            // Waiting to start, half way into the mix: the playhead runs on.
+            return Some((f64::NAN, (track.left, track.right)));
         } else if playing == track.to {
             (seconds - track.in_from) / track.speed
         } else {
@@ -668,10 +726,16 @@ impl App {
     }
 
     /// The play button beside a transition chip: plays that transition's
-    /// preview, without opening the editor.
+    /// preview. It doesn't open the editor, but one already open moves to
+    /// the transition played.
     pub fn preview_row_mix(self: &Rc<Self>, id: usize) {
-        // Plays it where it is. Only the chip opens the editor.
-        self.preview_mix(id, None);
+        match self.editor_on(id) {
+            None => self.preview_mix(id, None),
+            // As it is on screen, changes and all.
+            Some(true) => self.start_editing_preview(),
+            Some(false) if self.ask_to_swap(id, true) => {}
+            Some(false) => self.swap_mix(id, true),
+        }
     }
 
     /// The editor's play button: a preview, or with one playing, pause and
@@ -857,6 +921,50 @@ impl App {
         self.forget_plan();
         self.ui.invoke_close_mix_panel();
         self.show_mix_rows();
+    }
+
+    /// Keeps a transition an assistant made, None for Auto again. Not while
+    /// the editor is open on the two songs, as saving there would undo it.
+    pub(crate) fn keep_assistants_mix(self: &Rc<Self>, from: &str, to: &str, settings: Option<Settings>) -> Result<(), String> {
+        let same = |a: Option<&str>, b: Option<&str>| a == Some(from) && b == Some(to);
+        if self.editing.borrow().as_ref().is_some_and(|e| same(e.from.video_id.as_deref(), e.to.video_id.as_deref())) {
+            return Err("The user has this transition open in the editor. Ask them to close it first.".into());
+        }
+        library::set_transition(from, to, settings);
+        self.sync_settings_soon();
+        let heard = self.previewing.borrow().as_ref().is_some_and(|(a, b, _)| same(Some(a.as_str()), Some(b.as_str())));
+        if heard {
+            self.previewing.borrow_mut().take();
+        }
+        self.forget_plan();
+        self.show_mix_rows();
+        Ok(())
+    }
+
+    /// Plays `from` into `to` from a little before their mix, for an
+    /// assistant. The queue goes on after them.
+    pub(crate) fn hear_mix(self: &Rc<Self>, from: Item, to: Item) {
+        let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
+            return;
+        };
+        self.previewing.borrow_mut().take();
+        let chosen = self.transition_settings(&a, &b);
+        let (out, inn) = (self.analysis_of(&a), self.analysis_of(&b));
+        let length = out.as_ref().map_or(credits(&from).1 as f64, |x| x.length as f64);
+        let voices = transition::Voices::of(&a, &b);
+        let plan = transition::plan_with(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
+        let start = plan.out_at.unwrap_or(length - plan.length) - PREVIEW_LEAD;
+        *self.previewing.borrow_mut() = Some((a.clone(), b.clone(), chosen));
+        self.forget_plan();
+        let rest: Vec<Item> = {
+            let player = self.player.borrow();
+            let ahead = player.queue.items().iter().skip(player.queue.index());
+            // The two themselves come first, so not again at the front.
+            let pair = |i: &&Item| i.video_id.as_ref() == Some(&a) || i.video_id.as_ref() == Some(&b);
+            ahead.skip_while(pair).cloned().collect()
+        };
+        let items = [from, to].into_iter().chain(rest).collect();
+        self.start_queue(items, 0, crate::tonearm_connect::CONNECT_MIX_KEY.to_string(), false, Some(start.max(0.0) as f32));
     }
 
     /// The editor picture took a new shape on screen (the panel, full

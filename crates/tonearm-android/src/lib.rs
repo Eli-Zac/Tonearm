@@ -34,6 +34,7 @@ mod playing;
 mod playing_from;
 mod profile;
 mod quick;
+mod reorder;
 mod resume;
 mod search;
 mod settings;
@@ -275,6 +276,13 @@ pub(crate) struct MixShown {
 }
 
 /// A mix under way, as `mix_shown` reports it.
+/// An album found for a song: its name and page.
+#[derive(uniffi::Record)]
+pub struct AlbumRef {
+    pub name: String,
+    pub id: String,
+}
+
 #[derive(uniffi::Record)]
 pub struct MixState {
     pub length_ms: u64,
@@ -480,6 +488,14 @@ impl Tonearm {
     /// The signed-in user's library: playlists, albums, artists.
     pub fn library(&self) -> Result<Page, TonearmError> {
         self.browse("FEmusic_library_landing".into(), None)
+    }
+
+    /// The album (name, browse id) of a song that came without one: Home's
+    /// cards and search rows name none, but its up-next list does. Blocks
+    /// on the network the first time a song is asked about.
+    pub fn album_of(&self, item: Item) -> Option<AlbumRef> {
+        tonearm_core::song_version::album_of(&self.client, &pages::core_item(&item))
+            .map(|(name, id)| AlbumRef { name, id })
     }
 
     /// Any page by its browse id: an album, artist, playlist, a mood.

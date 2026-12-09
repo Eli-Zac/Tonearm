@@ -289,15 +289,12 @@ fun PartySheet(core: Core, ui: PartyUi) {
             .fillMaxSize()
             .statusBarsPadding()
             .padding(top = 8.dp)
-            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .clip(Tonearm.sheetShape)
             .background(Tonearm.raised)
             .navigationBarsPadding()
             .padding(top = 10.dp),
     ) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
         androidx.compose.animation.AnimatedContent(
             ui.settings,
             transitionSpec = {
@@ -327,7 +324,7 @@ fun PartySheet(core: Core, ui: PartyUi) {
                 // + and every face are one press, showing the invite.
                 val shown = p.members.take(5)
                 Row(
-                    Modifier.clip(RoundedCornerShape(18.dp)).clickable { ui.invite = !ui.invite }, // round: the + and faces, one press
+                    Modifier.clip(Tonearm.barShape).clickable { ui.invite = !ui.invite }, // round: the + and faces, one press
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(Tonearm.hover), contentAlignment = Alignment.Center) {
@@ -478,7 +475,7 @@ private fun partyLine(p: PartyView): String = when {
  *  the QR code on the right, as Spotify's Jam card has them. */
 @Composable
 private fun InviteCard(p: PartyView, qr: QrMatrix?, onCopy: () -> Unit, onClose: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x0DFFFFFF))) {
+    Column(Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Color(0x0DFFFFFF))) {
         Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 4.dp, bottom = 12.dp)) {
             Column(Modifier.weight(1f)) {
                 Title("Invite friends to your Party", size = 15.sp, weight = FontWeight.Bold)
@@ -495,7 +492,7 @@ private fun InviteCard(p: PartyView, qr: QrMatrix?, onCopy: () -> Unit, onClose:
                 Text(p.code, color = Tonearm.dim, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, letterSpacing = 1.sp)
             }
             // Held at its size while the QR is drawn, so nothing moves.
-            Box(Modifier.size(128.dp).clip(RoundedCornerShape(10.dp)).background(Color.White)) {
+            Box(Modifier.size(128.dp).clip(Tonearm.panelShape).background(Color.White)) {
                 if (qr != null) PartyQr(qr, Modifier.fillMaxSize())
             }
         }
@@ -521,13 +518,13 @@ private fun PartyQr(qr: QrMatrix, modifier: Modifier) {
 private fun PartyToggle(title: String, on: Boolean, onToggle: () -> Unit) {
     // One slim row with a small switch, so it doesn't crowd the queue.
     Row(
-        Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().height(40.dp).clip(Tonearm.rowShape)
             .clickable(onClick = onToggle).padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Title(title, size = 14.sp, weight = FontWeight.Medium, color = Tonearm.dim, modifier = Modifier.weight(1f))
         Box(
-            Modifier.width(34.dp).height(20.dp).clip(RoundedCornerShape(10.dp))
+            Modifier.width(34.dp).height(20.dp).clip(Tonearm.barShape)
                 .background(if (on) Tonearm.accent else Color(0x30FFFFFF)),
             contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
         ) {
@@ -576,8 +573,8 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
     val host = look.host.ifBlank { "the host" }
     androidx.compose.ui.window.Dialog(onDismissRequest = { if (!busy) onCancel() }) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -642,8 +639,8 @@ fun PartyChooser(core: Core, ui: PartyUi) {
     fun join(text: String) = ui.ask(core, text)
     androidx.compose.ui.window.Dialog(onDismissRequest = { close() }) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -742,9 +739,9 @@ fun PartyChooser(core: Core, ui: PartyUi) {
 @Composable
 private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(Tonearm.panelShape)
             .background(Tonearm.hover)
-            .border(1.dp, Tonearm.line, RoundedCornerShape(12.dp))
+            .border(1.dp, Tonearm.line, Tonearm.panelShape)
             .clickable(onClick = onPick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -767,9 +764,9 @@ private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: (
 private fun PartyListenRow(icon: Int, title: String, subtitle: String, selected: Boolean, onPick: () -> Unit) {
     val tint = if (selected) Tonearm.accent else Tonearm.text
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(Tonearm.panelShape)
             .background(Tonearm.hover)
-            .border(1.dp, if (selected) Tonearm.accent else Tonearm.line, RoundedCornerShape(12.dp))
+            .border(1.dp, if (selected) Tonearm.accent else Tonearm.line, Tonearm.panelShape)
             .clickable(onClick = onPick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

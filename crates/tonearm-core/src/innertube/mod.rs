@@ -1308,6 +1308,29 @@ impl Client {
         )
     }
 
+    /// Puts a playlist's songs in a new order, given by their places
+    /// (`setVideoId`s) as the playlist has them and as they should be.
+    /// Sends only the songs that have to move, all in one change; says how
+    /// many moved.
+    pub fn reorder_playlist(&self, playlist_id: &str, before: &[String], after: &[String]) -> Result<usize, String> {
+        let moves = crate::reorder::moves(before, after);
+        if moves.is_empty() {
+            return Ok(0);
+        }
+        let actions: Vec<Value> = moves
+            .iter()
+            .map(|(song, next)| {
+                let mut action = json!({"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": song});
+                if let Some(next) = next {
+                    action["movedSetVideoIdSuccessor"] = json!(next);
+                }
+                action
+            })
+            .collect();
+        self.edit_playlist(playlist_id.strip_prefix("VL").unwrap_or(playlist_id), Value::Array(actions))?;
+        Ok(moves.len())
+    }
+
     fn edit_playlist(&self, playlist_id: &str, actions: Value) -> Result<(), String> {
         self.edit_playlist_response(playlist_id, actions).map(|_| ())
     }

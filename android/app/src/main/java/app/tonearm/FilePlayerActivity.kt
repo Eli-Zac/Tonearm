@@ -169,7 +169,7 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
                 .padding(12.dp)
                 .graphicsLayer { translationY = rise.value * 400f; alpha = 1f - rise.value }
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(Tonearm.panelShape)
                 .background(Tonearm.raised)
                 // Taps on the card stay on it.
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
@@ -177,7 +177,7 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(Tonearm.island),
+                    Modifier.size(64.dp).clip(Tonearm.artShape(64.dp)).background(Tonearm.island),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (art != null) {

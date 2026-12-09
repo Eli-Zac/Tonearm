@@ -24,6 +24,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -143,6 +144,15 @@ fun App(core: Core, controller: MediaController?) {
     var collabOpen by remember { mutableStateOf<CollabRequest?>(null) }
     // Edit playlist, for the user's own playlist: its page's header.
     var editOpen by remember { mutableStateOf<uniffi.tonearm_android.Header?>(null) }
+    // A sheet with a text box, closing: its box lets go of the focus at
+    // once. Left focused while the sheet slid away, Android kept the
+    // cursor's handle on screen after the box was gone, until the app was
+    // left and opened again.
+    val sheetFocus = LocalFocusManager.current
+    val typing = editOpen != null || newOpen
+    LaunchedEffect(typing) {
+        if (!typing) sheetFocus.clearFocus(force = true)
+    }
     // New > Mix: pick artists, then the mix plays.
     var artistMixOpen by remember { mutableStateOf(false) }
     // The search whose results (or suggestions) Search shows, if any.
@@ -515,6 +525,10 @@ fun App(core: Core, controller: MediaController?) {
         }
         override fun removeFromPlaylist(playlistId: String, item: Item): String =
             core.removeFromPlaylist(playlistId, item).also { PageCache.forgetPlaylist(playlistId) }
+        override fun reorderPlaylist(playlistId: String, before: List<String>, after: List<String>) {
+            core.reorderPlaylist(playlistId, before, after)
+            PageCache.forgetPlaylist(playlistId)
+        }
         override fun opened(item: Item) {
             scope.launch(Dispatchers.IO) { runCatching { core.rememberOpen(item) } }
         }
@@ -564,6 +578,16 @@ fun App(core: Core, controller: MediaController?) {
     }
 
     val stack = stacks.getValue(tab)
+    // Friends, Settings and the profile, at the top of Home, Explore and
+    // Library alike.
+    val headerButtons: @Composable RowScope.() -> Unit = {
+        HeaderButtons(
+            core,
+            onFriends = { stack.add(Route(FRIENDS_ROUTE, null, "Friends")) },
+            onSettings = { stack.add(Route(SettingsPages.root, null, "Settings")) },
+            onAccount = { stack.add(Route(PROFILE_ROUTE, null, "Profile")) },
+        )
+    }
     BackHandler(enabled = mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             mixEdit != null -> mixEdit = null
@@ -637,18 +661,17 @@ fun App(core: Core, controller: MediaController?) {
                         // Home runs up under the status bar, so its glows
                         // reach the top edge rather than stopping short.
                         Tab.Home -> Box {
-                            HomeScreen(
-                                core, actions,
-                                onSettings = { stack.add(Route(SettingsPages.root, null, "Settings")) },
-                                onAccount = { stack.add(Route(PROFILE_ROUTE, null, "Profile")) },
-                                onFriends = { stack.add(Route(FRIENDS_ROUTE, null, "Friends")) },
-                            )
+                            HomeScreen(core, actions, headerButtons)
                         }
-                        Tab.Explore -> ExploreScreen(core, actions)
-                        Tab.Search -> Box(Modifier.statusBarsPadding()) {
-                            SearchScreen(core, actions) { searchedWords = it }
-                        }
-                        Tab.Library -> LibraryScreen(core, actions, libraryEpoch) { newOpen = true }
+                        Tab.Explore -> ExploreScreen(core, actions, headerButtons)
+                        Tab.Search -> SearchScreen(core, actions) { searchedWords = it }
+                        Tab.Library -> LibraryScreen(
+                            core, actions, libraryEpoch,
+                            buttons = headerButtons,
+                            onNew = { newOpen = true },
+                            onSpotifySignIn = { stack.add(Route(SettingsPages.spotifySignIn, null, "")) },
+                            onSignIn = { Prefs.accountNote = ""; stack.add(Route(SettingsPages.signIn, null, "")) },
+                        )
                     }
                 }
                 }
@@ -914,21 +937,7 @@ fun App(core: Core, controller: MediaController?) {
             )
         }
         // The sleep timer's sheet, the same way.
-        AnimatedVisibility(sleepOpen, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { sleepOpen = false },
-            )
-        }
-        AnimatedVisibility(
-            sleepOpen,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
-            DragToClose(sleepOpen, { sleepOpen = false }) {
+        Sheet(sleepOpen, { sleepOpen = false }) {
                 SleepSheet(sleepOptions, sleep) { choice ->
                     sleepOpen = false
                     scope.launch {
@@ -938,24 +947,22 @@ fun App(core: Core, controller: MediaController?) {
                         }
                     }
                 }
+        }
+        // A pick-one list asked for from a page (Library's Sort by). What
+        // was asked stays drawn while the sheet slides away.
+        val choice = Choices.open
+        var choiceShown by remember { mutableStateOf<ChoiceRequest?>(null) }
+        if (choice != null) choiceShown = choice
+        Sheet(choice != null, { Choices.open = null }) {
+            choiceShown?.let { c ->
+                ChoiceSheet(c.title, "", c.options, c.picked) { i ->
+                    Choices.open = null
+                    c.onPick(i)
+                }
             }
         }
         // The Devices sheet, the same way: dimmed behind, rising from the bottom.
-        AnimatedVisibility(castOpen, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { castOpen = false },
-            )
-        }
-        AnimatedVisibility(
-            castOpen,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
-            DragToClose(castOpen, { castOpen = false }) {
+        Sheet(castOpen, { castOpen = false }) {
                 CastSheet(
                     cast,
                     connect,
@@ -990,7 +997,6 @@ fun App(core: Core, controller: MediaController?) {
                         scope.launch { withContext(Dispatchers.IO) { runCatching { core.castVolume(level) } } }
                     },
                 )
-            }
         }
         AnimatedVisibility(mixEdit != null, enter = fadeIn(), exit = fadeOut()) {
             Box(
@@ -1088,6 +1094,41 @@ fun TabHeading(title: String, trailing: (@Composable RowScope.() -> Unit)? = nul
     }
 }
 
+/**
+ * The top of Home, Explore and Library, right of the title: Friend
+ * activity (with a dot while a friend request waits), Settings, and the
+ * account's picture, which opens the profile. The same on each tab, so
+ * they stay put as the tabs change.
+ */
+@Composable
+fun HeaderButtons(core: Core, onFriends: () -> Unit, onSettings: () -> Unit, onAccount: () -> Unit) {
+    val account = rememberAccount(core)
+    val friends = rememberFriends(core)
+    Box(
+        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onFriends),
+        contentAlignment = Alignment.Center,
+    ) {
+        FriendsIcon(24.dp, Tonearm.text)
+        if (friends?.requests?.isNotEmpty() == true) {
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp).size(9.dp).clip(CircleShape).background(Tonearm.accent))
+        }
+    }
+    Box(
+        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSettings),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.settings, size = 24.sp, color = Tonearm.text)
+    }
+    // The account's picture right of the gear, as the desktop's account
+    // box.
+    Box(
+        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onAccount),
+        contentAlignment = Alignment.Center,
+    ) {
+        AccountPhoto(account, 32.dp, Tonearm.iconShape)
+    }
+}
+
 /** When a song couldn't play signed out: why, and a way in. Styled as the settings' choice dialogs. */
 @Composable
 fun SignInDialog(onDismiss: () -> Unit, onSignIn: () -> Unit) {
@@ -1114,8 +1155,8 @@ fun ConfirmDialog(
 ) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Tonearm.panel)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(Tonearm.panel))
+            Modifier.fillMaxWidth().clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape)
                 .padding(20.dp),
         ) {
             Title(title, size = 18.sp, weight = FontWeight.Bold)
@@ -1229,9 +1270,7 @@ fun Toast(text: String, modifier: Modifier = Modifier) {
 // ------------------------------------------------------------------- tabs
 
 @Composable
-fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: () -> Unit, onFriends: () -> Unit) {
-    val account = rememberAccount(core)
-    val friends = rememberFriends(core)
+fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() -> Unit) {
     // Back on Home: Quick access is read again, with what you played since
     // (not as it scrolls out of sight and back, which reshuffled it).
     LaunchedEffect(Unit) { QuickAccess.changed() }
@@ -1263,40 +1302,10 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
         },
         more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
         actions = actions,
-        top = { page ->
-            // YouTube Music's picture for Home or the chip picked, behind
-            // the top, the words below the status bar.
-            val backdrop = page?.background?.takeIf { it.isNotEmpty() } ?: lastBackdrop
-            if (page != null && page.background.isNotEmpty()) SideEffect { lastBackdrop = page.background }
-            HomeBackdrop(backdrop, backdropState)
-            Column(Modifier.statusBarsPadding()) {
+        // The title and chips stay put as Home scrolls, as Spotify's.
+        pinned = { page ->
                 // Settings beside the title, as the desktop's menu has it.
-                TabHeading("Home") {
-                    // Friend activity, with a dot while a friend request waits.
-                    Box(
-                        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onFriends),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        FriendsIcon(24.dp, Tonearm.text)
-                        if (friends?.requests?.isNotEmpty() == true) {
-                            Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp).size(9.dp).clip(CircleShape).background(Tonearm.accent))
-                        }
-                    }
-                    Box(
-                        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSettings),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.settings, size = 24.sp, color = Tonearm.text)
-                    }
-                    // The account's picture right of the gear, as the
-                    // desktop's account box; opens the account page.
-                    Box(
-                        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onAccount),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AccountPhoto(account, 32.dp, Tonearm.iconShape)
-                    }
-                }
+                TabHeading("Home", buttons)
                 val chips = page?.chips ?: lastChips
                 if (page != null && page.chips.isNotEmpty()) SideEffect { lastChips = page.chips }
                 // None yet at all: their bones, as the desktop's Home.
@@ -1317,6 +1326,17 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
                         }
                     }
                 }
+        },
+        // YouTube Music's picture for Home or the chip picked, behind the
+        // page, showing through the header as it scrolls away.
+        behind = { page ->
+            val backdrop = page?.background?.takeIf { it.isNotEmpty() } ?: lastBackdrop
+            if (page != null && page.background.isNotEmpty()) SideEffect { lastBackdrop = page.background }
+            HomeBackdrop(backdrop, backdropState)
+        },
+        top = { page ->
+            Column {
+                PinnedSpace()
                 // Quick access, on Home itself rather than a mood's page:
                 // pins, then what you opened and played.
                 if (chip == null) QuickAccessShelf(core, actions)
@@ -1326,7 +1346,7 @@ fun HomeScreen(core: Core, actions: Actions, onSettings: () -> Unit, onAccount: 
 }
 
 @Composable
-fun ExploreScreen(core: Core, actions: Actions) {
+fun ExploreScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() -> Unit) {
     PageView(
         key = "explore",
         underStatusBar = true,
@@ -1335,9 +1355,9 @@ fun ExploreScreen(core: Core, actions: Actions) {
         more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
         actions = actions,
         topWhileLoading = true,
-        top = {
-            Box(Modifier.statusBarsPadding()) { TabHeading("Explore") }
-        },
+        // The title stays put as the page scrolls, as Home's.
+        pinned = { TabHeading("Explore", buttons) },
+        top = { PinnedSpace() },
     )
 }
 
@@ -1486,7 +1506,16 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
             },
         )
     }
-    Column(Modifier.fillMaxSize()) {
+    val words = searched
+    val results = !listing && words != null && query.isNotBlank()
+    val tab = searchTab
+    val resultsKey = "search:$words:$tab"
+    val resultsList = remember(resultsKey) { LazyListState() }
+    val moodsList = rememberLazyListState()
+    val suggestList = rememberLazyListState()
+    // The box, and the tabs over results, stay put; the results fade out
+    // under them, as Home's page under its title.
+    PinnedHeaderPage("search", when { listing -> suggestList; results -> resultsList; else -> moodsList }, header = {
         SearchBox(
             query,
             { query = it; suggesting = true },
@@ -1498,7 +1527,10 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
                 if (granted) startListening() else microphone.launch(android.Manifest.permission.RECORD_AUDIO)
             },
         ) { search(query) }
-        val words = searched
+        // The desktop's tabs over the results. They stay put while a tab
+        // loads; only the results under them make way.
+        if (results) SearchTabs(searchTab) { searchTab = it }
+    }) {
         if (listing) {
             SuggestList(
                 typed = query,
@@ -1519,18 +1551,18 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
                     }
                 },
                 onItemMenu = { tapped.menu(it) },
+                state = suggestList,
             )
-        } else if (words == null || query.isBlank()) {
+        } else if (!results) {
             // Nothing typed: the moods and genres, as Explore lists them.
-            MoodsGrid(core) { tapped.open(it.browseId ?: return@MoodsGrid, it.params, it.title) }
+            MoodsGrid(core, moodsList) { tapped.open(it.browseId ?: return@MoodsGrid, it.params, it.title) }
         } else {
-            // The desktop's tabs over the results. They stay put while a
-            // tab loads; only the results under them make way.
-            SearchTabs(searchTab) { searchTab = it }
-            val tab = searchTab
             PageView(
-                key = "search:$words:$tab",
-                load = { withContext(Dispatchers.IO) { core.searchTab(words, tab.toUInt()) } },
+                key = resultsKey,
+                listState = resultsList,
+                topWhileLoading = true,
+                top = { PinnedSpace() },
+                load = { withContext(Dispatchers.IO) { core.searchTab(words.orEmpty(), tab.toUInt()) } },
                 more = { token -> withContext(Dispatchers.IO) { core.searchMore(token) } },
                 actions = tapped,
                 skeleton = PageSkeleton.Rows,
@@ -1578,7 +1610,7 @@ fun SearchBox(
         Modifier
             .weight(1f)
             .height(48.dp)
-            .clip(RoundedCornerShape(Tonearm.radius))
+            .clip(Tonearm.tileShape)
             .background(Tonearm.island)
             .padding(start = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1628,7 +1660,7 @@ fun SearchBox(
     if (onListen != null) {
         Spacer(Modifier.width(8.dp))
         Box(
-            Modifier.size(48.dp).clip(RoundedCornerShape(Tonearm.radius)).background(Tonearm.island)
+            Modifier.size(48.dp).clip(Tonearm.tileShape).background(Tonearm.island)
                 .clickable(onClick = onListen),
             contentAlignment = Alignment.Center,
         ) {

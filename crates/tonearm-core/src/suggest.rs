@@ -148,9 +148,16 @@ pub fn subtitle(item: &Item) -> String {
             Kind::Playlist => "Playlist",
             _ => "",
         });
+    // A length ("2:24") names no one.
+    let length = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == ':') && p.contains(':');
+    // Songs under the top result's artist come without the artist in
+    // their line: their artists are still on the item.
+    let named = item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
     let by = parts
         .iter()
-        .find(|p| !labels.contains(p) && !counts.iter().any(|c| p.ends_with(c)));
+        .copied()
+        .find(|p| !labels.contains(p) && !counts.iter().any(|c| p.ends_with(c)) && !length(p))
+        .or((!named.is_empty()).then_some(named.as_str()));
     match by {
         Some(by) if !label.is_empty() => format!("{label} • {by}"),
         Some(by) => by.to_string(),

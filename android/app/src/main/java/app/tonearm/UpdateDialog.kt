@@ -73,11 +73,11 @@ internal fun UpdateBar(modifier: Modifier = Modifier) {
     val known = state is Updater.State.Downloading && Updater.progress >= 0f
     val filled by animateFloatAsState(if (known) Updater.progress else 0f, tween(150), label = "update")
     Box(
-        modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+        modifier.fillMaxWidth().height(4.dp).clip(Tonearm.barShape)
             .background(if (state.busy) Color(0x24FFFFFF) else Color.Transparent),
     ) {
         when {
-            known -> Box(Modifier.fillMaxWidth(filled).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Tonearm.accent))
+            known -> Box(Modifier.fillMaxWidth(filled).fillMaxHeight().clip(Tonearm.barShape).background(Tonearm.accent))
             state.busy -> LoadingSweep()
         }
     }
@@ -111,8 +111,8 @@ fun UpdateDialog(core: Core) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.padding(horizontal = 20.dp).fillMaxWidth().widthIn(max = 520.dp)
-                .clip(RoundedCornerShape(24.dp)).background(Tonearm.raised)
-                .border(1.dp, Tonearm.line, RoundedCornerShape(24.dp)),
+                .clip(Tonearm.panelShape).background(Tonearm.raised)
+                .border(1.dp, Tonearm.line, Tonearm.panelShape),
         ) {
             UpdateHero(version)
             Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 24.dp)) {
@@ -228,8 +228,8 @@ private fun UpdateHero(version: String) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Color(0x33FFFFFF))
-                    .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(16.dp)),
+                Modifier.size(56.dp).clip(Tonearm.iconShape).background(Color(0x33FFFFFF))
+                    .border(1.dp, Color(0x40FFFFFF), Tonearm.iconShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(painterResource(R.drawable.logo_tonearm), null, Modifier.size(30.dp),
@@ -250,7 +250,7 @@ private fun UpdateHero(version: String) {
 @Composable
 private fun MetaPill(text: String) {
     Box(
-        Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x14FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp),
+        Modifier.clip(Tonearm.tagShape).background(Color(0x14FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(text, color = Tonearm.dim, fontFamily = Tonearm.font, fontWeight = FontWeight.Medium, fontSize = 12.sp, maxLines = 1)
     }
@@ -290,7 +290,7 @@ internal fun ReleaseNotes(markdown: String) {
                         Modifier.padding(top = if (i == 0) 0.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.size(4.dp, 18.dp).clip(RoundedCornerShape(2.dp)).background(Tonearm.accent))
+                        Box(Modifier.size(4.dp, 18.dp).clip(Tonearm.barShape).background(Tonearm.accent))
                         Text(
                             inline(line.trimStart('#').trim()),
                             color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 17.sp,

@@ -17,9 +17,13 @@ Tonearm for anyone who has it.
     (Auto mix's or one of yours), until the next song is well under way;
   - in the transition editor, for the mix being edited, as it sounds now.
 - **The page.** The two covers side by side with their titles and artists,
-  who shared it, and a player: play/pause and a progress bar with the mix's
-  span marked on it, so you can see where it happens. Below it, Open in
-  Tonearm. Pasted into Discord or a chat, the link shows the covers and
+  who shared it, and a player: play/pause and the clip's sound wave to seek
+  on, with the mix's span marked. Each song has its cover's colour, and
+  through the mix every bar is shared between the two by the plan's volume
+  lanes, so you see one take over from the other. The page works the wave
+  out from the clip, so older links have it too. Beside Play, Open in
+  Tonearm and Download, which saves the clip (`/t/<id>.mp3`, from the
+  site's Worker) named after both songs. Pasted into Discord or a chat, the link shows the covers and
   titles, and plays inline where the app allows it (an `og:audio` and an
   `og:video` page that is only the player).
 - **Open in Tonearm.** The link opens the app (an app link on Android, as

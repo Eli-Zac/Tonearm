@@ -86,16 +86,13 @@ fun EditPlaylistSheet(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel))
+            .clip(Tonearm.sheetShape)
             .background(Tonearm.raised)
             .navigationBarsPadding()
             .imePadding()
             .padding(top = 10.dp, bottom = 12.dp),
     ) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp)).background(Tonearm.line),
-        )
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Title("Edit playlist", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             TextBox("Title", "Choose a title", title, required = true) { title = it }
@@ -189,12 +186,9 @@ private fun VotingSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Tonearm.raised,
-        shape = RoundedCornerShape(topStart = Tonearm.panel, topEnd = Tonearm.panel),
+        shape = Tonearm.sheetShape,
         dragHandle = {
-            Box(
-                Modifier.padding(top = 10.dp).size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF)),
-            )
+            GrabBar(Modifier.padding(top = 10.dp), Color(0x33FFFFFF))
         },
     ) {
         Title("Voting", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))

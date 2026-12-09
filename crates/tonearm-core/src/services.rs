@@ -183,6 +183,8 @@ pub enum Event {
     /// The account's Discord link was made or removed (or this device signed
     /// in or out): show the status the new way.
     DiscordLinkChanged,
+    /// Stealth mode went on or off: Discord shows or hides the song.
+    StealthChanged,
     /// Answers once every event before it is done (`stop_and_wait`).
     Flush(Sender<()>),
 }
@@ -227,7 +229,6 @@ impl Services {
                 let mut worker = Worker {
                     http: crate::innertube::agent(Duration::from_secs(8)),
                     settings,
-                    spotify_token: None,
                     discord: None,
                     showing: None,
                     current: None,
@@ -239,6 +240,7 @@ impl Services {
                     account_tried: None,
                     party_shown: None,
                     given_title: String::new(),
+                    started_hidden: false,
                     plays: std::collections::HashMap::new(),
                 };
                 // The Discord SDK on Android runs its callbacks when asked,
@@ -279,7 +281,6 @@ impl Services {
 struct Worker {
     http: ureq::Agent,
     settings: Settings,
-    spotify_token: Option<(String, Instant)>,
     discord: Option<Discord>,
     /// When the track on Discord started, in Unix seconds. None while
     /// Discord shows nothing.
@@ -304,6 +305,9 @@ struct Worker {
     /// The title the playing track was started with, before any Spotify
     /// lookup renamed it: the name the app asks for its play count by.
     given_title: String,
+    /// The playing track started while stealth mode hid Last.fm: it is
+    /// never scrobbled, even if stealth mode ends before it counts.
+    started_hidden: bool,
     /// The user's Last.fm play counts looked up lately, by lowercased artist
     /// and title, with when, so a song played again doesn't ask again.
     plays: std::collections::HashMap<(String, String), (u32, Instant)>,
@@ -342,11 +346,6 @@ impl Worker {
                     // Closing the pipe also clears the status on Discord.
                     self.discord = None;
                 }
-                if settings.spotify_id != self.settings.spotify_id
-                    || settings.spotify_secret != self.settings.spotify_secret
-                {
-                    self.spotify_token = None;
-                }
                 // Another Last.fm user (or none): their counts, not these.
                 if settings.lastfm_user != self.settings.lastfm_user {
                     self.plays.clear();
@@ -372,6 +371,7 @@ impl Worker {
                     art: track.art,
                 });
                 self.started = begun;
+                self.started_hidden = crate::stealth::hidden().lastfm;
                 self.lastfm("track.updateNowPlaying", &meta, None);
                 self.current = Some(meta.clone());
                 self.presence(Some(begun.saturating_sub(position.round() as u64)));
@@ -390,6 +390,7 @@ impl Worker {
                 // paused.
                 self.presence(self.showing);
             }
+            Event::Scrobble if self.started_hidden => {}
             Event::Scrobble => {
                 if let Some(meta) = self.current.clone() {
                     if self.lastfm("track.scrobble", &meta, Some(self.started)) {
@@ -417,7 +418,7 @@ impl Worker {
                 self.current = None;
                 self.presence(None);
             }
-            Event::DiscordLinkChanged => self.presence(self.showing),
+            Event::DiscordLinkChanged | Event::StealthChanged => self.presence(self.showing),
             Event::Flush(done) => {
                 // Quitting: what waits goes now (clearing the status), not
                 // after the gap.
@@ -431,64 +432,19 @@ impl Worker {
 
     // ------------------------------------------------------------ Spotify
 
-    fn spotify_token(&mut self) -> Option<String> {
-        if self.settings.spotify_id.is_empty() || self.settings.spotify_secret.is_empty() {
+    /// The song as Spotify names it (title, every artist, album, cover),
+    /// for Discord and Last.fm, found with the Spotify sign in. None when
+    /// not signed in to Spotify or no result is this song: the YouTube
+    /// Music names are used then.
+    fn spotify(&mut self, track: &Track) -> Option<Meta> {
+        let cookie = self.settings.spotify_cookie.clone();
+        if cookie.is_empty() {
             return None;
         }
-        if let Some((token, expires)) = &self.spotify_token {
-            if Instant::now() < *expires {
-                return Some(token.clone());
-            }
-        }
-        let basic = base64(
-            format!(
-                "{}:{}",
-                self.settings.spotify_id, self.settings.spotify_secret
-            )
-            .as_bytes(),
-        );
-        let response: Value = self
-            .http
-            .post("https://accounts.spotify.com/api/token")
-            .set("Authorization", &format!("Basic {basic}"))
-            .send_form(&[("grant_type", "client_credentials")])
-            .ok()?
-            .into_json()
-            .ok()?;
-        let token = response.get("access_token")?.as_str()?.to_string();
-        let life = response
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .unwrap_or(3600);
-        self.spotify_token = Some((
-            token.clone(),
-            Instant::now() + Duration::from_secs(life.saturating_sub(60)),
-        ));
-        Some(token)
-    }
-
-    fn spotify(&mut self, track: &Track) -> Option<Meta> {
-        let token = self.spotify_token()?;
-        let response: Value = self
-            .http
-            .get("https://api.spotify.com/v1/search")
-            .set("Authorization", &format!("Bearer {token}"))
-            .query(
-                "q",
-                &format!(
-                    "{} {}",
-                    clean_title(&track.title, &track.artist),
-                    track.artist
-                ),
-            )
-            .query("type", "track")
-            .query("limit", "5")
-            .call()
-            .ok()?
-            .into_json()
-            .ok()?;
-        let items = response.get("tracks")?.get("items")?.as_array()?;
-        pick(items, track)
+        let token = crate::spotify_token::web_token(&self.http, &cookie).ok()?;
+        let words = format!("{} {}", clean_title(&track.title, &track.artist), track.artist);
+        let found = crate::spotify::search_tracks(&self.http, &token, &words, 5).ok()?;
+        pick(&found, track)
     }
 
     // ------------------------------------------------------------ Last.fm
@@ -496,6 +452,10 @@ impl Worker {
     /// Sends a signed call about `meta` for the signed in user. Whether
     /// Last.fm took it.
     fn lastfm(&self, method: &str, meta: &Meta, timestamp: Option<u64>) -> bool {
+        // Stealth mode keeps what plays off Last.fm; a like is meant.
+        if matches!(method, "track.updateNowPlaying" | "track.scrobble") && crate::stealth::hidden().lastfm {
+            return false;
+        }
         let s = &self.settings;
         let (key, secret) = s.lastfm_keys();
         if key.is_empty() || s.lastfm_session.is_empty() {
@@ -624,6 +584,10 @@ impl Worker {
     /// What Discord should show now: the current track from when it
     /// started, or None while nothing shows.
     fn shown(&self) -> Option<Presence> {
+        // Hidden by stealth mode: nothing, which clears what shows.
+        if crate::stealth::hidden().discord {
+            return None;
+        }
         // Which line Discord repeats in the member list: 0 is the
         // application name, 1 is the state line, 2 is the details line.
         let display = match self.settings.discord_status.as_str() {
@@ -790,30 +754,20 @@ fn fold(s: &str) -> String {
 /// The Spotify result that is this song. We need the artist to match, and
 /// we prefer the title and length to match too. No match means we report
 /// the YouTube Music names rather than a wrong song.
-fn pick(items: &[Value], track: &Track) -> Option<Meta> {
+fn pick(found: &[crate::spotify::Track], track: &Track) -> Option<Meta> {
     let wanted_title = fold(&clean_title(&track.title, &track.artist));
     let wanted_artist = fold(&track.artist);
     let mut best: Option<(i32, Meta)> = None;
-    for item in items {
-        let title = item.get("name").and_then(Value::as_str).unwrap_or("");
-        let artists: Vec<&str> = item
-            .get("artists")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|x| x.get("name")?.as_str()).collect())
-            .unwrap_or_default();
-        let artist_match = artists.iter().any(|a| {
+    for item in found {
+        let artist_match = item.artists.iter().any(|a| {
             let a = fold(a);
             !a.is_empty() && (wanted_artist.contains(&a) || a.contains(&wanted_artist))
         });
         if !artist_match && !wanted_artist.is_empty() {
             continue;
         }
-        let seconds = item
-            .get("duration_ms")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0) as f32
-            / 1000.0;
-        let folded = fold(&clean_title(title, ""));
+        let seconds = item.duration_ms as f32 / 1000.0;
+        let folded = fold(&clean_title(&item.title, ""));
         let mut score = 0;
         if folded == wanted_title {
             score += 4;
@@ -825,24 +779,12 @@ fn pick(items: &[Value], track: &Track) -> Option<Meta> {
         if track.seconds > 0.0 && (seconds - track.seconds).abs() <= 3.0 {
             score += 2;
         }
-        let album = item.get("album");
-        let art = album
-            .and_then(|a| a.get("images")?.as_array()?.first()?.get("url")?.as_str())
-            .unwrap_or(&track.art)
-            .to_string();
-        // Spotify itself scrobbles the first credited artist.
-        let first = artists.first().copied().unwrap_or(&track.artist).to_string();
-        let meta = Meta {
-            title: title.to_string(),
-            lead: first.clone(),
-            artist: first,
-            album: album
-                .and_then(|a| a.get("name")?.as_str())
-                .unwrap_or("")
-                .to_string(),
-            seconds,
-            art,
-        };
+        let art = if item.thumb.starts_with("https://") { item.thumb.clone() } else { track.art.clone() };
+        // Spotify itself scrobbles the first credited artist, and shows
+        // them all on Discord: "Artist 1, Artist 2".
+        let first = item.artists.first().cloned().unwrap_or_else(|| track.artist.clone());
+        let all = if item.artists.is_empty() { track.artist.clone() } else { item.artists.join(", ") };
+        let meta = Meta { title: item.title.clone(), lead: first, artist: all, album: item.album.clone(), seconds, art };
         if best.as_ref().is_none_or(|(s, _)| score > *s) {
             best = Some((score, meta));
         }
@@ -1114,13 +1056,24 @@ mod tests {
 
     #[test]
     fn spotify_pick_cleans_video_titles_and_checks_the_artist() {
-        let items: Vec<Value> = serde_json::from_str(
-            r#"[{"name":"Get Lucky","duration_ms":248000,"artists":[{"name":"Someone Else"}],"album":{"name":"Covers","images":[]}},
-                {"name":"Get Lucky (feat. Pharrell Williams and Nile Rodgers)","duration_ms":369000,
-                 "artists":[{"name":"Daft Punk"},{"name":"Pharrell Williams"}],
-                 "album":{"name":"Random Access Memories","images":[{"url":"https://i.scdn.co/image/x"}]}}]"#,
-        )
-        .unwrap();
+        let song = |title: &str, artists: &[&str], album: &str, ms: u64, thumb: &str| crate::spotify::Track {
+            title: title.into(),
+            artists: artists.iter().map(|a| a.to_string()).collect(),
+            album: album.into(),
+            thumb: thumb.into(),
+            duration_ms: ms,
+            ..crate::spotify::Track::default()
+        };
+        let found = vec![
+            song("Get Lucky", &["Someone Else"], "Covers", 248000, ""),
+            song(
+                "Get Lucky (feat. Pharrell Williams and Nile Rodgers)",
+                &["Daft Punk", "Pharrell Williams"],
+                "Random Access Memories",
+                369000,
+                "https://i.scdn.co/image/x",
+            ),
+        ];
         let track = Track {
             title: "Daft Punk - Get Lucky (Official Audio)".into(),
             artist: "Daft Punk".into(),
@@ -1129,11 +1082,13 @@ mod tests {
             art: String::new(),
             ..Track::default()
         };
-        let meta = pick(&items, &track).unwrap();
-        assert_eq!(meta.artist, "Daft Punk");
-        // Only the first of Daft Punk and Pharrell Williams is scrobbled.
+        let meta = pick(&found, &track).unwrap();
+        // Every artist for Discord, as Spotify lists them...
+        assert_eq!(meta.artist, "Daft Punk, Pharrell Williams");
+        // ...and only the first scrobbled.
         assert_eq!(meta.lead, "Daft Punk");
         assert_eq!(meta.album, "Random Access Memories");
+        assert_eq!(meta.art, "https://i.scdn.co/image/x");
         assert_eq!(
             meta.title,
             "Get Lucky (feat. Pharrell Williams and Nile Rodgers)"
