@@ -581,16 +581,29 @@ private fun CustomizationPage(core: Core) {
             }
         }
     }
-    SettingsHeading("Look", "The cover's colours behind Now playing.")
+    SettingsHeading("Look", "The cover's colours behind Now playing, and how smoothly things move.")
     Card {
-        ChoiceSetting(
-            "Background style",
-            "How the cover's colours move behind Now playing. Flowing swirls them like ink in water. Mesh drifts soft patches of the cover's main colours past each other.",
-            remember(Prefs.version) { core.backdropStyleChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setBackdropStyle(it.toUInt())
-            Prefs.changed()
+        Column {
+            ChoiceSetting(
+                "Background style",
+                "How the cover's colours move behind Now playing. Flowing swirls them like ink in water. Mesh drifts soft patches of the cover's main colours past each other.",
+                remember(Prefs.version) { core.backdropStyleChoices() },
+                Modifier.padding(20.dp),
+            ) {
+                core.setBackdropStyle(it.toUInt())
+                Prefs.changed()
+            }
+            SettingsDivider()
+            val activity = LocalContext.current as? android.app.Activity
+            if (activity != null) {
+                remember { SmoothMotion.load(activity) }
+                SwitchSetting(
+                    "Smooth motion",
+                    SmoothMotion.on,
+                    Modifier.padding(20.dp),
+                    subtitle = "Keeps the screen at its fastest refresh rate while Tonearm is open, even in Battery Saver, so scrolling and animations stay smooth. Uses more battery. Android may still slow it when the phone is hot. On this phone only.",
+                ) { SmoothMotion.set(activity, it) }
+            }
         }
     }
     SettingsHeading("Lyrics")

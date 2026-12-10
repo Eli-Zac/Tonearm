@@ -392,7 +392,7 @@ pub fn install<C: ComponentHandle + 'static>(
                     settle.busy();
                     let coasting = crate::touchpad::coasting();
                     touched.set(Some(Instant::now()));
-                    let dy = pull.route(y / scale, cursor.get(), coasting, Instant::now());
+                    let dy = pull.route(y / scale, cursor.get(), coasting, 1.0, Instant::now());
                     if x != 0.0 || dy != 0.0 {
                         window.dispatch_event(WindowEvent::PointerScrolled {
                             position: cursor.get(),
@@ -413,7 +413,8 @@ pub fn install<C: ComponentHandle + 'static>(
                 if dx != 0.0 || dy != 0.0 {
                     settle.busy();
                 }
-                let dy = pull.route(dy, cursor.get(), false, now);
+                // A wheel's notches come in big steps: they stretch the page half as far.
+                let dy = pull.route(dy, cursor.get(), false, 0.5, now);
                 if dx != 0.0 || dy != 0.0 {
                     window.dispatch_event(WindowEvent::PointerScrolled {
                         position: cursor.get(),

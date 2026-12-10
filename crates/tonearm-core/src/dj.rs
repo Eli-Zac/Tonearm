@@ -257,6 +257,103 @@ fn fits(feel: &Feel) -> bool {
     feel.steady && (90.0..=600.0).contains(&feel.length)
 }
 
+/// A scene with fewer analysed songs than this has some analysed while
+/// the mixes are made.
+const SHORT: usize = 2 * FEWEST;
+/// Songs analysed for one short scene, and for all, a day at most: each
+/// is a whole song fetched.
+const ANALYSE_SCENE: usize = 12;
+const ANALYSE_MOST: usize = 24;
+
+/// The songs to analyse for scenes short of analysed songs, by video id
+/// with whether it's new: each such scene's played songs first, then its
+/// new ones, taking turns between artists so a scene short of artists
+/// gains them.
+fn to_analyse(
+    scenes: &[Scene],
+    worth: &[usize],
+    played: &[(Item, f32, String)],
+    found: &[(Item, Feel, f32, String, bool)],
+    fresh: &[(Item, usize)],
+    fresh_feels: &HashMap<String, Feel>,
+) -> Vec<(String, bool)> {
+    let has = |id: &Option<String>| id.as_ref().is_some_and(|id| library::has_analysis(id));
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for &s in worth {
+        let scene = &scenes[s];
+        let mut artists: HashSet<String> = HashSet::new();
+        let mut songs = 0;
+        for f in found.iter().filter(|f| scene.artists.contains(&f.3)) {
+            songs += 1;
+            artists.insert(f.3.clone());
+        }
+        for (item, _) in fresh.iter().filter(|(_, at)| *at == s) {
+            if item.video_id.as_ref().and_then(|id| fresh_feels.get(id)).is_some_and(fits) {
+                songs += 1;
+                artists.insert(history::fold(&first_artist(item).0));
+            }
+        }
+        if songs >= SHORT && artists.len() >= FEWEST_ARTISTS {
+            continue;
+        }
+        // Played, most played first; then new, in the radios' order.
+        let mut mine: Vec<&(Item, f32, String)> = played.iter().filter(|(i, _, a)| scene.artists.contains(a) && !has(&i.video_id)).collect();
+        mine.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let candidates = mine
+            .iter()
+            .map(|(i, _, a)| (i, a.clone(), false))
+            .chain(fresh.iter().filter(|(i, at)| *at == s && !has(&i.video_id)).map(|(i, _)| (i, history::fold(&first_artist(i).0), true)));
+        // Taking turns: an artist's second song after every artist's first.
+        let mut turns: HashMap<String, usize> = HashMap::new();
+        let mut ranked: Vec<(usize, usize, String, bool)> = candidates
+            .enumerate()
+            .filter_map(|(n, (item, artist, new))| {
+                let id = item.video_id.clone()?;
+                let turn = turns.entry(artist).or_insert(0);
+                *turn += 1;
+                Some((*turn, n, id, new))
+            })
+            .collect();
+        ranked.sort();
+        let room = ANALYSE_SCENE.min(SHORT.saturating_sub(songs).max(ANALYSE_SCENE / 2));
+        for (_, _, id, new) in ranked.into_iter().take(room) {
+            if out.len() == ANALYSE_MOST {
+                return out;
+            }
+            if !out.iter().any(|(o, _)| *o == id) {
+                out.push((id, new));
+            }
+        }
+    }
+    out
+}
+
+/// Fetches and analyses `songs`, two at a time, counting them done.
+fn analyse(songs: &[(String, bool)]) {
+    let Some(resolver) = crate::resolver::default() else { return };
+    let resolver: &dyn crate::resolver::Resolver = resolver.as_ref();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let finished = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((id, _)) = songs.get(n) else { break };
+                if !library::has_analysis(id) && !crate::analysis_share::fetch_now(id) {
+                    match resolver.resolve(id).and_then(|stream| crate::audio::fetch_all(&stream.url, &stream.headers)) {
+                        Ok(bytes) => {
+                            crate::analysis::analyze_now(id, bytes);
+                        }
+                        Err(message) => eprintln!("tonearm dj: {id}: {message}"),
+                    }
+                }
+                done(finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+            });
+        }
+    });
+    crate::analysis::rest();
+}
+
 // ------------------------------------------------------------- making
 
 /// What making the mixes is up to, in order: going through your music;
@@ -497,8 +594,27 @@ fn make(client: &Client, history: &History, day: &str, previous: &[Mix], rested:
     let fresh_ids: Vec<String> = fresh.iter().filter_map(|(i, _)| i.video_id.clone()).collect();
     crate::analysis_share::fetch_many(&fresh_ids);
     took("new songs: analyses fetched");
-    let fresh_feels = library::feels(&fresh_ids);
+    let mut fresh_feels = library::feels(&fresh_ids);
     took("new songs: feels");
+    // A scene short of analysed songs has some analysed now, so it makes a
+    // mix: its played songs first, then its new ones.
+    // Not on mobile data: each is a whole song fetched.
+    let lacking =
+        if crate::song_version::metered() { Vec::new() } else { to_analyse(&scenes, &worth, &played, &found, &fresh, &fresh_feels) };
+    if !lacking.is_empty() {
+        part(Part::Checking, lacking.len());
+        analyse(&lacking);
+        took("short scenes' songs analysed");
+        let analysed: Vec<String> = lacking.iter().map(|(id, _)| id.clone()).collect();
+        let now = library::feels(&analysed);
+        for (item, weight, artist) in &played {
+            let Some(feel) = item.video_id.as_ref().and_then(|id| now.get(id)).copied().filter(fits) else { continue };
+            if !found.iter().any(|f| f.0.video_id == item.video_id) {
+                found.push((item.clone(), feel, *weight, artist.clone(), false));
+            }
+        }
+        fresh_feels.extend(now);
+    }
     let mut fresh_scene: HashMap<String, usize> = HashMap::new();
     for (item, s) in fresh {
         let Some(feel) = item.video_id.as_ref().and_then(|id| fresh_feels.get(id)).copied().filter(fits) else { continue };

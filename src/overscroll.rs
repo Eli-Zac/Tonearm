@@ -48,9 +48,10 @@ impl Pull {
     }
 
     /// A scroll of `dy` (positive toward the top) with the cursor `at`,
-    /// `coasting` when it is a flick's momentum rather than the hand's.
+    /// `coasting` when it is a flick's momentum rather than the hand's, and
+    /// `give` the share of it past the edge that stretches the page.
     /// Returns what is left for Slint to scroll.
-    pub fn route(&self, dy: f32, at: LogicalPosition, coasting: bool, now: Instant) -> f32 {
+    pub fn route(&self, dy: f32, at: LogicalPosition, coasting: bool, give: f32, now: Instant) -> f32 {
         if dy == 0.0 {
             return 0.0;
         }
@@ -105,7 +106,7 @@ impl Pull {
             }
             self.spent.set(true);
         } else {
-            self.band.pull(dy, now);
+            self.band.pull(dy * give, now);
         }
         0.0
     }

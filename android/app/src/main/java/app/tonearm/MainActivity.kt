@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
         finder = CastFinder(this, core)
+        SmoothMotion.apply(this)
         // Friends' popups become notifications while the app is away.
         FriendsAlerts.start(this, core)
         setContent {
@@ -177,6 +178,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         AppVisible.on = false
+        WidgetUpdater.screenOn(this)
         finder?.stop()
         controller = null
         controllerFuture?.let(MediaController::releaseFuture)

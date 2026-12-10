@@ -149,7 +149,7 @@ object WidgetUpdater {
         "This phone"
     }.getOrDefault("This phone")
 
-    /** The screen came on: the bar moves on again. */
+    /** The screen came on, or Tonearm was left: the bar moves on again. */
     fun screenOn(context: Context) {
         if (now != null) main.post { moving(context.applicationContext) }
     }
@@ -317,6 +317,8 @@ object WidgetUpdater {
             manager.partiallyUpdateAppWidget(id, views)
         }
         val screenOn = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
-        if (shown.playing && screenOn) main.postDelayed(tick, 1000)
+        // With Tonearm in front the home screen is hidden: the bar waits,
+        // and catches up when the app is left.
+        if (shown.playing && screenOn && !AppVisible.on) main.postDelayed(tick, 1000)
     }
 }

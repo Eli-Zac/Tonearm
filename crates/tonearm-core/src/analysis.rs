@@ -744,6 +744,40 @@ pub fn request_at(video_id: &str, priority: Priority) {
     queue(video_id, priority, || crate::local_library::file_for(video_id).or_else(|| crate::offline::saved_file(video_id)).map(Audio::File));
 }
 
+/// Analyzes a song on the calling thread, from a whole copy of its file,
+/// and keeps and shares it as the worker does; whether it has one now. For
+/// Tonearm DJ, which waits on it, so it runs even where analysis is off.
+pub fn analyze_now(video_id: &str, bytes: Vec<u8>) -> bool {
+    if crate::library::has_analysis(video_id) || crate::analysis_share::fetch_now(video_id) {
+        return true;
+    }
+    match analyze_source(Box::new(std::io::Cursor::new(bytes))) {
+        Ok(analysis) => {
+            crate::library::save_analysis(video_id, &analysis);
+            crate::analysis_share::upload(video_id, &analysis);
+            emit(Event::Ready(video_id.to_string()));
+            true
+        }
+        Err(message) => {
+            eprintln!("analysis of {video_id}: {message}");
+            false
+        }
+    }
+}
+
+/// Gives back the beat model's memory after `analyze_now`, unless the
+/// worker is using it.
+pub fn rest() {
+    #[cfg(feature = "beat-model")]
+    {
+        let worker = worker();
+        if worker.current.is_none() && worker.pending.is_empty() {
+            drop(worker);
+            crate::beat_model::release();
+        }
+    }
+}
+
 /// Analyzes a song from a whole copy of its file just fetched, if it has
 /// no analysis yet.
 pub fn submit(video_id: &str, bytes: &[u8]) {
