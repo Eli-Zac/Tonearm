@@ -40,7 +40,8 @@ impl Config {
     }
 }
 
-/// The settings kept on this device (not synced: stealth is this device's).
+/// The settings, under "stealth" in the store, synced with the account's
+/// other devices (`settings_sync`).
 pub fn config() -> Config {
     store::load("stealth").and_then(|t| serde_json::from_str::<Value>(&t).ok()).map_or_else(Config::default, |v| Config::from_json(&v))
 }
@@ -112,9 +113,69 @@ pub fn left_private() -> bool {
     store::load("stealth-private").is_some()
 }
 
+/// How long a private session stealth mode starts lasts on the account, in
+/// case this device never gets to end it: it ends it when it turns off, or
+/// when the app starts again.
+pub const PRIVATE_FOR_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The line under Stealth mode: what it hides.
+pub fn line(on: bool, config: Config) -> String {
+    let mut from = Vec::new();
+    if config.friends {
+        from.push("friends");
+    }
+    if config.discord {
+        from.push("Discord");
+    }
+    if config.lastfm {
+        from.push("Last.fm");
+    }
+    let what = match from.as_slice() {
+        [] => return "Hides nothing: pick what in Settings".to_string(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    if on {
+        format!("Hidden from {what}")
+    } else {
+        format!("Hide from {what}")
+    }
+}
+
+/// The names of `OFF_AFTER_CHOICES`, as the Turn off after setting lists them.
+pub fn off_after_names() -> Vec<String> {
+    OFF_AFTER_CHOICES.iter().map(|&m| minutes(m)).collect()
+}
+
+/// Where the saved `off_after` is in `OFF_AFTER_CHOICES`.
+pub fn off_after_choice(config: Config) -> usize {
+    OFF_AFTER_CHOICES.iter().position(|&m| m == config.off_after).unwrap_or(1)
+}
+
+/// The toast when it turned itself off.
+pub fn turned_off_note() -> String {
+    format!("Stealth mode turned off after {} without playing", minutes(config().off_after))
+}
+
+fn minutes(m: u32) -> String {
+    match m {
+        60 => "an hour".to_string(),
+        m => format!("{m} minutes"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_says_what_is_hidden() {
+        let all = Config { friends: true, discord: true, lastfm: true, off_after: 10 };
+        assert_eq!(line(false, all), "Hide from friends, Discord and Last.fm");
+        assert_eq!(line(true, Config { discord: false, ..all }), "Hidden from friends and Last.fm");
+        assert_eq!(line(true, Config { friends: false, lastfm: false, off_after: 60, ..all }), "Hidden from Discord");
+        assert_eq!(line(false, Config { friends: false, discord: false, lastfm: false, ..all }), "Hides nothing: pick what in Settings");
+    }
 
     #[test]
     fn it_turns_off_after_a_quiet_while_and_playing_keeps_it_on() {

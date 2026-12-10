@@ -1,8 +1,11 @@
-//! Song analyses shared through the Tonearm account. A build with the
-//! neural network for bar starts (the computer's) uploads each analysis it
-//! makes, and the ones it made before; a build without (the phone's) takes
-//! those instead of working out its own rougher one. Any number of
-//! computers can share: the latest analysis of a song replaces the last.
+//! Song analyses shared by the whole community (docs/community-analysis.md):
+//! one per song on the server for every user, so a song is only ever worked
+//! out once. A build with the neural network for bar starts (the
+//! computer's) uploads each analysis it makes, and the ones it made before.
+//! Every build asks the server before working a song out: the phone takes
+//! the computer's analysis instead of its own rougher one, and a computer
+//! skips the work when someone has already done it. The first analysis of a
+//! song is kept; only one from a newer analyzer replaces it.
 
 use crate::analysis::Analysis;
 use crate::{account, library, store};
@@ -13,6 +16,12 @@ use std::sync::Mutex;
 /// The version a shared analysis has to be to be worth taking: one made
 /// with the neural network.
 const SHARED_VERSION: u32 = 4;
+
+/// The version a shared analysis has to be for this build to use it in
+/// place of working the song out: its own analyzer's on a computer (an
+/// older one is replaced by working it out again, then sharing that), any
+/// shared one on the phone.
+const GOOD_ENOUGH: u32 = if cfg!(feature = "beat-model") { crate::analysis::ANALYZER_VERSION } else { SHARED_VERSION };
 
 fn round(x: f32) -> f64 {
     ((x as f64) * 10_000.0).round() / 10_000.0
@@ -141,13 +150,13 @@ static BACK_OFF: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// Songs waiting to be asked about in the background.
 static WANTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Whether a build without the neural network should ask the account for
-/// a song's analysis: signed in, not asked yet, and nothing as good here.
+/// Whether to ask the community for a song's analysis: signed in, not
+/// asked yet, and nothing good enough here.
 fn worth_asking(video_id: &str) -> bool {
-    if cfg!(feature = "beat-model") || account::token().is_none() {
+    if account::token().is_none() {
         return false;
     }
-    if library::analysis_version(video_id).unwrap_or(0) >= SHARED_VERSION {
+    if library::analysis_version(video_id).unwrap_or(0) >= GOOD_ENOUGH {
         return false;
     }
     if BACK_OFF.lock().unwrap().is_some_and(|until| std::time::Instant::now() < until) {
@@ -156,8 +165,9 @@ fn worth_asking(video_id: &str) -> bool {
     !ASKED.lock().unwrap().get_or_insert_with(HashSet::new).contains(video_id)
 }
 
-/// Asks the account for these songs' analyses and keeps those better than
-/// what's here. Waits for the answer. The ids it found.
+/// Asks the community for these songs' analyses and keeps those better
+/// than what's here. Waits for the answer. The ids found good enough to
+/// use in place of working them out.
 fn fetch(ids: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     let Some(token) = account::token() else { return found };
@@ -182,21 +192,24 @@ fn fetch(ids: &[String]) -> Vec<String> {
             let data = entry["data"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
             if let Some(analysis) = data.as_ref().and_then(from_json) {
                 library::save_analysis_as(id, &analysis, version);
-                found.push(id.clone());
+                if version >= GOOD_ENOUGH {
+                    found.push(id.clone());
+                }
             }
         }
     }
     found
 }
 
-/// Asks the account for one song's analysis before working it out here,
+/// Asks the community for one song's analysis before working it out here,
 /// waiting for the answer. Whether it came.
 pub(crate) fn fetch_now(video_id: &str) -> bool {
     worth_asking(video_id) && !fetch(&[video_id.to_string()]).is_empty()
 }
 
-/// Asks the account for a song's analysis in the background, for a song
-/// that already has a rougher one here. Each found is announced as done.
+/// Asks the community for a song's analysis in the background: songs
+/// coming up, asked about together ahead of their turn, and songs with only
+/// a rougher one here. Each found is announced as done.
 pub(crate) fn want(video_id: &str) {
     if !worth_asking(video_id) {
         return;

@@ -255,6 +255,8 @@ fun App(core: Core, controller: MediaController?) {
                 runCatching { core.takeCastNote() }.getOrNull()?.let { toast = it }
                 // "Sam added Guide Light", "The host ended the Party".
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
+                Stealth.refresh(core)
+                runCatching { core.takeStealthNote() }.getOrNull()?.let { toast = it }
                 runCatching { core.sleepTimer() }.getOrNull()?.let { now ->
                     val before = sleep
                     if (before != null && now.stops > before.stops) toast = "Sleep timer stopped the music"
@@ -578,18 +580,12 @@ fun App(core: Core, controller: MediaController?) {
     }
 
     val stack = stacks.getValue(tab)
-    // Friends, Settings and the profile, at the top of Home, Explore and
-    // Library alike.
-    val headerButtons: @Composable RowScope.() -> Unit = {
-        HeaderButtons(
-            core,
-            onFriends = { stack.add(Route(FRIENDS_ROUTE, null, "Friends")) },
-            onSettings = { stack.add(Route(SettingsPages.root, null, "Settings")) },
-            onAccount = { stack.add(Route(PROFILE_ROUTE, null, "Profile")) },
-        )
-    }
-    BackHandler(enabled = mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    // The account's picture, opening the sidebar, at the top of Home,
+    // Explore and Library alike.
+    val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
+            Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
             newOpen -> newOpen = false
             artistMixOpen -> artistMixOpen = false
@@ -610,7 +606,7 @@ fun App(core: Core, controller: MediaController?) {
     var below by remember { mutableIntStateOf(0) }
     CompositionLocalProvider(LocalDownloads provides downloads) {
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().pushedBy(Sidebar.panel)) {
             // The pages end above the mini-player and tabs, so a page that
             // makes room for the keyboard counts only the part of it that
             // reaches higher than they do.
@@ -936,6 +932,22 @@ fun App(core: Core, controller: MediaController?) {
                 },
             )
         }
+        // The profile sidebar, from the right edge over everything, the
+        // page pushed aside under it (`pushedBy` above).
+        SidePanel(Sidebar.panel) {
+            val go = { route: Route ->
+                Sidebar.panel.open = false
+                nowPlayingOpen = false
+                stacks.getValue(tab).add(route)
+            }
+            SidebarContent(
+                core,
+                onProfile = { go(Route(PROFILE_ROUTE, null, "Profile")) },
+                onFriends = { go(Route(FRIENDS_ROUTE, null, "Friends")) },
+                onSettings = { go(Route(SettingsPages.root, null, "Settings")) },
+                onToast = { toast = it },
+            )
+        }
         // The sleep timer's sheet, the same way.
         Sheet(sleepOpen, { sleepOpen = false }) {
                 SleepSheet(sleepOptions, sleep) { choice ->
@@ -1091,41 +1103,6 @@ fun TabHeading(title: String, trailing: (@Composable RowScope.() -> Unit)? = nul
     ) {
         Title(title, size = 28.sp, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
         trailing?.invoke(this)
-    }
-}
-
-/**
- * The top of Home, Explore and Library, right of the title: Friend
- * activity (with a dot while a friend request waits), Settings, and the
- * account's picture, which opens the profile. The same on each tab, so
- * they stay put as the tabs change.
- */
-@Composable
-fun HeaderButtons(core: Core, onFriends: () -> Unit, onSettings: () -> Unit, onAccount: () -> Unit) {
-    val account = rememberAccount(core)
-    val friends = rememberFriends(core)
-    Box(
-        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onFriends),
-        contentAlignment = Alignment.Center,
-    ) {
-        FriendsIcon(24.dp, Tonearm.text)
-        if (friends?.requests?.isNotEmpty() == true) {
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp).size(9.dp).clip(CircleShape).background(Tonearm.accent))
-        }
-    }
-    Box(
-        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSettings),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Icons.settings, size = 24.sp, color = Tonearm.text)
-    }
-    // The account's picture right of the gear, as the desktop's account
-    // box.
-    Box(
-        Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onAccount),
-        contentAlignment = Alignment.Center,
-    ) {
-        AccountPhoto(account, 32.dp, Tonearm.iconShape)
     }
 }
 

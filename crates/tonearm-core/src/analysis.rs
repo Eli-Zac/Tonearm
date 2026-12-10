@@ -547,8 +547,9 @@ fn worker() -> std::sync::MutexGuard<'static, Worker> {
                         }
                     };
                     let video_id = job.video_id;
-                    // Another device of the account may have done it better.
-                    if crate::analysis_share::fetch_now(&video_id) {
+                    // Someone may have done it already: asked ahead of
+                    // its turn (`queue`), or asked now.
+                    if crate::library::has_analysis(&video_id) || crate::analysis_share::fetch_now(&video_id) {
                         worker().current = None;
                         EVENTS.emit(Event::Ready(video_id));
                         continue;
@@ -698,6 +699,9 @@ fn queue(video_id: &str, priority: Priority, audio: impl FnOnce() -> Option<Audi
     };
     worker.enqueue(Job { video_id: video_id.to_string(), audio, priority });
     drop(worker);
+    // Asked of the community now, with the other songs coming up, so the
+    // worker finds it done when its turn comes.
+    crate::analysis_share::want(video_id);
     WAKE.notify_one();
 }
 

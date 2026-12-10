@@ -14,6 +14,11 @@ fn set_icon() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/tonearm.ico");
+        // The name Windows shows for the app: a browser's "Open Tonearm"
+        // for a tonearm:// link, Task Manager, Open with. Left alone it is
+        // the package's, lower case.
+        res.set("FileDescription", "Tonearm");
+        res.set("ProductName", "Tonearm");
         if let Err(e) = res.compile() {
             // A missing resource compiler should not stop the build.
             println!("cargo:warning=No app icon in the exe: {e}");

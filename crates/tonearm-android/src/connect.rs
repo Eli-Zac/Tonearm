@@ -46,6 +46,18 @@ pub struct ConnectView {
 }
 
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
+
+/// This phone turned stealth mode on or off: the account's other devices follow.
+pub(crate) fn send_stealth(on: bool) {
+    if let Some(link) = LINK.lock().unwrap().as_mut() {
+        link.set_stealth(on);
+    }
+}
+
+/// Whether another of the account's devices plays now.
+pub(crate) fn others_playing() -> bool {
+    LINK.lock().unwrap().as_ref().is_some_and(Link::others_playing)
+}
 /// The link's thread should stop.
 static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 /// The Devices lines as last shown, and a count bumped when they change.
@@ -323,6 +335,7 @@ impl Tonearm {
             }
             Todo::Friends(update) => crate::friends::update(update),
             Todo::Party(ticket) => self.clone().party_from_account(ticket),
+            Todo::Stealth(on) => self.stealth_follow(on),
         }
     }
 

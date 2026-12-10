@@ -114,6 +114,7 @@ object SettingsPages {
     const val playback = "tonearm:settings/playback"
     const val customization = "tonearm:settings/customization"
     const val storage = "tonearm:settings/storage"
+    const val stealth = "tonearm:settings/stealth"
     const val signIn = "tonearm:settings/sign-in"
     const val spotifySignIn = "tonearm:settings/spotify-sign-in"
 
@@ -158,6 +159,7 @@ fun SettingsScreen(
                 SettingsPages.playback -> "Playback"
                 SettingsPages.customization -> "Customization"
                 SettingsPages.storage -> "Storage and history"
+                SettingsPages.stealth -> "Stealth mode"
                 else -> "Settings"
             },
             onBack = onBack,
@@ -172,8 +174,56 @@ fun SettingsScreen(
                 SettingsPages.playback -> PlaybackPage(core)
                 SettingsPages.customization -> CustomizationPage(core)
                 SettingsPages.storage -> StoragePage(core, onToast)
+                SettingsPages.stealth -> StealthPage(core, onToast)
                 else -> RootPage(core, onOpen)
             }
+        }
+    }
+}
+
+/** Stealth mode's page: its switch, what it hides, and when it turns
+ *  itself off. The same switch is in the header's menu. */
+@Composable
+private fun StealthPage(core: Core, onToast: (String) -> Unit) {
+    LaunchedEffect(Unit) { Stealth.refresh(core) }
+    val view = Stealth.view ?: return
+    Card {
+        SwitchSetting(
+            "Stealth mode",
+            view.on,
+            Modifier.padding(20.dp),
+            subtitle = "Hides what you play from what is switched on below. It is also in the sidebar from your picture at the top of Home, and always off when Tonearm starts.",
+        ) { on ->
+            Stealth.set(core, on)
+            onToast(if (on) "Stealth mode on" else "Stealth mode off")
+        }
+    }
+    Card {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SwitchSetting("Hide from friends", view.friends, subtitle = "Friend activity shows nothing new from you.") {
+                core.setStealthHides(0u, it)
+                Stealth.refresh(core)
+            }
+            SwitchSetting("Hide from Discord", view.discord, subtitle = "Your Discord status doesn't show the song.") {
+                core.setStealthHides(1u, it)
+                Stealth.refresh(core)
+            }
+            SwitchSetting("Hide from Last.fm", view.lastfm, subtitle = "Songs aren't scrobbled or shown as now playing.") {
+                core.setStealthHides(2u, it)
+                Stealth.refresh(core)
+            }
+        }
+    }
+    Card {
+        ChoiceSetting(
+            "Turn off after",
+            "Stealth mode turns itself off once nothing has played for this long, as Tonearm Connect lets go of a device.",
+            view.offAfter.map { "$it without playing" },
+            view.offAfterChoice.toInt(),
+            Modifier.padding(20.dp),
+        ) {
+            core.setStealthOffAfter(it.toUInt())
+            Stealth.refresh(core)
         }
     }
 }
@@ -287,6 +337,9 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     }
     SubpageRow(title = "Storage and history", subtitle = "", icon = Icons.download) {
         onOpen(SettingsPages.storage)
+    }
+    SubpageRow(title = "Stealth mode", subtitle = Stealth.view?.line ?: "", logo = R.drawable.ic_stealth) {
+        onOpen(SettingsPages.stealth)
     }
     val context = LocalContext.current
     val version = remember { Updater.current(context) }
@@ -964,7 +1017,8 @@ internal fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit
 }
 
 /** A row that opens a sub page: an icon tile (or a logo on its brand
- *  colour), its title and a line under it, and an arrow. */
+ *  colour, or [leading] drawn in it), its title and a line under it, and
+ *  an arrow, or [trailing] in its place (the sidebar's stealth switch). */
 @Composable
 internal fun SubpageRow(
     title: String,
@@ -972,6 +1026,8 @@ internal fun SubpageRow(
     icon: String? = null,
     @DrawableRes logo: Int? = null,
     brand: Color? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
@@ -987,7 +1043,9 @@ internal fun SubpageRow(
             Modifier.size(36.dp).clip(Tonearm.iconShape).background(brand ?: Color(0x14FFFFFF)),
             contentAlignment = Alignment.Center,
         ) {
-            if (logo != null) {
+            if (leading != null) {
+                leading()
+            } else if (logo != null) {
                 Image(painterResource(logo), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Color.White))
             } else if (icon != null) {
                 Icon(icon, size = 20.sp)
@@ -1005,7 +1063,7 @@ internal fun SubpageRow(
                 if (subtitle == null) TextSkeleton(0.55f, 14.dp) else Dim(subtitle, 14.sp)
             }
         }
-        Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+        if (trailing != null) trailing() else Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
     }
 }
 

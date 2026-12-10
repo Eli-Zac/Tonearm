@@ -11,7 +11,9 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -147,6 +149,100 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
                 onDragStopped = { speed -> settle(speed) },
             )
             // Taps on the sheet itself stay on it.
+            .pointerInput(Unit) { detectTapGestures { } },
+    ) {
+        content()
+    }
+}
+
+/**
+ * Whether a side panel is open, and how far out it is drawn: 0 hidden, 1
+ * all the way. Kept outside the panel so the page it pushes aside can
+ * follow it (`pushedBy`).
+ */
+@Stable
+class SidePanelState {
+    var open by mutableStateOf(false)
+
+    /** How far out it is drawn, 0 to 1. */
+    var fraction by mutableFloatStateOf(0f)
+        internal set
+
+    /** Its width in pixels, once laid out. */
+    var widthPx by mutableFloatStateOf(0f)
+        internal set
+
+    /** Let go by a drag, which carries it the rest of the way itself. */
+    internal var flung = false
+
+    /** Whether it is drawn at all. Read while composing, it changes only
+     *  as it opens or finishes closing, not on every frame of a drag. */
+    internal val shown by derivedStateOf { open || fraction > 0f }
+}
+
+/** Moves the page aside as [panel] comes out, as Spotify's sidebar does. */
+fun Modifier.pushedBy(panel: SidePanelState): Modifier = graphicsLayer { translationX = -panel.fraction * panel.widthPx }
+
+/**
+ * A panel over the whole app from the right edge (the profile sidebar),
+ * the side counterpart of [Sheet]: the page dimmed behind it (a tap there
+ * closes it), the panel sliding in, and dragged to the right to close. It
+ * follows the finger; let go past a quarter of its width, or with a flick
+ * to the right, and it slides away, otherwise it springs back. The page
+ * moves aside with it through [pushedBy]. Back closing it is App's.
+ */
+@Composable
+fun androidx.compose.foundation.layout.BoxScope.SidePanel(state: SidePanelState, content: @Composable () -> Unit) {
+    val flick = with(LocalDensity.current) { 1000.dp.toPx() }
+    // Opened or closed by a tap or Back. A drag that lets go settles it
+    // itself, at the speed the finger had.
+    LaunchedEffect(state.open) {
+        if (state.flung) return@LaunchedEffect
+        animate(state.fraction, if (state.open) 1f else 0f, animationSpec = tween(260, easing = FastOutSlowInEasing)) { v, _ ->
+            state.fraction = v
+        }
+    }
+    if (!state.shown) return
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { alpha = state.fraction }
+            .background(androidx.compose.ui.graphics.Color(0x99000000))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+            ) { state.open = false },
+    )
+    Box(
+        Modifier.align(androidx.compose.ui.Alignment.CenterEnd)
+            .fillMaxHeight()
+            .fillMaxWidth(0.86f)
+            .onSizeChanged { state.widthPx = it.width.toFloat() }
+            .graphicsLayer { translationX = (1f - state.fraction) * size.width }
+            .background(Tonearm.raised)
+            .draggable(
+                orientation = Orientation.Horizontal,
+                state = rememberDraggableState { dx ->
+                    if (state.widthPx > 0f) state.fraction = (state.fraction - dx / state.widthPx).coerceIn(0f, 1f)
+                },
+                onDragStopped = { speed ->
+                    // Out past three quarters, or flicked to the left, it
+                    // stays; otherwise it closes. Either way it goes on at
+                    // the finger's speed (to the right is closing), with
+                    // no bounce, rather than a fixed-length slide.
+                    val close = speed > flick || (state.fraction < 0.75f && speed > -flick)
+                    val velocity = if (state.widthPx > 0f) -speed / state.widthPx else 0f
+                    val settle = spring<Float>(dampingRatio = 1f, stiffness = 500f)
+                    state.flung = true
+                    if (close) state.open = false
+                    try {
+                        animate(state.fraction, if (close) 0f else 1f, velocity, settle) { v, _ -> state.fraction = v.coerceIn(0f, 1f) }
+                    } finally {
+                        state.flung = false
+                    }
+                },
+            )
+            // Every touch on the panel is its own: none falls through to
+            // the dimmed page behind, whose tap would close it.
             .pointerInput(Unit) { detectTapGestures { } },
     ) {
         content()

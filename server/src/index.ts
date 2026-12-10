@@ -390,9 +390,18 @@ async function writeSettings(s: Session, env: Env, req: Request): Promise<Respon
   return json({ now, settings: stored });
 }
 
+// Song analyses, shared by the whole community (docs/community-analysis.md):
+// one per song for every user, so each song is only ever worked out once.
+// The analysis is in R2 at analysis/<video id>.json; community_analyses
+// keeps its analyzer version and who sent it.
 const MAX_ANALYSIS = 128 * 1024; // one song's, as JSON
-const MAX_ANALYSES = 5000; // an account's; the oldest go past this
 const MAX_ANALYSIS_IDS = 50; // asked for at once
+// The analyzer an analysis has to come from to be shared: the computer
+// app's, with the neural network for bar starts (core analysis_share).
+const SHARED_ANALYZER = 4;
+// New songs (or newer versions of songs) one account may add in a day.
+const ANALYSES_PER_DAY = 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const cleanVideoId = (value: unknown): string => {
   const id = String(value ?? "");
@@ -400,44 +409,106 @@ const cleanVideoId = (value: unknown): string => {
   return id;
 };
 
-// PUT /v1/analysis/<video id> {version, data}  ->  {}
-// Kept unless a newer analyzer's is already there.
+const analysisKey = (videoId: string) => `analysis/${videoId}.json`;
+
+const ascending = (list: unknown, max: number): boolean =>
+  Array.isArray(list) &&
+  list.every((x, i) => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= max && (i === 0 || x >= list[i - 1]));
+
+/** Why an analysis doesn't make sense, or null when it does. */
+function badAnalysis(data: string): string | null {
+  let a: any;
+  try {
+    a = JSON.parse(data);
+  } catch {
+    return "not JSON";
+  }
+  if (!a || typeof a !== "object") return "not an analysis";
+  const length = Number(a.length);
+  if (!(length > 5 && length < 4 * 60 * 60)) return "odd length";
+  const bpm = Number(a.bpm);
+  if (!(bpm >= 50 && bpm <= 220)) return "tempo out of range";
+  if (!ascending(a.beats, length + 1) || a.beats.length < 8) return "beats out of order";
+  if (a.downbeats != null && !ascending(a.downbeats, length + 1)) return "bars out of order";
+  if (a.waveform != null && (typeof a.waveform !== "string" || !/^[0-9a-f]*$/.test(a.waveform))) return "odd waveform";
+  return null;
+}
+
+/** Puts an analysis in the community's, unless one as new is there. */
+async function keepAnalysis(env: Env, videoId: string, version: number, data: string, account: string | null, now: number) {
+  await env.CLIPS.put(analysisKey(videoId), data, { httpMetadata: { contentType: "application/json" } });
+  await env.DB.prepare(
+    `INSERT INTO community_analyses (video_id, version, account_id, updated, size) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(video_id) DO UPDATE SET version = excluded.version, account_id = excluded.account_id,
+       updated = excluded.updated, size = excluded.size
+     WHERE excluded.version > community_analyses.version`,
+  )
+    .bind(videoId, version, account, now, data.length)
+    .run();
+}
+
+// PUT /v1/analysis/<video id> {version, data}  ->  {kept, reason?}
+// Into the community's: the first one of a song is kept, and only an
+// analysis from a newer analyzer replaces it. One that isn't kept answers
+// 200 all the same, so an app sharing its backlog carries on past it.
 async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string): Promise<Response> {
   const input = await body(req);
   const version = Math.floor(Number(input.version));
   if (!(version > 0 && version < 1000)) throw new Fail(400, "bad version");
   const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
   if (data.length > MAX_ANALYSIS) throw new Fail(413, "analysis too large");
+  if (version < SHARED_ANALYZER) return json({ kept: false, reason: "only the computer app's analyses are shared" });
+  const there: any = await env.DB.prepare("SELECT version FROM community_analyses WHERE video_id = ?").bind(videoId).first();
+  if (there && there.version >= version) return json({ kept: false, reason: "already shared" });
+  const bad = badAnalysis(data);
+  if (bad) return json({ kept: false, reason: bad });
   const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO analyses (account_id, video_id, version, data, updated) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(account_id, video_id) DO UPDATE SET version = excluded.version,
-         data = excluded.data, updated = excluded.updated
-       WHERE excluded.version >= analyses.version`,
-    ).bind(s.account_id, videoId, version, data, now),
-    env.DB.prepare(
-      `DELETE FROM analyses WHERE account_id = ? AND video_id IN (
-         SELECT video_id FROM analyses WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)`,
-    ).bind(s.account_id, s.account_id, MAX_ANALYSES),
-  ]);
-  return json({});
+  const today: any = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM community_analyses WHERE account_id = ? AND updated > ?",
+  )
+    .bind(s.account_id, now - DAY_MS)
+    .first();
+  if ((today?.n ?? 0) >= ANALYSES_PER_DAY) throw new Fail(429, "that's enough songs for today");
+  await keepAnalysis(env, videoId, version, data, s.account_id, now);
+  return json({ kept: true });
 }
 
 // GET /v1/analysis?ids=a,b,c  ->  {analyses: {<id>: {version, data}}}, only those kept
+// A song the community hasn't got yet, but one account shared before
+// sharing was the community's (the analyses table), is brought over the
+// first time it's asked for.
 async function readAnalyses(s: Session, env: Env, url: URL): Promise<Response> {
   const ids = [...new Set((url.searchParams.get("ids") ?? "").split(",").filter(Boolean))];
   if (ids.length > MAX_ANALYSIS_IDS) throw new Fail(413, "too many songs at once");
   ids.forEach(cleanVideoId);
   const analyses: Record<string, { version: number; data: string }> = {};
-  if (ids.length) {
-    const { results } = await env.DB.prepare(
-      `SELECT video_id, version, data FROM analyses
-       WHERE account_id = ? AND video_id IN (${ids.map(() => "?").join(",")})`,
+  if (!ids.length) return json({ analyses });
+  const marks = ids.map(() => "?").join(",");
+  const { results } = await env.DB.prepare(`SELECT video_id, version FROM community_analyses WHERE video_id IN (${marks})`)
+    .bind(...ids)
+    .all();
+  const found = new Map<string, number>((results as any[]).map((row) => [row.video_id, row.version]));
+  await Promise.all(
+    [...found].map(async ([id, version]) => {
+      const object = await env.CLIPS.get(analysisKey(id));
+      if (object) analyses[id] = { version, data: await object.text() };
+    }),
+  );
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) {
+    const { results: old } = await env.DB.prepare(
+      `SELECT video_id, version, data, account_id FROM analyses
+       WHERE video_id IN (${missing.map(() => "?").join(",")}) AND version >= ?
+       ORDER BY version DESC, updated ASC`,
     )
-      .bind(s.account_id, ...ids)
+      .bind(...missing, SHARED_ANALYZER)
       .all();
-    for (const row of results as any[]) analyses[row.video_id] = { version: row.version, data: row.data };
+    const now = Date.now();
+    for (const row of old as any[]) {
+      if (analyses[row.video_id] || badAnalysis(row.data)) continue;
+      await keepAnalysis(env, row.video_id, row.version, row.data, row.account_id, now);
+      analyses[row.video_id] = { version: row.version, data: row.data };
+    }
   }
   return json({ analyses });
 }

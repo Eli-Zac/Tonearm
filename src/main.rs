@@ -4462,18 +4462,18 @@ impl App {
             (true, false, false) if key(Key::UpArrow) => self.set_volume(self.ui.get_volume() + 0.1),
             (true, false, false) if key(Key::DownArrow) => self.set_volume(self.ui.get_volume() - 0.1),
             (true, false, false) if text.eq_ignore_ascii_case("s") => self.toggle_shuffle(),
-            (true, false, false) if text.eq_ignore_ascii_case("r") => self.cycle_repeat(),
+            (true, false, false) if text.eq_ignore_ascii_case("r") => self.refresh_page(),
             (true, false, false) if text.eq_ignore_ascii_case("l") || text.eq_ignore_ascii_case("k") => {
                 self.ui.invoke_focus_search();
             }
             (false, true, true) if text.eq_ignore_ascii_case("b") => self.toggle_like(),
-            (true, true, false) if text.eq_ignore_ascii_case("r") => self.refresh_page(),
+            (true, true, false) if text.eq_ignore_ascii_case("r") => self.cycle_repeat(),
             _ => return false,
         }
         true
     }
 
-    /// Ctrl+Shift+R, as a browser's reload: the page shown loads again,
+    /// Ctrl+R, as a browser's reload: the page shown loads again,
     /// fresh from YouTube Music, not from what was kept (Home and its chips
     /// are kept for ten minutes). What plays goes on.
     fn refresh_page(self: &Rc<Self>) {

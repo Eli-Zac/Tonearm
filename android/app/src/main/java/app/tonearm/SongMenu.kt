@@ -150,7 +150,7 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             // A song up next in the queue: first of all, it can go.
             request.queueIndex?.let { at ->
                 Column(Modifier.padding(top = 6.dp)) {
-                    Entry(Icons.trash, "Remove from queue") {
+                    MenuEntry(Icons.trash, "Remove from queue") {
                         onClose()
                         host.run { core.removeFromQueue(at.toUInt()); null }
                     }
@@ -162,9 +162,9 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             // sheet, as the desktop's.
             if (ownList) {
                 Column(Modifier.padding(bottom = 6.dp)) {
-                    Entry(Icons.edit, "Edit playlist") {
+                    MenuEntry(Icons.edit, "Edit playlist") {
                         // Still loading: it opens once the page is in.
-                        val header = edit ?: return@Entry
+                        val header = edit ?: return@MenuEntry
                         onClose()
                         host.editPlaylist(header)
                     }
@@ -173,7 +173,7 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                     // were liked in.
                     val id = (edit?.playlistId ?: listId)?.removePrefix("VL")?.takeIf { request.onPage }
                     if (id != null && id != "LM") {
-                        Entry(Icons.edit, "Edit order") {
+                        MenuEntry(Icons.edit, "Edit order") {
                             onClose()
                             EditOrder.flow.tryEmit(id)
                         }
@@ -271,7 +271,7 @@ private fun Entries(
         }
     }
     Column(Modifier.padding(vertical = 6.dp)) {
-        lines.forEach { line -> Entry(glyph(line.icon), line.label) { pick(line) } }
+        lines.forEach { line -> MenuEntry(glyph(line.icon), line.label) { pick(line) } }
     }
 }
 
@@ -289,10 +289,10 @@ private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -
         }
         else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(vertical = 6.dp)) {
             items(list) { playlist ->
-                Entry(Icons.library, playlist.name) {
+                MenuEntry(Icons.library, playlist.name) {
                     onClose()
-                    val id = playlist.id ?: return@Entry
-                    val video = item.videoId ?: return@Entry
+                    val id = playlist.id ?: return@MenuEntry
+                    val video = item.videoId ?: return@MenuEntry
                     host.run {
                         val place = core.addToPlaylist(id, video)
                         // Its page shows the song: at once if open, else
@@ -306,14 +306,32 @@ private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -
     }
 }
 
+/** A menu's row, the song menu's and the sidebar's: an icon, its label
+ *  (with a line under it when given), and [trailing] at the end (the
+ *  sidebar's stealth switch). No box: rows sit straight on the sheet. */
 @Composable
-private fun Entry(glyph: String, label: String, onClick: () -> Unit) {
+internal fun MenuEntry(
+    label: String,
+    onClick: () -> Unit,
+    subtitle: String = "",
+    trailing: (@Composable () -> Unit)? = null,
+    icon: @Composable () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(glyph, size = 22.sp, color = Tonearm.dim)
+        icon()
         Spacer(Modifier.width(18.dp))
-        Title(label, size = 16.sp, weight = FontWeight.Medium)
+        Column(Modifier.weight(1f)) {
+            Title(label, size = 16.sp, weight = FontWeight.Medium)
+            if (subtitle.isNotEmpty()) Dim(subtitle, 13.sp)
+        }
+        trailing?.invoke()
     }
 }
+
+/** A menu's row with an icon from the icon font. */
+@Composable
+internal fun MenuEntry(glyph: String, label: String, onClick: () -> Unit) =
+    MenuEntry(label, onClick) { Icon(glyph, size = 22.sp, color = Tonearm.dim) }

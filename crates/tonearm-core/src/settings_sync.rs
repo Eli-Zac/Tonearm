@@ -19,7 +19,7 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "crossfade",
     "crossfade-manual",
     "crossfade-mode",
@@ -33,6 +33,8 @@ const KEYS: [&str; 13] = [
     "cast-cover",
     "cast-titles",
     "cast-queue",
+    // What stealth mode hides and when it turns off (`stealth::config`).
+    "stealth",
 ];
 /// Settings kept inside the services settings (with keys and sign-ins that
 /// never sync): the account key, and the field it is.

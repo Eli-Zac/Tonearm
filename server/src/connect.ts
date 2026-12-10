@@ -188,6 +188,8 @@ export class ConnectHub extends DurableObject {
   /** A device is gone: forget what it played, and tell the others. */
   private async forget(id: string, skip?: (ws: any) => boolean) {
     await this.ctx.storage.delete(`state:${id}`);
+    // The account's last device went: stealth mode ends with it.
+    if (this.devices(skip).length === 0) await this.ctx.storage.delete("stealth");
     const message = { type: "state", from: id, state: null, state_at: Date.now() };
     for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, message);
     await this.activityChanged();
@@ -336,7 +338,8 @@ export class ConnectHub extends DurableObject {
       this.ctx.acceptWebSocket(server, [id]);
       server.serializeAttachment({ ...info, seen: Date.now() });
       const party = (await this.ctx.storage.get("party")) ?? null;
-      this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states(), party });
+      const stealth = (await this.ctx.storage.get("stealth")) === true;
+      this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states(), party, stealth });
       this.broadcastDevices();
       await this.armAlarm();
       return new Response(null, { status: 101, webSocket: client } as any);
@@ -419,6 +422,20 @@ export class ConnectHub extends DurableObject {
         if (party) await storage.put("party", party);
         else await storage.delete("party");
         this.broadcast({ type: "party", party }, ws);
+        return;
+      }
+
+      // Stealth mode, for every device of the account at once: on or off.
+      // Kept while any device is online (see `forget`), so it is always
+      // off when the account's first device opens.
+      case "stealth": {
+        if (typeof message.on !== "boolean") {
+          this.send(ws, { type: "error", error: "say on or off" });
+          return;
+        }
+        if (message.on) await storage.put("stealth", true);
+        else await storage.delete("stealth");
+        this.broadcast({ type: "stealth", on: message.on }, ws);
         return;
       }
 

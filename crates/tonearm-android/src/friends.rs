@@ -165,6 +165,14 @@ static VERSION: AtomicU64 = AtomicU64::new(0);
 static FETCHING: AtomicBool = AtomicBool::new(false);
 static POLLING: AtomicBool = AtomicBool::new(false);
 
+/// Stealth mode's private session until `until`, or its end. Blocks.
+pub(crate) fn set_private_until(until: Option<u64>) {
+    if let Ok(me) = friends::change(serde_json::json!({ "private_until": until })) {
+        with(|state| state.book.me = Some(me));
+        bump();
+    }
+}
+
 fn bump() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
@@ -505,16 +513,6 @@ impl Tonearm {
             songs: rows(&stats.songs),
             albums: rows(&stats.albums),
         })
-    }
-
-    /// A private session until the end of today (`offset_s`: the phone's
-    /// zone from UTC, in seconds), or its end. Blocks.
-    pub fn friends_set_private(&self, on: bool, offset_s: i64) -> Result<(), TonearmError> {
-        let until = on.then(|| friends::end_of_day(party::now_ms(), offset_s));
-        let me = friends::change(serde_json::json!({ "private_until": until })).map_err(failed)?;
-        with(|state| state.book.me = Some(me));
-        bump();
-        Ok(())
     }
 
     /// The profile picture: a small JPEG or WebP, or None to take it away. Blocks.

@@ -163,9 +163,6 @@ internal fun pictureFrom(url: String): ByteArray? = runCatching {
     null
 }.getOrNull()
 
-/** The phone's zone from UTC in seconds, for a private session "until the end of today". */
-internal fun utcOffsetSeconds(): Long = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000L
-
 /**
  * Friend activity: a card to start a Party, friend requests, then each
  * friend's name, how long ago, "Song • Artist", and a line for a Party.
@@ -464,7 +461,7 @@ internal fun InviteFriends(core: Core) {
 
 /** Three still bars, as the desktop shows a friend listening now. */
 @Composable
-private fun Bars(color: Color) {
+internal fun Bars(color: Color) {
     Row(Modifier.height(12.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         listOf(0.5f, 0.8f, 0.35f).forEach { h ->
             Box(Modifier.width(3.dp).fillMaxHeight(h).clip(Tonearm.barShape).background(color))
@@ -592,7 +589,8 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
 }
 
 /** The Friends card in Settings > Connections > Tonearm: who friends see, with
- *  Edit profile, Share what I listen to, and a private session. */
+ *  Edit profile, Share what I listen to, and Last.fm stats. Stealth mode,
+ *  in its own Settings page, hides what you play from them. */
 @Composable
 internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: () -> Unit) {
     val view = rememberFriends(core) ?: return
@@ -623,9 +621,6 @@ internal fun FriendsProfileCard(core: Core, onToast: (String) -> Unit, onSetUp: 
             }
             SwitchSetting("Share what I listen to", me.sharing, subtitle = "Friends see what you play, and the Party you host, while Tonearm Connect is on.") { on ->
                 scope.call(onToast) { core.friendsSetSharing(on); null }
-            }
-            SwitchSetting("Private session", me.privateSession, subtitle = "Hides what you play from friends until the end of today.") { on ->
-                scope.call(onToast) { core.friendsSetPrivate(on, utcOffsetSeconds()); null }
             }
             val lastfm = remember(Prefs.version) { core.connections().lastfmUser }
             if (lastfm.isNotEmpty()) {

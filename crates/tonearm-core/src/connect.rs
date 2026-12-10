@@ -61,8 +61,11 @@ impl HandOff {
 pub enum Event {
     /// Connected (again): this device's id, who is online, what each
     /// device that reported one plays (device id, state), and the Party
-    /// the account is in (null for none; see [`Event::Party`]).
-    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value },
+    /// the account is in (null for none; see [`Event::Party`]), and
+    /// whether stealth mode is on for the account.
+    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value, stealth: bool },
+    /// Another device turned stealth mode on or off for the account.
+    Stealth(bool),
     /// Another device changed the Party the account is in: its seat, as
     /// [`Connect::send_party`] sends it, or null when it left.
     Party(Value),
@@ -174,8 +177,10 @@ fn event(v: &Value) -> Option<Event> {
             devices: devices(&v["devices"]),
             states: states(&v["states"]),
             party: v["party"].clone(),
+            stealth: v["stealth"].as_bool().unwrap_or(false),
         },
         "party" => Event::Party(v["party"].clone()),
+        "stealth" => Event::Stealth(v["on"].as_bool()?),
         "devices" => Event::Devices(devices(&v["devices"])),
         "state" => Event::State { from: text(v, "from"), state: v["state"].clone() },
         "command" => Event::Command {
@@ -299,6 +304,12 @@ impl Connect {
         self.socket.send(json!({ "type": "party", "party": seat }));
     }
 
+    /// Stealth mode on or off, for all the account's devices. The hub
+    /// keeps it while any of them is online.
+    pub fn send_stealth(&self, on: bool) {
+        self.socket.send(json!({ "type": "stealth", "on": on }));
+    }
+
     /// Moves what device `from` plays to device `to`; `from` stops once
     /// `to` plays. Either may be this device.
     pub fn transfer(&self, from: &str, to: &str) {
@@ -352,7 +363,7 @@ mod tests {
                 {"name": "no id"}
             ]
         });
-        let Some(Event::Welcome { you, devices, states, party }) = event(&welcome) else { panic!() };
+        let Some(Event::Welcome { you, devices, states, party, .. }) = event(&welcome) else { panic!() };
         assert!(party.is_null());
         assert_eq!(you, "d1");
         assert_eq!(states.len(), 1);

@@ -1,17 +1,15 @@
 //! Stealth mode on Windows: the top bar menu's switch and its Settings page
-//! (core `stealth`). Hiding from friends is the account's private session;
-//! Discord and Last.fm are held back by the services thread.
+//! (core `stealth`). It is on or off for the whole account: turned here,
+//! the other devices follow through the Tonearm Connect hub, and this
+//! computer follows theirs. Hiding from friends is the account's private
+//! session, started and ended by the device that turns it; Discord and
+//! Last.fm are held back by each device's services thread.
 
 use crate::App;
 use std::rc::Rc;
 use std::time::Instant;
 use tonearm_core::services;
-use tonearm_core::stealth::{self, Config, OFF_AFTER_CHOICES};
-
-/// How long a private session stealth mode starts lasts on the account, in
-/// case this computer never gets to end it: it ends it when it turns off,
-/// or when the app starts again.
-const PRIVATE_FOR_MS: u64 = 24 * 60 * 60 * 1000;
+use tonearm_core::stealth::{self, Config, OFF_AFTER_CHOICES, PRIVATE_FOR_MS};
 
 impl App {
     /// At start: always off, and a private session the last run left on
@@ -28,11 +26,11 @@ impl App {
         let config = stealth::config();
         let ui = &self.ui;
         ui.set_stealth_on(stealth::on());
-        ui.set_stealth_line(line(stealth::on(), config).into());
+        ui.set_stealth_line(stealth::line(stealth::on(), config).into());
         ui.set_stealth_friends(config.friends);
         ui.set_stealth_discord(config.discord);
         ui.set_stealth_lastfm(config.lastfm);
-        ui.set_stealth_off_choice(OFF_AFTER_CHOICES.iter().position(|&m| m == config.off_after).unwrap_or(1) as i32);
+        ui.set_stealth_off_choice(stealth::off_after_choice(config) as i32);
     }
 
     /// The menu's row, or the switch on its Settings page.
@@ -45,15 +43,33 @@ impl App {
     fn stealth_set(self: &Rc<Self>, on: bool) {
         let before = stealth::hidden();
         stealth::set_on(on);
-        self.stealth_apply(before);
+        self.stealth_apply(before, true);
+        self.connect_set_stealth(on);
+    }
+
+    /// Another device turned it on or off for the account.
+    pub(crate) fn stealth_follow(self: &Rc<Self>, on: bool) {
+        if stealth::on() == on {
+            return;
+        }
+        let before = stealth::hidden();
+        stealth::set_on(on);
+        self.stealth_apply(before, false);
+        self.toast(if on { "Stealth mode turned on from another device" } else { "Stealth mode turned off from another device" });
     }
 
     /// Brings friends, Discord and Last.fm in line with what is hidden now,
-    /// after `before`.
-    fn stealth_apply(self: &Rc<Self>, before: Config) {
+    /// after `before`. `lead`: this computer turned it, so it starts or
+    /// ends the account's private session; a device following another
+    /// leaves that to the one that turned it.
+    fn stealth_apply(self: &Rc<Self>, before: Config, lead: bool) {
         let now = stealth::hidden();
         if now.friends != before.friends {
-            self.stealth_private(now.friends);
+            if lead {
+                self.stealth_private(now.friends);
+            } else if !now.friends {
+                stealth::note_private(false);
+            }
         }
         if now.discord != before.discord {
             self.services.send(services::Event::StealthChanged);
@@ -81,7 +97,7 @@ impl App {
             _ => config.lastfm = on,
         }
         stealth::set_config(config);
-        self.stealth_apply(before);
+        self.stealth_apply(before, true);
     }
 
     pub(crate) fn stealth_off_changed(self: &Rc<Self>, choice: i32) {
@@ -91,58 +107,18 @@ impl App {
         self.show_stealth();
     }
 
-    /// From the app's tick: off once nothing has played for long enough.
+    /// From the app's tick: off once nothing has played on any of the
+    /// account's devices for long enough.
     pub(crate) fn stealth_tick(self: &Rc<Self>) {
-        let playing = self.ui.get_playing();
+        if !stealth::on() {
+            return;
+        }
+        let playing = self.ui.get_playing() || self.connect_others_playing();
         let before = stealth::hidden();
         if stealth::tick(playing, Instant::now()) {
-            self.stealth_apply(before);
-            self.toast(format!("Stealth mode turned off after {} without playing", minutes(stealth::config().off_after)));
+            self.stealth_apply(before, true);
+            self.connect_set_stealth(false);
+            self.toast(stealth::turned_off_note());
         }
-    }
-}
-
-fn minutes(m: u32) -> String {
-    match m {
-        60 => "an hour".to_string(),
-        m => format!("{m} minutes"),
-    }
-}
-
-/// The line under Stealth mode: what it hides, and when it turns off.
-fn line(on: bool, config: Config) -> String {
-    let mut from = Vec::new();
-    if config.friends {
-        from.push("friends");
-    }
-    if config.discord {
-        from.push("Discord");
-    }
-    if config.lastfm {
-        from.push("Last.fm");
-    }
-    let what = match from.as_slice() {
-        [] => return "Hides nothing: pick what in Settings".to_string(),
-        [one] => one.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    if on {
-        format!("Hidden from {what}")
-    } else {
-        format!("Hide from {what}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_line_says_what_is_hidden() {
-        let all = Config { friends: true, discord: true, lastfm: true, off_after: 10 };
-        assert_eq!(line(false, all), "Hide from friends, Discord and Last.fm");
-        assert_eq!(line(true, Config { discord: false, ..all }), "Hidden from friends and Last.fm");
-        assert_eq!(line(true, Config { friends: false, lastfm: false, off_after: 60, ..all }), "Hidden from Discord");
-        assert_eq!(line(false, Config { friends: false, discord: false, lastfm: false, ..all }), "Hides nothing: pick what in Settings");
     }
 }

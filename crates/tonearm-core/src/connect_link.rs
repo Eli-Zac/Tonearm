@@ -56,6 +56,10 @@ pub enum Todo {
     /// with this ticket, as the account. None: the account left it, so the
     /// app leaves too, without telling the Party (the other device did).
     Party(Option<Ticket>),
+    /// Stealth mode is on or off for the account (another device turned it,
+    /// or it already was when this one came online): the app follows, as
+    /// [`crate::stealth::follow`].
+    Stealth(bool),
 }
 
 /// The account's seat in a Party, as the hub keeps it.
@@ -451,6 +455,10 @@ pub struct Link {
     /// This device changed the Party while the hub couldn't hear it: it is
     /// sent once welcomed, in place of what the hub kept.
     party_unsent: bool,
+    /// Stealth mode as this device last heard or set it, and whether it was
+    /// set while the hub couldn't hear (sent once welcomed, as the Party).
+    stealth: bool,
+    stealth_unsent: bool,
     /// A skip sent as a remote and shown at once: the song it went to, and
     /// until when the active device's states that don't show it yet are
     /// passed over (they came before it heard). Two quick skips then go
@@ -488,6 +496,8 @@ impl Link {
             giving_up: None,
             party: None,
             party_unsent: false,
+            stealth: false,
+            stealth_unsent: false,
             shown_skip: None,
             shown_removed: None,
         }
@@ -512,6 +522,34 @@ impl Link {
         } else {
             self.party_unsent = true;
         }
+    }
+
+    /// This device turned stealth mode on or off: the account's other
+    /// devices follow.
+    pub fn set_stealth(&mut self, on: bool) {
+        if self.stealth == on && !self.stealth_unsent {
+            return;
+        }
+        self.stealth = on;
+        if self.live_now {
+            self.stealth_unsent = false;
+            self.live.send_stealth(on);
+        } else {
+            self.stealth_unsent = true;
+        }
+    }
+
+    fn stealth_from_hub(&mut self, on: bool, todo: &mut Vec<Todo>) {
+        if self.stealth != on {
+            self.stealth = on;
+            todo.push(Todo::Stealth(on));
+        }
+    }
+
+    /// Whether another of the account's devices plays now, so stealth mode
+    /// counts the account as playing (it turns off only when all are quiet).
+    pub fn others_playing(&self) -> bool {
+        self.states.values().any(|state| state["playing"].as_bool() == Some(true))
     }
 
     fn send_party(&mut self) {
@@ -565,7 +603,7 @@ impl Link {
         let mut todo = Vec::new();
         for event in self.live.events() {
             match event {
-                Event::Welcome { you, devices, states, party } => {
+                Event::Welcome { you, devices, states, party, stealth } => {
                     self.states = states.into_iter().filter(|(id, _)| *id != you).collect();
                     self.you = you;
                     self.devices = devices;
@@ -581,8 +619,15 @@ impl Link {
                     } else {
                         self.party_from_hub(seat_from(&party), &mut todo);
                     }
+                    if self.stealth_unsent {
+                        self.stealth_unsent = false;
+                        self.live.send_stealth(self.stealth);
+                    } else {
+                        self.stealth_from_hub(stealth, &mut todo);
+                    }
                 }
                 Event::Party(party) => self.party_from_hub(seat_from(&party), &mut todo),
+                Event::Stealth(on) => self.stealth_from_hub(on, &mut todo),
                 Event::Devices(devices) => {
                     self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));
                     self.devices = devices;

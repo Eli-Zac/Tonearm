@@ -224,6 +224,7 @@ impl App {
                     }
                     self.apply_services("");
                 }
+                "stealth" => self.show_stealth(),
                 "crossfade" => {
                     self.crossfade.set(settings::crossfade());
                     self.ui.set_crossfade_choice(settings::crossfade_choice() as i32);

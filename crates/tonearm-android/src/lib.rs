@@ -42,6 +42,7 @@ mod share;
 mod sleep;
 mod spotify_library;
 mod status;
+mod stealth;
 mod updates;
 mod version;
 pub use cast::{CastDevice, CastKind, CastState};
@@ -401,6 +402,7 @@ impl Tonearm {
         connect::remember(Arc::downgrade(&tonearm));
         connect::begin();
         friends::begin();
+        stealth::begin();
         watch(Arc::downgrade(&tonearm));
         downloads::listen();
         Ok(tonearm)
@@ -1651,6 +1653,7 @@ fn watch(tonearm: Weak<Tonearm>) {
                     tonearm.tick();
                 }
                 tonearm.sleep_tick();
+                tonearm.stealth_tick();
                 if guest {
                     continue;
                 }

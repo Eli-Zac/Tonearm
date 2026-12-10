@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Stealth mode: a ghost, as on Windows. -->
+    <path android:pathData="M5,20.5V11A7,7 0,0 1,19 11V20.5L16.67,18.75L14.33,20.5L12,18.75L9.67,20.5L7.33,18.75ZM9.5,10.5V12M14.5,10.5V12"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

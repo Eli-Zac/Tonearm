@@ -330,7 +330,21 @@ impl App {
             }
             Todo::Friends(update) => self.friends_update(update),
             Todo::Party(ticket) => self.party_from_account(ticket),
+            Todo::Stealth(on) => self.stealth_follow(on),
         }
+    }
+
+    /// This computer turned stealth mode on or off: the account's other
+    /// devices follow.
+    pub(crate) fn connect_set_stealth(&self, on: bool) {
+        if let Some(linked) = self.connect.borrow_mut().as_mut() {
+            linked.link.set_stealth(on);
+        }
+    }
+
+    /// Whether another of the account's devices plays now.
+    pub(crate) fn connect_others_playing(&self) -> bool {
+        self.connect.borrow().as_ref().is_some_and(|linked| linked.link.others_playing())
     }
 
     /// This computer started, joined or left a Party: the account's other
