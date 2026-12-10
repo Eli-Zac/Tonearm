@@ -201,7 +201,8 @@ export struct RowData {
     // the last song.
     mix: string,
     // Mix mode: 0 tempo and key known, 1 being analyzed, 2 waiting its
-    // turn, 3 not on this computer yet, so analyzed once it plays.
+    // turn, 3 not on this computer yet, so analyzed once it plays, 4 being
+    // fetched from the community's analyses on the server.
     analysis: int,
     // How far along the analysis is, 0 to 1, while it is being analyzed.
     analysis-progress: float,
@@ -294,6 +295,15 @@ export struct PageHeader {
     // and seconds as two digits. The day is empty for any other page.
     countdown-day: string,
     countdown: [string],
+    // A Tonearm DJ mix (docs/tonearm-dj.md, "The cover: strips"): its
+    // art's three strips, each 15% taller than it shows, sliding over the
+    // scene's deep colour while dj-moving, and the number on it ("01",
+    // "Radio"). The label is its line above the title, after the bars.
+    dj: bool,
+    dj-strips: [image],
+    dj-deep: color,
+    dj-number: string,
+    dj-moving: bool,
 }
 
 // A playlist's service as its official logo, in full colour: 1 YouTube
@@ -604,7 +614,8 @@ export global Icons {
     out property <string> radio: "\u{e77e}";
     out property <string> trash: "\u{e4a6}";
     out property <string> open: "\u{e092}";
-    out property <string> connections: "\u{eb5a}";
+    // A puzzle piece: the apps Tonearm plugs into.
+    out property <string> connections: "\u{e596}";
     out property <string> moon: "\u{e330}";
     out property <string> sparkle: "\u{e6a2}";
     // For the toasts: done, a problem, a copied link, undone.
@@ -760,6 +771,47 @@ component Bone inherits Rectangle {
     }
 }
 
+// A song's analysis under way, in a playlist row: a bar with "Analysing"
+// in it, the shape of every chip. Worked out here, it fills as it goes;
+// while it is fetched from the community's analyses it shimmers as a
+// Bone, as the mix editor's tempo and key do while they load.
+component AnalysisPill inherits Rectangle {
+    in property <bool> fetching;
+    // 0 to 1, while it is worked out here.
+    in property <float> progress;
+    height: 22px;
+    if root.fetching: Bone {
+        width: parent.width;
+        height: parent.height;
+        corner: parent.height / 4;
+    }
+    if !root.fetching: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.height / 4;
+        clip: true;
+        background: Theme.faint.with-alpha(0.18);
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.progress, 0, 1);
+            height: parent.height;
+            background: Theme.accent;
+            animate width { duration: 350ms; easing: ease-out; }
+        }
+    }
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.fetching ? "Analysing" : "Analysing " + round(clamp(root.progress, 0, 1) * 100) + "%";
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 // Stands in for a SongRow: the art on the left, a title and a line under it.
 component SkeletonRow inherits Rectangle {
     // Varies the bar lengths so a stack of rows does not look stamped out.
@@ -881,8 +933,35 @@ component SkeletonPage inherits Rectangle {
         height: 24px;
         corner: 8px;
     }
-    if root.style != 2: Rectangle {
+    // Home's first shelf (style 0, or 4 under the chips held), Tonearm
+    // DJ's: its title, the strip counting down to the next mixes, its cards.
+    property <bool> home: root.style == 0 || root.style == 4;
+    property <length> dj: root.home ? 56px + 72px + 236px : 0;
+    if root.home: Rectangle {
         y: 52px;
+        Bone {
+            x: 8px;
+            y: 16px;
+            width: 150px;
+            height: 22px;
+            corner: 7px;
+        }
+        Bone {
+            x: 8px;
+            y: 56px + 8px;
+            width: root.width - 24px;
+            height: 56px;
+            corner: 12px;
+        }
+        for i in 10: SkeletonCard {
+            x: 8px + i * 176px - 10px;
+            y: 56px + 72px;
+            seed: i;
+            visible: self.x < root.width;
+        }
+    }
+    if root.style != 2: Rectangle {
+        y: 52px + root.dj;
         for i in 3: SkeletonShelf {
             x: 8px;
             y: i * (56px + 236px);
@@ -2176,6 +2255,46 @@ component Field inherits Rectangle {
 
 // One group of settings on a card: a title, an optional status beside it,
 // a line about what it does, then whatever controls the group needs.
+// The tile a settings row or heading leads with: a logo, an icon or a
+// line drawing, white on its brand colour, or an icon on a faint tile
+// when it has none. One size everywhere, so a logo opened from the
+// Connections list stays the same size on its page.
+component LogoTile inherits Rectangle {
+    in property <image> logo;
+    // An icon from the icon font, instead of a logo.
+    in property <string> glyph;
+    // A line drawing in a 24 unit box, instead of a logo.
+    in property <string> stroke;
+    in property <color> brand;
+    width: 36px;
+    height: 36px;
+    border-radius: self.height / 4;
+    background: root.brand != transparent ? root.brand : #ffffff14;
+    if root.glyph != "": Icon {
+        text: root.glyph;
+        color: root.brand != transparent ? #ffffff : Theme.text;
+        font-size: 20px;
+    }
+    if root.glyph == "" && root.stroke != "": Path {
+        x: (parent.width - 20px) / 2;
+        y: (parent.height - 20px) / 2;
+        width: 20px;
+        height: 20px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.stroke;
+        stroke: Theme.text;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+    }
+    if root.glyph == "" && root.stroke == "": Image {
+        width: 20px;
+        height: 20px;
+        source: root.logo;
+        colorize: #ffffff;
+    }
+}
+
 component Section inherits Rectangle {
     in property <string> title;
     in property <string> status;
@@ -2192,25 +2311,13 @@ component Section inherits Rectangle {
         padding: 20px;
         spacing: 10px;
         HorizontalLayout {
-            spacing: 12px;
+            spacing: 14px;
             if root.brand != transparent: VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 8px;
-                    background: root.brand;
-                    if root.glyph == "": Image {
-                        width: 18px;
-                        height: 18px;
-                        source: root.logo;
-                        colorize: #ffffff;
-                    }
-                    if root.glyph != "": Icon {
-                        text: root.glyph;
-                        color: #ffffff;
-                        font-size: 18px;
-                    }
+                LogoTile {
+                    brand: root.brand;
+                    logo: root.logo;
+                    glyph: root.glyph;
                 }
             }
             Text {
@@ -2342,33 +2449,11 @@ component SubpageRow inherits Rectangle {
         spacing: 14px;
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 36px;
-                height: 36px;
-                border-radius: 9px;
-                background: root.brand != transparent ? root.brand : #ffffff14;
-                if root.brand == transparent && root.stroke == "": Icon {
-                    text: root.icon;
-                    font-size: 20px;
-                }
-                if root.brand == transparent && root.stroke != "": Path {
-                    x: (parent.width - 20px) / 2;
-                    y: (parent.height - 20px) / 2;
-                    width: 20px;
-                    height: 20px;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: root.stroke;
-                    stroke: Theme.text;
-                    stroke-width: 1.8px;
-                    stroke-line-cap: round;
-                }
-                if root.brand != transparent: Image {
-                    width: 20px;
-                    height: 20px;
-                    source: root.logo;
-                    colorize: #ffffff;
-                }
+            LogoTile {
+                brand: root.brand;
+                logo: root.logo;
+                glyph: root.brand == transparent && root.stroke == "" ? root.icon : "";
+                stroke: root.brand == transparent ? root.stroke : "";
             }
         }
         VerticalLayout {
@@ -4069,39 +4154,29 @@ component SongRow inherits Rectangle {
             // Queued or not yet analyzed: hovering offers to do it now. The
             // label and the button take the same room, so nothing moves.
             analyse-area := TouchArea {
-                enabled: root.analysis >= 2;
-                mouse-cursor: root.analysis >= 2 ? (Scroll.active ? MouseCursor.default : MouseCursor.pointer) : MouseCursor.default;
+                enabled: root.analysis == 2 || root.analysis == 3;
+                mouse-cursor: (root.analysis == 2 || root.analysis == 3) ? (Scroll.active ? MouseCursor.default : MouseCursor.pointer) : MouseCursor.default;
                 clicked => { root.analyse-now(); }
             }
-            Text {
+            // Worked out here (1) or fetched from the community's
+            // analyses (4).
+            if root.analysis == 1 || root.analysis == 4: AnalysisPill {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                fetching: root.analysis == 4;
+                progress: root.analysis-progress;
+            }
+            if root.analysis == 2 || root.analysis == 3: Text {
                 x: 0;
                 width: parent.width;
                 height: parent.height;
-                text: root.analysis == 1 ? "Analysing " + round(root.analysis-progress * 100) + "%"
-                    : analyse-area.has-hover ? "Analyse now"
-                    : root.analysis == 2 ? "Queued" : "After a play";
-                color: root.analysis == 1 ? Theme.text : analyse-area.has-hover ? Theme.accent : Theme.faint;
+                text: analyse-area.has-hover ? "Analyse now" : root.analysis == 2 ? "Queued" : "After a play";
+                color: analyse-area.has-hover ? Theme.accent : Theme.faint;
                 font-size: 13px;
                 font-italic: root.analysis == 3 && !analyse-area.has-hover;
                 vertical-alignment: center;
                 overflow: elide;
-            }
-            // The bar along the bottom of the cell while it is being analyzed.
-            if root.analysis == 1: Rectangle {
-                x: 0;
-                y: parent.height - 7px;
-                width: parent.width;
-                height: 3px;
-                border-radius: 1.5px;
-                background: Theme.faint.with-alpha(0.25);
-                Rectangle {
-                    x: 0;
-                    width: parent.width * clamp(root.analysis-progress, 0, 1);
-                    height: parent.height;
-                    border-radius: 1.5px;
-                    background: Theme.accent;
-                    animate width { duration: 350ms; easing: ease-out; }
-                }
             }
         }
         if root.mixing && root.analysis == 0: VerticalLayout {
@@ -6117,6 +6192,231 @@ component ChipRow inherits Rectangle {
     }
 }
 
+// A speck of dust, a crumb or a breath on the making card's deck, in the
+// deck's 112 x 112 units: a rounded bar or dot, its colour and opacity.
+export struct DjBit {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    a: float,
+    c: color,
+}
+
+// What the making card shows, set by Rust each frame (src/dj_card.rs):
+// the typed word and the line under it, the step's bars, the record's
+// turn and the arm's, the bump's jolt, and the Easter eggs' props.
+export global DjCard {
+    in property <string> word;
+    in property <string> line;
+    in property <float> line-alpha;
+    // The step it's on (0 your music, 1 new songs, 2 mixing, 3 covers),
+    // how full its bar is, and what the label says.
+    in property <int> step;
+    in property <float> fill;
+    in property <string> label;
+    // Degrees: the record's turn; the arm's, from pointing right.
+    in property <float> spin;
+    in property <float> turn;
+    // The bump: pixels across and degrees of tilt.
+    in property <float> shake-x;
+    in property <float> shake-r;
+    in property <[DjBit]> bits;
+    // The donut beside the deck: how far it's up (0 to 1) and its bites.
+    in property <float> donut;
+    in property <int> bites;
+    // Made: 0 as the card, 1 shrunk to the strip, with its countdown to
+    // the next mixes and when they come.
+    in property <float> small;
+    in property <string> count;
+    in property <string> come-back;
+    // A tap on the card: the turntable is bumped.
+    callback poke();
+}
+
+// Tonearm DJ making today's mixes, across Home: a record spinning on a
+// turntable at the right, the arm where a real one sits, a playful word
+// typed out and the plain line under it, and a bar for each step, filling
+// as the work really gets done. As the phone's card (DjMakingCard.kt).
+component DjMaking inherits Rectangle {
+    // The strip from the start (nothing being made), or how far the card
+    // has shrunk to it.
+    in property <bool> strip;
+    property <float> small: root.strip ? 1 : DjCard.small;
+    property <float> secs: animation-tick() / 1s;
+    property <float> drift: 0.5 - 0.5 * cos(secs * 180deg / 9);
+    // The deck: as tall as the card, at its right, in 112 units. In the
+    // strip it's a little bigger than the strip, the record centred down it.
+    property <length> d: root.height * (1 + 0.2 * root.small);
+    property <length> u: d / 112;
+    border-radius: 12px;
+    clip: true;
+    background: #3d0c1c;
+    Rectangle {
+        width: root.width * 1.1;
+        height: self.width;
+        x: root.width * (0.15 + 0.5 * root.drift) - self.width / 2;
+        y: root.height * 1.1 - self.height / 2;
+        background: @radial-gradient(circle, #ff7a4f99 0%, #ff7a4f00 50%);
+    }
+    Rectangle {
+        width: root.width * 0.8;
+        height: self.width;
+        x: root.width * (0.95 - 0.45 * root.drift) - self.width / 2;
+        y: -root.height * 0.2 - self.height / 2;
+        background: @radial-gradient(circle, #ffc46b66 0%, #ffc46b00 50%);
+    }
+    TouchArea {
+        clicked => { DjCard.poke(); }
+    }
+    // The strip it shrinks to, fading in once it's nearly there.
+    Text {
+        x: 24px;
+        y: (root.height - 40px) / 2;
+        width: root.width - root.d - 32px;
+        height: 22px;
+        text: DjCard.count;
+        color: white;
+        opacity: max(0, (root.small - 0.5) / 0.5);
+        font-size: 17px;
+        font-weight: 800;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 24px;
+        y: (root.height - 40px) / 2 + 22px;
+        width: root.width - root.d - 32px;
+        height: 18px;
+        text: DjCard.come-back;
+        color: #ffffff;
+        opacity: 0.7 * max(0, (root.small - 0.5) / 0.5);
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // The card's words, bars and label fade as it shrinks.
+    property <float> card-alpha: max(0, 1 - root.small / 0.4);
+    Text {
+        x: 24px;
+        y: 14px;
+        opacity: root.card-alpha;
+        width: root.width - root.d - 32px;
+        height: 34px;
+        text: DjCard.word;
+        color: white;
+        font-size: 26px;
+        font-weight: 800;
+        vertical-alignment: center;
+        overflow: clip;
+        wrap: no-wrap;
+    }
+    Text {
+        x: 24px;
+        y: 48px;
+        width: root.width - root.d - 32px;
+        height: 20px;
+        text: DjCard.line;
+        color: #ffffff;
+        opacity: 0.7 * DjCard.line-alpha * root.card-alpha;
+        font-size: 15px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // A bar for each step, filling as that step really gets done.
+    for i in 4: Rectangle {
+        x: 24px + i * 28px;
+        y: 80px;
+        opacity: root.card-alpha;
+        width: 24px;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff2e;
+        Rectangle {
+            x: 0;
+            width: parent.width * (i < DjCard.step ? 1 : i == DjCard.step ? DjCard.fill : 0);
+            height: parent.height;
+            border-radius: 2px;
+            background: white;
+        }
+    }
+    Text {
+        x: 24px + 4 * 28px + 6px;
+        y: 74px;
+        height: 16px;
+        text: DjCard.label;
+        opacity: root.card-alpha;
+        color: #ffffffb3;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: root.width - root.d - 6px * root.small;
+        y: (root.height / 2 - 63 * root.u) * root.small;
+        width: root.d;
+        height: root.d;
+        Image {
+            width: root.d;
+            height: root.d;
+            source: @image-url("dj/record.svg");
+            transform-rotation: DjCard.spin * 1deg;
+            transform-origin: { x: 50 * root.u, y: 63 * root.u };
+        }
+        // Dust, breath and crumbs, drawn where they are, between pixels.
+        for b in DjCard.bits: Rectangle {
+            x: b.x * root.u;
+            y: b.y * root.u;
+            width: b.w * root.u;
+            height: b.h * root.u;
+            border-radius: min(self.width, self.height) / 2;
+            background: b.c;
+            opacity: b.a;
+            transform-rotation: 0.01deg;
+        }
+        // The arm's base stays put; the arm turns on it. Both fade in the strip.
+        Rectangle {
+            opacity: 1 - root.small;
+            x: (95 - 8.5) * root.u;
+            y: (19 - 8.5) * root.u;
+            width: 17 * root.u;
+            height: 17 * root.u;
+            border-radius: self.width / 2;
+            background: #1b1b20;
+            border-width: 1 * root.u;
+            border-color: #ffffff30;
+        }
+        Image {
+            opacity: 1 - root.small;
+            x: (95 - 20) * root.u;
+            y: (19 - 12) * root.u;
+            width: 100 * root.u;
+            height: 34 * root.u;
+            source: @image-url("dj/arm.svg");
+            transform-rotation: DjCard.turn * 1deg;
+            transform-origin: { x: 20 * root.u, y: 12 * root.u };
+        }
+        Rectangle {
+            opacity: 1 - root.small;
+            x: (95 - 3.5) * root.u;
+            y: (19 - 3.5) * root.u;
+            width: 7 * root.u;
+            height: 7 * root.u;
+            border-radius: self.width / 2;
+            background: #ececf0;
+        }
+        if DjCard.donut > 0: Image {
+            x: 0;
+            y: (78 + (1 - DjCard.donut) * 26) * root.u;
+            width: 30 * root.u;
+            height: 30 * root.u;
+            opacity: DjCard.donut;
+            source: DjCard.bites == 0 ? @image-url("dj/donut-0.svg") : DjCard.bites == 1 ? @image-url("dj/donut-1.svg") : DjCard.bites == 2 ? @image-url("dj/donut-2.svg") : @image-url("dj/donut-3.svg");
+            transform-rotation: 0.01deg;
+        }
+    }
+}
+
 // Library's sign in card (tile 4 Connect Spotify, 5 Sign in to YouTube
 // Music): one short strip in the service's colour, its logo, the words and
 // a button at the end, the big faint logo behind clipped to the strip.
@@ -6624,7 +6924,7 @@ component DetailHeader inherits Rectangle {
     property <length> play-w: root.data.can-play ? (root.compact ? 44px : 56px) + 16px : 0px;
     property <length> more-w: 48px;
     property <length> w1: root.data.can-shuffle ? 48px : 0px;
-    property <length> w2: root.data.can-mix ? 48px : 0px;
+    property <length> w2: root.data.can-mix && !root.data.mix-locked ? 48px : 0px;
     property <length> w3: root.data.can-follow ? 118px : 0px;
     property <length> w4: root.data.can-like ? 48px : 0px;
     property <length> w5: root.data.download != 0 ? 48px : 0px;
@@ -6693,6 +6993,47 @@ component DetailHeader inherits Rectangle {
                 image-fit: cover;
             }
         }
+        // A Tonearm DJ mix's strips, each drifting up and down without
+        // ever pausing, all the same way at the same pace, each 1.6 s
+        // behind the one before, 7 s each way, started part way through.
+        if root.data.dj && root.data.dj-strips.length >= 3: Rectangle {
+            border-radius: 10px;
+            clip: true;
+            background: root.data.dj-deep;
+            property <float> secs: root.data.dj-moving ? animation-tick() / 1s : 0;
+            property <length> gap: self.width * 6 / 640;
+            property <length> strip-w: (self.width - 2 * self.gap) / 3;
+            for strip[n] in root.data.dj-strips: Rectangle {
+                visible: n < 3;
+                x: n * (parent.strip-w + parent.gap);
+                width: parent.strip-w;
+                height: parent.height;
+                clip: true;
+                // -1 at the top of its swing to 1 at the bottom, eased in
+                // and out at each end.
+                property <float> swing: root.data.dj-moving ? -cos((parent.secs + 3.2 - 1.6 * n) * 180deg / 7) : 0;
+                Image {
+                    width: 100%;
+                    height: parent.height * 1.15;
+                    y: (parent.height - self.height) / 2 + parent.swing * 0.07 * parent.height;
+                    source: strip;
+                    image-fit: cover;
+                    // Moved only, the renderer puts it on whole pixels, so a
+                    // slow drift steps a pixel at a time; turned the least
+                    // bit, it's drawn where it is, between them.
+                    transform-rotation: 0.01deg;
+                }
+            }
+            Text {
+                x: parent.width - self.width - parent.width * 0.06;
+                y: parent.width * 0.05;
+                text: root.data.dj-number;
+                color: #ffffff;
+                font-size: root.data.dj-number == "Radio" ? parent.width * 0.16 : parent.width * 0.27;
+                font-weight: 800;
+                letter-spacing: -2px;
+            }
+        }
         if root.data.icon-tile: Rectangle {
             border-radius: 10px;
             background: @linear-gradient(135deg, #ff4f6d 0%, #8a3ffc 100%);
@@ -6736,10 +7077,20 @@ component DetailHeader inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     service: root.data.service;
                 }
+                // A Tonearm DJ mix's line: the Tonearm bars, then the
+                // scene in small spaced capitals.
+                if root.data.dj: Image {
+                    width: 15px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("tonearm-wave.svg");
+                    colorize: #ffffff;
+                }
                 Text {
                     text: root.data.label;
                     color: root.soft;
-                    font-size: 14px;
+                    font-size: root.data.dj ? 12px : 14px;
+                    letter-spacing: root.data.dj ? 1.6px : 0px;
                     font-weight: 700;
                     overflow: elide;
                     vertical-alignment: center;
@@ -6887,7 +7238,8 @@ component DetailHeader inherits Rectangle {
                         clicked => { root.shuffle(); }
                     }
                 }
-                if root.data.can-mix && root.show2: VerticalLayout {
+                // A Tonearm DJ mix always mixes: no button to turn it off.
+                if root.data.can-mix && !root.data.mix-locked && root.show2: VerticalLayout {
                     alignment: center;
                     mix-button := HeroIcon {
                         on: root.data.mixing;
@@ -8400,6 +8752,8 @@ export component AppWindow inherits Window {
     // Home's chips stay up as the only row while a chip's page loads; the
     // skeleton shows the shelves under them.
     in property <bool> chips-held;
+    // The chips held are Home's, not a mood's page.
+    in property <bool> chips-home;
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <int> nav: 0;
@@ -8960,18 +9314,15 @@ export component AppWindow inherits Window {
     callback clear-cache();
     // Index into the crossfade lengths: off, 1, 2, 3, 4, 6, 8, 10, 12 s.
     in-out property <int> crossfade-choice: 0;
-    // The length turning crossfade on brings back: 6 s if it never had one.
-    in-out property <int> crossfade-last: 5;
     callback crossfade-choice-changed(int);
     // 0 off, 1 on: songs changed by hand crossfade with that length too.
     in-out property <int> crossfade-manual-choice: 0;
     callback crossfade-manual-choice-changed(int);
     // Crossfade mode: 0 Basic, 1 Automix (plain crossfades use the analysis).
-    in-out property <int> crossfade-mode-choice: 0;
-    callback crossfade-mode-choice-changed(int);
+    // The one Crossfade choice: 0 Off, 1 Basic, 2 Automix.
+    in-out property <int> crossfade-type-choice: 0;
+    callback crossfade-type-choice-changed(int);
     // Default or Experimental, as `AUTOMIX_STYLE_NAMES`.
-    in-out property <int> automix-style-choice: 0;
-    callback automix-style-choice-changed(int);
     // 0 off, 1 on: what the TV shows when casting. Lyrics, album cover,
     // song titles and up next. The callback has which one (0 to 3).
     in-out property <int> cast-lyrics: 1;
@@ -9381,6 +9732,10 @@ export component AppWindow inherits Window {
             : kind == 12 ? 52px
             : kind == 16 ? 56px
             : kind == 17 ? 104px
+            // Tonearm DJ's making card, shrinking to its strip when made.
+            : kind == 18 ? (style == 3 ? 72px : 120px - 48px * DjCard.small)
+            // A row taken off in place, as Tonearm DJ's old mixes.
+            : kind == 19 ? 0px
             : 120px;
     }
 
@@ -9782,7 +10137,7 @@ export component AppWindow inherits Window {
                     // layout and the skeletons only mimic the rows.
                     if root.loading && (root.rows.length == 0 || root.chips-held) && root.header.kind == 0: SkeletonPage {
                         x: 16px;
-                        style: root.chips-held ? 3 : root.search-tab >= 0 ? 2 : root.nav == 0 ? 0 : 1;
+                        style: root.chips-held ? (root.chips-home ? 4 : 3) : root.search-tab >= 0 ? 2 : root.nav == 0 ? 0 : 1;
                         width: parent.width - 22px;
                         height: parent.height;
                     }
@@ -9954,7 +10309,25 @@ export component AppWindow inherits Window {
                                 item: row.cards[0];
                                 activated => { root.item-activated(row.cards[0].id); }
                             }
+                            // Style 1: today's mixes are made, it fades out.
+                            if row.kind == 18: DjMaking {
+                                // The bump jolts it side to side, tilting.
+                                x: 16px + DjCard.shake-x * 1px;
+                                y: 8px;
+                                width: parent.width - 32px;
+                                height: row.style == 3 ? 56px : 104px - 48px * DjCard.small;
+                                strip: row.style == 3;
+                                transform-rotation: DjCard.shake-r * 1deg;
+                                opacity: row.style == 1 ? 0 : 1;
+                                animate opacity { duration: 340ms; easing: ease-in; }
+                            }
+                            // Style 9 fades out (Tonearm DJ's mixes before
+                            // today's), style 8 fades in (today's).
                             if row.kind == 2: Carousel {
+                                property <bool> shown: row.style != 8;
+                                init => { self.shown = true; }
+                                opacity: row.style == 9 || !self.shown ? 0 : 1;
+                                animate opacity { duration: 400ms; easing: ease-out; }
                                 // Home's glows, for its edge fades to match.
                                 glows: root.nav == 0 && root.header.kind == 0;
                                 glow-x: page-box.absolute-position.x;
@@ -10972,39 +11345,28 @@ export component AppWindow inherits Window {
                         max-width: 880px;
                         border-radius: 12px;
                         background: #ffffff0a;
-                        HorizontalLayout {
-                            padding: 20px;
-                            SwitchedSlider {
+                        VerticalLayout {
+                            ChoiceSetting {
                                 title: "Crossfade";
-                                amounts: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
-                                last <=> root.crossfade-last;
-                                selected <=> root.crossfade-choice;
-                                changed(i) => { root.crossfade-choice-changed(i); }
+                                about: "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.";
+                                options: ["Off", "Basic", "Automix"];
+                                selected <=> root.crossfade-type-choice;
+                                changed(i) => { root.crossfade-type-choice-changed(i); }
                             }
-                        }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        ChoiceSetting {
-                            title: "Crossfade mode";
-                            about: "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.";
-                            options: ["Basic", "Automix"];
-                            selected <=> root.crossfade-mode-choice;
-                            changed(i) => { root.crossfade-mode-choice-changed(i); }
-                        }
-                    }
-                    Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        ChoiceSetting {
-                            title: "Automix style";
-                            about: "Default fades from song to song at the right moment, skipping a silent intro and starting sooner when a song fades out. Experimental mixes like a DJ everywhere, as playlists in mix mode do: beat matched on the phrase with a bass swap, songs up to a quarter apart in tempo both changing speed together through the mix, and songs that can't match echoed out under a filter.";
-                            options: ["Default", "Experimental"];
-                            selected <=> root.automix-style-choice;
-                            changed(i) => { root.automix-style-choice-changed(i); }
+                            // How long, once it is on.
+                            if root.crossfade-type-choice > 0: HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                padding-bottom: 20px;
+                                StepSlider {
+                                    labels: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
+                                    value: max(0, root.crossfade-choice - 1);
+                                    picked(i) => {
+                                        root.crossfade-choice = i + 1;
+                                        root.crossfade-choice-changed(i + 1);
+                                    }
+                                }
+                            }
                         }
                     }
                     Rectangle {

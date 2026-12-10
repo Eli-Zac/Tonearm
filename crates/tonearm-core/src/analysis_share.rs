@@ -149,6 +149,14 @@ static ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static BACK_OFF: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// Songs waiting to be asked about in the background.
 static WANTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Songs being asked about right now.
+static ASKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether a song is waiting to be asked of the community, or being asked,
+/// so the app can say it's coming from the server.
+pub fn is_asking(video_id: &str) -> bool {
+    ASKING.lock().unwrap().iter().any(|id| id == video_id) || WANTED.lock().unwrap().iter().any(|id| id == video_id)
+}
 
 /// Whether to ask the community for a song's analysis: signed in, not
 /// asked yet, and nothing good enough here.
@@ -169,10 +177,23 @@ fn worth_asking(video_id: &str) -> bool {
 /// than what's here. Waits for the answer. The ids found good enough to
 /// use in place of working them out.
 fn fetch(ids: &[String]) -> Vec<String> {
+    let Some(token) = account::token() else { return Vec::new() };
+    ASKING.lock().unwrap().extend(ids.iter().cloned());
+    if let Some(first) = ids.first() {
+        crate::analysis::changed(first);
+    }
+    let found = ask(ids, &token);
+    ASKING.lock().unwrap().retain(|id| !ids.contains(id));
+    if let Some(first) = ids.first() {
+        crate::analysis::changed(first);
+    }
+    found
+}
+
+fn ask(ids: &[String], token: &str) -> Vec<String> {
     let mut found = Vec::new();
-    let Some(token) = account::token() else { return found };
     for chunk in ids.chunks(50) {
-        let answer = match account::call("GET", &format!("/v1/analysis?ids={}", chunk.join(",")), Some(&token), None) {
+        let answer = match account::call("GET", &format!("/v1/analysis?ids={}", chunk.join(",")), Some(token), None) {
             Ok(answer) => answer,
             Err(e) => {
                 eprintln!("fetching shared analyses: {e}");
@@ -207,6 +228,15 @@ pub(crate) fn fetch_now(video_id: &str) -> bool {
     worth_asking(video_id) && !fetch(&[video_id.to_string()]).is_empty()
 }
 
+/// Asks the community for the analyses of many songs at once, those not
+/// here yet, and waits: Tonearm DJ's candidates. Signed out, asks nothing.
+pub fn fetch_many(video_ids: &[String]) {
+    let ids: Vec<String> = video_ids.iter().filter(|id| worth_asking(id)).cloned().collect();
+    if !ids.is_empty() {
+        fetch(&ids);
+    }
+}
+
 /// Asks the community for a song's analysis in the background: songs
 /// coming up, asked about together ahead of their turn, and songs with only
 /// a rougher one here. Each found is announced as done.
@@ -229,12 +259,12 @@ pub(crate) fn want(video_id: &str) {
         // A moment, so songs asked for together go in one request.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let ids: Vec<String> = WANTED.lock().unwrap().clone();
-        for id in fetch(&ids) {
+        let found = fetch(&ids);
+        WANTED.lock().unwrap().retain(|id| !ids.contains(id));
+        for id in found {
             crate::analysis::announce(&id);
         }
-        let mut wanted = WANTED.lock().unwrap();
-        wanted.retain(|id| !ids.contains(id));
-        if wanted.is_empty() {
+        if WANTED.lock().unwrap().is_empty() {
             break;
         }
     });

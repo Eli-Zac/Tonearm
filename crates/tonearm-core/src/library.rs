@@ -141,6 +141,12 @@ pub fn analysis(video_id: &str) -> Option<Analysis> {
     .flatten()
 }
 
+/// Drops every saved analysis, for testing that songs come from the shared
+/// ones on the server. Gives how many went.
+pub fn forget_analyses() -> usize {
+    db().as_ref().and_then(|db| db.execute("DELETE FROM analysis", []).ok()).unwrap_or(0)
+}
+
 /// Whether a song has an analysis from the current analyzer, or a newer one.
 pub fn has_analysis(video_id: &str) -> bool {
     let guard = db();

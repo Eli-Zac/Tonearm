@@ -336,6 +336,8 @@ impl Tonearm {
             Todo::Friends(update) => crate::friends::update(update),
             Todo::Party(ticket) => self.clone().party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
+            // Home looks for it itself (App.kt).
+            Todo::DjMaking => {}
         }
     }
 

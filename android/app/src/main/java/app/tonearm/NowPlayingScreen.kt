@@ -934,6 +934,14 @@ private fun Modifier.onSizeChangedWidth(set: (Int) -> Unit) =
 /** The cover as the full-screen view needs it: songs' links come sized for
  *  lists (544 square), which the screen-wide cover blew up soft. A YouTube
  *  Music cover is asked for at 1200; any other link is left as it is. */
+/** A cover at the 544 the core sizes songs' covers to, as `bigCover` does. */
+internal fun smallCover(url: String): String {
+    if (!url.contains("googleusercontent.com") && !url.contains("ggpht.com")) return url
+    val at = url.lastIndexOf('=')
+    if (at < 0) return url
+    return url.substring(0, at) + "=w544-h544-l90-rj"
+}
+
 internal fun bigCover(url: String): String {
     if (!url.contains("googleusercontent.com") && !url.contains("ggpht.com")) return url
     val at = url.lastIndexOf('=')

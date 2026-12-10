@@ -63,9 +63,14 @@ pub enum Event {
     /// device that reported one plays (device id, state), and the Party
     /// the account is in (null for none; see [`Event::Party`]), and
     /// whether stealth mode is on for the account.
-    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value, stealth: bool },
+    /// whether stealth mode is on for the account, and how another device
+    /// making Tonearm DJ's mixes is getting on.
+    Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value, stealth: bool, dj: Option<(u8, u32, u32)> },
     /// Another device turned stealth mode on or off for the account.
     Stealth(bool),
+    /// Another device making Tonearm DJ's mixes: the part it's on, how many
+    /// done of how many; None once it's done.
+    Dj(Option<(u8, u32, u32)>),
     /// Another device changed the Party the account is in: its seat, as
     /// [`Connect::send_party`] sends it, or null when it left.
     Party(Value),
@@ -169,6 +174,11 @@ fn devices(v: &Value) -> Vec<Device> {
         .unwrap_or_default()
 }
 
+/// Tonearm DJ's making as the hub sends it: part, done, of. None for null.
+fn making(v: &Value) -> Option<(u8, u32, u32)> {
+    Some((v["part"].as_u64()? as u8, v["done"].as_u64()? as u32, v["of"].as_u64()? as u32))
+}
+
 /// A message from the hub as an event. None for anything unknown.
 fn event(v: &Value) -> Option<Event> {
     Some(match v["type"].as_str()? {
@@ -178,7 +188,9 @@ fn event(v: &Value) -> Option<Event> {
             states: states(&v["states"]),
             party: v["party"].clone(),
             stealth: v["stealth"].as_bool().unwrap_or(false),
+            dj: making(&v["dj"]),
         },
+        "dj" => Event::Dj(making(&v["making"])),
         "party" => Event::Party(v["party"].clone()),
         "stealth" => Event::Stealth(v["on"].as_bool()?),
         "devices" => Event::Devices(devices(&v["devices"])),
@@ -308,6 +320,13 @@ impl Connect {
     /// keeps it while any of them is online.
     pub fn send_stealth(&self, on: bool) {
         self.socket.send(json!({ "type": "stealth", "on": on }));
+    }
+
+    /// How this device's making of Tonearm DJ's mixes is getting on, for
+    /// the others to show; None once done.
+    pub fn send_dj(&self, making: Option<(u8, u32, u32)>) {
+        let making = making.map(|(part, done, of)| json!({ "part": part, "done": done, "of": of }));
+        self.socket.send(json!({ "type": "dj", "making": making }));
     }
 
     /// Moves what device `from` plays to device `to`; `from` stops once

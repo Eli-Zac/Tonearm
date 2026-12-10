@@ -148,6 +148,8 @@ fun SidebarContent(
         val lines = friends?.friends.orEmpty()
         when {
             account is AccountState.SignedOut -> SidebarNote("Sign in to see what your friends are playing.")
+            // Not fetched yet: rows shaped like the friends to come.
+            lines.isEmpty() && (friends == null || friends.state == 1u) -> repeat(4) { FriendSkeleton(it) }
             lines.isEmpty() -> SidebarNote("Add friends to see what they're playing.")
             else -> lines.take(8).forEach { friend ->
                 Row(
@@ -170,6 +172,22 @@ fun SidebarContent(
                     else if (friend.title.isNotEmpty()) Dim(friend.ago, 12.sp, modifier = Modifier.padding(start = 8.dp))
                 }
             }
+        }
+    }
+}
+
+/** A friend row while the list loads: the face, name and song as bones, the
+ *  same size as the row, so nothing moves when the friends come in. */
+@Composable
+private fun FriendSkeleton(seed: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Bone(Modifier.size(44.dp), CircleShape, appearAfterMs = 150)
+        Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Bone(Modifier.width((90 + 24 * (seed % 3)).dp).height(13.dp), appearAfterMs = 150)
+            Bone(Modifier.fillMaxWidth(0.55f + 0.1f * (seed % 4)).height(11.dp), appearAfterMs = 150)
         }
     }
 }

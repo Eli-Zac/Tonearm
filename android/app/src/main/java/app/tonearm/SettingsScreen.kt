@@ -477,36 +477,28 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
 @Composable
 private fun PlaybackPage(core: Core) {
     Card {
-        SwitchedSlider(
-            "Crossfade",
-            remember(Prefs.version) { core.crossfadeChoices() },
-            remembered = remember(Prefs.version) { core.crossfadeLast().toInt() },
-            modifier = Modifier.padding(20.dp),
-        ) {
-            core.setCrossfade(it.toUInt())
-            Prefs.syncSoon(core)
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Crossfade mode",
-            "Basic fades the same way every time. Automix listens to each song first: it skips a silent intro, and starts the fade sooner when a song fades out. Playlists in mix mode always mix.",
-            remember(Prefs.version) { core.crossfadeModeChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setCrossfadeMode(it.toUInt())
-            Prefs.syncSoon(core)
-        }
-    }
-    Card {
-        ChoiceSetting(
-            "Automix style",
-            "Default fades from song to song at the right moment, skipping a silent intro and starting sooner when a song fades out. Experimental mixes like a DJ everywhere, as playlists in mix mode do: beat matched on the phrase with a bass swap, songs up to a quarter apart in tempo both changing speed together through the mix, and songs that can't match echoed out under a filter.",
-            remember(Prefs.version) { core.automixStyleChoices() },
-            Modifier.padding(20.dp),
-        ) {
-            core.setAutomixStyle(it.toUInt())
-            Prefs.syncSoon(core)
+        // Off, Basic or Automix, and how long once it is on.
+        val types = remember(Prefs.version) { core.crossfadeTypeChoices() }
+        var type by remember(types) { mutableIntStateOf(types.selected.toInt()) }
+        var length by remember(Prefs.version, type) { mutableIntStateOf(core.crossfadeChoices().selected.toInt()) }
+        Column(Modifier.padding(20.dp)) {
+            ChoiceSetting(
+                "Crossfade",
+                "Basic fades from song to song the same way every time. Automix mixes like a DJ: it listens to each song first, beat matches the next one in on the phrase, and skips a silent intro. Playlists in mix mode always mix.",
+                types,
+            ) {
+                core.setCrossfadeType(it.toUInt())
+                type = it
+                Prefs.syncSoon(core)
+            }
+            AnimatedVisibility(type > 0) {
+                val lengths = remember { core.crossfadeChoices().names.drop(1) }
+                StepSlider(lengths, (length - 1).coerceAtLeast(0), Modifier.padding(top = 4.dp)) {
+                    length = it + 1
+                    core.setCrossfade((it + 1).toUInt())
+                    Prefs.syncSoon(core)
+                }
+            }
         }
     }
     Card {
@@ -1039,14 +1031,11 @@ internal fun SubpageRow(
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(36.dp).clip(Tonearm.iconShape).background(brand ?: Color(0x14FFFFFF)),
-            contentAlignment = Alignment.Center,
-        ) {
+        LogoTile(brand ?: Color(0x14FFFFFF)) {
             if (leading != null) {
                 leading()
             } else if (logo != null) {
-                Image(painterResource(logo), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Color.White))
+                LogoImage(logo)
             } else if (icon != null) {
                 Icon(icon, size = 20.sp)
             }
@@ -1067,6 +1056,31 @@ internal fun SubpageRow(
     }
 }
 
+/** The tile a settings row or heading leads with: a logo or icon on its
+ *  brand colour. One size everywhere, so a logo opened from the
+ *  Connections list stays the same size on its page. */
+@Composable
+internal fun LogoTile(background: Color, content: @Composable () -> Unit) {
+    Box(
+        Modifier.size(36.dp).clip(Tonearm.iconShape).background(background),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** A brand's logo, white, at the size it takes in a [LogoTile]. */
+@Composable
+internal fun LogoImage(@DrawableRes logo: Int) =
+    Image(painterResource(logo), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Color.White))
+
+/** A settings card's heading: its brand's [LogoTile] and its name. */
+@Composable
+internal fun SectionHeading(title: String, @DrawableRes logo: Int, brand: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        LogoTile(brand) { LogoImage(logo) }
+        Title(title, size = 16.sp, modifier = Modifier.padding(start = 14.dp))
+    }
+}
+
 /** A group of settings on a card: a logo tile and title, a line about
  *  what it does, then its controls. */
 @Composable
@@ -1079,12 +1093,7 @@ private fun Section(
 ) {
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(32.dp).clip(Tonearm.iconShape).background(brand), contentAlignment = Alignment.Center) {
-                    Image(painterResource(logo), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(Color.White))
-                }
-                Title(title, size = 16.sp, modifier = Modifier.padding(start = 12.dp))
-            }
+            SectionHeading(title, logo, brand)
             if (about.isNotEmpty()) {
                 Text(about, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp)
             }

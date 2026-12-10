@@ -3,7 +3,7 @@
 //! than started, since Media3 starts it through the player.
 
 use crate::pages::{self, Item};
-use crate::{song, songs_of, Song, Tonearm, TonearmError};
+use crate::{song, Song, Tonearm, TonearmError};
 
 #[uniffi::export]
 impl Tonearm {

@@ -228,7 +228,7 @@ impl App {
                 "crossfade" => {
                     self.crossfade.set(settings::crossfade());
                     self.ui.set_crossfade_choice(settings::crossfade_choice() as i32);
-                    self.ui.set_crossfade_last(settings::crossfade_last_choice() as i32);
+                    self.ui.set_crossfade_type_choice(settings::crossfade_type() as i32);
                     self.forget_plan();
                 }
                 "crossfade-manual" => {
@@ -237,10 +237,8 @@ impl App {
                 }
                 "crossfade-mode" => {
                     self.crossfade_automix.set(settings::crossfade_automix());
-                    self.ui.set_crossfade_mode_choice(i32::from(settings::crossfade_automix()));
-                }
-                "automix-style" => {
-                    self.ui.set_automix_style_choice(i32::from(settings::automix_experimental()));
+                    self.ui.set_crossfade_type_choice(settings::crossfade_type() as i32);
+                    self.forget_plan();
                 }
                 "levelling" => {
                     self.levelling.set(settings::levelling());

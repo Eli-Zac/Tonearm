@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10.6 13 42.8 38">
+  <!-- The Tonearm logo's five bars, without the red disc. -->
+  <g fill="#ffffff">
+    <path d="M10.6,28a3,3 0 0 1 6,0v8a3,3 0 0 1 -6,0z"/>
+    <path d="M19.8,22a3,3 0 0 1 6,0v20a3,3 0 0 1 -6,0z"/>
+    <path d="M29,16a3,3 0 0 1 6,0v32a3,3 0 0 1 -6,0z"/>
+    <path d="M38.2,22a3,3 0 0 1 6,0v20a3,3 0 0 1 -6,0z"/>
+    <path d="M47.4,28a3,3 0 0 1 6,0v8a3,3 0 0 1 -6,0z"/>
+  </g>
+</svg>

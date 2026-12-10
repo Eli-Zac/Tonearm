@@ -1,181 +1,91 @@
-"""Draws the Tonearm DJ mix covers' bands and still covers.
+"""Draws what Tonearm DJ's covers need that the app can't draw itself.
 
-A mix's cover is the art of its first song with a band across the bottom,
-as YouTube Music's My Mix covers: the band is in the style of the update
-dialog and the Discord banner, a diagonal gradient in the mood's colours
-with a record's grooves arcing up from below, "TONEARM DJ" and the mood's
-name. The apps lay the band over the art (crates/tonearm-core/src/dj.rs
-builds the bands in):
+A mix's cover is three of its artists in strips, each a duotone in the
+scene's colours, with the mix's number big and white at the top right
+(docs/tonearm-dj.md, "The cover: strips"). The app draws the strips
+(crates/tonearm-core/src/dj_cover.rs) and lays a number from here over
+them, as it has no fonts of its own:
 
-- assets/dj/<mood>.png: the band, see-through above it.
-- site/public/dj/<mood>.png: the cover with no art, the logo's sound wave
-  over the gradient, for Cast and Discord, which need an address. Served
-  by the site (deploy site/).
+- assets/dj/num-01.png .. num-05.png, num-radio.png: the number, white
+  with a soft shadow, see-through around it, 640 square.
+- site/public/dj/01.png .. 05.png, radio.png: a cover with no photos, the
+  logo's sound wave in strips of Tonearm Radio's colours, for Cast and
+  Discord, which need an address, and for when the photos can't be had.
+  Served by the site (deploy site/).
 
 Run it after changing them: `python assets/render_dj_covers.py`. Needs
 Pillow.
 """
-import math
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = ROOT / "site" / "public" / "dj"
-BANDS = HERE / "dj"
+NUMBERS = HERE / "dj"
 FONTS = ROOT / "site" / "public" / "fonts"
 
 SIZE = 640
 SS = 2  # drawn this many times over, then scaled down
-DARK = (0x1C, 0x1C, 0x21)
+# Tonearm Radio's colours: deep, mid, light.
+DEEP, MID, LIGHT = (0x3D, 0x0C, 0x1C), (0xFF, 0x7A, 0x4F), (0xFF, 0xC4, 0x6B)
+GAP = 6  # between the strips, as dj_cover.rs
 
-# slug: (title, the top left colour, the middle colour)
-MOODS = {
-    "chill": ("Chill", (0x2B, 0xB5, 0xA8), (0x1B, 0x4F, 0x72)),
-    "feel-good": ("Feel good", (0xF7, 0xB7, 0x33), (0xE2, 0x55, 0x2B)),
-    "late-night": ("Late night", (0x7A, 0x5C, 0xFF), (0x3A, 0x1F, 0x8F)),
-    "energy": ("Energy", (0xEC, 0x34, 0x3A), (0x8E, 0x1B, 0x3A)),
-    "slow-burn": ("Slow burn", (0xFF, 0x7A, 0x45), (0x9B, 0x1F, 0x5A)),
-}
+LABELS = ["01", "02", "03", "04", "05", "radio"]
 
-# The logo's sound wave (ui/tonearm-wave.svg), in its 64 units: each bar's
-# left edge, top and bottom; all 8 wide with round ends.
-BARS = [(4, 22, 42), (16, 13, 51), (28, 4, 60), (40, 13, 51), (52, 22, 42)]
+# The logo's sound wave: each bar's x, top and bottom in its 64 units.
+BARS = [(13.6, 25, 39), (22.8, 19, 45), (32, 13, 51), (41.2, 19, 45), (50.4, 25, 39)]
 
 
-def mix(a, b, t):
-    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
-
-
-def gradient(size, top, middle):
-    """135 degrees: `top` at the top left, `middle` at 45%, dark at the end."""
-    small = 128
-    img = Image.new("RGB", (small, small))
-    px = img.load()
-    for y in range(small):
-        for x in range(small):
-            t = (x + y) / (2 * (small - 1))
-            px[x, y] = mix(top, middle, t / 0.45) if t < 0.45 else mix(middle, DARK, (t - 0.45) / 0.55)
-    return img.resize((size, size), Image.BICUBIC).convert("RGBA")
-
-
-def light(size):
-    """A soft white light from the top right corner."""
-    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    r = size * 0.8
-    cx, cy = size * 0.95, -size * 0.1
-    small = 128
-    a = Image.new("L", (small, small))
-    px = a.load()
-    for y in range(small):
-        for x in range(small):
-            d = math.hypot(x / small * size - cx, y / small * size - cy) / r
-            px[x, y] = round(0x40 * max(0.0, 1 - d / 0.7)) if d < 0.7 else 0
-    a = a.resize((size, size), Image.BICUBIC)
-    layer.putalpha(a)
-    white = Image.new("RGBA", (size, size), (255, 255, 255, 0))
-    white.putalpha(a)
-    return white
-
-
-def grooves(size):
-    """The record's grooves, its middle below the cover, every ninth a
-    track gap a touch brighter, and a sheen where the light catches them."""
-    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    cx, cy = size / 2, size * 1.12
-    step = size / 90
-    r, i = size * 0.42, 0
-    while r < size * 1.6:
-        gap = i % 9 == 8
-        alpha = 0x48 if gap else 0x22
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255, alpha), width=round(1.4 * SS))
-        r += step * (1.8 if gap else 1.0)
-        i += 1
-    # The sheen: a faint band of light across the grooves, up and to the left.
-    sheen = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(sheen).pieslice([cx - size * 1.6, cy - size * 1.6, cx + size * 1.6, cy + size * 1.6],
-                                   start=228, end=250, fill=34)
-    sheen = sheen.filter(ImageFilter.GaussianBlur(size / 18))
-    ring = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(ring).ellipse([cx - size * 1.6, cy - size * 1.6, cx + size * 1.6, cy + size * 1.6], fill=255)
-    ImageDraw.Draw(ring).ellipse([cx - size * 0.42, cy - size * 0.42, cx + size * 0.42, cy + size * 0.42], fill=0)
-    sheen = Image.composite(sheen, Image.new("L", (size, size), 0), ring)
-    white = Image.new("RGBA", (size, size), (255, 255, 255, 0))
-    white.putalpha(sheen)
-    return Image.alpha_composite(layer, white)
-
-
-def wave(img, cx, cy, side):
-    """The logo's sound wave alone, `side` square, centred on cx, cy, with
-    a soft shadow under it."""
-    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    k = side / 64
-    ox, oy = cx - side / 2, cy - side / 2
-    for left, top, bottom in BARS:
-        d.rounded_rectangle([ox + left * k, oy + top * k, ox + (left + 8) * k, oy + bottom * k],
-                            radius=4 * k, fill=(255, 255, 255, 255))
-    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    shadow.putalpha(layer.getchannel("A").point(lambda a: a * 0.3).filter(ImageFilter.GaussianBlur(12 * SS)))
-    return Image.alpha_composite(Image.alpha_composite(img, shadow), layer)
-
-
-def spaced(d, xy, text, face, fill, spacing):
-    x, y = xy
-    for ch in text:
-        d.text((x, y), ch, font=face, fill=fill)
-        x += d.textlength(ch, font=face) + spacing
-
-
-BAND = 0.22  # the band's share of the cover's height
-
-
-def background(size, top, middle):
-    img = gradient(size, top, middle)
-    img = Image.alpha_composite(img, light(size))
-    return Image.alpha_composite(img, grooves(size))
-
-
-def band(title, top, middle):
-    """The band across the bottom, see-through above it: the mood's
-    gradient and grooves (the bottom of `background`), "TONEARM DJ" and the
-    mood's name. The apps lay it over the mix's art."""
+def number(label):
+    """The number at the top right, white with a soft shadow, see-through."""
     size = SIZE * SS
+    text = "Radio" if label == "radio" else label
+    face = ImageFont.truetype(str(FONTS / "Figtree-ExtraBold.ttf"), (120 if label == "radio" else 200) * SS)
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    y = round(size * (1 - BAND))
-    img.paste(background(size, top, middle).crop((0, y, size, size)), (0, y))
-    words = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(words)
-    big = ImageFont.truetype(str(FONTS / "Figtree-ExtraBold.ttf"), 76 * SS)
-    small = ImageFont.truetype(str(FONTS / "Figtree-ExtraBold.ttf"), 20 * SS)
-    spaced(d, (31 * SS, y + 18 * SS), "TONEARM DJ", small, (255, 255, 255, 0xD9), 2.6 * SS)
-    d.text((28 * SS, y + 40 * SS), title, font=big, fill=(255, 255, 255, 255))
-    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    shadow.putalpha(words.getchannel("A").point(lambda a: a * 0.3).filter(ImageFilter.GaussianBlur(8 * SS)))
+    d = ImageDraw.Draw(img)
+    left, top, right, bottom = d.textbbox((0, 0), text, font=face)
+    x = size - 40 * SS - right
+    y = 36 * SS - top
+    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).text((x, y + 6 * SS), text, font=face, fill=(0, 0, 0, 110))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(18 * SS))
     img = Image.alpha_composite(img, shadow)
-    img = Image.alpha_composite(img, words)
+    ImageDraw.Draw(img).text((x, y), text, font=face, fill=(255, 255, 255, 255))
     return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 
-def still(title, top, middle):
-    """The cover with no art: the mood's gradient and grooves, the logo's
-    sound wave above the band. For Cast and Discord, which need an address,
-    and for when the art cannot be had."""
+def still(label):
+    """The cover with no photos: three strips, light, mid, light, fading to
+    the deep colour, the logo's sound wave across them, and the number."""
     size = SIZE * SS
-    img = background(size, top, middle)
-    img = wave(img, size / 2, size * (1 - BAND) / 2, 150 * SS)
-    img = img.resize((SIZE, SIZE), Image.LANCZOS)
-    return Image.alpha_composite(img, band(title, top, middle)).convert("RGB")
+    img = Image.new("RGB", (size, size), DEEP)
+    strip = (size - 2 * GAP * SS) // 3
+    for n, colour in enumerate([LIGHT, MID, LIGHT]):
+        left = n * (strip + GAP * SS)
+        for y in range(size):
+            t = y / size
+            c = tuple(int(colour[i] * (1 - t) * 0.55 + DEEP[i] * (1 - (1 - t) * 0.55)) for i in range(3))
+            ImageDraw.Draw(img).line([(left, y), (left + strip - 1, y)], fill=c)
+    d = ImageDraw.Draw(img)
+    unit = size * 0.55 / 64
+    ox, oy = (size - 64 * unit) / 2, size * 0.58 - 32 * unit
+    for x, top, bottom in BARS:
+        w = 6 * unit
+        d.rounded_rectangle([ox + (x - 3) * unit, oy + top * unit, ox + (x - 3) * unit + w, oy + bottom * unit], radius=w / 2, fill=(255, 255, 255))
+    img = img.resize((SIZE, SIZE), Image.LANCZOS).convert("RGBA")
+    return Image.alpha_composite(img, number(label)).convert("RGB")
 
 
 def main():
+    NUMBERS.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    BANDS.mkdir(parents=True, exist_ok=True)
-    for slug, (title, top, middle) in MOODS.items():
-        band(title, top, middle).save(BANDS / f"{slug}.png", optimize=True)
-        still(title, top, middle).save(OUT / f"{slug}.png", optimize=True)
-        print(f"wrote assets/dj/{slug}.png and site/public/dj/{slug}.png")
+    for old in NUMBERS.glob("*.png"):
+        old.unlink()
+    for label in LABELS:
+        number(label).save(NUMBERS / f"num-{label}.png", optimize=True)
+        still(label).save(OUT / f"{label}.png", optimize=True)
+    print("ok")
 
 
 if __name__ == "__main__":

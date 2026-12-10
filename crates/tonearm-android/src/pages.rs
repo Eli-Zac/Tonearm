@@ -181,6 +181,21 @@ pub struct Header {
     /// A release not out yet: when it comes out, in milliseconds since
     /// 1970, which the page counts down to.
     pub release_at: Option<i64>,
+    /// A Tonearm DJ mix's moving art and the line above its title.
+    pub dj: Option<DjHeader>,
+}
+
+/// A Tonearm DJ mix's header: see `tonearm_core::innertube::model::DjHeader`.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct DjHeader {
+    /// "TONEARM DJ · BEDROOM POP".
+    pub eyebrow: String,
+    /// "01", or "Radio".
+    pub number: String,
+    /// Three `file:` links, each 15% taller than it shows; empty until drawn.
+    pub strips: Vec<String>,
+    /// "#rrggbb", behind and between the strips.
+    pub deep: String,
 }
 
 /// One of Home's moods, such as "Relax".
@@ -307,7 +322,7 @@ pub fn core_item(i: &Item) -> model::Item {
     }
 }
 
-fn shelf(s: &model::Shelf) -> Shelf {
+pub(crate) fn shelf(s: &model::Shelf) -> Shelf {
     Shelf {
         title: s.title.clone(),
         layout: if !s.carousel {
@@ -367,6 +382,12 @@ pub fn page(p: &model::Page) -> Page {
             collaboration_settings: h.collaboration_settings,
             privacy: h.privacy,
             release_at: h.release_at,
+            dj: h.dj.as_ref().map(|d| DjHeader {
+                eyebrow: d.eyebrow.clone(),
+                number: d.number.clone(),
+                strips: d.strips.clone(),
+                deep: d.deep.clone(),
+            }),
         }),
         shelves: {
             // An artist's top songs are numbered like a chart, as the desktop's.

@@ -481,6 +481,14 @@ impl Tonearm {
         Ok(pages::page(&composed))
     }
 
+    /// Home's Tonearm DJ row on its own, with today's mixes once made: Home
+    /// swaps it in where the card for the mixes being made was. Blocks on
+    /// the network the first time.
+    pub fn dj_shelf(&self) -> Option<pages::Shelf> {
+        let mixes = tonearm_core::dj::mixes(&self.client);
+        tonearm_core::dj::shelf(&mixes).map(|s| pages::shelf(&s))
+    }
+
     /// Explore: new releases, the region's top songs as a numbered list,
     /// and YouTube Music's other shelves. Moods and genres are on Search.
     pub fn explore(&self) -> Result<Page, TonearmError> {
@@ -1817,6 +1825,69 @@ pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
     } else {
         tonearm_core::backdrop::wave(&base, n, n, t)
     }
+}
+
+/// What Tonearm DJ is up to while it makes today's mixes ("Beatmatching…"),
+/// changing every few seconds; None when it isn't making them. Home's
+/// Tonearm DJ card reads it each second while it shows.
+#[uniffi::export]
+pub fn dj_making() -> Option<String> {
+    tonearm_core::dj::making()
+}
+
+/// How Tonearm DJ's making of today's mixes is going: the part, 0 to 4
+/// (your music, radios, checking new artists, mixing, covers), and for a
+/// part that counts, how many are done of how many (of 0: not counted).
+#[derive(uniffi::Record)]
+pub struct DjProgress {
+    pub part: u8,
+    pub done: u32,
+    pub of: u32,
+}
+
+#[uniffi::export]
+pub fn dj_progress() -> Option<DjProgress> {
+    tonearm_core::dj::progress().map(|(part, done, of)| DjProgress { part, done, of })
+}
+
+/// For testing the card shown while today's mixes are made: Home's next
+/// fetch makes them again.
+#[uniffi::export]
+pub fn dj_remake() {
+    tonearm_core::dj::remake();
+}
+
+/// Seconds until the next Tonearm DJ mixes, at midnight UTC.
+#[uniffi::export]
+pub fn dj_seconds_to_next() -> u64 {
+    tonearm_core::dj::seconds_to_next()
+}
+
+/// When the next mixes come, by the local clock: "today at 10 am",
+/// "tomorrow".
+#[uniffi::export]
+pub fn dj_next_in_words() -> String {
+    tonearm_core::dj::next_in_words()
+}
+
+/// What Tonearm DJ says it's doing in a part: a playful word and the
+/// plain line under it.
+#[derive(uniffi::Record)]
+pub struct DjLine {
+    pub word: String,
+    pub line: String,
+}
+
+#[uniffi::export]
+pub fn dj_lines(part: u8) -> Vec<DjLine> {
+    tonearm_core::dj::lines(part).iter().map(|(w, l)| DjLine { word: w.to_string(), line: l.to_string() }).collect()
+}
+
+/// Whether today's Tonearm DJ mixes aren't in yet: Home is fetched again
+/// once this turns false after making.
+#[uniffi::export]
+pub fn dj_is_new_day() -> bool {
+    tonearm_core::dj::is_new_day()
 }
 
 /// How many times the next part of a long page is tried before Try again

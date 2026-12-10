@@ -60,6 +60,8 @@ pub enum Todo {
     /// or it already was when this one came online): the app follows, as
     /// [`crate::stealth::follow`].
     Stealth(bool),
+    /// Another device began making Tonearm DJ's mixes: Home shows the card.
+    DjMaking,
 }
 
 /// The account's seat in a Party, as the hub keeps it.
@@ -459,6 +461,9 @@ pub struct Link {
     /// set while the hub couldn't hear (sent once welcomed, as the Party).
     stealth: bool,
     stealth_unsent: bool,
+    /// This device's making of Tonearm DJ's mixes as last sent, and when.
+    dj_sent: Option<(u8, u32, u32)>,
+    dj_sent_at: std::time::Instant,
     /// A skip sent as a remote and shown at once: the song it went to, and
     /// until when the active device's states that don't show it yet are
     /// passed over (they came before it heard). Two quick skips then go
@@ -498,6 +503,8 @@ impl Link {
             party_unsent: false,
             stealth: false,
             stealth_unsent: false,
+            dj_sent: None,
+            dj_sent_at: std::time::Instant::now(),
             shown_skip: None,
             shown_removed: None,
         }
@@ -543,6 +550,35 @@ impl Link {
         if self.stealth != on {
             self.stealth = on;
             todo.push(Todo::Stealth(on));
+        }
+    }
+
+    /// Another device's making of Tonearm DJ's mixes, unless this one is
+    /// making them itself.
+    fn dj_from_hub(&mut self, making: Option<(u8, u32, u32)>, todo: &mut Vec<Todo>) {
+        if crate::dj::own_progress().is_some() {
+            return;
+        }
+        if crate::dj::set_remote(making) {
+            todo.push(Todo::DjMaking);
+        }
+    }
+
+    /// This device's making of Tonearm DJ's mixes, told to the others: each
+    /// new part at once, counts at most once a second, and the end.
+    fn send_dj(&mut self) {
+        if !self.live_now {
+            return;
+        }
+        let own = crate::dj::own_progress();
+        if own == self.dj_sent {
+            return;
+        }
+        let new_part = own.map(|p| p.0) != self.dj_sent.map(|p| p.0);
+        if new_part || self.dj_sent_at.elapsed() >= std::time::Duration::from_secs(1) {
+            self.live.send_dj(own);
+            self.dj_sent = own;
+            self.dj_sent_at = std::time::Instant::now();
         }
     }
 
@@ -601,9 +637,13 @@ impl Link {
     /// about who plays what, and the rest for the app to carry out.
     pub fn events(&mut self) -> Vec<Todo> {
         let mut todo = Vec::new();
+        self.send_dj();
         for event in self.live.events() {
             match event {
-                Event::Welcome { you, devices, states, party, stealth } => {
+                Event::Welcome { you, devices, states, party, stealth, dj } => {
+                    // Making here, it's this device's making the others hear.
+                    self.dj_sent = None;
+                    self.dj_from_hub(dj, &mut todo);
                     self.states = states.into_iter().filter(|(id, _)| *id != you).collect();
                     self.you = you;
                     self.devices = devices;
@@ -628,6 +668,7 @@ impl Link {
                 }
                 Event::Party(party) => self.party_from_hub(seat_from(&party), &mut todo),
                 Event::Stealth(on) => self.stealth_from_hub(on, &mut todo),
+                Event::Dj(making) => self.dj_from_hub(making, &mut todo),
                 Event::Devices(devices) => {
                     self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));
                     self.devices = devices;

@@ -205,7 +205,8 @@ impl App {
                 ),
                 None => (String::new(), String::new()),
             };
-            // 0 known, 1 being analyzed, 2 waiting, 3 nothing to analyze yet.
+            // 0 known, 1 being analyzed here, 2 waiting, 3 nothing to
+            // analyze yet, 4 coming from the community's analyses.
             // A video is never analysed, so it waits for nothing: its
             // tempo and key are just left empty.
             let video = tonearm_core::innertube::is_video(item);
@@ -216,6 +217,7 @@ impl App {
                     crate::analysis::Progress::Working => 1,
                     crate::analysis::Progress::Waiting => 2,
                     crate::analysis::Progress::Idle => 3,
+                    crate::analysis::Progress::Fetching => 4,
                 }
             };
             let fraction = if state == 1 { crate::analysis::fraction(video_id) } else { 0.0 };
@@ -289,6 +291,7 @@ impl App {
                 match crate::analysis::progress(&video_id) {
                     crate::analysis::Progress::Working => 1,
                     crate::analysis::Progress::Waiting => 2,
+                    crate::analysis::Progress::Fetching => 4,
                     // Its sound is still being fetched for the analyzer.
                     crate::analysis::Progress::Idle if crate::recommend::is_fetching(&video_id) => 2,
                     crate::analysis::Progress::Idle => 3,

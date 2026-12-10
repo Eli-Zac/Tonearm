@@ -14,8 +14,8 @@ pub struct MixRow {
     pub transition: String,
     pub analyzing: bool,
     /// Why there is no tempo and key yet, as the desktop's playlist says
-    /// it: 0 nothing to say, 1 being analysed, 2 queued, 3 waiting for a
-    /// play.
+    /// it: 0 nothing to say, 1 being analysed here, 2 queued, 3 waiting for a
+    /// play, 4 coming from the community's analyses on the server.
     pub analysis_state: u32,
     /// How far along the analysis is, 0 to 1, while it is being analysed.
     pub analysis_fraction: f32,
@@ -341,6 +341,14 @@ impl Tonearm {
 
 #[uniffi::export]
 impl Tonearm {
+    /// Drops every saved analysis, for testing the shared ones on the
+    /// server: `am start -n app.tonearm/.MainActivity --ez forget_analyses true`.
+    pub fn forget_analyses(&self) -> u32 {
+        let gone = tonearm_core::library::forget_analyses() as u32;
+        self.forget_fade();
+        gone
+    }
+
     /// Whether a playlist has mix mode on.
     pub fn playlist_mix_enabled(&self, playlist_id: String) -> bool {
         tonearm_core::dj::mixed_playlists().contains(&playlist_id)
@@ -374,6 +382,12 @@ impl Tonearm {
             .filter_map(|item| song(&item))
             .collect();
         self.set_queue_from_playlist(songs, start as u32, Some(playlist_id))
+    }
+
+    /// Goes up whenever an analysis starts, moves on or finishes, so an
+    /// open playlist knows to fetch its `mix_rows` again.
+    pub fn analysis_version(&self) -> u64 {
+        tonearm_core::analysis::version()
     }
 
     /// Mix metadata for the ordered songs of a playlist.
@@ -429,6 +443,7 @@ impl Tonearm {
                             tonearm_core::analysis::Progress::Working => 1,
                             tonearm_core::analysis::Progress::Waiting => 2,
                             tonearm_core::analysis::Progress::Idle => 3,
+                            tonearm_core::analysis::Progress::Fetching => 4,
                         },
                     },
                     analysis_fraction: tonearm_core::analysis::fraction(id),

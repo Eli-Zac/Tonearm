@@ -594,7 +594,6 @@ mod tests {
         assert!((run(&steps, 1500).iter().sum::<f32>() + 3000.0).abs() < 0.01);
     }
 
-    #[test]
     /// Plays a scroll log (`TONEARM_WHEEL`) back through the pacer, at the
     /// recorded frame times, and prints how unevenly the list moved while
     /// the touchpad streamed: how much its speed changed from frame to

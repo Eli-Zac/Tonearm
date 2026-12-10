@@ -151,7 +151,7 @@ impl Tonearm {
     /// or an Automix crossfade. It is off otherwise, to spare the battery.
     /// The mix editor turns it on for itself while open.
     pub(crate) fn analyze_when_needed(&self) {
-        tonearm_core::analysis::set_enabled(self.mixing().uses_analysis());
+        tonearm_core::analysis::set_enabled(self.mixing().is_mix());
     }
 
     /// How long a song started by hand crossfades from the one playing, in
@@ -229,8 +229,8 @@ impl Tonearm {
         let plan = quick.unwrap_or_else(|| next_song::hand_plan(duration, seconds));
         let index = self.queue.lock().unwrap().index();
         let to = self.current_song().map(|s| s.video_id).unwrap_or_default();
-        *self.mix_in.lock().unwrap() = m.uses_analysis().then(|| (to, next_song::mix_in_span(&plan)));
-        self.mix_into(token, index, plan, m.uses_analysis());
+        *self.mix_in.lock().unwrap() = m.is_mix().then(|| (to, next_song::mix_in_span(&plan)));
+        self.mix_into(token, index, plan, m.is_mix());
         self.loading.store(false, Ordering::SeqCst);
         Faded::Done
     }
@@ -260,10 +260,10 @@ impl Tonearm {
             // Songs only, as on the computer: videos are never analysed.
             // Ahead of everything else, even streamed: taken as soon as
             // their download is whole.
-            if m.uses_analysis() && !current.is_video {
+            if m.is_mix() && !current.is_video {
                 tonearm_core::analysis::want_soon(&playing, tonearm_core::analysis::Priority::Playing);
             }
-            if m.uses_analysis() && !next_video {
+            if m.is_mix() && !next_video {
                 tonearm_core::analysis::want_soon(video_id, tonearm_core::analysis::Priority::Next);
             }
             // Read before the cache is locked: the editor locks them the
@@ -308,7 +308,7 @@ impl Tonearm {
         // and Automix crossfades.
         let next_span = planned
             .as_ref()
-            .filter(|_| m.uses_analysis())
+            .filter(|_| m.is_mix())
             .and_then(|(_, plan)| next_song::mix_span_at(duration, position, plan));
         *self.mix_mark.lock().unwrap() = self.current_song().and_then(|song| {
             let mixing_in = self
@@ -383,7 +383,7 @@ impl Tonearm {
                 if let (Some((index, video_id)), Some((token, _))) = (target, opened) {
                     self.fade.lock().unwrap().take();
                     *self.mix_in.lock().unwrap() =
-                        m.uses_analysis().then(|| (video_id, next_song::mix_in_span(&plan)));
+                        m.is_mix().then(|| (video_id, next_song::mix_in_span(&plan)));
                     self.mix_into(token, index, plan, show_mix);
                 }
             }
@@ -473,7 +473,7 @@ impl Tonearm {
         let generation = self.move_on(index);
         let length_ms = (plan.length * 1000.0).max(0.0) as u64;
         *self.mixing.lock().unwrap() =
-            (show_mix || self.mixing().uses_analysis()).then(|| crate::MixShown {
+            (show_mix || self.mixing().is_mix()).then(|| crate::MixShown {
                 generation,
                 started: std::time::Instant::now(),
                 length_ms,

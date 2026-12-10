@@ -57,12 +57,8 @@ pub enum Mixing {
     /// A crossfade of about this many seconds, the same every time: the
     /// Basic crossfade mode.
     Crossfade(f32),
-    /// A crossfade of about this many seconds that uses the songs'
-    /// analysis: the Automix crossfade mode. It skips a silent intro and
-    /// starts early before a quiet ending.
-    Automix(f32),
-    /// A mix, in a playlist with mix mode on or a preview, of about this
-    /// many seconds.
+    /// A mix of about this many seconds, from the songs' analysis: the
+    /// Automix crossfade mode, a playlist with mix mode on, or a preview.
     Mix(f32),
 }
 
@@ -71,39 +67,27 @@ impl Mixing {
     pub fn seconds(self) -> f32 {
         match self {
             Mixing::Gapless => 0.0,
-            Mixing::Crossfade(s) | Mixing::Automix(s) | Mixing::Mix(s) => s,
+            Mixing::Crossfade(s) | Mixing::Mix(s) => s,
         }
     }
 
+    /// Whether it mixes, from the songs' analysis, so the analyzer should
+    /// run and the mix animation shows.
     pub fn is_mix(self) -> bool {
         matches!(self, Mixing::Mix(_))
-    }
-
-    /// Whether the plan uses the songs' analysis, so the analyzer should
-    /// run.
-    pub fn uses_analysis(self) -> bool {
-        matches!(self, Mixing::Automix(_) | Mixing::Mix(_))
     }
 }
 
 /// How songs run into each other with the crossfade setting at
-/// `crossfade_s` and `automix` when the crossfade mode is Automix:
-/// Automix's Default style is an analysed crossfade, its Experimental
-/// style full mixes, beat matched, in any list. `mix` is a playlist with
-/// mix mode on, or the mix editor's preview: those always mix, even with
-/// crossfade off, so one playlist can mix while the rest play gaplessly.
+/// `crossfade_s`, and `automix` when the crossfade mode is Automix: full
+/// mixes, beat matched, in any list. `mix` is a playlist with mix mode on,
+/// or the mix editor's preview: those always mix, even with crossfade off,
+/// so one playlist can mix while the rest play gaplessly.
 pub fn mixing(crossfade_s: u32, automix: bool, mix: bool) -> Mixing {
-    mixing_as(crossfade_s, automix, mix, crate::settings::automix_experimental())
-}
-
-/// `mixing` with the Automix style given: `experimental` for full mixes.
-pub fn mixing_as(crossfade_s: u32, automix: bool, mix: bool, experimental: bool) -> Mixing {
     match crossfade_s {
         0 if mix => Mixing::Mix(transition::MIX_MODE_SECONDS as f32),
-        s if mix => Mixing::Mix(s as f32),
         0 => Mixing::Gapless,
-        s if automix && experimental => Mixing::Mix(s as f32),
-        s if automix => Mixing::Automix(s as f32),
+        s if mix || automix => Mixing::Mix(s as f32),
         s => Mixing::Crossfade(s as f32),
     }
 }
@@ -111,7 +95,7 @@ pub fn mixing_as(crossfade_s: u32, automix: bool, mix: bool, experimental: bool)
 /// About how long mixes last, in seconds, for the mix editor: as its
 /// preview has it, where a crossfade of 0 still mixes.
 pub fn mix_length(crossfade_s: u32) -> f64 {
-    mixing_as(crossfade_s, false, true, true).seconds() as f64
+    mixing(crossfade_s, false, true).seconds() as f64
 }
 
 /// What is known of the two songs a transition joins.
@@ -139,8 +123,8 @@ pub fn plan_next(m: Mixing, pair: &Pair, duration: f32) -> Option<(Settings, Tra
     if m == Mixing::Gapless {
         return None;
     }
-    let (out, inn) = if m.uses_analysis() { (pair.out, pair.inn) } else { (None, None) };
-    let saved = if m.uses_analysis() { pair.saved } else { None };
+    let (out, inn) = if m.is_mix() { (pair.out, pair.inn) } else { (None, None) };
+    let saved = if m.is_mix() { pair.saved } else { None };
     let settings = pair.preview.or(saved).unwrap_or_else(|| Settings::auto(out, inn, m.is_mix()));
     let plan = transition::plan_with(settings, out, duration as f64, inn, m.seconds() as f64, pair.voices);
     Some((settings, plan))
@@ -338,7 +322,7 @@ pub fn decide(t: &Tick) -> Action {
     };
     // Every mix shows the mix animation: mix mode's and Automix's, in a
     // playlist or not. Only a Basic crossfade just fades.
-    let show_mix = t.mixing.uses_analysis();
+    let show_mix = t.mixing.is_mix();
     // Beat matched: handed over just before its downbeat, and the engine
     // starts it to the frame.
     if let Some(at) = plan.out_at {
@@ -380,13 +364,13 @@ pub fn decide(t: &Tick) -> Action {
 pub fn prepare_ahead(duration: f32, plan: Option<&Transition>, m: Mixing) -> f32 {
     let ahead = match plan.map(|p| (p.out_at, p.length as f32)) {
         Some((Some(at), _)) => duration - at as f32 + PREPARE_AHEAD,
-        Some((None, length)) if m.uses_analysis() => length + PREPARE_AHEAD_MIXING,
+        Some((None, length)) if m.is_mix() => length + PREPARE_AHEAD_MIXING,
         Some((None, length)) => length + PREPARE_AHEAD,
         None => PREPARE_AHEAD,
     };
-    // A mix or an Automix crossfade needs the next song analyzed, so it
-    // opens early whatever the plan says for now.
-    if m.uses_analysis() {
+    // A mix needs the next song analyzed, so it opens early whatever the
+    // plan says for now.
+    if m.is_mix() {
         ahead.max(duration - PREPARE_AFTER_MIXING)
     } else {
         ahead
@@ -529,12 +513,11 @@ pub fn hand_plan(duration: f32, seconds: f32) -> Transition {
 /// far apart) or too little of the playing song is left, for a plain fade.
 pub fn hand_mix(out: Option<&Analysis>, inn: Option<&Analysis>, duration: f32, position: f32) -> Option<Transition> {
     let (a, b) = (out?, inn?);
-    let ride = crate::settings::automix_experimental();
     let seconds = 4.0 * HAND_MIX_BARS as f64 * a.beat();
-    transition::why_unmatched_riding(Some(a), duration as f64, Some(b), seconds, HAND_MIX_BARS, ride)
+    transition::why_unmatched_riding(Some(a), duration as f64, Some(b), seconds, HAND_MIX_BARS, true)
         .is_none()
         .then_some(())?;
-    let mut settings = Settings::auto_as(Some(a), Some(b), true, ride);
+    let mut settings = Settings::auto(Some(a), Some(b), true);
     settings.bars = HAND_MIX_BARS;
     // Moved by hand counts from the 4 bar timing, which a moved mix keeps.
     settings.timing = 2;
@@ -602,18 +585,15 @@ mod tests {
     }
 
     #[test]
-    fn the_automix_style_decides_mixes_everywhere() {
-        for experimental in [false, true] {
-            assert_eq!(mixing_as(0, false, false, experimental), Mixing::Gapless);
-            assert_eq!(mixing_as(0, true, false, experimental), Mixing::Gapless);
-            assert_eq!(mixing_as(6, false, false, experimental), Mixing::Crossfade(6.0));
-            // Mix mode and the editor's preview mix, even with crossfade off.
-            assert_eq!(mixing_as(0, true, true, experimental), Mixing::Mix(8.0));
-            assert_eq!(mixing_as(6, false, true, experimental), Mixing::Mix(6.0));
-        }
-        // Automix: Default an analysed crossfade, Experimental full mixes.
-        assert_eq!(mixing_as(6, true, false, false), Mixing::Automix(6.0));
-        assert_eq!(mixing_as(6, true, false, true), Mixing::Mix(6.0));
+    fn automix_and_mix_mode_mix() {
+        assert_eq!(mixing(0, false, false), Mixing::Gapless);
+        assert_eq!(mixing(0, true, false), Mixing::Gapless);
+        assert_eq!(mixing(6, false, false), Mixing::Crossfade(6.0));
+        // Automix mixes in any list.
+        assert_eq!(mixing(6, true, false), Mixing::Mix(6.0));
+        // Mix mode and the editor's preview mix, even with crossfade off.
+        assert_eq!(mixing(0, true, true), Mixing::Mix(8.0));
+        assert_eq!(mixing(6, false, true), Mixing::Mix(6.0));
         assert_eq!(mix_length(0), 8.0);
         assert_eq!(mix_length(12), 12.0);
     }
@@ -724,28 +704,8 @@ mod tests {
         assert_eq!(plan_next(Mixing::Mix(8.0), &pair, 200.0).unwrap().0.preset, Preset::Cut);
         let pair = Pair { preview: None, ..pair };
         assert_eq!(plan_next(Mixing::Mix(8.0), &pair, 200.0).unwrap().0.preset, Preset::Rise);
-        // An edited mix plays under either Automix style; the Basic
-        // crossfade leaves it out.
-        assert_eq!(plan_next(Mixing::Automix(6.0), &pair, 200.0).unwrap().0.preset, Preset::Rise);
+        // The Basic crossfade leaves an edited mix out.
         assert_eq!(plan_next(Mixing::Crossfade(6.0), &pair, 200.0).unwrap().0.preset, Preset::Auto);
-    }
-
-    #[test]
-    fn automix_skips_silence_and_quiet_tails() {
-        let out = shaped(200.0, 0.0, 20.0);
-        let inn = shaped(180.0, 5.0, 0.0);
-        let pair = Pair { out: Some(&out), inn: Some(&inn), ..Pair::default() };
-        let (_, plan) = plan_next(Mixing::Automix(6.0), &pair, 200.0).unwrap();
-        assert!(plan.in_from >= 4.5, "starts at {}", plan.in_from);
-        let at = plan.out_at.expect("starts before the quiet tail");
-        assert!(at < 194.0 - 1.0, "starts at {at}");
-        assert_eq!(plan.length, 6.0);
-        // Automix mixes too, so it shows the mix animation.
-        let planned = (Settings::auto(None, None, false), plan);
-        match decide(&tick(at as f32, Mixing::Automix(6.0), Some(&planned), Next::Ready)) {
-            Action::Start { show_mix, .. } => assert!(show_mix),
-            other => panic!("{other:?}"),
-        }
     }
 
     #[test]

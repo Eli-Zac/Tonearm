@@ -219,8 +219,8 @@ fun CoverCarousel(
                 Triple(
                     i,
                     // From the core: a remote's comes from the device that plays.
-                    core.songBefore()?.let { CoverSong(it.videoId, it.cover) },
-                    if (i >= 0) queue.getOrNull(i + 1)?.let { CoverSong(it.videoId, it.cover) } else null,
+                    core.songBefore()?.let { CoverSong(it.videoId, bigCover(it.cover)) },
+                    if (i >= 0) queue.getOrNull(i + 1)?.let { CoverSong(it.videoId, bigCover(it.cover)) } else null,
                 )
             }.getOrNull()
         } ?: return@LaunchedEffect
@@ -568,6 +568,18 @@ private fun CoverFace(
     current: Boolean = false,
 ) {
     Box(modifier.clip(Tonearm.tileShape).background(Tonearm.raised)) {
+        // The smaller cover the lists and the media session have loaded
+        // already, under the big one while it comes, so a song that has
+        // just arrived (from a remote's device, most often) is never blank.
+        val small = song.cover?.let(::smallCover)
+        if (small != null && small != song.cover) {
+            AsyncImage(
+                model = small,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         AsyncImage(
             model = song.cover,
             contentDescription = null,

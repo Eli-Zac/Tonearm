@@ -63,10 +63,40 @@ pub fn set_crossfade_manual(on: bool) {
     let _ = store::save("crossfade-manual", if on { "1" } else { "0" });
 }
 
-/// The crossfade modes in Settings. Basic fades the same way every time;
-/// Automix uses each song's analysis, skipping a silent intro and starting
-/// the fade early before a quiet ending. Mix mode playlists always do.
+/// The crossfade modes. Basic fades the same way every time; Automix mixes
+/// like a DJ, as a playlist in mix mode does (`next_song::mixing`).
 pub const CROSSFADE_MODE_NAMES: [&str; 2] = ["Basic", "Automix"];
+
+/// The one Crossfade choice in Settings: off, or on as Basic or Automix.
+/// Kept as the crossfade length (0 off, `crossfade`) and the mode
+/// (`crossfade_automix`), which sync on their own, so older versions read
+/// it as before.
+pub const CROSSFADE_TYPE_NAMES: [&str; 3] = ["Off", "Basic", "Automix"];
+
+/// Which of `CROSSFADE_TYPE_NAMES` is saved.
+pub fn crossfade_type() -> usize {
+    if crossfade() == 0 {
+        0
+    } else if crossfade_automix() {
+        2
+    } else {
+        1
+    }
+}
+
+/// Saves one of `CROSSFADE_TYPE_NAMES`. Turned on, crossfade gets back the
+/// length it last had. Gives the length in seconds, 0 for off.
+pub fn set_crossfade_type(choice: usize) -> u32 {
+    if choice == 0 {
+        return set_crossfade_choice(0);
+    }
+    set_crossfade_automix(choice == 2);
+    if crossfade() == 0 {
+        set_crossfade_choice(crossfade_last_choice() as i32)
+    } else {
+        crossfade()
+    }
+}
 
 /// Whether the crossfade mode is Automix. Basic when not saved.
 pub fn crossfade_automix() -> bool {
@@ -76,24 +106,6 @@ pub fn crossfade_automix() -> bool {
 /// Saves the crossfade mode: Automix when `on`, else Basic.
 pub fn set_crossfade_automix(on: bool) {
     let _ = store::save("crossfade-mode", if on { "1" } else { "0" });
-}
-
-/// What Automix does (`next_song::mixing`). Default is an analysed
-/// crossfade. Experimental is full mixes everywhere, as a playlist in mix
-/// mode has them, and rides the tempo too (there and in mix mode): both
-/// songs change speed together through the mix, key locked, so songs up
-/// to a quarter apart still beat match, and songs that can't are echoed
-/// and filtered out rather than faded.
-pub const AUTOMIX_STYLE_NAMES: [&str; 2] = ["Default", "Experimental"];
-
-/// Whether the Automix style is Experimental. Default when not saved.
-pub fn automix_experimental() -> bool {
-    store::load("automix-style").is_some_and(|text| text.trim() == "1")
-}
-
-/// Saves the Automix style: Experimental when `on`, else Default.
-pub fn set_automix_experimental(on: bool) {
-    let _ = store::save("automix-style", if on { "1" } else { "0" });
 }
 
 /// Whether this device takes part in Tonearm Connect while signed in to a

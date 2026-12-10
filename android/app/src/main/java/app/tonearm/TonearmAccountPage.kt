@@ -1,10 +1,7 @@
 package app.tonearm
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -49,12 +46,7 @@ internal fun TonearmAccountPage(core: Core, onToast: (String) -> Unit) {
  *  logo's sound wave on a tile of its red, and the name. */
 @Composable
 private fun TonearmHeader() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp).clip(Tonearm.iconShape).background(brandTonearm), contentAlignment = Alignment.Center) {
-            Image(painterResource(R.drawable.logo_tonearm), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(Color.White))
-        }
-        Title("Tonearm", size = 16.sp, modifier = Modifier.padding(start = 12.dp))
-    }
+    SectionHeading("Tonearm", R.drawable.logo_tonearm, brandTonearm)
 }
 
 /** A QR code, drawn white on black as a scanner likes it, with its blank border. */
@@ -274,11 +266,8 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
             } else {
                 list.forEach { d ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(40.dp).clip(Tonearm.iconShape).background(Color(0x14FFFFFF)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, size = 22.sp, filled = true)
+                        LogoTile(Color(0x14FFFFFF)) {
+                            Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, size = 20.sp, filled = true)
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Title(if (d.current) "${d.name} (this phone)" else d.name, size = 16.sp, lines = 2)

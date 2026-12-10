@@ -391,17 +391,11 @@ impl Settings {
     /// - anything else fades smoothly, since a bass swap on drums that do
     ///   not line up sounds like a mistake.
     ///
-    /// The Automix style in Settings picks how hard it tries (`auto_as`).
-    pub fn auto(out: Option<&Analysis>, inn: Option<&Analysis>, beat_match: bool) -> Settings {
-        Settings::auto_as(out, inn, beat_match, crate::settings::automix_experimental())
-    }
-
-    /// `auto`, in the Default style, or with `experimental` the heavier one:
-    /// the tempo ridden for songs too far apart to beat match otherwise, and
-    /// songs that can't be matched at all echoed and filtered out, their
+    /// It rides the tempo for songs too far apart to beat match otherwise,
+    /// and echoes and filters out songs that can't be matched at all, their
     /// beat dissolving and dulling as the new song rises, not just faded.
-    pub fn auto_as(out: Option<&Analysis>, inn: Option<&Analysis>, beat_match: bool, experimental: bool) -> Settings {
-        let stretch = most_stretch(experimental);
+    pub fn auto(out: Option<&Analysis>, inn: Option<&Analysis>, beat_match: bool) -> Settings {
+        let stretch = most_stretch(true);
         let timing = match (out, inn) {
             (Some(a), Some(b)) if beat_match => Some(timing_as(TIMING, a, f64::MAX, b, 8.0, 0, None, stretch)),
             _ => None,
@@ -415,19 +409,10 @@ impl Settings {
                 // out of tune with the old song through the mix (4% is most of
                 // a semitone), so it keeps its key.
                 blend.key_lock = (t.speed - 1.0).abs() > KEY_LOCK_ABOVE;
-                blend.ride = experimental;
+                blend.ride = true;
                 blend
             }
-            Some(Err(Unmatched::TempoApart(_))) => {
-                let mut fade = Settings::preset(Preset::Fade);
-                fade.effect = Fx::Echo(Fraction::One, Ending::Out);
-                if experimental {
-                    fade.filter = Filter::LowOut;
-                }
-                fade.beatmatch = beat_match;
-                fade
-            }
-            Some(Err(_)) if experimental => {
+            Some(Err(_)) => {
                 let mut fade = Settings::preset(Preset::Fade);
                 fade.effect = Fx::Echo(Fraction::One, Ending::Out);
                 fade.filter = Filter::LowOut;
@@ -2321,13 +2306,11 @@ mod tests {
     }
 
     #[test]
-    fn experimental_auto_rides_the_tempo_and_echoes_out_what_cannot_match() {
+    fn auto_rides_the_tempo_and_echoes_out_what_cannot_match() {
         let (a, far) = (steady(128.0, 0.0, 200.0), steady(104.0, 0.0, 200.0));
-        let default = Settings::auto_as(Some(&a), Some(&far), true, false);
-        assert_eq!((default.eq, default.effect, default.ride), (Eq::None, Fx::Echo(Fraction::One, Ending::Out), false));
-        let experimental = Settings::auto_as(Some(&a), Some(&far), true, true);
-        assert_eq!((experimental.eq, experimental.ride), (Eq::BassSwap, true));
-        assert!(experimental.key_lock);
+        let riding = Settings::auto(Some(&a), Some(&far), true);
+        assert_eq!((riding.eq, riding.ride), (Eq::BassSwap, true));
+        assert!(riding.key_lock);
         // Beats all over the place: echoed and filtered out, not just faded.
         let mut seed = 3u32;
         let wobbly: Vec<f32> = (0..300)
@@ -2337,11 +2320,10 @@ mod tests {
             })
             .collect();
         let wobbly = song(wobbly, 128.0, 0.0, 200.0);
-        let lost = Settings::auto_as(Some(&a), Some(&wobbly), true, true);
+        let lost = Settings::auto(Some(&a), Some(&wobbly), true);
         assert_eq!((lost.effect, lost.filter), (Fx::Echo(Fraction::One, Ending::Out), Filter::LowOut));
-        assert_eq!(Settings::auto_as(Some(&a), Some(&wobbly), true, false).effect, Fx::None);
         // Kept when saved.
-        assert!(Settings::from_json(&experimental.to_json()).unwrap().ride);
+        assert!(Settings::from_json(&riding.to_json()).unwrap().ride);
     }
 
     #[test]

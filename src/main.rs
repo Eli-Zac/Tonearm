@@ -7,6 +7,7 @@ mod canvas;
 mod casting;
 mod collab;
 mod detail;
+mod dj_card;
 mod downloading;
 mod frames;
 mod cover_fade;
@@ -109,6 +110,17 @@ struct HomeBackdropState {
 
 thread_local! {
     static HOME_BACKDROP: RefCell<HomeBackdropState> = RefCell::new(HomeBackdropState::default());
+}
+
+/// Tonearm DJ's card on Home while it makes today's mixes.
+fn is_dj_making(item: &Item) -> bool {
+    item.browse_id.as_deref() == Some("tonearm:dj:making")
+}
+
+/// Tonearm DJ's card while it says today's mixes are being made, not the
+/// strip it is otherwise.
+fn is_dj_making_now(item: &Item) -> bool {
+    is_dj_making(item) && item.subtitle == tonearm_core::dj::MAKING_SUBTITLE
 }
 
 /// Home's row of mood chips, the one each is picked for lit.
@@ -1460,7 +1472,11 @@ impl App {
         };
         if let Some(key) = &home_key {
             if let Some(page) = home_page_kept(key) {
+                let card = page.shelves.iter().any(|s| s.items.iter().any(is_dj_making));
                 self.show(generation, Ok(page));
+                if card {
+                    self.tick_dj_card();
+                }
                 return;
             }
         }
@@ -1469,6 +1485,7 @@ impl App {
             page.rows.push(chip_row(&chips));
             page.chips = chips;
             drop(page);
+            self.ui.set_chips_home(matches!(route, Route::Home));
             self.ui.set_chips_held(true);
         }
         // Home is put together from several pages and the listening history.
@@ -1477,10 +1494,17 @@ impl App {
                 let parts = home::fetch(&client);
                 on_ui(move |app| {
                     let page = home::compose(parts, &app.taste.borrow());
-                    if let Ok(page) = &page {
+                    // While Tonearm DJ makes today's mixes Home isn't kept:
+                    // it is fetched again once they're made.
+                    let making = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now)));
+                    let card = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making)));
+                    if let (Ok(page), false) = (&page, making) {
                         keep_home_page(String::new(), page);
                     }
                     app.show(generation, page);
+                    if card {
+                        app.tick_dj_card();
+                    }
                 });
             });
             return;
@@ -1841,13 +1865,103 @@ impl App {
             if !tonearm_core::dj::is_new_day() {
                 return;
             }
+            let client = app.client.clone();
             app.api.run(move || {
-                let made = !tonearm_core::dj::mixes().is_empty();
+                // Today's, or making them in the background: made once the
+                // day is today's.
+                let made = !tonearm_core::dj::mixes(&client).is_empty() && !tonearm_core::dj::is_new_day();
                 on_ui(move |app| {
                     let home = matches!(app.history.borrow().last(), Some(Route::Home));
                     if made && home && !app.ui.window().is_visible() {
                         app.open(Route::Home, false);
                     }
+                });
+            });
+        });
+    }
+
+    /// Another of the account's devices began making Tonearm DJ's mixes:
+    /// Home, if it shows without the card, loads again to show it.
+    pub(crate) fn dj_making_elsewhere(self: &Rc<Self>) {
+        let home = matches!(self.history.borrow().last(), Some(Route::Home));
+        // Once per making: a card shrunk after the last one keeps its item.
+        if home {
+            self.refresh_page();
+        }
+    }
+
+    /// While Home shows Tonearm DJ's card for the mixes being made: its
+    /// title says what Tonearm DJ is up to, each second, and Home is fetched
+    /// again once they're made.
+    fn tick_dj_card(self: &Rc<Self>) {
+        let (showing, done) = (Rc::downgrade(self), Rc::downgrade(self));
+        dj_card::start(
+            &self.ui,
+            move || showing.upgrade().is_some_and(|app| app.page.borrow().items.iter().any(is_dj_making)),
+            move || {
+                if let Some(app) = done.upgrade() {
+                    if !tonearm_core::dj::is_new_day() {
+                        app.swap_dj_row();
+                    }
+                }
+            },
+        );
+    }
+
+    /// Today's Tonearm DJ mixes made while Home showed the card for them:
+    /// the card, and the mixes there were under it, fade out, and today's
+    /// fade in in their place. The rest of Home stays as it is.
+    fn swap_dj_row(self: &Rc<Self>) {
+        let client = self.client.clone();
+        let generation = self.page.borrow().generation;
+        std::thread::spawn(move || {
+            let mixes = tonearm_core::dj::mixes(&client);
+            let fresh = tonearm_core::dj::shelf(&mixes).map(|s| s.items).unwrap_or_default();
+            on_ui(move |app| {
+                let rows = app.page.borrow().rows.clone();
+                if app.page.borrow().generation != generation {
+                    return;
+                }
+                let Some(at) = (0..rows.row_count()).find(|&r| rows.row_data(r).is_some_and(|row| row.kind == 18)) else { return };
+                // The card stays, shrunk to its strip; the mixes there were,
+                // in the row under it, fade out for today's.
+                if let Some(mut row) = rows.row_data(at) {
+                    row.style = 2;
+                    rows.set_row_data(at, row);
+                }
+                let old = rows.row_data(at + 1).is_some_and(|row| row.kind == 2);
+                if let Some(mut row) = rows.row_data(at + 1).filter(|_| old) {
+                    row.style = 9;
+                    rows.set_row_data(at + 1, row);
+                }
+                let weak = Rc::downgrade(app);
+                slint::Timer::single_shot(Duration::from_millis(360), move || {
+                    let Some(app) = weak.upgrade() else { return };
+                    if app.page.borrow().generation != generation {
+                        return;
+                    }
+                    let fresh: Vec<Item> = fresh.into_iter().filter(|i| !is_dj_making(i)).collect();
+                    let cards = Rc::new(VecModel::<ItemData>::default());
+                    let mut next_id = app.page.borrow().items.len();
+                    for (index, item) in fresh.into_iter().enumerate() {
+                        let target = Target::Page { generation, id: next_id };
+                        cards.push(app.item_data(&item, next_id, 192, target));
+                        let mut page = app.page.borrow_mut();
+                        page.places.push(Place::Card(cards.clone(), index));
+                        page.items.push(item);
+                        next_id += 1;
+                    }
+                    // Rows keep their places, as the page's places count
+                    // them: the row under the card, the old mixes' or an
+                    // empty one kept for them, becomes today's mixes.
+                    let empty = cards.row_count() == 0;
+                    rows.set_row_data(at + 1, RowData {
+                        kind: if empty { 19 } else { 2 },
+                        style: 8,
+                        cards: ModelRc::from(cards),
+                        ..RowData::default()
+                    });
+                    app.tally_rows();
                 });
             });
         });
@@ -2298,6 +2412,24 @@ impl App {
             data.listeners = self.header_listeners(generation, &header.listeners);
         }
         self.show_mix_header(&mut data, header.kind == PageKind::Playlist);
+        // A Tonearm DJ mix: its strips, moving as moving covers are allowed,
+        // and its line above the title in the label's place.
+        if let Some(dj) = &header.dj {
+            let strips: Vec<Image> = dj
+                .strips
+                .iter()
+                .filter_map(|s| Image::load_from_path(std::path::Path::new(s.trim_start_matches("file:"))).ok())
+                .collect();
+            if strips.len() == 3 {
+                data.dj = true;
+                data.dj_strips = ModelRc::new(VecModel::from(strips));
+                data.dj_number = dj.number.as_str().into();
+                data.dj_moving = panel == PANEL_ANIMATED || wide == WIDE_ANIMATED;
+                let hex = u32::from_str_radix(dj.deep.trim_start_matches('#'), 16).unwrap_or(0x1c1c21);
+                data.dj_deep = slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+            }
+            data.label = dj.eyebrow.as_str().into();
+        }
         let art = if header.banner {
             self.wide_thumb(&header.thumb, 1280, Target::Hero { generation })
         } else {
@@ -2425,9 +2557,13 @@ impl App {
                 10 => 248.0,
                 // Library's sign in strip.
                 17 => 104.0,
+                // Tonearm DJ's card, shrunk to its strip once made.
+                18 if row.style >= 2 => 72.0,
                 12 => 52.0,
                 // The hero and wrapped cards vary; counted below.
                 4 | 13 => 0.0,
+                // A row taken off in place, as Tonearm DJ's old mixes.
+                19 => 0.0,
                 _ => 120.0,
             };
             match row.kind {
@@ -2452,6 +2588,7 @@ impl App {
                     t.wrapped += 1;
                     t.wrapped_cards += row.cards.row_count() as i32;
                 }
+                19 => {}
                 _ => t.others += 1,
             }
         }
@@ -2563,6 +2700,27 @@ impl App {
                 if let Some(more) = shelf.more.clone() {
                     new_mores.push(more);
                     mores += 1;
+                }
+            }
+            // Tonearm DJ's card, a row of its own across the page, nothing to
+            // click, above the mixes: making today's, or (style 3) the strip
+            // counting down to the next. Style 2 is the card shrinking to it.
+            let mut shelf = shelf;
+            if let Some(at) = shelf.items.iter().position(is_dj_making) {
+                let item = shelf.items.remove(at);
+                places.push(Place::Row(rows.row_count()));
+                rows.push(RowData {
+                    kind: 18,
+                    style: if is_dj_making_now(&item) { 0 } else { 3 },
+                    title: item.title.as_str().into(),
+                    ..RowData::default()
+                });
+                items.push(item);
+                next_id += 1;
+                if shelf.items.is_empty() {
+                    // An empty row under it, for today's mixes once made.
+                    rows.push(RowData { kind: 19, ..RowData::default() });
+                    continue;
                 }
             }
             // The artist's top songs are numbered like a chart.
@@ -3826,14 +3984,14 @@ impl App {
             None
         };
         let plan = quick.unwrap_or_else(|| next_song::hand_plan(duration, seconds));
-        *self.mix_in.borrow_mut() = to.filter(|_| m.uses_analysis()).map(|id| (id, next_song::mix_in_span(&plan)));
+        *self.mix_in.borrow_mut() = to.filter(|_| m.is_mix()).map(|id| (id, next_song::mix_in_span(&plan)));
         let next_duration = self
             .fade_next
             .borrow()
             .as_ref()
             .filter(|n| n.token == token)
             .map_or(0.0, |n| n.duration);
-        self.crossfade_into(index, token, plan, next_duration, m.uses_analysis());
+        self.crossfade_into(index, token, plan, next_duration, m.is_mix());
         true
     }
 
@@ -4602,19 +4760,13 @@ impl App {
         self.sync_settings_soon();
     }
 
-    fn set_crossfade_mode_choice(&self, choice: i32) {
-        let on = choice == 1;
-        self.crossfade_automix.set(on);
-        self.disk.run(move || {
-            tonearm_core::settings::set_crossfade_automix(on);
-        });
-        self.sync_settings_soon();
-    }
-
-    /// Default or Experimental. Saved at once, not on the disk thread: the
-    /// next mix is planned again straight away, and reads it.
-    fn set_automix_style_choice(&self, choice: i32) {
-        tonearm_core::settings::set_automix_experimental(choice == 1);
+    /// Off, Basic or Automix. Saved at once, not on the disk thread: turned
+    /// on, it gets back the length it last had, which the slider shows.
+    fn set_crossfade_type_choice(&self, choice: i32) {
+        let seconds = tonearm_core::settings::set_crossfade_type(choice.max(0) as usize);
+        self.crossfade.set(seconds);
+        self.crossfade_automix.set(tonearm_core::settings::crossfade_automix());
+        self.ui.set_crossfade_choice(tonearm_core::settings::crossfade_choice() as i32);
         self.forget_plan();
         self.sync_settings_soon();
     }
@@ -4772,7 +4924,7 @@ impl App {
                 .filter(|(from, to, _)| from == &playing && to == next_id)
                 .map(|(_, _, settings)| *settings);
             // Mixes edited by hand play in a playlist with mix mode on.
-            let saved = if preview.is_none() && mixed_playlist && m.uses_analysis() { library::transition(&playing, next_id) } else { None };
+            let saved = if preview.is_none() && mixed_playlist && m.is_mix() { library::transition(&playing, next_id) } else { None };
             // A mix keeps two voices apart once the songs' synced lyrics are
             // in; asked for now, they plan the mix again as they come.
             if m.is_mix() {
@@ -4822,7 +4974,7 @@ impl App {
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
         // Both songs analyzed ahead of everything else, even streamed:
         // taken as soon as their download is whole. Songs only.
-        if self.mixing().uses_analysis() {
+        if self.mixing().is_mix() {
             let player = self.player.borrow();
             let song_id = |item: Option<&Item>| item.filter(|i| !innertube::is_video(i)).and_then(|i| i.video_id.clone());
             let playing = song_id(player.queue.current());
@@ -4891,7 +5043,7 @@ impl App {
                 let (Some((index, video_id)), Some((token, next_duration, _))) = (target, opened) else {
                     return false;
                 };
-                *self.mix_in.borrow_mut() = self.mixing().uses_analysis().then(|| (video_id, next_song::mix_in_span(&plan)));
+                *self.mix_in.borrow_mut() = self.mixing().is_mix().then(|| (video_id, next_song::mix_in_span(&plan)));
                 self.crossfade_into(index, token, plan, next_duration, show_mix);
                 true
             }
@@ -6167,7 +6319,7 @@ impl App {
             // Mixes and Automix crossfades: a Basic crossfade leaves it alone.
             let (fade_from, fade_to) = self
                 .mix_span(duration, seconds)
-                .filter(|_| self.mixing().uses_analysis() && duration > 0.0)
+                .filter(|_| self.mixing().is_mix() && duration > 0.0)
                 .map_or((1.0, 1.0), |(from, to)| ((from / duration).clamp(0.0, 1.0), (to / duration).clamp(0.0, 1.0)));
             ui.set_fade_from(fade_from);
             ui.set_fade_to(fade_to);
@@ -7387,8 +7539,28 @@ fn probe(args: &[String]) {
         }
         // The Tonearm DJ mixes this computer would make today, without
         // sending them to the account. --probe dj
+        // Today, and the day of the mixes kept here and on the account.
+        // --probe dj-days
+        // Today's mixes as Home would get them, then the days again: when
+        // the account's are an older Tonearm's, these are sent in their
+        // place. --probe dj-send
+        "dj-send" => {
+            let mixes = tonearm_core::dj::mixes(&client);
+            println!("{} mixes here", mixes.len());
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            for line in tonearm_core::dj::days() {
+                println!("{line}");
+            }
+            return;
+        }
+        "dj-days" => {
+            for line in tonearm_core::dj::days() {
+                println!("{line}");
+            }
+            return;
+        }
         "dj" => {
-            for line in tonearm_core::dj::preview() {
+            for line in tonearm_core::dj::preview(&client) {
                 println!("{line}");
             }
             return;
@@ -8272,6 +8444,11 @@ fn main() -> Result<(), slint::PlatformError> {
         probe(&args[1..]);
         return Ok(());
     }
+    // For testing the card shown while Tonearm DJ makes today's mixes:
+    // they're made again (`tonearm --dj-remake`).
+    if args.iter().any(|a| a == "--dj-remake") {
+        tonearm_core::dj::remake();
+    }
     // Already running, perhaps in the tray: that copy comes forward instead,
     // and opens the Party link this one was started with.
     #[cfg(windows)]
@@ -8701,8 +8878,7 @@ translate: Cell::new(load_translate()),
     on!(on_local_history_changed, |_app, on| tonearm_core::local_library::set_counts_in_history(on));
     on!(on_crossfade_choice_changed, |app, choice| app.set_crossfade_choice(choice));
     on!(on_crossfade_manual_choice_changed, |app, choice| app.set_crossfade_manual_choice(choice));
-    on!(on_crossfade_mode_choice_changed, |app, choice| app.set_crossfade_mode_choice(choice));
-    on!(on_automix_style_choice_changed, |app, choice| app.set_automix_style_choice(choice));
+    on!(on_crossfade_type_choice_changed, |app, choice| app.set_crossfade_type_choice(choice));
     on!(on_cast_part_changed, |app, part, choice| app.set_cast_part(part, choice));
     on!(on_panel_cover_changed, |app, choice| {
         let wide = app.cover_choices.get().1;
@@ -8768,10 +8944,8 @@ translate: Cell::new(load_translate()),
             .position(|&c| c == app.crossfade.get())
             .unwrap_or(0) as i32,
     );
-    app.ui.set_crossfade_last(tonearm_core::settings::crossfade_last_choice() as i32);
     app.ui.set_crossfade_manual_choice(i32::from(app.crossfade_manual.get()));
-    app.ui.set_crossfade_mode_choice(i32::from(app.crossfade_automix.get()));
-    app.ui.set_automix_style_choice(i32::from(tonearm_core::settings::automix_experimental()));
+    app.ui.set_crossfade_type_choice(tonearm_core::settings::crossfade_type() as i32);
     app.ui.set_translate_choice(app.translate.get() as i32);
     app.ui.set_video_lyrics(tonearm_core::settings::video_lyrics());
     app.show_cast_parts();

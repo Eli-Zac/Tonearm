@@ -104,6 +104,14 @@ class MainActivity : ComponentActivity() {
             Updater.preview((application as TonearmApp).core, applicationContext)
             return
         }
+        // For testing the shared analyses on the server: forgets this
+        // phone's own (`--ez forget_analyses true`).
+        if (intent.getBooleanExtra("forget_analyses", false)) {
+            intent.removeExtra("forget_analyses")
+            val gone = (application as TonearmApp).core.forgetAnalyses()
+            android.widget.Toast.makeText(this, "Forgot $gone song analyses", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         // An invite to a collaborative playlist, opened as a link or shared
         // to Tonearm as text (YouTube Music's own share puts words first).
         val shared = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)

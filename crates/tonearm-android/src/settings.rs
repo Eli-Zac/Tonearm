@@ -130,11 +130,6 @@ impl Tonearm {
         choices(&core::CROSSFADE_NAMES, core::crossfade_choice())
     }
 
-    /// The choice turning crossfade on brings back.
-    pub fn crossfade_last(&self) -> u32 {
-        core::crossfade_last_choice() as u32
-    }
-
     pub fn set_crossfade(&self, choice: u32) {
         let seconds = core::set_crossfade_choice(choice as i32);
         self.crossfade.store(seconds, Ordering::SeqCst);
@@ -142,29 +137,17 @@ impl Tonearm {
         self.analyze_when_needed();
     }
 
-    /// Basic or Automix: whether plain crossfades use each song's analysis.
-    pub fn crossfade_mode_choices(&self) -> Choices {
-        choices(&core::CROSSFADE_MODE_NAMES, usize::from(self.crossfade_automix.load(Ordering::SeqCst)))
+    /// The one Crossfade choice: Off, Basic or Automix (`CROSSFADE_TYPE_NAMES`).
+    pub fn crossfade_type_choices(&self) -> Choices {
+        choices(&core::CROSSFADE_TYPE_NAMES, core::crossfade_type())
     }
 
-    pub fn set_crossfade_mode(&self, choice: u32) {
-        let on = choice == 1;
-        core::set_crossfade_automix(on);
-        self.crossfade_automix.store(on, Ordering::SeqCst);
+    pub fn set_crossfade_type(&self, choice: u32) {
+        let seconds = core::set_crossfade_type(choice as usize);
+        self.crossfade.store(seconds, Ordering::SeqCst);
+        self.crossfade_automix.store(core::crossfade_automix(), Ordering::SeqCst);
         self.forget_fade();
         self.analyze_when_needed();
-    }
-
-    /// Default or Experimental: how hard Automix and mix mode work to mix
-    /// songs that don't go together (`AUTOMIX_STYLE_NAMES`).
-    pub fn automix_style_choices(&self) -> Choices {
-        choices(&core::AUTOMIX_STYLE_NAMES, usize::from(core::automix_experimental()))
-    }
-
-    pub fn set_automix_style(&self, choice: u32) {
-        core::set_automix_experimental(choice == 1);
-        // The next mix is planned again in the new style.
-        self.forget_fade();
     }
 
     /// Whether a song changed by hand (skip, previous, another picked to

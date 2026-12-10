@@ -532,15 +532,32 @@ async function writeDj(s: Session, env: Env, req: Request): Promise<Response> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Fail(400, "bad day");
   const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
   if (data.length > MAX_DJ) throw new Fail(413, "mixes too large");
+  // Mixes with covers (Tonearm DJ's themed mixes) replace the same day's
+  // mood mixes of an older Tonearm, which newer ones can't read; mixes made
+  // again on purpose replace the day's for every device.
+  const old = await env.DB.prepare("SELECT day, data FROM dj_mixes WHERE account_id = ?")
+    .bind(s.account_id)
+    .first<{ day: string; data: string }>();
+  const replace = old?.day === day && hasLooks(data) && (input.remake === true || !hasLooks(old.data));
   await env.DB.prepare(
     `INSERT INTO dj_mixes (account_id, day, data, updated) VALUES (?, ?, ?, ?)
      ON CONFLICT(account_id) DO UPDATE SET day = excluded.day, data = excluded.data,
        updated = excluded.updated
-     WHERE excluded.day > dj_mixes.day`,
+     WHERE excluded.day > dj_mixes.day OR ?`,
   )
-    .bind(s.account_id, day, data, Date.now())
+    .bind(s.account_id, day, data, Date.now(), replace ? 1 : 0)
     .run();
   return readDj(s, env);
+}
+
+/** Whether a day's mixes have covers: the first mix has a look. */
+function hasLooks(data: string): boolean {
+  try {
+    const mixes = JSON.parse(data)?.mixes;
+    return Array.isArray(mixes) && mixes.length > 0 && typeof mixes[0]?.look === "object" && mixes[0].look !== null;
+  } catch {
+    return false;
+  }
 }
 
 const PARTY_FAILS_PER_MINUTE = 60; // lookups of codes that don't exist, across everyone

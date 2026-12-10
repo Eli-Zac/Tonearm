@@ -34,6 +34,9 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.background
 
 /** How long the bands take to move up one gap, as the desktop's. */
 private const val SWEEP_MS = 2000L
@@ -52,6 +55,38 @@ private const val SWEEP_MS = 2000L
  * for what is often found at once, as a song's details and lyrics from the
  * cache, so a skeleton never flashes up for a frame or two before them.
  */
+/** A song's analysis state, as the core gives it in a playlist row
+ *  (`analysis_state`): done, worked out here, waiting its turn, left for
+ *  after a play, or being fetched from the community's analyses. */
+object Analysis {
+    const val DONE = 0
+    const val WORKING = 1
+    const val QUEUED = 2
+    const val AFTER_A_PLAY = 3
+    const val FETCHING = 4
+}
+
+/**
+ * A song's analysis under way, in a playlist row: a bar with "Analysing" in
+ * it, the shape of every chip. Worked out here, it fills as it goes; while
+ * it's [fetching] from the community's analyses it shimmers as a [Bone], as
+ * the mix editor's tempo and key do while they load.
+ */
+@Composable
+fun AnalysisPill(fetching: Boolean, fraction: Float, modifier: Modifier = Modifier) {
+    val done = fraction.coerceIn(0f, 1f)
+    Box(modifier.width(100.dp).height(22.dp), contentAlignment = Alignment.Center) {
+        if (fetching) {
+            Bone(Modifier.matchParentSize(), Tonearm.iconShape)
+        } else {
+            Box(Modifier.matchParentSize().clip(Tonearm.iconShape).background(Tonearm.faint.copy(alpha = 0.18f))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(done).background(Tonearm.accent))
+            }
+        }
+        Title(if (fetching) "Analysing" else "Analysing ${(done * 100).toInt()}%", size = 12.sp, weight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 fun Bone(modifier: Modifier, shape: Shape = Tonearm.textBone, appearAfterMs: Int = 0) {
     val shown = remember { Animatable(if (appearAfterMs > 0) 0f else 1f) }
@@ -100,6 +135,9 @@ fun Bone(modifier: Modifier, shape: Shape = Tonearm.textBone, appearAfterMs: Int
 enum class PageSkeleton {
     /** Home: a row of chips over shelves of cards. */
     Chips,
+    /** Home under its chips and Quick access: Tonearm DJ's shelf with its
+     *  strip, then shelves of cards. */
+    Home,
     /** Shelves of cards: Library and the other tabs. */
     Shelves,
     /** Explore: its three pages' chips over shelves of cards. */
@@ -126,9 +164,16 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Bo
         when (kind) {
             PageSkeleton.Chips -> {
                 ChipsSkeleton()
-                repeat(shelves) { ShelfSkeleton(it * 3) }
+                // Quick access, then Tonearm DJ's shelf with its strip.
+                ShelfSkeleton(0)
+                DjShelfSkeleton()
+                repeat(shelves - 1) { ShelfSkeleton(it * 3 + 3) }
             }
             PageSkeleton.Shelves -> repeat(shelves) { ShelfSkeleton(it * 3) }
+            PageSkeleton.Home -> {
+                DjShelfSkeleton()
+                repeat(shelves - 1) { ShelfSkeleton(it * 3 + 3) }
+            }
             PageSkeleton.Explore -> {
                 // New releases, Charts, Moods & genres, where the shelf of
                 // buttons puts them (`ShelfView`'s button row).
@@ -220,6 +265,26 @@ private fun ShelfSkeleton(seed: Int) {
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             repeat(4) { i -> CardSkeleton(seed + i) }
+        }
+    }
+}
+
+/** Tonearm DJ's shelf: its title, the strip counting down to the next
+ *  mixes (the card shrunk), then its cards. */
+@Composable
+private fun DjShelfSkeleton() {
+    Column {
+        Bone(
+            Modifier.padding(start = 16.dp, top = 24.dp, bottom = 12.dp).width(130.dp).height(20.dp),
+            Tonearm.textBone,
+        )
+        Bone(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(56.dp), Tonearm.tileShape)
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            repeat(4) { i -> CardSkeleton(7 + i) }
         }
     }
 }

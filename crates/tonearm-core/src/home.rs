@@ -125,7 +125,7 @@ pub fn fetch(client: &Client) -> Parts {
     let signed_in = client.signed_in();
     std::thread::scope(|scope| {
         let releases = scope.spawn(|| client.browse("FEmusic_new_releases", None).ok());
-        let dj = scope.spawn(crate::dj::mixes);
+        let dj = scope.spawn(|| crate::dj::mixes(client));
         let played = scope.spawn(|| {
             signed_in
                 .then(|| client.browse("FEmusic_history", None).ok())
@@ -363,13 +363,18 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
 
     let ours = [
         shelf("Jump back in", jump),
-        crate::dj::shelf(&parts.dj),
         listen_again.filter(|s| !s.items.is_empty()),
         shelf("Made for you", mixes),
         shelf("Recently played", recent),
         shelf(new_title, new),
     ];
     let rest = std::mem::take(&mut home.shelves);
-    home.shelves = lead.into_iter().chain(ours.into_iter().flatten()).chain(rest).collect();
+    // Tonearm DJ's mixes first: on the phone right under Quick access.
+    home.shelves = crate::dj::shelf(&parts.dj)
+        .into_iter()
+        .chain(lead)
+        .chain(ours.into_iter().flatten())
+        .chain(rest)
+        .collect();
     Ok(home)
 }

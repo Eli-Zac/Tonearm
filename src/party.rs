@@ -585,7 +585,7 @@ impl App {
         let mix_span_ms = {
             let position = self.audio.status.position_now_ms() as f32 / 1000.0;
             self.mixing()
-                .uses_analysis()
+                .is_mix()
                 .then(|| self.mix_span(duration, position))
                 .flatten()
                 .map(|(from, to)| ((from * 1000.0) as u64, (to * 1000.0) as u64))

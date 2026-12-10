@@ -127,7 +127,7 @@ impl App {
         let mix = {
             let duration = self.player.borrow().duration;
             let position = self.audio.status.position_now_ms() as f32 / 1000.0;
-            self.mixing().uses_analysis().then(|| self.mix_span(duration, position)).flatten()
+            self.mixing().is_mix().then(|| self.mix_span(duration, position)).flatten()
         };
         let player = self.player.borrow();
         let status = &self.audio.status;
@@ -154,7 +154,8 @@ impl App {
             playing,
             position,
             (player.duration * 1000.0) as u64,
-            Some(self.local_volume()),
+            // The volume heard: while casting, the device's.
+            Some(self.ui.get_volume()),
             player.queue.shuffle(),
             player.queue.repeat,
             // This computer's own lyrics run on the engine's place too.
@@ -197,7 +198,7 @@ impl App {
         // stays Mixing.
         let status = &self.audio.status;
         let (length, elapsed) = (status.mix_length_ms.load(Ordering::SeqCst), status.mix_elapsed_ms.load(Ordering::SeqCst));
-        let counts = |mix: bool| mix || self.mixing().uses_analysis();
+        let counts = |mix: bool| mix || self.mixing().is_mix();
         let handed = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix) && o.started.elapsed() < std::time::Duration::from_millis(2500));
         let shown = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix));
         if shown && ((length > 0 && elapsed < length) || (length == 0 && handed)) {
@@ -206,7 +207,7 @@ impl App {
         let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
         // A mix waiting on either song's analysis (the next one downloads
         // and is analyzed early in the song): the mix is being got ready.
-        if self.mixing().uses_analysis() && next.is_some() {
+        if self.mixing().is_mix() && next.is_some() {
             let player = self.player.borrow();
             let video = |id: &str| player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id) && tonearm_core::innertube::is_video(i));
             let outstanding = |id: &str| !video(id) && tonearm_core::analysis::outstanding(id);
@@ -216,7 +217,7 @@ impl App {
         }
         // The song playing or the next being analysed for a mix.
         let working = |id: &str| tonearm_core::analysis::progress(id) == tonearm_core::analysis::Progress::Working;
-        if self.mixing().uses_analysis() && (working(id) || next.as_deref().is_some_and(working)) {
+        if self.mixing().is_mix() && (working(id) || next.as_deref().is_some_and(working)) {
             return "Analysing".into();
         }
         // A song with a lossless file in the library plays from it.
@@ -331,6 +332,7 @@ impl App {
             Todo::Friends(update) => self.friends_update(update),
             Todo::Party(ticket) => self.party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
+            Todo::DjMaking => self.dj_making_elsewhere(),
         }
     }
 

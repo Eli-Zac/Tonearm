@@ -1,10 +1,12 @@
 package app.tonearm
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.pager.HorizontalPager
@@ -17,6 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -82,6 +89,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
+import uniffi.tonearm_android.DjHeader
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import uniffi.tonearm_android.Header
 import uniffi.tonearm_android.SongVote
 import uniffi.tonearm_android.VoteMine
@@ -141,6 +152,8 @@ interface Actions {
     /** An album's moving cover as a local file, when it has one and
      *  Settings shows moving covers. Blocks. */
     fun albumMotion(album: String, artist: String, firstSong: String): String? = null
+    /** Whether Settings lets covers move: Tonearm DJ's strips drift when it does. */
+    fun animatedCovers(): Boolean = true
     /** Saves an album or playlist to the library, or takes it out. */
     fun setSaved(playlistId: String, save: Boolean, title: String) {}
     /** Reads or changes a playlist's persistent mix mode. */
@@ -148,6 +161,8 @@ interface Actions {
     fun setPlaylistMix(playlistId: String, on: Boolean, onComplete: () -> Unit = {}) = onComplete()
     /** Tempo, key and transition labels for the songs of a mixed playlist. */
     fun mixRows(playlistId: String, songs: List<Item>): List<MixRow> = emptyList()
+    /** Goes up whenever an analysis starts, moves on or finishes. */
+    fun analysisVersion(): ULong = 0uL
     /** Opens the editor for the transition from one song into the next. */
     fun editMix(from: Item, to: Item) {}
     /** Plays the transition from one song into the next, from just before
@@ -780,9 +795,10 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     val artHeight = if (wide) width * 9f / 16f else width
     Column(
         Modifier.width(width).combinedClickable(
-            onClick = { actions.tap(item) },
+            // Tonearm DJ's card while it makes the mixes has nothing to open yet.
+            onClick = { if (item.browseId != DJ_MAKING) actions.tap(item) },
             // Its menu, on a long press, as the desktop's right click.
-            onLongClick = { actions.menu(item) },
+            onLongClick = { if (item.browseId != DJ_MAKING) actions.menu(item) },
         ),
     ) {
         Box {
@@ -793,7 +809,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
                 modifier = Modifier.width(width).height(artHeight).clip(shape).background(Tonearm.raised),
             )
             // Albums, playlists and mixes play from the card, as on desktop.
-            if (item.videoId == null && !item.round()) {
+            if (item.videoId == null && !item.round() && item.browseId != DJ_MAKING) {
                 Box(
                     Modifier
                         .align(Alignment.BottomEnd)
@@ -812,9 +828,66 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         // One line, cut short: a shelf is as tall as its tallest card on
         // screen, so a title wrapping to two would make it jump as that
         // card scrolled into view.
-        Title(item.title, size = 14.sp, lines = 1,
+        // Tonearm DJ's card while it makes today's mixes says what it is
+        // up to, a line that changes every few seconds.
+        val title = if (item.browseId == DJ_MAKING) {
+            val line by produceState(item.title) {
+                while (true) {
+                    value = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djMaking() }.getOrNull() } ?: value
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
+            line
+        } else item.title
+        Title(title, size = 14.sp, lines = 1,
             modifier = if (item.round()) Modifier.fillMaxWidth() else Modifier)
         Dim(item.line(), 13.sp, lines = 1)
+    }
+}
+
+/** The browse id of Tonearm DJ's card while today's mixes are being made. */
+const val DJ_MAKING = "tonearm:dj:making"
+/** The card's subtitle while today's mixes are made (`dj::MAKING_SUBTITLE`); the
+ *  strip otherwise. */
+const val DJ_MAKING_NOW = "Making today's mixes"
+
+/** Today's Tonearm DJ row, once made while Home showed the card for them:
+ *  swapped in where the card was. Home sets it; a Home showing the card
+ *  again (a new day) clears it. */
+object DjFresh {
+    var done by mutableStateOf(false)
+    var shelf by mutableStateOf<Shelf?>(null)
+    /** Raised by the test switch: Home is fetched again, making today's
+     *  mixes over, to see the card. */
+    var round by mutableIntStateOf(0)
+}
+
+/** Tonearm DJ's heading, with a test switch, hidden: holding it makes
+ *  today's mixes again, to see the card shown while they're made. */
+@Composable
+private fun DjHeader(content: @Composable () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    Box(
+        Modifier.pointerInput(Unit) {
+            detectTapGestures(onLongPress = {
+                view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                uniffi.tonearm_android.djRemake()
+                android.widget.Toast.makeText(context, "Making today's mixes again", android.widget.Toast.LENGTH_SHORT).show()
+                DjFresh.round++
+            })
+        },
+    ) { content() }
+}
+
+/** A row of cards across, as a Home shelf of cards. */
+@Composable
+private fun CardRow(items: List<Item>, actions: Actions) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(items) { ItemCard(it, 150.dp, false, actions) }
     }
 }
 
@@ -961,6 +1034,38 @@ fun LazyListScope.shelf(
     /** The page's only shelf: its cards wrap down the page. */
     wrap: Boolean = false,
 ) {
+    // Tonearm DJ making today's mixes: a card of its own across the page,
+    // nothing to tap, above the mixes there were.
+    val making = shelf.items.firstOrNull { it.browseId == DJ_MAKING }
+    if (making != null) {
+        if (shelf.title.isNotEmpty()) item(contentType = "title") { DjHeader { SectionHeader(shelf.title, onShowAll = null) } }
+        val rest = shelf.items.filter { it.browseId != DJ_MAKING }
+        // Once they're made, the card shrinks to its strip and the mixes
+        // before fade out for today's, in this spot only: Home isn't
+        // fetched again.
+        item(contentType = "dj-making") {
+            Column {
+                DjMakingCard(making.title, strip = making.subtitle != DJ_MAKING_NOW)
+                AnimatedContent(
+                    targetState = DjFresh.done,
+                    transitionSpec = {
+                        fadeIn(tween(400, delayMillis = 320)) togetherWith fadeOut(tween(320)) using
+                            androidx.compose.animation.SizeTransform(clip = false) { _, _ -> tween(400, delayMillis = 160) }
+                    },
+                    label = "dj-made",
+                ) { done ->
+                    val row = if (done) DjFresh.shelf?.items.orEmpty().filter { it.browseId != DJ_MAKING } else rest
+                    if (row.isNotEmpty()) {
+                        Column {
+                            Spacer(Modifier.height(14.dp))
+                            CardRow(row, actions)
+                        }
+                    } else Spacer(Modifier.height(1.dp))
+                }
+            }
+        }
+        return
+    }
     if (artist && shelf.title == "Popular" && shelf.layout == ShelfLayout.LIST) {
         item(contentType = "popular") { PopularSongs(shelf, actions) }
         return
@@ -970,11 +1075,15 @@ fun LazyListScope.shelf(
             // Rows of songs to play, as "Song mixes": an outlined "Play all"
             // plays them in order, as YouTube Music's.
             val songs = shelf.items.filter { it.videoId != null }
-            SectionHeader(
-                shelf.title,
-                onShowAll = shelf.moreId?.let { id -> { actions.open(id, shelf.moreParams, shelf.title) } },
-                onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0) }) else null,
-            )
+            val dj = shelf.items.any { it.browseId?.startsWith("tonearm:dj:") == true }
+            val header = @Composable {
+                SectionHeader(
+                    shelf.title,
+                    onShowAll = shelf.moreId?.let { id -> { actions.open(id, shelf.moreParams, shelf.title) } },
+                    onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0) }) else null,
+                )
+            }
+            if (dj) DjHeader(header) else header()
         }
     }
     when (shelf.layout) {
@@ -1418,10 +1527,18 @@ fun PageHeader(
                 }
             }
         }
-        HeaderArt(header.thumb, header.banner, motion) {
-            Title(header.title, size = if (header.banner) 40.sp else 32.sp, weight = FontWeight.ExtraBold, lines = 2,
-                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp)
-                    .onGloballyPositioned { c -> pin?.titleBottom = c.positionInRoot().y + c.size.height })
+        val title: @Composable BoxScope.() -> Unit = {
+            Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp)) {
+                header.dj?.let { DjEyebrow(it.eyebrow, Modifier.padding(bottom = 6.dp)) }
+                Title(header.title, size = if (header.banner) 40.sp else 32.sp, weight = FontWeight.ExtraBold, lines = 2,
+                    modifier = Modifier.onGloballyPositioned { c -> pin?.titleBottom = c.positionInRoot().y + c.size.height })
+            }
+        }
+        val dj = header.dj
+        if (dj != null) {
+            DjHeaderArt(dj, header.thumb, actions, title)
+        } else {
+            HeaderArt(header.thumb, header.banner, motion, title)
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             // A collaborative playlist: its members' avatars where the
@@ -1538,11 +1655,11 @@ fun PageHeader(
             }
             Spacer(Modifier.weight(1f))
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
-            if (canMix) {
+            // A Tonearm DJ mix always mixes: no button to turn it off.
+            if (canMix && !header.mixLocked) {
                 if (mixing == null) {
                     Bone(Modifier.padding(end = 4.dp).size(48.dp), CircleShape)
                 } else {
-                    // A Tonearm DJ mix always mixes: the button stays on.
                     MixButton(mixing || header.mixLocked) { if (!header.mixLocked) onMixToggle(!mixing) }
                 }
             }
@@ -1690,23 +1807,11 @@ private fun MixRowLine(row: MixRow?, onPreview: (MixRow) -> Unit, onEdit: (MixRo
                 // No tempo or key yet: say why, as the desktop's playlist does.
                 // The words and the bar take the same room whichever shows, so
                 // the row doesn't move as the analysis goes on.
-                val state = row.analysisState.toInt()
-                Column(Modifier.width(100.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if (state == 1) {
-                        Title("Analysing ${(row.analysisFraction.coerceIn(0f, 1f) * 100).toInt()}%", size = 12.sp, weight = FontWeight.Medium)
-                    } else {
-                        Dim(if (state == 2) "Queued" else "After a play", 12.sp, lines = 1)
-                    }
-                    Box(
-                        Modifier.fillMaxWidth().height(3.dp).clip(Tonearm.barShape)
-                            .background(if (state == 1) Color(0x40FFFFFF) else Color.Transparent),
-                    ) {
-                        if (state == 1) {
-                            Box(
-                                Modifier.fillMaxWidth(row.analysisFraction.coerceIn(0f, 1f)).fillMaxHeight()
-                                    .background(Tonearm.accent),
-                            )
-                        }
+                when (val state = row.analysisState.toInt()) {
+                    Analysis.WORKING, Analysis.FETCHING ->
+                        AnalysisPill(fetching = state == Analysis.FETCHING, fraction = row.analysisFraction)
+                    else -> Box(Modifier.width(100.dp)) {
+                        Dim(if (state == Analysis.QUEUED) "Queued" else "After a play", 12.sp, lines = 1)
                     }
                 }
             } else {
@@ -1778,6 +1883,103 @@ fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Compo
             ),
         )
         over()
+    }
+}
+
+/**
+ * A Tonearm DJ mix's art (docs/tonearm-dj.md, "The cover: strips"): its
+ * three strips side by side over the scene's deep colour, each drifting up
+ * and down without ever pausing, all the same way at the same pace, each a
+ * beat behind the one before (7 s each way, 1.6 s apart, started part way
+ * so it looks already running), the number big at the top right. Still
+ * when Settings keeps the still cover or the phone asks for less motion.
+ * Before the strips are drawn, the still cover.
+ */
+@Composable
+fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable BoxScope.() -> Unit = {}) {
+    if (dj.strips.size < 3) {
+        HeaderArt(still, false, null, over)
+        return
+    }
+    val context = LocalContext.current
+    val moving = remember(Prefs.version) {
+        val scale = android.provider.Settings.Global.getFloat(
+            context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        )
+        scale > 0f && runCatching { actions.animatedCovers() }.getOrDefault(true)
+    }
+    val deep = remember(dj.deep) {
+        runCatching { Color(android.graphics.Color.parseColor(dj.deep)) }.getOrDefault(Tonearm.bg)
+    }
+    // Seconds into the 14 s loop, the same clock for all three strips.
+    val clock = if (moving) {
+        rememberInfiniteTransition(label = "dj strips")
+            .animateFloat(0f, 14f, infiniteRepeatable(tween(14_000, easing = LinearEasing)), label = "t").value
+    } else 0f
+    val ease = remember { androidx.compose.animation.core.CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f) }
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f).background(deep)) {
+        val side = maxWidth
+        val gap = side * (6f / 640f)
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            dj.strips.take(3).forEachIndexed { n, strip ->
+                // Where this strip is in its swing, -1 top to 1 bottom.
+                val swing = if (moving) {
+                    val phase = ((clock + 3.2f - 1.6f * n) % 14f + 14f) % 14f
+                    val e = if (phase < 7f) ease.transform(phase / 7f) else ease.transform(1f - (phase - 7f) / 7f)
+                    -1f + 2f * e
+                } else 0f
+                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                    AsyncImage(
+                        model = strip,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .requiredHeight(side * 1.15f)
+                            .align(Alignment.Center)
+                            .graphicsLayer { translationY = swing * 0.07f * size.height / 1.15f },
+                    )
+                }
+            }
+        }
+        // The number, under the top bar's menu button.
+        Text(
+            dj.number,
+            color = Color.White,
+            fontSize = if (dj.number == "Radio") 44.sp else 76.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-2).sp,
+            fontFamily = Tonearm.font,
+            modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 60.dp, end = 16.dp),
+        )
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0.6f to Color.Transparent, 1f to Tonearm.bg),
+            ),
+        )
+        over()
+    }
+}
+
+/** The line above a Tonearm DJ mix's title: the Tonearm bars, then
+ *  "TONEARM DJ · BEDROOM POP" in small spaced capitals. */
+@Composable
+fun DjEyebrow(text: String, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.Image(
+            painterResource(R.drawable.logo_bars),
+            contentDescription = null,
+            modifier = Modifier.size(13.dp, 12.dp),
+        )
+        Text(
+            text,
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.6.sp,
+            fontFamily = Tonearm.font,
+            modifier = Modifier.padding(start = 7.dp),
+        )
     }
 }
 
@@ -2488,11 +2690,18 @@ private fun PageViewBody(
                     mixRows = emptyMap()
                     return@LaunchedEffect
                 }
+                // Again whenever an analysis moves, for as long as the
+                // playlist is open: one can start any time, from the mix
+                // editor or a song played elsewhere.
+                var seen: ULong? = null
                 while (true) {
-                    val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, songs.filter { it.videoId != null }) }
-                    mixRows = rows.associateBy { it.fromVideoId }
-                    if (rows.none { it.analyzing }) break
-                    delay(750)
+                    val version = withContext(Dispatchers.IO) { actions.analysisVersion() }
+                    if (version != seen) {
+                        seen = version
+                        val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, songs.filter { it.videoId != null }) }
+                        mixRows = rows.associateBy { it.fromVideoId }
+                    }
+                    delay(500)
                 }
             }
             // "Recommended" under a playlist of the user's own, as on the

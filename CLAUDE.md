@@ -1,0 +1,26 @@
+# Tonearm
+
+## Names
+
+- Cross-device control is only ever called "Tonearm Connect"; a shared
+  listening session is a "Party".
+- The two apps are the "Windows build" and the "Android build".
+- Code and comments credit the original source of borrowed ideas, never a
+  third-party client built on them, and describe a design by its effect,
+  never by the product it was seen in.
+
+## UI
+
+- Build from the shared components (sheets, overlays, shapes, rows) rather
+  than hand-made ones; a hook refuses hand-made overlays.
+- A loading state never moves other elements on the page.
+- Tappable text keeps its normal look.
+- Slint's Skia renderer snaps anything only moved (no rotation or scale) to
+  whole pixels, so slow movement steps; `transform-rotation: 0.01deg` lets it
+  draw between pixels.
+
+## Comments
+
+Size a comment to the change: a one-line fix gets at most a one-line comment
+saying why, or none when the code is clear. Longer comments belong to new
+functions, components and non-obvious logic.

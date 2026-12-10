@@ -464,6 +464,7 @@ fun App(core: Core, controller: MediaController?) {
         override fun togglePlay() {
             controller?.let { if (it.isPlaying) it.pause() else it.play() }
         }
+        override fun animatedCovers(): Boolean = core.animatedCovers()
         override fun albumMotion(album: String, artist: String, firstSong: String): String? =
             if (core.animatedCovers()) core.albumMotion(album, artist, firstSong) else null
         // As the menu's save and follow: a note saying what happened, and
@@ -493,6 +494,7 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         override fun mixRows(playlistId: String, songs: List<Item>) = core.mixRows(playlistId, songs)
+        override fun analysisVersion() = core.analysisVersion()
         override fun editMix(from: Item, to: Item) { mixEdit = from to to }
         override fun previewMix(from: Item, to: Item) {
             scope.launch {
@@ -1265,15 +1267,66 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     val chipsScroll = rememberLazyListState()
     // The picture showing, kept here for the same reason.
     val backdropState = remember { Backdrop() }
+    // Tonearm DJ making today's mixes: Home shows its card, and once they
+    // are made its row alone is fetched and fades in where the card was.
+    var djWaiting by remember { mutableStateOf(false) }
+    LaunchedEffect(djWaiting) {
+        while (djWaiting) {
+            kotlinx.coroutines.delay(2000)
+            val fresh = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (uniffi.tonearm_android.djMaking() == null && !uniffi.tonearm_android.djIsNewDay()) {
+                        Result.success(core.djShelf())
+                    } else null
+                }.getOrNull()
+            }
+            if (fresh != null) {
+                // The card finishes and stays up a few seconds, then shrinks
+                // to its strip as today's fade in. (Waiting stops last: it
+                // ends this loop.)
+                djCardFinish()
+                // The card shrinks itself once "All done" has been read; off
+                // screen, it can't, so after a while it's done here.
+                djCardAwaitShrunk(20_000)
+                djCardShrink()
+                DjFresh.shelf = fresh.getOrNull()
+                DjFresh.done = true
+                djWaiting = false
+            }
+        }
+    }
+    // Another of the account's devices began making them: Home loads again
+    // to show the card, once a making.
+    LaunchedEffect(chip) {
+        var shown = false
+        while (chip == null) {
+            kotlinx.coroutines.delay(3000)
+            val making = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djMaking() }.getOrNull() }
+            if (making == null) {
+                shown = false
+            } else if (!djWaiting && !shown) {
+                shown = true
+                djCardReset()
+                DjFresh.round++
+            }
+        }
+    }
     PageView(
         topWhileLoading = true,
-        key = chip ?: "home",
+        skeleton = if (chip == null) PageSkeleton.Home else PageSkeleton.Shelves,
+        key = chip ?: "home${DjFresh.round.takeIf { it > 0 } ?: ""}",
         underStatusBar = true,
         load = {
             withContext(Dispatchers.IO) {
-                chip?.let { (id, params) -> core.browse(id, params) } ?: core.homePage().also {
+                chip?.let { (id, params) -> core.browse(id, params) } ?: core.homePage().also { page ->
                     // Home brought new picks for Quick access: read it again.
                     if (core.takeQuickAccessChange()) QuickAccess.changed()
+                    djWaiting = page.shelves.any { s -> s.items.any { it.browseId == DJ_MAKING && it.subtitle == DJ_MAKING_NOW } }
+                    if (djWaiting) {
+                        djCardReset()
+                        DjFresh.done = false
+                        DjFresh.shelf = null
+                    }
                 }
             }
         },

@@ -22,6 +22,8 @@ pub mod connect;
 pub mod connect_link;
 pub mod decode;
 pub mod dj;
+pub mod dj_cover;
+pub mod dj_scenes;
 pub mod explore;
 pub mod friends;
 pub mod fmp4;

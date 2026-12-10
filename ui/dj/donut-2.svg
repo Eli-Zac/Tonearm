@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 78 30 30" width="120" height="120">
+<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="78" width="30" height="30"><rect x="0" y="78" width="30" height="30" fill="#fff"/><circle cx="14" cy="92" r="4.2" fill="#000"/><circle cx="25" cy="84" r="6.5" fill="#000"/><circle cx="22" cy="79" r="5" fill="#000"/><circle cx="19" cy="96" r="7" fill="#000"/><circle cx="26" cy="93" r="6" fill="#000"/></mask></defs>
+<g mask="url(#m)">
+<circle cx="14" cy="92" r="12.5" fill="#d9954f"/>
+<path d="M3.2 90.5 a11 11 0 0 1 21.6 0 q-1.6 3 -3.6 1.4 q-2 2.6 -4.2 .6 q-2.2 2.8 -4.4 .4 q-2.4 2.4 -4.6 0 q-2.4 1.6 -4.8 -2.4z" fill="#ff8fb8"/>
+<rect x="8" y="84" width="2.6" height=".9" rx=".45" fill="#fff" transform="rotate(20 9.3 84.45)"/><rect x="12" y="82" width="2.6" height=".9" rx=".45" fill="#ffd166" transform="rotate(-30 13.3 82.45)"/><rect x="18" y="84" width="2.6" height=".9" rx=".45" fill="#7bdff2" transform="rotate(60 19.3 84.45)"/><rect x="20" y="89" width="2.6" height=".9" rx=".45" fill="#b5e48c" transform="rotate(-10 21.3 89.45)"/><rect x="6" y="89" width="2.6" height=".9" rx=".45" fill="#fff" transform="rotate(45 7.3 89.45)"/><rect x="16" y="87" width="2.6" height=".9" rx=".45" fill="#ffd166" transform="rotate(80 17.3 87.45)"/>
+</g>
+</svg>

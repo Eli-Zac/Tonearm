@@ -128,7 +128,8 @@ object Icons {
     /** A page's back button: a thin chevron. */
     const val chevronLeft = "\ue138"
     const val speakerHigh = "\ue44a"
-    const val connections = "\ueb5a"
+    // A puzzle piece: the apps Tonearm plugs into.
+    const val connections = "\ue596"
     const val sparkle = "\ue6a2"
     /** For the toasts: done, a problem, a copied link, undone. */
     const val checkCircle = "\ue184"

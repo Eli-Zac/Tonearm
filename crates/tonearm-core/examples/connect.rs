@@ -256,6 +256,7 @@ fn main() {
                 Event::Reconnecting => println!("reconnecting"),
                 Event::Friends(update) => println!("friends: {update:?}"),
                 Event::Party(seat) => println!("party: {seat}"),
+                Event::Stealth(on) => println!("stealth: {}", if on { "on" } else { "off" }),
                 Event::SignedOut => {
                     println!("signed out");
                     return;

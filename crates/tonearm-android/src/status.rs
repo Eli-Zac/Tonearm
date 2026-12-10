@@ -129,7 +129,7 @@ impl Tonearm {
         };
         // A mix waiting on either song's analysis (the next one downloads
         // and is analyzed early in the song): the mix is being got ready.
-        if self.mixing().uses_analysis() && next.is_some() {
+        if self.mixing().is_mix() && next.is_some() {
             let videos = {
                 let queue = self.queue.lock().unwrap();
                 queue.items().iter().filter(|s| s.is_video).map(|s| s.video_id.clone()).collect::<Vec<_>>()

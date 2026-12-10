@@ -19,6 +19,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// What the analyzer tells the app. Sent from its thread.
@@ -33,9 +34,24 @@ pub enum Event {
 
 static EVENTS: crate::hook::Hook<Event> = crate::hook::Hook::new();
 
+/// Goes up with every event, for a page that looks again when it moves
+/// rather than listening (the phone's playlists).
+static VERSION: AtomicU64 = AtomicU64::new(0);
+
 /// Where analyzer events go. Set once at start.
 pub fn listen(listener: impl Fn(Event) + Send + Sync + 'static) {
     EVENTS.set(listener);
+}
+
+/// How many analyzer events there have been: a song started, got further,
+/// finished or came from the shared analyses.
+pub fn version() -> u64 {
+    VERSION.load(Ordering::SeqCst)
+}
+
+fn emit(event: Event) {
+    VERSION.fetch_add(1, Ordering::SeqCst);
+    EVENTS.emit(event);
 }
 
 /// Bump when the analysis changes, so every song is worked out again. 4 is
@@ -468,6 +484,12 @@ impl Worker {
     }
 }
 
+/// Tells the app a song's progress changed without the analyzer working on
+/// it: asking the community for it started or ended.
+pub(crate) fn changed(video_id: &str) {
+    emit(Event::Step(video_id.to_string()));
+}
+
 /// Wakes the analysis thread when a job arrives.
 static WAKE: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -477,11 +499,18 @@ pub enum Progress {
     /// Not waiting: done, or not asked for.
     Idle,
     Waiting,
+    /// Being asked of the community's analyses (`analysis_share`), before
+    /// it's worked out here.
+    Fetching,
+    /// Being worked out here.
     Working,
 }
 
 /// Where a song is in the analyzer.
 pub fn progress(video_id: &str) -> Progress {
+    if crate::analysis_share::is_asking(video_id) {
+        return Progress::Fetching;
+    }
     let worker = worker();
     if worker.current.as_deref() == Some(video_id) {
         Progress::Working
@@ -518,7 +547,7 @@ fn report(fraction: f32) {
     if now.abs_diff(before) >= 20 {
         let current = worker().current.clone();
         if let Some(id) = current {
-            EVENTS.emit(Event::Step(id));
+            emit(Event::Step(id));
         }
     }
 }
@@ -551,11 +580,11 @@ fn worker() -> std::sync::MutexGuard<'static, Worker> {
                     // its turn (`queue`), or asked now.
                     if crate::library::has_analysis(&video_id) || crate::analysis_share::fetch_now(&video_id) {
                         worker().current = None;
-                        EVENTS.emit(Event::Ready(video_id));
+                        emit(Event::Ready(video_id));
                         continue;
                     }
                     STEP.store(0, std::sync::atomic::Ordering::Relaxed);
-                    EVENTS.emit(Event::Started(video_id.clone()));
+                    emit(Event::Started(video_id.clone()));
                     let result = match job.audio {
                         Audio::Bytes(bytes) => analyze_source(Box::new(std::io::Cursor::new(bytes))),
                         Audio::File(path) => std::fs::File::open(&path)
@@ -587,7 +616,7 @@ fn worker() -> std::sync::MutexGuard<'static, Worker> {
                     }
                     #[cfg(not(feature = "beat-model"))]
                     let _ = idle;
-                    EVENTS.emit(Event::Ready(video_id));
+                    emit(Event::Ready(video_id));
                 })
                 .expect("cannot start the analysis thread");
             Mutex::new(Worker {
@@ -610,7 +639,7 @@ pub fn set_enabled(on: bool) {
 
 /// A song's analysis came from another device of the account: told as done.
 pub(crate) fn announce(video_id: &str) {
-    EVENTS.emit(Event::Ready(video_id.to_string()));
+    emit(Event::Ready(video_id.to_string()));
 }
 
 /// Songs wanted sooner than whenever their audio turns up: the song

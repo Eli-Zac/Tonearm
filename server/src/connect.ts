@@ -188,6 +188,12 @@ export class ConnectHub extends DurableObject {
   /** A device is gone: forget what it played, and tell the others. */
   private async forget(id: string, skip?: (ws: any) => boolean) {
     await this.ctx.storage.delete(`state:${id}`);
+    // It was making Tonearm DJ's mixes: the others stop waiting on it.
+    const dj = await this.ctx.storage.get<{ from: string }>("dj");
+    if (dj?.from === id) {
+      await this.ctx.storage.delete("dj");
+      for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, { type: "dj", making: null });
+    }
     // The account's last device went: stealth mode ends with it.
     if (this.devices(skip).length === 0) await this.ctx.storage.delete("stealth");
     const message = { type: "state", from: id, state: null, state_at: Date.now() };
@@ -339,7 +345,9 @@ export class ConnectHub extends DurableObject {
       server.serializeAttachment({ ...info, seen: Date.now() });
       const party = (await this.ctx.storage.get("party")) ?? null;
       const stealth = (await this.ctx.storage.get("stealth")) === true;
-      this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states(), party, stealth });
+      const dj = await this.ctx.storage.get<{ part: number; done: number; of: number }>("dj");
+      const making = dj ? { part: dj.part, done: dj.done, of: dj.of } : null;
+      this.send(server, { type: "welcome", you: id, devices: this.devices(), states: await this.states(), party, stealth, dj: making });
       this.broadcastDevices();
       await this.armAlarm();
       return new Response(null, { status: 101, webSocket: client } as any);
@@ -436,6 +444,26 @@ export class ConnectHub extends DurableObject {
         if (message.on) await storage.put("stealth", true);
         else await storage.delete("stealth");
         this.broadcast({ type: "stealth", on: message.on }, ws);
+        return;
+      }
+
+      // How the device making Tonearm DJ's mixes is getting on (null: done),
+      // so the account's other devices show the same card meanwhile.
+      case "dj": {
+        const m = message.making;
+        const n = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e6;
+        if (m === null || m === undefined) {
+          await storage.delete("dj");
+          this.broadcast({ type: "dj", making: null }, ws);
+          return;
+        }
+        if (typeof m !== "object" || !n(m.part) || !n(m.done) || !n(m.of)) {
+          this.send(ws, { type: "error", error: "say part, done and of" });
+          return;
+        }
+        const making = { part: m.part, done: m.done, of: m.of };
+        await storage.put("dj", { ...making, from: heard?.id ?? "" });
+        this.broadcast({ type: "dj", making }, ws);
         return;
       }
 
