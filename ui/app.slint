@@ -851,6 +851,16 @@ component SkeletonRow inherits Rectangle {
 }
 
 // Stands in for a Card in a carousel.
+// Where every page's content lines up, on the left and as far in on the
+// right: text, art and filled boxes start exactly here, and only a hover
+// fill reaches past it, by `card` (cards, videos) or `row` (headings, song
+// rows, song grids). Place each page row from these, never by hand.
+global Edge {
+    out property <length> page: 24px;
+    out property <length> card: 10px;
+    out property <length> row: 8px;
+}
+
 component SkeletonCard inherits Rectangle {
     in property <int> seed;
     width: 176px;
@@ -949,7 +959,7 @@ component SkeletonPage inherits Rectangle {
         Bone {
             x: 8px;
             y: 56px + 8px;
-            width: root.width - 24px;
+            width: root.width - 26px;
             height: 56px;
             corner: 12px;
         }
@@ -5938,7 +5948,7 @@ component SongGrid inherits Rectangle {
                 }
             }
             Art {
-                x: 6px;
+                x: 8px;
                 y: (parent.height - self.height) / 2;
                 width: card.wide ? 85px : 48px;
                 height: 48px;
@@ -5948,7 +5958,7 @@ component SongGrid inherits Rectangle {
             }
             // Over the art: bars while it plays, a play sign on hover.
             if (touch.has-hover && !Scroll.active) || cell.is-now: Rectangle {
-                x: 6px;
+                x: 8px;
                 y: (parent.height - 48px) / 2;
                 width: card.wide ? 85px : 48px;
                 height: 48px;
@@ -5966,7 +5976,7 @@ component SongGrid inherits Rectangle {
                 }
             }
             Text {
-                x: (card.wide ? 85px : 48px) + 18px;
+                x: (card.wide ? 85px : 48px) + 20px;
                 y: parent.height / 2 - 19px;
                 width: parent.width - (card.wide ? 85px : 48px) - 24px;
                 text: card.title;
@@ -5976,7 +5986,7 @@ component SongGrid inherits Rectangle {
                 overflow: elide;
             }
             if card.runs.length == 0: Text {
-                x: (card.wide ? 85px : 48px) + 18px;
+                x: (card.wide ? 85px : 48px) + 20px;
                 y: parent.height / 2 + 2px;
                 width: parent.width - (card.wide ? 85px : 48px) - 24px;
                 text: card.subtitle;
@@ -5985,7 +5995,7 @@ component SongGrid inherits Rectangle {
                 overflow: elide;
             }
             if card.runs.length > 0: RunLine {
-                x: (card.wide ? 85px : 48px) + 18px;
+                x: (card.wide ? 85px : 48px) + 20px;
                 y: parent.height / 2 + 2px;
                 width: parent.width - (card.wide ? 85px : 48px) - 24px;
                 height: 18px;
@@ -6039,16 +6049,22 @@ component VideoCarousel inherits Rectangle {
     callback menu(int, length, length);
     property <length> card-w: 288px;
     property <length> art-h: self.card-w * 9 / 16;
+    // As Card: the frame lights up 10 pixels around the art and words, so
+    // they line up with the page while the hover reaches past.
+    property <length> pad: Edge.card;
     height: self.art-h + 74px;
     clip: true;
     flick := Flickable {
-        content-width: max(self.width, root.cards.length * (root.card-w + 16px));
+        content-width: max(self.width, root.cards.length * (root.card-w + 2 * root.pad));
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
         for card[i] in root.cards: frame := Rectangle {
-            x: i * (root.card-w + 16px);
-            width: root.card-w;
-            height: root.height;
+            x: i * (root.card-w + 2 * root.pad);
+            width: root.card-w + 2 * root.pad;
+            height: root.height - 4px;
+            border-radius: 12px;
+            background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+            animate background { duration: 150ms; }
             property <bool> is-now: Now.is-current(card.key);
             Timer {
                 interval: 350ms;
@@ -6056,8 +6072,9 @@ component VideoCarousel inherits Rectangle {
                 triggered => { root.rested(card.id); }
             }
             Art {
-                y: 8px;
-                width: parent.width;
+                x: root.pad;
+                y: root.pad;
+                width: root.card-w;
                 height: root.art-h;
                 corner: 10px;
                 source: card.art;
@@ -6065,12 +6082,10 @@ component VideoCarousel inherits Rectangle {
                 tile: card.tile;
             }
             Rectangle {
-                y: 8px;
-                width: parent.width;
+                x: root.pad;
+                y: root.pad;
+                width: root.card-w;
                 height: root.art-h;
-                border-radius: 10px;
-                background: (touch.has-hover && !Scroll.active) ? #00000040 : transparent;
-                animate background { duration: 150ms; }
                 if frame.is-now && Now.playing: Bars {
                     tint: #ffffff;
                     running: true;
@@ -6084,8 +6099,9 @@ component VideoCarousel inherits Rectangle {
                 }
             }
             Text {
-                y: root.art-h + 18px;
-                width: parent.width;
+                x: root.pad;
+                y: root.art-h + 20px;
+                width: root.card-w;
                 text: card.title;
                 color: frame.is-now ? Theme.accent : Theme.text;
                 font-size: 15px;
@@ -6093,8 +6109,9 @@ component VideoCarousel inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                y: root.art-h + 40px;
-                width: parent.width;
+                x: root.pad;
+                y: root.art-h + 42px;
+                width: root.card-w;
                 text: card.subtitle;
                 color: Theme.dim;
                 font-size: 13px;
@@ -6122,7 +6139,7 @@ component VideoCarousel inherits Rectangle {
     }
     if flick.content-x < 0: IconButton {
         x: 4px;
-        y: 8px + (root.art-h - 36px) / 2;
+        y: root.pad + (root.art-h - 36px) / 2;
         icon: Icons.left;
         size: 20px;
         filled: true;
@@ -6131,7 +6148,7 @@ component VideoCarousel inherits Rectangle {
     }
     if flick.content-x > flick.width - flick.content-width: IconButton {
         x: root.width - 40px;
-        y: 8px + (root.art-h - 36px) / 2;
+        y: root.pad + (root.art-h - 36px) / 2;
         icon: Icons.right;
         size: 20px;
         filled: true;
@@ -9068,8 +9085,12 @@ export component AppWindow inherits Window {
     property <length> ro-anchor;
     // The page list's scroll, height and content height.
     in-out property <length> ro-scroll;
-    property <length> ro-list-h;
-    property <length> ro-list-content;
+    out property <Point> page-at;
+    // How far the page list is pulled past its top (down) or bottom (up).
+    in property <length> page-pull;
+    out property <length> page-w;
+    out property <length> ro-list-h;
+    out property <length> ro-list-content;
     property <bool> ro-loose;
 
     // How far song `i` steps aside to open the dragged song's gap.
@@ -10149,372 +10170,387 @@ export component AppWindow inherits Window {
                         round: root.header.kind == 1;
                         numbered: root.header.kind == 2 || root.header.kind == 4;
                     }
-                    page-list := ListView {
-                        width: 100%;
-                        height: 100%;
-                        vertical-scrollbar-policy: always-off;
-                        // Edit order drags read and move the scroll from the window.
-                        content-y <=> root.ro-scroll;
-                        changed height => { root.ro-list-h = self.height; }
-                        changed content-height => { root.ro-list-content = self.content-height; }
-                        init => { root.ro-list-h = self.height; root.ro-list-content = self.content-height; }
-                        for row in root.rows: Rectangle {
-                            // The wrapped cards take the lines they need at
-                            // this width, inside the same 16 pixel margins.
-                            height: row.kind == 13 ? CardGrid.height(self.width - 32px, row.cards.length)
-                                : root.row-height(row.kind, row.style, row.mix);
-                            // Where it sits in the view. The row across the
-                            // top edge tells how far the page is scrolled.
-                            property <length> in-view: self.y + page-list.content-y;
-                            function tell-scroll() {
-                                if self.in-view <= 0 && self.in-view + self.height > 0 {
-                                    root.page-scroll = root.row-top(row, self.width) - self.in-view;
-                                }
+                    // Holds the list in place while it is pulled past its ends.
+                    Rectangle {
+                        clip: true;
+                        page-list := ListView {
+                            // Pulled past an end: the whole list slides, its scroll left in range.
+                            y: root.page-pull;
+                            width: 100%;
+                            height: 100%;
+                            vertical-scrollbar-policy: always-off;
+                            // Edit order drags read and move the scroll from the window.
+                            content-y <=> root.ro-scroll;
+                            changed height => { root.ro-list-h = self.height; }
+                            changed content-height => { root.ro-list-content = self.content-height; }
+                            init => {
+                                root.ro-list-h = self.height;
+                                root.ro-list-content = self.content-height;
+                                root.page-at = self.at;
+                                root.page-w = self.width;
                             }
-                            // Not on `init`: a row just made has no place
-                            // yet, reads as at the top, and the last one made
-                            // won, the thumb half way down a page at its top.
-                            changed in-view => { self.tell-scroll(); }
-                            if row.kind == 0: SectionHeader {
-                                x: 16px;
-                                width: parent.width - 32px;
-                                title: row.title;
-                                more: row.more;
-                                more-clicked => { root.show-all(row.more-id); }
-                                play-all: row.play-count > 0;
-                                play-all-clicked => { root.play-shelf(row.play-from, row.play-count); }
-                            }
-                            if row.kind == 1: SongRow {
-                                x: 16px;
-                                // Edit order: songs step aside to open the
-                                // dragged one's gap, which rides above.
-                                y: self.editing ? root.ro-shift(row.number - 1) : 0px;
-                                animate y { duration: root.ro-from < 0 ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                                visible: !(self.editing && row.number - 1 == root.ro-from);
-                                // Only the playlist's own songs: not the recommended ones under it.
-                                editing: root.ro-open && row.style == 2;
-                                was: row.was;
-                                drag(offset, pressed-at) => {
-                                    if root.ro-from < 0 {
-                                        root.ro-row = row;
-                                        root.ro-h = parent.height;
+                            // Where it is in the window, for pulling it past its ends.
+                            property <Point> at: self.absolute-position;
+                            changed at => { root.page-at = self.at; }
+                            changed width => { root.page-w = self.width; }
+                            for row in root.rows: Rectangle {
+                                // The wrapped cards take the lines they need at
+                                // this width, inside the same 16 pixel margins.
+                                height: row.kind == 13 ? CardGrid.height(self.width - 32px, row.cards.length)
+                                    : root.row-height(row.kind, row.style, row.mix);
+                                // Where it sits in the view. The row across the
+                                // top edge tells how far the page is scrolled.
+                                property <length> in-view: self.y + page-list.content-y;
+                                function tell-scroll() {
+                                    if self.in-view <= 0 && self.in-view + self.height > 0 {
+                                        root.page-scroll = root.row-top(row, self.width) - self.in-view;
                                     }
-                                    // Each time: the list measures its rows
-                                    // again as it scrolls, and they move.
-                                    root.ro-row-y = parent.y;
-                                    root.ro-anchor = pressed-at - page-list.content-y;
-                                    root.ro-drag-row(row.number - 1, offset);
-                                    root.ro-loose = true;
                                 }
-                                begin => { root.ro-cancelled = false; }
-                                drop => { root.ro-drop-row(); }
-                                loose => { root.ro-loose = true; }
-                                width: parent.width - 32px;
-                                item: row.item;
-                                wide-number: root.chart;
-                                number: row.number;
-                                show-art: row.style != 1;
-                                // A song with no album lets its title take the
-                                // room, except beside the tempo and key, which
-                                // stand before the album and would move right.
-                                show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
-                                mixing: root.header.mixing && row.style >= 2;
-                                addable: row.style == 3;
-                                added-by-column: root.header.collaborative || root.header.people;
-                                vote-column: root.header.voting;
-                                add => { root.recommend-add(row.item.id); }
-                                bpm: row.bpm;
-                                camelot: row.camelot;
-                                key-color: row.key-color;
-                                mix-label: row.mix;
-                                mix-level: row.style >= 2 ? root.mix-level : 0;
-                                analysis: row.analysis;
-                                analysis-progress: row.analysis-progress;
-                                analyse-now => { root.analyse-now(row.item.id); }
-                                edit-mix => { root.edit-mix(row.item.id); }
-                                preview-mix => { root.preview-mix(row.item.id); }
-                                activated => { root.item-activated(row.item.id); }
-                                rested => { root.item-rested(row.item.id); }
-                                play => { root.item-play(row.item.id); }
-                                vote(up) => { root.vote(row.item.id, up); }
-                                people => { root.song-people(row.item.id); }
-                                open(b) => { root.open-browse(b); }
-                                menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
-                            }
-                            if row.kind == 7: TopResult {
-                                y: 0;
-                                x: 16px;
-                                width: parent.width - 32px;
-                                height: 144px;
-                                item: row.item;
-                                backdrop: row.backdrop;
-                                activated => { root.item-activated(row.item.id); }
-                                play => { root.item-play(row.item.id); }
-                                menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
-                            }
-                            if row.kind == 10: SongGrid {
-                                // Home's glows, for its edge fades to match.
-                                glows: root.nav == 0 && root.header.kind == 0;
-                                glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                glow-width: page-box.width;
-                                x: 16px;
-                                width: parent.width - 32px;
-                                cards: row.cards;
-                                activated(id) => { root.item-activated(id); }
-                                rested(id) => { root.item-rested(id); }
-                                open(b) => { root.open-browse(b); }
-                                menu(id, x, y) => { root.show-menu(0, id, x, y); }
-                            }
-                            if row.kind == 11: VideoCarousel {
-                                // Home's glows, for its edge fades to match.
-                                glows: root.nav == 0 && root.header.kind == 0;
-                                glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                glow-width: page-box.width;
-                                x: 16px;
-                                width: parent.width - 32px;
-                                cards: row.cards;
-                                activated(id) => { root.item-activated(id); }
-                                rested(id) => { root.item-rested(id); }
-                                menu(id, x, y) => { root.show-menu(0, id, x, y); }
-                            }
-                            if row.kind == 12: ChipRow {
-                                // Home's glows, for its edge fades to match.
-                                glows: root.nav == 0 && root.header.kind == 0;
-                                glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                glow-width: page-box.width;
-                                x: 24px;
-                                width: parent.width - 48px;
-                                chips: row.cards;
-                                clicked(i) => { root.chip-clicked(i); }
-                            }
-                            if row.kind == 13: CardWrap {
-                                x: 16px;
-                                y: 0;
-                                width: parent.width - 32px;
-                                cards: row.cards;
-                                activated(id) => { root.item-activated(id); }
-                                rested(id) => { root.item-rested(id); }
-                                play(id) => { root.item-play(id); }
-                                open(b) => { root.open-browse(b); }
-                                menu(id, x, y) => { root.show-menu(0, id, x, y); }
-                            }
-                            // Library's sign in cards: a short strip each.
-                            if row.kind == 17: SignInStrip {
-                                x: 16px;
-                                y: 8px;
-                                width: min(parent.width - 32px, 760px);
-                                item: row.cards[0];
-                                activated => { root.item-activated(row.cards[0].id); }
-                            }
-                            // Style 1: today's mixes are made, it fades out.
-                            if row.kind == 18: DjMaking {
-                                // The bump jolts it side to side, tilting.
-                                x: 16px + DjCard.shake-x * 1px;
-                                y: 8px;
-                                width: parent.width - 32px;
-                                height: row.style == 3 ? 56px : 104px - 48px * DjCard.small;
-                                strip: row.style == 3;
-                                transform-rotation: DjCard.shake-r * 1deg;
-                                opacity: row.style == 1 ? 0 : 1;
-                                animate opacity { duration: 340ms; easing: ease-in; }
-                            }
-                            // Style 9 fades out (Tonearm DJ's mixes before
-                            // today's), style 8 fades in (today's).
-                            if row.kind == 2: Carousel {
-                                property <bool> shown: row.style != 8;
-                                init => { self.shown = true; }
-                                opacity: row.style == 9 || !self.shown ? 0 : 1;
-                                animate opacity { duration: 400ms; easing: ease-out; }
-                                // Home's glows, for its edge fades to match.
-                                glows: root.nav == 0 && root.header.kind == 0;
-                                glow-x: page-box.absolute-position.x;
-                                glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
-                                glow-width: page-box.width;
-                                x: 16px;
-                                width: parent.width - 32px;
-                                cards: row.cards;
-                                activated(id) => { root.item-activated(id); }
-                                rested(id) => { root.item-rested(id); }
-                                play(id) => { root.item-play(id); }
-                                open(b) => { root.open-browse(b); }
-                                menu(id, x, y) => { root.show-menu(0, id, x, y); }
-                            }
-                            if row.kind == 4: DetailHeader {
-                                // Where the hero ends in the window, for the
-                                // bar that sticks once it has scrolled away.
-                                // The list's own scroll offset is only a guess
-                                // once the hero is out of view.
-                                property <length> bottom: self.absolute-position.y + self.height + 12px;
-                                changed bottom => { root.hero-bottom = self.bottom; }
-                                changed fit => { root.hero-fit = self.fit; }
-                                init => {
-                                    root.hero-bottom = self.bottom;
-                                    root.hero-fit = self.fit;
+                                // Not on `init`: a row just made has no place
+                                // yet, reads as at the top, and the last one made
+                                // won, the thumb half way down a page at its top.
+                                changed in-view => { self.tell-scroll(); }
+                                if row.kind == 0: SectionHeader {
+                                    x: Edge.page - Edge.row;
+                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    title: row.title;
+                                    more: row.more;
+                                    more-clicked => { root.show-all(row.more-id); }
+                                    play-all: row.play-count > 0;
+                                    play-all-clicked => { root.play-shelf(row.play-from, row.play-count); }
                                 }
-                                y: 0;
-                                width: parent.width;
-                                height: root.hero-height;
-                                data: root.header;
-                                tint: root.shown-page-tint;
-                                compact: root.compact;
-                                motion: root.page-motion;
-                                motion-on: root.page-motion-on;
-                                play => { root.play-page(false); }
-                                shuffle => { root.play-page(true); }
-                                mix => { root.toggle-mix(); }
-                                download => { root.download-page(); }
-                                follow => { root.toggle-follow(); }
-                                like => { root.toggle-like-page(); }
-                                byline-clicked => { root.byline-clicked(); }
-                                members-clicked => { root.collab-show(); }
-                                menu(x, y) => { root.show-menu(3, 0, x, y); }
-                            }
-                            if row.kind == 5: Text {
-                                x: 24px;
-                                y: 0;
-                                width: parent.width - 48px;
-                                height: 72px;
-                                text: row.title;
-                                color: Theme.dim;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                                overflow: elide;
-                            }
-                            // A playlist of the user's own with nothing in it
-                            // yet, as the phone has it: says so, with songs
-                            // to add under it.
-                            if row.kind == 15: VerticalLayout {
-                                x: 32px;
-                                width: parent.width - 64px;
-                                padding-top: 32px;
-                                spacing: 6px;
-                                Text {
+                                if row.kind == 1: SongRow {
+                                    x: Edge.page - Edge.row;
+                                    // Edit order: songs step aside to open the
+                                    // dragged one's gap, which rides above.
+                                    y: self.editing ? root.ro-shift(row.number - 1) : 0px;
+                                    animate y { duration: root.ro-from < 0 ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    visible: !(self.editing && row.number - 1 == root.ro-from);
+                                    // Only the playlist's own songs: not the recommended ones under it.
+                                    editing: root.ro-open && row.style == 2;
+                                    was: row.was;
+                                    drag(offset, pressed-at) => {
+                                        if root.ro-from < 0 {
+                                            root.ro-row = row;
+                                            root.ro-h = parent.height;
+                                        }
+                                        // Each time: the list measures its rows
+                                        // again as it scrolls, and they move.
+                                        root.ro-row-y = parent.y;
+                                        root.ro-anchor = pressed-at - page-list.content-y;
+                                        root.ro-drag-row(row.number - 1, offset);
+                                        root.ro-loose = true;
+                                    }
+                                    begin => { root.ro-cancelled = false; }
+                                    drop => { root.ro-drop-row(); }
+                                    loose => { root.ro-loose = true; }
+                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    item: row.item;
+                                    wide-number: root.chart;
+                                    number: row.number;
+                                    show-art: row.style != 1;
+                                    // A song with no album lets its title take the
+                                    // room, except beside the tempo and key, which
+                                    // stand before the album and would move right.
+                                    show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
+                                    mixing: root.header.mixing && row.style >= 2;
+                                    addable: row.style == 3;
+                                    added-by-column: root.header.collaborative || root.header.people;
+                                    vote-column: root.header.voting;
+                                    add => { root.recommend-add(row.item.id); }
+                                    bpm: row.bpm;
+                                    camelot: row.camelot;
+                                    key-color: row.key-color;
+                                    mix-label: row.mix;
+                                    mix-level: row.style >= 2 ? root.mix-level : 0;
+                                    analysis: row.analysis;
+                                    analysis-progress: row.analysis-progress;
+                                    analyse-now => { root.analyse-now(row.item.id); }
+                                    edit-mix => { root.edit-mix(row.item.id); }
+                                    preview-mix => { root.preview-mix(row.item.id); }
+                                    activated => { root.item-activated(row.item.id); }
+                                    rested => { root.item-rested(row.item.id); }
+                                    play => { root.item-play(row.item.id); }
+                                    vote(up) => { root.vote(row.item.id, up); }
+                                    people => { root.song-people(row.item.id); }
+                                    open(b) => { root.open-browse(b); }
+                                    menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                }
+                                if row.kind == 7: TopResult {
+                                    y: 0;
+                                    x: Edge.page;
+                                    width: parent.width - 2 * Edge.page;
+                                    height: 144px;
+                                    item: row.item;
+                                    backdrop: row.backdrop;
+                                    activated => { root.item-activated(row.item.id); }
+                                    play => { root.item-play(row.item.id); }
+                                    menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                }
+                                if row.kind == 10: SongGrid {
+                                    // Home's glows, for its edge fades to match.
+                                    glows: root.nav == 0 && root.header.kind == 0;
+                                    glow-x: page-box.absolute-position.x;
+                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
+                                    glow-width: page-box.width;
+                                    x: Edge.page - Edge.row;
+                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    cards: row.cards;
+                                    activated(id) => { root.item-activated(id); }
+                                    rested(id) => { root.item-rested(id); }
+                                    open(b) => { root.open-browse(b); }
+                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                }
+                                if row.kind == 11: VideoCarousel {
+                                    // Home's glows, for its edge fades to match.
+                                    glows: root.nav == 0 && root.header.kind == 0;
+                                    glow-x: page-box.absolute-position.x;
+                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
+                                    glow-width: page-box.width;
+                                    x: Edge.page - Edge.card;
+                                    width: parent.width - 2 * (Edge.page - Edge.card);
+                                    cards: row.cards;
+                                    activated(id) => { root.item-activated(id); }
+                                    rested(id) => { root.item-rested(id); }
+                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                }
+                                if row.kind == 12: ChipRow {
+                                    // Home's glows, for its edge fades to match.
+                                    glows: root.nav == 0 && root.header.kind == 0;
+                                    glow-x: page-box.absolute-position.x;
+                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
+                                    glow-width: page-box.width;
+                                    x: Edge.page;
+                                    width: parent.width - 2 * Edge.page;
+                                    chips: row.cards;
+                                    clicked(i) => { root.chip-clicked(i); }
+                                }
+                                if row.kind == 13: CardWrap {
+                                    x: Edge.page - Edge.card;
+                                    y: 0;
+                                    width: parent.width - 2 * (Edge.page - Edge.card);
+                                    cards: row.cards;
+                                    activated(id) => { root.item-activated(id); }
+                                    rested(id) => { root.item-rested(id); }
+                                    play(id) => { root.item-play(id); }
+                                    open(b) => { root.open-browse(b); }
+                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                }
+                                // Library's sign in cards: a short strip each.
+                                if row.kind == 17: SignInStrip {
+                                    x: Edge.page;
+                                    y: 8px;
+                                    width: min(parent.width - 2 * Edge.page, 760px);
+                                    item: row.cards[0];
+                                    activated => { root.item-activated(row.cards[0].id); }
+                                }
+                                // Style 1: today's mixes are made, it fades out.
+                                if row.kind == 18: DjMaking {
+                                    // The bump jolts it side to side, tilting.
+                                    x: Edge.page + DjCard.shake-x * 1px;
+                                    y: 8px;
+                                    width: parent.width - 2 * Edge.page;
+                                    height: row.style == 3 ? 56px : 104px - 48px * DjCard.small;
+                                    strip: row.style == 3;
+                                    transform-rotation: DjCard.shake-r * 1deg;
+                                    opacity: row.style == 1 ? 0 : 1;
+                                    animate opacity { duration: 340ms; easing: ease-in; }
+                                }
+                                // Style 9 fades out (Tonearm DJ's mixes before
+                                // today's), style 8 fades in (today's).
+                                if row.kind == 2: Carousel {
+                                    property <bool> shown: row.style != 8;
+                                    init => { self.shown = true; }
+                                    opacity: row.style == 9 || !self.shown ? 0 : 1;
+                                    animate opacity { duration: 400ms; easing: ease-out; }
+                                    // Home's glows, for its edge fades to match.
+                                    glows: root.nav == 0 && root.header.kind == 0;
+                                    glow-x: page-box.absolute-position.x;
+                                    glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
+                                    glow-width: page-box.width;
+                                    x: Edge.page - Edge.card;
+                                    width: parent.width - 2 * (Edge.page - Edge.card);
+                                    cards: row.cards;
+                                    activated(id) => { root.item-activated(id); }
+                                    rested(id) => { root.item-rested(id); }
+                                    play(id) => { root.item-play(id); }
+                                    open(b) => { root.open-browse(b); }
+                                    menu(id, x, y) => { root.show-menu(0, id, x, y); }
+                                }
+                                if row.kind == 4: DetailHeader {
+                                    // Where the hero ends in the window, for the
+                                    // bar that sticks once it has scrolled away.
+                                    // The list's own scroll offset is only a guess
+                                    // once the hero is out of view.
+                                    property <length> bottom: self.absolute-position.y + self.height + 12px;
+                                    changed bottom => { root.hero-bottom = self.bottom; }
+                                    changed fit => { root.hero-fit = self.fit; }
+                                    init => {
+                                        root.hero-bottom = self.bottom;
+                                        root.hero-fit = self.fit;
+                                    }
+                                    y: 0;
+                                    width: parent.width;
+                                    height: root.hero-height;
+                                    data: root.header;
+                                    tint: root.shown-page-tint;
+                                    compact: root.compact;
+                                    motion: root.page-motion;
+                                    motion-on: root.page-motion-on;
+                                    play => { root.play-page(false); }
+                                    shuffle => { root.play-page(true); }
+                                    mix => { root.toggle-mix(); }
+                                    download => { root.download-page(); }
+                                    follow => { root.toggle-follow(); }
+                                    like => { root.toggle-like-page(); }
+                                    byline-clicked => { root.byline-clicked(); }
+                                    members-clicked => { root.collab-show(); }
+                                    menu(x, y) => { root.show-menu(3, 0, x, y); }
+                                }
+                                if row.kind == 5: Text {
+                                    x: Edge.page;
+                                    y: 0;
+                                    width: parent.width - 2 * Edge.page;
+                                    height: 72px;
                                     text: row.title;
-                                    color: Theme.text;
-                                    font-size: 18px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    text: row.subtitle;
                                     color: Theme.dim;
                                     font-size: 14px;
-                                    horizontal-alignment: center;
                                     wrap: word-wrap;
-                                }
-                            }
-                            // "Recommended", under a playlist of the user's own.
-                            if row.kind == 8: VerticalLayout {
-                                x: 24px;
-                                width: parent.width - 48px;
-                                padding-top: 40px;
-                                spacing: 4px;
-                                Text {
-                                    text: row.title;
-                                    color: Theme.text;
-                                    font-size: 24px;
-                                    font-weight: 700;
                                     overflow: elide;
                                 }
-                                Text {
-                                    text: row.subtitle;
-                                    color: Theme.dim;
-                                    font-size: 14px;
-                                    overflow: elide;
+                                // A playlist of the user's own with nothing in it
+                                // yet, as the phone has it: says so, with songs
+                                // to add under it.
+                                if row.kind == 15: VerticalLayout {
+                                    x: Edge.page;
+                                    width: parent.width - 2 * Edge.page;
+                                    padding-top: 32px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.text;
+                                        font-size: 18px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: row.subtitle;
+                                        color: Theme.dim;
+                                        font-size: 14px;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
                                 }
-                            }
-                            if row.kind == 9: Rectangle {
-                                x: parent.width - 16px - self.width - 8px;
-                                y: 16px;
-                                width: refresh-label.preferred-width + 28px;
-                                height: 36px;
-                                border-radius: self.height / 4;
-                                background: (refresh-touch.has-hover && !Scroll.active) && !row.more ? #ffffff14 : transparent;
-                                animate background { duration: 120ms; }
-                                refresh-label := Text {
-                                    text: row.more ? "Finding songs…" : "Refresh";
-                                    color: (refresh-touch.has-hover && !Scroll.active) && !row.more ? Theme.text : Theme.dim;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                // "Recommended", under a playlist of the user's own.
+                                if row.kind == 8: VerticalLayout {
+                                    x: Edge.page;
+                                    width: parent.width - 2 * Edge.page;
+                                    padding-top: 40px;
+                                    spacing: 4px;
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.text;
+                                        font-size: 24px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: row.subtitle;
+                                        color: Theme.dim;
+                                        font-size: 14px;
+                                        overflow: elide;
+                                    }
                                 }
-                                refresh-touch := TouchArea {
-                                    enabled: !row.more;
-                                    mouse-cursor: Scroll.active ? default : pointer;
-                                    clicked => { root.recommend-refresh(); }
+                                if row.kind == 9: Rectangle {
+                                    x: parent.width - Edge.page - self.width;
+                                    y: 16px;
+                                    width: refresh-label.preferred-width + 28px;
+                                    height: 36px;
+                                    border-radius: self.height / 4;
+                                    background: (refresh-touch.has-hover && !Scroll.active) && !row.more ? #ffffff14 : transparent;
+                                    animate background { duration: 120ms; }
+                                    refresh-label := Text {
+                                        text: row.more ? "Finding songs…" : "Refresh";
+                                        color: (refresh-touch.has-hover && !Scroll.active) && !row.more ? Theme.text : Theme.dim;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    refresh-touch := TouchArea {
+                                        enabled: !row.more;
+                                        mouse-cursor: Scroll.active ? default : pointer;
+                                        clicked => { root.recommend-refresh(); }
+                                    }
                                 }
-                            }
-                            if row.kind == 6: TrackColumns {
-                                wide-number: root.chart;
-                                x: 16px;
-                                width: parent.width - 32px;
-                                show-art: row.style == 2;
-                                show-album: row.style == 2 && root.show-album;
-                                mixing: root.header.mixing;
-                                added-by: root.header.collaborative || root.header.people;
-                                voting: root.header.voting;
-                                sort-column: root.sort-column;
-                                sort-descending: root.sort-descending;
-                                sort(c) => { root.sort-by(c); }
-                            }
-                            // The rest would not load after a few tries:
-                            // says so, rather than the list just ending, as
-                            // on the phone.
-                            if row.kind == 14: VerticalLayout {
-                                alignment: center;
-                                spacing: 12px;
-                                Text {
-                                    text: row.title;
-                                    color: Theme.dim;
-                                    font-size: 14px;
-                                    horizontal-alignment: center;
+                                if row.kind == 6: TrackColumns {
+                                    wide-number: root.chart;
+                                    x: Edge.page - Edge.row;
+                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    show-art: row.style == 2;
+                                    show-album: row.style == 2 && root.show-album;
+                                    mixing: root.header.mixing;
+                                    added-by: root.header.collaborative || root.header.people;
+                                    voting: root.header.voting;
+                                    sort-column: root.sort-column;
+                                    sort-descending: root.sort-descending;
+                                    sort(c) => { root.sort-by(c); }
                                 }
-                                HorizontalLayout {
+                                // The rest would not load after a few tries:
+                                // says so, rather than the list just ending, as
+                                // on the phone.
+                                if row.kind == 14: VerticalLayout {
                                     alignment: center;
-                                    PillButton {
-                                        text: "Try again";
-                                        clicked => { root.load-more-again(); }
+                                    spacing: 12px;
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.dim;
+                                        font-size: 14px;
+                                        horizontal-alignment: center;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        PillButton {
+                                            text: "Try again";
+                                            clicked => { root.load-more-again(); }
+                                        }
                                     }
                                 }
-                            }
-                            // A suggestion on its way, as tall as the song
-                            // row that takes its place.
-                            if row.kind == 16: SkeletonRow {
-                                x: 16px;
-                                y: -2px;
-                                width: parent.width - 32px;
-                                seed: row.number;
-                            }
-                            // More to load. Under a grid of cards (style
-                            // 1), a line of cards' bones, as many as fit;
-                            // under rows, two rows' bones.
-                            if row.kind == 3 && row.style == 1: Appear {
-                                appeared => { root.load-more(); }
-                                for i in 12: SkeletonCard {
-                                    x: 16px + i * 176px;
-                                    y: 0;
-                                    seed: i;
-                                    visible: self.x + self.width <= parent.width - 16px;
+                                // A suggestion on its way, as tall as the song
+                                // row that takes its place.
+                                if row.kind == 16: SkeletonRow {
+                                    x: Edge.page - Edge.row;
+                                    y: -2px;
+                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    seed: row.number;
                                 }
-                            }
-                            if row.kind == 3 && row.style != 1: Appear {
-                                appeared => { root.load-more(); }
-                                SkeletonRow {
-                                    y: 0;
-                                    x: 16px;
-                                    width: parent.width - 32px;
-                                    seed: 1;
+                                // More to load. Under a grid of cards (style
+                                // 1), a line of cards' bones, as many as fit;
+                                // under rows, two rows' bones.
+                                if row.kind == 3 && row.style == 1: Appear {
+                                    appeared => { root.load-more(); }
+                                    for i in 12: SkeletonCard {
+                                        x: 16px + i * 176px;
+                                        y: 0;
+                                        seed: i;
+                                        visible: self.x + self.width <= parent.width - 16px;
+                                    }
                                 }
-                                SkeletonRow {
-                                    y: 60px;
-                                    x: 16px;
-                                    width: parent.width - 32px;
-                                    seed: 4;
+                                if row.kind == 3 && row.style != 1: Appear {
+                                    appeared => { root.load-more(); }
+                                    SkeletonRow {
+                                        y: 0;
+                                        x: 16px;
+                                        width: parent.width - 32px;
+                                        seed: 1;
+                                    }
+                                    SkeletonRow {
+                                        y: 60px;
+                                        x: 16px;
+                                        width: parent.width - 32px;
+                                        seed: 4;
+                                    }
                                 }
                             }
                         }

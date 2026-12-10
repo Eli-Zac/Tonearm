@@ -112,7 +112,9 @@ pub fn items(page: &Page) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for item in page.shelves.iter().flat_map(|s| &s.items) {
         let key = history::key_of(item);
-        if key.is_some() && !items.iter().any(|i| history::key_of(i) == key) {
+        // Two versions of one song (explicit and clean) read the same.
+        let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && subtitle(i) == subtitle(item);
+        if key.is_some() && !items.iter().any(|i| history::key_of(i) == key || looks(i)) {
             items.push(item.clone());
             if items.len() == ITEMS {
                 break;

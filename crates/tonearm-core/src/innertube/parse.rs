@@ -831,6 +831,22 @@ pub fn page(v: &Value) -> Page {
             }
         }
     }
+    // A track YouTube Music sends as its artist's "- Topic" video for a
+    // while: the song's own audio, shown as the album's other tracks.
+    if page.header.as_ref().is_some_and(|h| matches!(h.kind, PageKind::Album | PageKind::Single)) {
+        for item in page.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
+            let first = item.subtitle.split(" • ").next().unwrap_or("");
+            if let Some(artist) = first.strip_suffix(" - Topic") {
+                item.subtitle = artist.to_string();
+                for (name, _) in item.artists.iter_mut() {
+                    if let Some(plain) = name.strip_suffix(" - Topic") {
+                        *name = plain.to_string();
+                    }
+                }
+                item.kind = Kind::Song;
+            }
+        }
+    }
     // Album tracks carry no artwork of their own. Use the album cover.
     if !page.thumb.is_empty() {
         for item in page.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {

@@ -45,6 +45,20 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Fingers on the touchpad, as of the last frame: not yet let go.
+    static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Let go, the system coasting on, as of the last frame.
+    static COASTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the touchpad is coasting after the fingers left it.
+pub fn coasting() -> bool {
+    COASTING.with(|c| c.get())
+}
+
+/// Whether fingers are on the touchpad, scrolling.
+pub fn held() -> bool {
+    HELD.with(|h| h.get())
 }
 
 /// Sets the window up for touchpad scrolling. Call it once the window is
@@ -146,6 +160,8 @@ pub fn frame() -> Option<([f32; 2], bool)> {
             state.update.Update(None).ok()?;
             let status = state.viewport.GetStatus().ok()?;
             let moving = status == DIRECTMANIPULATION_RUNNING || status == DIRECTMANIPULATION_INERTIA;
+            HELD.with(|h| h.set(status == DIRECTMANIPULATION_RUNNING));
+            COASTING.with(|c| c.set(status == DIRECTMANIPULATION_INERTIA));
             if moving {
                 // It has begun: no more waiting.
                 state.armed = None;

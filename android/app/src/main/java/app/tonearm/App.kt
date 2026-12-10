@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.focus.FocusRequester
@@ -606,7 +607,7 @@ fun App(core: Core, controller: MediaController?) {
 
     // Height of the mini-player and tabs under the pages, in pixels.
     var below by remember { mutableIntStateOf(0) }
-    CompositionLocalProvider(LocalDownloads provides downloads) {
+    CompositionLocalProvider(LocalDownloads provides downloads, LocalOverscrollFactory provides rememberRubberOverscroll()) {
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
         Column(Modifier.fillMaxSize().pushedBy(Sidebar.panel)) {
             // The pages end above the mini-player and tabs, so a page that

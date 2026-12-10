@@ -289,10 +289,14 @@ pub fn install<C: ComponentHandle + 'static>(
     navigate: impl Fn(bool) + 'static,
     // Escape pressed, or the window lost focus.
     cancel: impl Fn() + 'static,
+    pull: crate::overscroll::Pull,
 ) {
     // Whether Alt is held, for Alt with an arrow.
     let alt = Cell::new(false);
     let pacer = Rc::new(RefCell::new(Pacer::default()));
+    // When the touchpad last moved the page: fingers resting still on it
+    // for a while no longer hold a pull.
+    let touched: Cell<Option<Instant>> = Cell::new(None);
     // Where the mouse is, in logical pixels: the scrolling goes there.
     let cursor = Rc::new(Cell::new(LogicalPosition::default()));
     // When the list was last moved.
@@ -386,11 +390,16 @@ pub fn install<C: ComponentHandle + 'static>(
                 let scale = window.scale_factor();
                 if x != 0.0 || y != 0.0 {
                     settle.busy();
-                    window.dispatch_event(WindowEvent::PointerScrolled {
-                        position: cursor.get(),
-                        delta_x: x / scale,
-                        delta_y: y / scale,
-                    });
+                    let coasting = crate::touchpad::coasting();
+                    touched.set(Some(Instant::now()));
+                    let dy = pull.route(y / scale, cursor.get(), coasting, Instant::now());
+                    if x != 0.0 || dy != 0.0 {
+                        window.dispatch_event(WindowEvent::PointerScrolled {
+                            position: cursor.get(),
+                            delta_x: x / scale,
+                            delta_y: dy,
+                        });
+                    }
                 }
                 if goes_on {
                     window.with_winit_window(|w| w.request_redraw());
@@ -403,12 +412,23 @@ pub fn install<C: ComponentHandle + 'static>(
                 log(format_args!("frame gap {:.1} move {dy:.1}", since.as_secs_f64() * 1000.0));
                 if dx != 0.0 || dy != 0.0 {
                     settle.busy();
+                }
+                let dy = pull.route(dy, cursor.get(), false, now);
+                if dx != 0.0 || dy != 0.0 {
                     window.dispatch_event(WindowEvent::PointerScrolled {
                         position: cursor.get(),
                         delta_x: dx,
                         delta_y: dy,
                     });
                 }
+                window.with_winit_window(|w| w.request_redraw());
+            }
+            #[cfg(windows)]
+            let held = crate::touchpad::held()
+                && touched.get().is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+            #[cfg(not(windows))]
+            let held = false;
+            if pull.frame(held, Instant::now()) {
                 window.with_winit_window(|w| w.request_redraw());
             }
             EventResult::Propagate

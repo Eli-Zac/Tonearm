@@ -43,6 +43,7 @@ mod music_video;
 #[cfg(windows)]
 mod notify;
 mod update;
+mod overscroll;
 mod wheel;
 
 use tonearm_core::sleep::Sleep;
@@ -8491,6 +8492,49 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.invoke_ro_cancel();
                 }
             },
+            overscroll::Pull::new(overscroll::PageList {
+                under: Box::new({
+                    let ui = ui.as_weak();
+                    move |at| {
+                        ui.upgrade().is_some_and(|ui| {
+                            let p = ui.get_page_at();
+                            let h = ui.get_ro_list_h();
+                            ui.get_nav() != 3
+                                && ui.get_nav() != 5
+                                && !ui.get_overlay_open()
+                                && at.x >= p.x
+                                && at.x < p.x + ui.get_page_w()
+                                && at.y >= p.y
+                                && at.y < p.y + h
+                        })
+                    }
+                }),
+                scroll: Box::new({
+                    let ui = ui.as_weak();
+                    move || {
+                        ui.upgrade().map_or([0.0; 3], |ui| {
+                            let h = ui.get_ro_list_h();
+                            [ui.get_ro_scroll(), h - ui.get_ro_list_content(), h]
+                        })
+                    }
+                }),
+                set_scroll: Box::new({
+                    let ui = ui.as_weak();
+                    move |y| {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.set_ro_scroll(y);
+                        }
+                    }
+                }),
+                set_pull: Box::new({
+                    let ui = ui.as_weak();
+                    move |y| {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.set_page_pull(y);
+                        }
+                    }
+                }),
+            }),
         );
     }
     ui.set_app_version(update::VERSION.trim_start_matches('v').into());
