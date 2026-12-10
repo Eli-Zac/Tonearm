@@ -23,6 +23,13 @@
   // the daily cron below.
   "r2_buckets": [{ "binding": "CLIPS", "bucket_name": "tonearm-transitions" }],
   "triggers": { "crons": ["17 4 * * *"] },
+  // Saves an account may make a minute, all its devices together (src/index.ts,
+  // WRITES_PER_MINUTE): more than any app sends, so only a runaway or a
+  // script calling the API is held back. Counted at each Cloudflare location,
+  // so a little loose.
+  "ratelimits": [
+    { "name": "WRITES", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }
+  ],
   // One PartyRoom per Party (src/party.ts) and one ConnectHub per account
   // (src/connect.ts), with SQLite storage, which the free plan includes.
   "durable_objects": {

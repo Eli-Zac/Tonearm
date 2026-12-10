@@ -17,6 +17,7 @@ interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitio
   BASE_HOST: string;
   PARTY_LINK: string;
   TRANSITION_LINK: string;
+  WRITES: { limit(o: { key: string }): Promise<{ success: boolean }> }; // wrangler.jsonc "ratelimits"
 }
 
 const CODE_TTL_MS = 10 * 60_000;
@@ -25,6 +26,7 @@ const CODE_GAP_MS = 30_000; // least time between codes to one address
 const CODES_PER_HOUR = 5;
 const SEEN_EVERY_MS = 5 * 60_000;
 const MAX_BODY = 256 * 1024;
+const DJ_REMAKES_PER_DAY = 5;
 const MAX_KEY = 128;
 const MAX_VALUE = 16 * 1024;
 const MAX_CHANGES = 100;
@@ -535,17 +537,20 @@ async function writeDj(s: Session, env: Env, req: Request): Promise<Response> {
   // Mixes with covers (Tonearm DJ's themed mixes) replace the same day's
   // mood mixes of an older Tonearm, which newer ones can't read; mixes made
   // again on purpose replace the day's for every device.
-  const old = await env.DB.prepare("SELECT day, data FROM dj_mixes WHERE account_id = ?")
+  const old = await env.DB.prepare("SELECT day, data, remade_day, remakes FROM dj_mixes WHERE account_id = ?")
     .bind(s.account_id)
-    .first<{ day: string; data: string }>();
-  const replace = old?.day === day && hasLooks(data) && (input.remake === true || !hasLooks(old.data));
+    .first<{ day: string; data: string; remade_day: string | null; remakes: number }>();
+  // Made again a few times a day at most; past that, the day's stay.
+  const remade = old?.remade_day === day ? old.remakes : 0;
+  const remake = input.remake === true && old?.day === day && remade < DJ_REMAKES_PER_DAY;
+  const replace = old?.day === day && hasLooks(data) && (remake || !hasLooks(old.data));
   await env.DB.prepare(
     `INSERT INTO dj_mixes (account_id, day, data, updated) VALUES (?, ?, ?, ?)
      ON CONFLICT(account_id) DO UPDATE SET day = excluded.day, data = excluded.data,
-       updated = excluded.updated
+       updated = excluded.updated, remade_day = ?, remakes = ?
      WHERE excluded.day > dj_mixes.day OR ?`,
   )
-    .bind(s.account_id, day, data, Date.now(), replace ? 1 : 0)
+    .bind(s.account_id, day, data, Date.now(), day, remake && replace ? remade + 1 : remade, replace ? 1 : 0)
     .run();
   return readDj(s, env);
 }
@@ -690,6 +695,10 @@ async function route(req: Request, env: Env): Promise<Response> {
 
   if (path.startsWith("/v1/")) {
     const s = await session(req, env);
+    // Anything but a read counts towards the account's saves a minute.
+    if (method !== "GET" && env.WRITES && !(await env.WRITES.limit({ key: s.account_id })).success) {
+      throw new Fail(429, "too many changes; wait a minute");
+    }
     const answer = (await friends.route(req, env, path, s)) ?? (await transitions.route(req, env, path, s, env.TRANSITION_LINK));
     if (answer) return answer;
     if (path === "/v1/me" && method === "GET") {

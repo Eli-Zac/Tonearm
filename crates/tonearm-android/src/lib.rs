@@ -1850,13 +1850,6 @@ pub fn dj_progress() -> Option<DjProgress> {
     tonearm_core::dj::progress().map(|(part, done, of)| DjProgress { part, done, of })
 }
 
-/// For testing the card shown while today's mixes are made: Home's next
-/// fetch makes them again.
-#[uniffi::export]
-pub fn dj_remake() {
-    tonearm_core::dj::remake();
-}
-
 /// Seconds until the next Tonearm DJ mixes, at midnight UTC.
 #[uniffi::export]
 pub fn dj_seconds_to_next() -> u64 {

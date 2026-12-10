@@ -857,27 +857,9 @@ const val DJ_MAKING_NOW = "Making today's mixes"
 object DjFresh {
     var done by mutableStateOf(false)
     var shelf by mutableStateOf<Shelf?>(null)
-    /** Raised by the test switch: Home is fetched again, making today's
-     *  mixes over, to see the card. */
+    /** Raised when another device starts making today's mixes: Home is
+     *  fetched again, to show the card. */
     var round by mutableIntStateOf(0)
-}
-
-/** Tonearm DJ's heading, with a test switch, hidden: holding it makes
- *  today's mixes again, to see the card shown while they're made. */
-@Composable
-private fun DjHeader(content: @Composable () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val view = androidx.compose.ui.platform.LocalView.current
-    Box(
-        Modifier.pointerInput(Unit) {
-            detectTapGestures(onLongPress = {
-                view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                uniffi.tonearm_android.djRemake()
-                android.widget.Toast.makeText(context, "Making today's mixes again", android.widget.Toast.LENGTH_SHORT).show()
-                DjFresh.round++
-            })
-        },
-    ) { content() }
 }
 
 /** A row of cards across, as a Home shelf of cards. */
@@ -1038,7 +1020,7 @@ fun LazyListScope.shelf(
     // nothing to tap, above the mixes there were.
     val making = shelf.items.firstOrNull { it.browseId == DJ_MAKING }
     if (making != null) {
-        if (shelf.title.isNotEmpty()) item(contentType = "title") { DjHeader { SectionHeader(shelf.title, onShowAll = null) } }
+        if (shelf.title.isNotEmpty()) item(contentType = "title") { SectionHeader(shelf.title, onShowAll = null) }
         val rest = shelf.items.filter { it.browseId != DJ_MAKING }
         // Once they're made, the card shrinks to its strip and the mixes
         // before fade out for today's, in this spot only: Home isn't
@@ -1075,15 +1057,11 @@ fun LazyListScope.shelf(
             // Rows of songs to play, as "Song mixes": an outlined "Play all"
             // plays them in order, as YouTube Music's.
             val songs = shelf.items.filter { it.videoId != null }
-            val dj = shelf.items.any { it.browseId?.startsWith("tonearm:dj:") == true }
-            val header = @Composable {
-                SectionHeader(
-                    shelf.title,
-                    onShowAll = shelf.moreId?.let { id -> { actions.open(id, shelf.moreParams, shelf.title) } },
-                    onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0) }) else null,
-                )
-            }
-            if (dj) DjHeader(header) else header()
+            SectionHeader(
+                shelf.title,
+                onShowAll = shelf.moreId?.let { id -> { actions.open(id, shelf.moreParams, shelf.title) } },
+                onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0) }) else null,
+            )
         }
     }
     when (shelf.layout) {
