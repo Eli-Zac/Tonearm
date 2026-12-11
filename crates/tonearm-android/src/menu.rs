@@ -20,6 +20,8 @@ pub enum MenuIcon {
     Library,
     /// Quick access's pin.
     Pin,
+    /// Report last mix: a warning circle.
+    Report,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -52,6 +54,8 @@ pub enum MenuAction {
     TogglePin,
     /// Shares the mix into or out of the song playing as a link.
     ShareTransition,
+    /// Opens the report sheet for the last mix heard.
+    ReportMix,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -86,6 +90,7 @@ fn icon(icon: core::Icon) -> MenuIcon {
         core::Icon::Heart => MenuIcon::Heart,
         core::Icon::Open => MenuIcon::Open,
         core::Icon::Library => MenuIcon::Library,
+        core::Icon::Report => MenuIcon::Report,
     }
 }
 
@@ -109,5 +114,6 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::Library { playlist, save } => MenuAction::Library { playlist, save },
         core::Action::Follow { channel, follow } => MenuAction::Follow { channel, follow },
         core::Action::ShareTransition => MenuAction::ShareTransition,
+        core::Action::ReportMix => MenuAction::ReportMix,
     }
 }

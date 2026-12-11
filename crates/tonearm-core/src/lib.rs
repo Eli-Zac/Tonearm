@@ -41,6 +41,7 @@ pub mod menu;
 pub mod mix;
 /// UI-agnostic editor state and picture data for playlist transitions.
 pub mod mix_editor;
+pub mod mix_report;
 pub mod next_song;
 pub mod offline;
 pub mod live;

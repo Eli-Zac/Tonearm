@@ -326,19 +326,19 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
 
 @Composable
 private fun RootPage(core: Core, onOpen: (String) -> Unit) {
-    SubpageRow(title = "Connections", subtitle = "", icon = Icons.connections) {
+    SettingsPageRow(title = "Connections", icon = Icons.connections) {
         onOpen(SettingsPages.accounts)
     }
-    SubpageRow(title = "Playback", subtitle = "", icon = Icons.speakerHigh) {
+    SettingsPageRow(title = "Playback", icon = Icons.speakerHigh) {
         onOpen(SettingsPages.playback)
     }
-    SubpageRow(title = "Customization", subtitle = "", icon = Icons.sparkle) {
+    SettingsPageRow(title = "Customization", icon = Icons.sparkle) {
         onOpen(SettingsPages.customization)
     }
-    SubpageRow(title = "Storage and history", subtitle = "", icon = Icons.download) {
+    SettingsPageRow(title = "Storage and history", icon = Icons.download) {
         onOpen(SettingsPages.storage)
     }
-    SubpageRow(title = "Stealth mode", subtitle = Stealth.view?.line ?: "", logo = R.drawable.ic_stealth) {
+    SettingsPageRow(title = "Stealth mode", logo = R.drawable.ic_stealth) {
         onOpen(SettingsPages.stealth)
     }
     val context = LocalContext.current
@@ -1019,6 +1019,14 @@ private fun linkLastfm(core: Core, context: android.content.Context, key: String
 @Composable
 internal fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(modifier.fillMaxWidth().clip(Tonearm.panelShape).background(card)) { content() }
+}
+
+/** A row on Settings' first page: a page's icon and name, nothing under
+ *  it. It has no subtitle to set, and the app's build refuses any other
+ *  row or a subtitle in RootPage (app/build.gradle.kts). */
+@Composable
+private fun SettingsPageRow(title: String, icon: String? = null, @DrawableRes logo: Int? = null, onClick: () -> Unit) {
+    SubpageRow(title = title, subtitle = "", icon = icon, logo = logo, onClick = onClick)
 }
 
 /** A row that opens a sub page: an icon tile (or a logo on its brand

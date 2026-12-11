@@ -25,6 +25,9 @@ pub struct Context {
     /// The song playing mixes into the next, or just mixed in from the
     /// last: its menu offers Share transition.
     pub mix: bool,
+    /// A mix Tonearm made was heard (`mix_report::last`): the song playing's
+    /// menu offers Report last mix.
+    pub last_mix: bool,
 }
 
 /// A line's icon, which each app draws from its own set.
@@ -42,6 +45,8 @@ pub enum Icon {
     Heart,
     Open,
     Library,
+    /// Reporting a mix: each app's warning circle.
+    Report,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -82,6 +87,8 @@ pub enum Action {
     /// Shares the mix into or out of the song playing as a link
     /// (docs/transition-share.md).
     ShareTransition,
+    /// Reports the last mix heard as sounding off (docs/mix-reports.md).
+    ReportMix,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +153,9 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
         line("Song radio", Icon::Radio, Action::SongRadio);
         if context.playing && context.mix {
             line("Share transition", Icon::Open, Action::ShareTransition);
+        }
+        if context.playing && context.last_mix {
+            line("Report last mix", Icon::Report, Action::ReportMix);
         }
         // Each linked artist's own radio, as Spotify offers.
         for (name, id) in &linked {

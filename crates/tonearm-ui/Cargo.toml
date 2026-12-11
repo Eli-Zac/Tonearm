@@ -1,6 +1,6 @@
 [package]
 name = "tonearm-ui"
-version = "0.23.0"
+version.workspace = true
 edition = "2021"
 description = "The Windows app's window, built from ui/app.slint. A crate of its own so a change to the app's Rust code doesn't build the UI's generated code again."
 license = "GPL-3.0-only"

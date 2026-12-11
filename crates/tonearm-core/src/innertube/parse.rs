@@ -239,6 +239,16 @@ fn list_item(r: &Value) -> Item {
     if let Some(fixed) = r.get("fixedColumns").and_then(|f| find(f, "text")) {
         item.duration = text(fixed);
     }
+    // Collaborative playlists send the length as a column of the subtitle
+    // ("Artist • 2:43 • Album"), with no fixed column of its own.
+    if item.duration.is_empty() {
+        let is_length = |p: &str| p.contains(':') && p.chars().all(|c| c.is_ascii_digit() || c == ':');
+        let mut parts: Vec<&str> = item.subtitle.split(" • ").collect();
+        if let Some(i) = parts.iter().position(|p| is_length(p.trim())) {
+            item.duration = parts.remove(i).trim().to_string();
+            item.subtitle = parts.join(" • ");
+        }
+    }
     let title_endpoint = r
         .get("flexColumns")
         .and_then(|c| c.get(0))
@@ -1079,6 +1089,24 @@ mod tests {
         assert_eq!(song.video_id.as_deref(), Some("abc"));
         assert_eq!(song.duration_secs(), 321.0);
         assert_eq!(page.continuation.as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn takes_the_length_out_of_a_collaborative_playlists_subtitle() {
+        let v = json!({"contents": {"musicShelfRenderer": {
+            "contents": [{"musicResponsiveListItemRenderer": {
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "TF?"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Don Toliver"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "2:43"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Grand Theft Auto VI: The Album"}]}}}
+                ],
+                "playlistItemData": {"videoId": "abc"}
+            }}]
+        }}});
+        let song = &page(&v).shelves[0].items[0];
+        assert_eq!(song.subtitle, "Don Toliver • Grand Theft Auto VI: The Album");
+        assert_eq!(song.duration, "2:43");
     }
 
     fn artist_run(name: &str, id: &str) -> Value {

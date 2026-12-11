@@ -500,6 +500,9 @@ fun App(core: Core, controller: MediaController?) {
         override fun previewMix(from: Item, to: Item) {
             scope.launch {
                 try {
+                    if (!withContext(Dispatchers.IO) { core.mixAnalysed(from, to) }) {
+                        toast = "Getting the mix ready"
+                    }
                     withContext(Dispatchers.IO) {
                         val editor = core.mixEditor(from, to)
                         core.previewTransition(from, to, editor.settings)
@@ -586,7 +589,7 @@ fun App(core: Core, controller: MediaController?) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
@@ -595,6 +598,7 @@ fun App(core: Core, controller: MediaController?) {
             collabOpen != null -> collabOpen = null
             editOpen != null -> editOpen = null
             castOpen -> castOpen = false
+            MixReport.open != null -> MixReport.open = null
             sleepOpen -> sleepOpen = false
             menuItem != null -> menuItem = null
             queueOpen -> queueOpen = false
@@ -962,6 +966,26 @@ fun App(core: Core, controller: MediaController?) {
                         }
                     }
                 }
+        }
+        // Report last mix, from the playing song's menu. What was opened
+        // stays drawn while the sheet slides away.
+        val reporting = MixReport.open
+        var reportShown by remember { mutableStateOf<uniffi.tonearm_android.LastMix?>(null) }
+        var reportBusy by remember { mutableStateOf(false) }
+        val reportReasons = remember { core.mixReportReasons() }
+        if (reporting != null) reportShown = reporting
+        Sheet(reporting != null, { MixReport.open = null }) {
+            reportShown?.let { mix ->
+                MixReportSheet(mix, reportReasons, reportBusy, { MixReport.open = null }) { reasons, note ->
+                    reportBusy = true
+                    scope.launch {
+                        val sent = runCatching { withContext(Dispatchers.IO) { core.sendMixReport(reasons, note) } }
+                        reportBusy = false
+                        sent.onSuccess { MixReport.open = null; toast = "Thanks, sent" }
+                            .onFailure { toast = "Couldn't send the report: ${it.message}" }
+                    }
+                }
+            }
         }
         // A pick-one list asked for from a page (Library's Sort by). What
         // was asked stays drawn while the sheet slides away.

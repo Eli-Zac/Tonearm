@@ -144,6 +144,7 @@ impl App {
                     Ok(_) => {
                         app.ui.set_tonearm_code_sent(false);
                         app.show_tonearm_account();
+                        app.check_developer();
                         app.tonearm_refresh_devices();
                         app.sync_settings_soon();
                         app.connect_begin();
@@ -341,6 +342,7 @@ impl App {
                 app.show_services();
                 app.ui.set_tonearm_note("".into());
                 app.show_tonearm_account();
+                app.check_developer();
                 app.connect_end();
                 app.friends_clear();
             });

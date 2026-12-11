@@ -39,6 +39,7 @@ mod resume;
 mod search;
 mod settings;
 mod share;
+mod mix_report;
 mod sleep;
 mod spotify_library;
 mod status;
@@ -894,6 +895,7 @@ impl Tonearm {
             in_library,
             downloads: true,
             mix: playing && self.share_pair().is_some(),
+            last_mix: playing && tonearm_core::mix_report::last().is_some(),
         };
         let mut lines = menu::lines(&item, &context);
         // Pin or unpin, as the desktop's menu offers.

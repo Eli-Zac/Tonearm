@@ -19,6 +19,7 @@ class TonearmApp : Application() {
             val name = runCatching { Settings.Global.getString(contentResolver, "device_name") }.getOrNull().orEmpty()
             val maker = Build.MANUFACTURER.replaceFirstChar { c -> c.uppercase() }
             it.accountSetDevice(name, if (Build.MODEL.startsWith(maker, ignoreCase = true)) Build.MODEL else "$maker ${Build.MODEL}")
+            it.accountSetAppVersion(packageManager.getPackageInfo(packageName, 0).versionName.orEmpty())
         }
     }
 }

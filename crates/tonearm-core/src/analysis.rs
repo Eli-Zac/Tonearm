@@ -682,8 +682,23 @@ pub fn want_soon(video_id: &str, priority: Priority) {
     }
 }
 
+/// The status line while a mix waits on a song's analysis, the playing
+/// song's first: "Analysing this song" once it is in the analyzer (asked of
+/// the community, in line or worked on), "Downloading next song" while its
+/// audio is still coming in. None when neither song holds the mix up.
+/// `playing` and `next` are songs only, never videos.
+pub fn mix_wait(playing: Option<&str>, next: Option<&str>) -> Option<String> {
+    [(playing, "this song"), (next, "next song")].into_iter().find_map(|(id, which)| {
+        let id = id.filter(|id| outstanding(id))?;
+        Some(match progress(id) {
+            Progress::Idle => format!("Downloading {which}"),
+            _ => format!("Analysing {which}"),
+        })
+    })
+}
+
 /// Whether `video_id` is still to be analyzed here: not done, not failed,
-/// and analysis on. For "Preparing mix" while a mix waits on it.
+/// and analysis on. For the status line while a mix waits on it.
 pub fn outstanding(video_id: &str) -> bool {
     ENABLED.load(std::sync::atomic::Ordering::Relaxed)
         && !crate::library::has_analysis(video_id)

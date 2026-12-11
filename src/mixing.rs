@@ -9,8 +9,9 @@
 use crate::analysis::Analysis;
 use crate::innertube::model::Item;
 use crate::transition::{self, Preset, Settings};
-use crate::{credits, library, App, AppWindow, MixSong, Place};
+use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place};
 use slint::{Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -402,22 +403,16 @@ impl App {
 
     /// The editor on the transition from `from` into `to`; the ids are
     /// their places on the page, for their covers.
-    fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
+    pub(crate) fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return;
         };
         let saved = library::transition(a, b).unwrap_or_else(|| self.auto_settings(a, b));
         // A song with no analysis yet gets one now, so its waveform fills in
-        // where the editor shows a skeleton. One saved here is queued. Any
-        // other has its sound fetched first, as it would not be analysed
-        // before it was played.
+        // where the editor shows a skeleton.
         for id in [a, b] {
             if self.analysis_of(id).is_none() {
-                if crate::offline::saved_file(id).is_some() {
-                    crate::analysis::request_at(id, crate::analysis::Priority::Now);
-                } else {
-                    self.analyze_now(id.to_string());
-                }
+                self.analyse_first(id);
             }
         }
         *self.editing.borrow_mut() = Some(Editing {
@@ -443,6 +438,17 @@ impl App {
         ui.set_mix_loading(self.editor_analysing());
         self.show_editor();
         ui.invoke_open_mix_panel();
+    }
+
+    /// Analyses a song ahead of everything else waiting. One saved here is
+    /// queued; any other has its sound fetched first, as it would not be
+    /// analysed before it was played.
+    pub(crate) fn analyse_first(&self, id: &str) {
+        if crate::offline::saved_file(id).is_some() {
+            crate::analysis::request_at(id, crate::analysis::Priority::Now);
+        } else {
+            self.analyze_now(id.to_string());
+        }
     }
 
     /// Whether the editor is open on a transition with a song still to be
@@ -581,6 +587,22 @@ impl App {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
+        let items: Vec<Item> = songs[n..].iter().map(|(_, item)| item.clone()).collect();
+        let key = self.page_key();
+        if self.when_analysed([a, b], move |app| app.play_preview(items, key, settings)) {
+            self.ui.set_mix_waiting_row(id as i32);
+        }
+    }
+
+    /// Plays `items`' first song from just before it mixes into the second,
+    /// the rest following as the queue from `key`.
+    fn play_preview(self: &Rc<Self>, items: Vec<Item>, key: String, settings: Option<Settings>) {
+        let (Some(from), Some(to)) = (items.first(), items.get(1)) else {
+            return;
+        };
+        let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
+            return;
+        };
         *self.previewing.borrow_mut() = settings.map(|s| (a.clone(), b.clone(), s));
         self.forget_plan();
         let chosen = self.transition_settings(&a, &b);
@@ -603,8 +625,7 @@ impl App {
             left: picture.left,
             right: picture.right,
         });
-        let items = songs[n..].iter().map(|(_, item)| item.clone()).collect();
-        self.start_queue(items, 0, self.page_key(), false, Some(start.max(0.0) as f32));
+        self.start_queue(items, 0, key, false, Some(start.max(0.0) as f32));
     }
 
     /// Moves the editor's playhead while a preview of its transition plays,
@@ -919,6 +940,7 @@ impl App {
         };
         let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
         library::set_transition(&from, &to, keep);
+        self.settle_saved_mix(&from, &to, keep);
         self.sync_settings_soon();
         self.previewing.borrow_mut().take();
         self.forget_plan();
@@ -947,6 +969,15 @@ impl App {
     /// Plays `from` into `to` from a little before their mix, for an
     /// assistant. The queue goes on after them.
     pub(crate) fn hear_mix(self: &Rc<Self>, from: Item, to: Item) {
+        let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
+            return;
+        };
+        if self.when_analysed([a, b], move |app| app.hear_mix_now(from, to)) {
+            self.toast_icon(crate::ToastIcon::Mix, "Getting the mix ready");
+        }
+    }
+
+    fn hear_mix_now(self: &Rc<Self>, from: Item, to: Item) {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
@@ -1156,5 +1187,88 @@ mod tests {
         assert_eq!(camelot_of(21), "8A");
         assert_eq!(camelot_of(0), "8B");
         assert_eq!(camelot_of(7), "9B");
+    }
+}
+
+// ------------------------------------------------------------ waiting for a mix
+
+/// A mix to play once both its songs are analysed. `turn` tells this wait
+/// from a later one, so an old wait's timeout leaves a newer one be.
+struct MixWait {
+    ids: [String; 2],
+    // Songs whose analysis finished or was given up on, by id.
+    settled: Vec<String>,
+    turn: u32,
+    play: Box<dyn FnOnce(&Rc<App>)>,
+}
+
+thread_local! {
+    static MIX_WAIT: RefCell<Option<MixWait>> = const { RefCell::new(None) };
+}
+
+impl App {
+    /// Runs `play` once both songs are analysed: where a mix starts comes
+    /// from their beats and sections, so without them a preview would start
+    /// from a guess near the end. Analyses are asked of the community first,
+    /// then worked out here. A song that can't be analysed, or a minute
+    /// gone, plays it with what there is. A newer mix replaces one waiting.
+    /// Whether it waits, for the caller to show that it does.
+    fn when_analysed(self: &Rc<Self>, ids: [String; 2], play: impl FnOnce(&Rc<App>) + 'static) -> bool {
+        // Whatever waited gives way, its row's spinner too.
+        self.ui.set_mix_waiting_row(-1);
+        let missing: Vec<String> = ids.iter().filter(|id| self.analysis_of(id).is_none()).cloned().collect();
+        if missing.is_empty() {
+            MIX_WAIT.with(|w| w.borrow_mut().take());
+            play(self);
+            return false;
+        }
+        let turn = MIX_WAIT.with(|w| {
+            let mut w = w.borrow_mut();
+            let turn = w.as_ref().map_or(0, |w| w.turn) + 1;
+            *w = Some(MixWait { ids, settled: Vec::new(), turn, play: Box::new(play) });
+            turn
+        });
+        std::thread::spawn(move || {
+            tonearm_core::analysis_share::fetch_many(&missing);
+            on_ui(move |app| {
+                for id in &missing {
+                    // Saved by the fetch, if found: no longer known as missing.
+                    app.unanalyzed.borrow_mut().remove(id);
+                    if app.analysis_of(id).is_none() {
+                        app.analyse_first(id);
+                    }
+                }
+                app.play_waiting_mix(None);
+            });
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            on_ui(move |app| app.play_waiting_mix(Some(turn)));
+        });
+        true
+    }
+
+    /// The analyzer finished a song or gave up on it.
+    pub(crate) fn mix_wait_settled(self: &Rc<Self>, video_id: &str) {
+        MIX_WAIT.with(|w| {
+            if let Some(w) = w.borrow_mut().as_mut().filter(|w| w.ids.iter().any(|id| id == video_id)) {
+                w.settled.push(video_id.to_string());
+            }
+        });
+        self.play_waiting_mix(None);
+    }
+
+    /// Plays the waiting mix once both songs are settled, or when the wait
+    /// `timed_out` names is the one still waiting.
+    fn play_waiting_mix(self: &Rc<Self>, timed_out: Option<u32>) {
+        let ready = MIX_WAIT.with(|w| {
+            let mut w = w.borrow_mut();
+            let done = w.as_ref().is_some_and(|w| {
+                Some(w.turn) == timed_out || w.ids.iter().all(|id| w.settled.contains(id) || self.analysis_of(id).is_some())
+            });
+            if done { w.take() } else { None }
+        });
+        if let Some(w) = ready {
+            self.ui.set_mix_waiting_row(-1);
+            (w.play)(self);
+        }
     }
 }

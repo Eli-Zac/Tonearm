@@ -54,6 +54,12 @@ impl Tonearm {
         account::set_device(&name, &model);
     }
 
+    /// Gives the core the app's version ("0.25.1"), which the account
+    /// server is told along with each request. Call at start.
+    pub fn account_set_app_version(&self, version: String) {
+        account::set_app_version(&version);
+    }
+
     /// The Tonearm account signed in on this phone, if any. Reads the store only.
     pub fn tonearm_account(&self) -> Option<TonearmAccount> {
         account::current().map(of)

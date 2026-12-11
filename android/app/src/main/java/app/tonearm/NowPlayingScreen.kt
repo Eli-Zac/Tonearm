@@ -772,7 +772,7 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
         if (wanted.isNotEmpty()) alpha.animateTo(1f, tween(240))
     }
     if (shown.isEmpty()) return
-    val busy = shown == "Buffering" || shown == "Mixing" || shown == "Analysing" || shown == "Preparing mix"
+    val busy = shown == "Buffering" || shown == "Mixing" || shown.startsWith("Analysing") || shown.startsWith("Downloading")
     // Where the band of light is, 0 to 1 across the words and a little past.
     // Read only while drawing.
     val sweep = if (busy) {

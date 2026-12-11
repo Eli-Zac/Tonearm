@@ -25,6 +25,7 @@ mod recommend;
 mod reorder;
 mod save_file;
 mod share_transition;
+mod mix_report;
 #[cfg(windows)]
 mod shell;
 mod stealth;
@@ -234,6 +235,12 @@ enum Target {
     /// Home's picture from YouTube Music, asked for that time (see
     /// `want_home_backdrop`).
     HomeBackdrop { ticket: u64 },
+    /// A song cover on Report last mix: false the song mixed out of, true
+    /// the song mixed into.
+    ReportCover { to: bool },
+    /// A song cover on the Mixes to fix page, on every card with that song:
+    /// its video id, eleven characters, kept as bytes so Target stays Copy.
+    FixCover { video_id: [u8; 11] },
 }
 
 /// The entries Quick access shows in the side menu.
@@ -1133,6 +1140,10 @@ impl App {
                 }
             }
             Target::HomeBackdrop { ticket } => self.show_home_backdrop(ticket, image),
+            Target::ReportCover { to } => {
+                if to { self.ui.set_report_to_art(image) } else { self.ui.set_report_from_art(image) }
+            }
+            Target::FixCover { video_id } => self.show_fix_cover(std::str::from_utf8(&video_id).unwrap_or_default(), image),
             Target::Account => {
                 if self.ui.get_signed_in() {
                     self.ui.set_account_art(image);
@@ -3016,11 +3027,11 @@ impl App {
         self.load_more();
     }
 
-    fn back(self: &Rc<Self>) {
+    pub(crate) fn back(self: &Rc<Self>) {
         self.ui.set_mix_full(false);
-        if matches!(self.ui.get_nav(), 3 | 5) {
-            // Settings and the profile sit on top of the page. Leaving them
-            // shows the page again.
+        if matches!(self.ui.get_nav(), 3 | 5 | 7) {
+            // Settings, the profile and Mixes to fix sit on top of the page.
+            // Leaving them shows the page again.
             let current = self.history.borrow().last().cloned();
             if let Some(route) = current {
                 self.open(route, false);
@@ -4826,6 +4837,8 @@ impl App {
             self.show_sound();
         }
         self.editor_analysis_ready(video_id);
+        let id = video_id.to_string();
+        on_ui(move |app| app.mix_wait_settled(&id));
         if self.ui.get_header().mixing {
             self.refresh_mix_rows();
         }
@@ -4944,6 +4957,25 @@ impl App {
         })
     }
 
+    /// Keeps the mix starting into `next_id` as the last one heard, for
+    /// Report last mix, and counts it.
+    fn note_mix(&self, next_id: &str, plan: &mix::Transition) {
+        let Some(from) = self.playing_id() else { return };
+        let m = self.mixing();
+        let settings = if m.is_mix() { self.planned.borrow().settings(&from, next_id) } else { None };
+        let player = self.player.borrow();
+        let items = player.queue.items();
+        let side = |id: &str| {
+            let item = items.iter().find(|i| i.video_id.as_deref() == Some(id));
+            tonearm_core::mix_report::Side {
+                video_id: id.to_string(),
+                title: item.map(|i| i.title.clone()).unwrap_or_default(),
+                artist: item.map(|i| credits(i).0).unwrap_or_default(),
+            }
+        };
+        tonearm_core::mix_report::started(side(&from), side(next_id), settings, plan);
+    }
+
     /// What the shine on the seek bar covers at `position` seconds of the
     /// playing song: what is left of the mix it came in on, then where the
     /// mix into the next song will really start and end. None when neither.
@@ -5044,6 +5076,7 @@ impl App {
                 let (Some((index, video_id)), Some((token, next_duration, _))) = (target, opened) else {
                     return false;
                 };
+                self.note_mix(&video_id, &plan);
                 *self.mix_in.borrow_mut() = self.mixing().is_mix().then(|| (video_id, next_song::mix_in_span(&plan)));
                 self.crossfade_into(index, token, plan, next_duration, show_mix);
                 true
@@ -8423,6 +8456,10 @@ impl App {
             self.open_shared_transition(id);
             return;
         }
+        if let Some((from, to)) = mix_report::mix_link(link) {
+            self.open_reported_mix(from, to);
+            return;
+        }
         if tonearm_core::party::code_from(link).is_some() {
             self.party_join(link.trim().to_string());
         }
@@ -8430,6 +8467,7 @@ impl App {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    tonearm_core::account::set_app_version(update::VERSION);
     // Started by an AI assistant: no window, only the conversation.
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         assistants::serve_stdio();
@@ -8707,6 +8745,7 @@ translate: Cell::new(load_translate()),
         2 => app.open(Route::Library, true),
         4 => app.open(Route::Downloads, true),
         6 => app.open(Route::Browse { id: syncing::ALL.into(), params: None }, true),
+        7 => app.fix_open(),
         _ => {
             app.ui.set_mix_full(false);
             app.ui.set_nav(3);
@@ -8809,6 +8848,11 @@ translate: Cell::new(load_translate()),
         });
     });
     on!(on_prompt_done, |app, text| app.prompt_done(text.to_string()));
+    on!(on_report_toggle, |app, i| app.toggle_report_reason(i));
+    on!(on_report_send, |app| app.send_mix_report());
+    on!(on_fix_play, |app, i| app.fix_play(i));
+    on!(on_fix_edit, |app, i| app.fix_edit(i));
+    on!(on_fix_settle, |app, i, beats_wrong| app.fix_settle(i, beats_wrong));
     on!(on_new_playlist, |app| app.ask_new_playlist(None));
     on!(on_new_collaborative, |app| app.ask_new_playlist_dialog(None, true));
     on!(on_np_create, |app, title, privacy, collaborate| app.create_new_playlist(title.to_string(), privacy, collaborate));
@@ -8891,6 +8935,7 @@ translate: Cell::new(load_translate()),
     });
     on!(on_tonearm_remove_device, |app, index| app.tonearm_remove_device(index.max(0) as usize));
     app.show_tonearm_account();
+    app.check_developer();
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
     on!(on_spotify_sign_in, |app| sign_in::open_for(&app, sign_in::Service::Spotify));
     on!(on_sync_open, |app, key, side| app.sync_open(&key, side));

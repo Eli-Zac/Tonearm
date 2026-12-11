@@ -232,6 +232,11 @@ impl PlanCache {
         self.kept = None;
     }
 
+    /// The settings the kept plan from `from` into `into` was made from.
+    pub fn settings(&self, from: &str, into: &str) -> Option<Settings> {
+        self.kept.as_ref().filter(|k| k.from == from && k.into == into).map(|k| k.planned.0)
+    }
+
     /// Whether the kept plan joins the song `video_id`.
     pub fn involves(&self, video_id: &str) -> bool {
         self.kept.as_ref().is_some_and(|k| k.from == video_id || k.into == video_id)

@@ -290,6 +290,12 @@ export class ConnectHub extends DurableObject {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
 
+    // From the admin dashboard: how many of the account's devices are connected.
+    if (url.pathname === "/online" && req.method === "GET") {
+      const ids = new Set(this.sockets().map((ws) => this.ctx.getTags(ws)[0]));
+      return reply({ devices: ids.size });
+    }
+
     // From friends.ts: a message for every device of this account.
     if (url.pathname === "/push" && req.method === "POST") {
       const message: any = await req.json();

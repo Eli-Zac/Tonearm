@@ -1,6 +1,6 @@
 ---
 name: fix-mix
-description: Improve Auto's mix timing from a bad automix the user has fixed by hand and saved as Custom.
+description: Improve Auto's mix timing from bad automixes the user fixed by hand, one saved as Custom or the Mixes to fix corrections.
 disable-model-invocation: true
 ---
 
@@ -15,6 +15,14 @@ PROBE_LATEST=3 cargo test -p tonearm-core --lib probe_saved -- --ignored --nocap
 ```
 
 Pick the pair by the BPMs or titles the user gave (screenshots show both). Done when you have both video ids and the saved vs auto `out_at`, `in_from` and length.
+
+When the user points at **Mixes to fix** (reported mixes fixed from any device) rather than one mix, run the probe on the server's corrections instead, which prints each pair's report reasons and notes and lists the "beats were wrong" ones first:
+
+```
+PROBE_REPORTS=1 cargo test -p tonearm-core --lib probe_saved -- --ignored --nocapture
+```
+
+Group the pairs whose saved and auto differ by cause (step 2) and fix the biggest group first; one timing way usually covers a group. "Beats were wrong" pairs are the analyser's beat tracking, not timing: list them for the user rather than fixing them here.
 
 If saved and auto already match, the user's build is older than the code, or the mix was saved after a change: say so and stop.
 
@@ -44,8 +52,14 @@ Saved mixes keep the `timing` they were dragged in and are planned by it forever
 - Update the doc comment on `TIMING` with what the new way does.
 - Add a test in `transition.rs` built from synthetic analyses (`song`, `steady`) that reproduces the cause and fails without the fix.
 
-Done when `cargo test -p tonearm-core --lib` passes and the probe shows, for the pair: auto = saved, and every *other* saved mix's `saved` line unchanged from step 1.
+Done when `cargo test -p tonearm-core --lib` passes, the probe shows auto = saved for the pair, and the **book** still holds:
+
+```
+PROBE_BASELINE="$LOCALAPPDATA/Tonearm/mix-book-baseline.txt" cargo test -p tonearm-core --lib probe_book -- --ignored --nocapture
+```
+
+`probe_book` scores Auto against every mix the user ever saved by hand (`mix_judgements`, kept even after a pair goes back to Auto) plus `mix-pins.txt`, and fails if a pair in the baseline stops matching. The `saved` lines of probe_saved staying put only shows the old ways are untouched; the book is what shows the new way didn't undo an earlier fix. A pair the fix moves off its match needs the fix narrowed, never the baseline edited.
 
 ## 4. Put it in front of the user
 
-Build the laptop app per the project's build memory and swap it in, then tell the user which pair to replay and, in plain words, what Auto got wrong. The phone gets it with the next phone build. Record the cause in the automix-progress memory; add a new cause to the checklist in step 2 of this skill.
+Build the laptop app per the project's build memory and swap it in, then tell the user which pair to replay and, in plain words, what Auto got wrong. The phone gets it with the next phone build. Add the pair's line to `mix-pins.txt` in the data folder (`from>to out_at in_from length`, Auto's new result) and rerun probe_book with `PROBE_WRITE=1` so the baseline holds it. Record the cause in the automix-progress memory; add a new cause to the checklist in step 2 of this skill.

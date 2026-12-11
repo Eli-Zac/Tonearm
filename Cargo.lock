@@ -5823,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-android"
-version = "0.10.0"
+version = "0.25.1"
 dependencies = [
  "jni 0.21.1",
  "ndk-context",
@@ -5834,7 +5834,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-core"
-version = "0.10.0"
+version = "0.25.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -5863,7 +5863,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-ui"
-version = "0.23.0"
+version = "0.25.1"
 dependencies = [
  "slint",
  "slint-build",

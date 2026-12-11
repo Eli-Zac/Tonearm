@@ -1,6 +1,6 @@
 [package]
 name = "tonearm-android"
-version = "0.10.0"
+version.workspace = true
 edition = "2021"
 description = "Tonearm's core for the Android app, through UniFFI."
 license = "GPL-3.0-only"

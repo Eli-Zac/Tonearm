@@ -88,10 +88,21 @@ pub(crate) fn upload(video_id: &str, a: &Analysis) {
 }
 
 fn send(video_id: &str, data: Value) -> Result<(), String> {
-    let token = account::token().ok_or("Not signed in")?;
-    let body = json!({ "version": crate::analysis::ANALYZER_VERSION, "data": data.to_string() });
-    account::call("PUT", &format!("/v1/analysis/{video_id}"), Some(&token), Some(body)).map(|_| ())
+    send_coded(video_id, data).map_err(|(_, message)| message)
 }
+
+/// `send`, keeping the server's status code on a failure (0: not reached).
+fn send_coded(video_id: &str, data: Value) -> Result<(), (u16, String)> {
+    let token = account::token().ok_or((401, "Not signed in".to_string()))?;
+    let body = json!({ "version": crate::analysis::ANALYZER_VERSION, "data": data.to_string() });
+    account::call_coded("PUT", &format!("/v1/analysis/{video_id}"), Some(&token), Some(body)).map(|_| ())
+}
+
+/// Where the backlog has got to. A new name from the old one's, so every
+/// computer walks its whole library once more: the old walk stopped for good
+/// at the first song too large for the server, and what it sent before
+/// community sharing went to a per-account store that was never carried over.
+const BACKLOG_MARK: &str = "community-shared-upto";
 
 /// Shares the analyses made before sharing began, or while signed out or
 /// offline, a song at a time on a thread of its own. Picks up where it
@@ -110,7 +121,7 @@ pub fn share_backlog() {
     }
     let _ = std::thread::Builder::new().name("analysis backlog".into()).spawn(|| {
         // Where it got to: analyzed_at and video id of the last one shared.
-        let mut mark: (i64, String) = store::load("analysis-shared-upto")
+        let mut mark: (i64, String) = store::load(BACKLOG_MARK)
             .and_then(|text| {
                 let (at, id) = text.split_once(' ')?;
                 Some((at.parse().ok()?, id.to_string()))
@@ -124,17 +135,38 @@ pub fn share_backlog() {
             for (video_id, at) in batch {
                 if let Some(a) = library::analysis(&video_id) {
                     if library::analysis_version(&video_id).unwrap_or(0) >= SHARED_VERSION {
-                        if let Err(e) = send(&video_id, to_json(&a)) {
-                            // Offline or signed out: tried again next start.
-                            eprintln!("sharing old analyses: {e}");
-                            break 'outer;
+                        let data = to_json(&a);
+                        let mut waits = 0;
+                        loop {
+                            match send_coded(&video_id, data.clone()) {
+                                Ok(()) => break,
+                                // Too many saves this minute: wait one out and
+                                // try the same song again.
+                                Err((429, e)) if e.contains("minute") && waits < 5 => {
+                                    waits += 1;
+                                    std::thread::sleep(std::time::Duration::from_secs(61));
+                                }
+                                // Offline, signed out, the day's limit or the
+                                // server down: tried again next start.
+                                Err((code, e)) if code == 0 || code == 401 || code == 429 || code >= 500 => {
+                                    eprintln!("sharing old analyses: {e}");
+                                    break 'outer;
+                                }
+                                // The server won't take this one (too large,
+                                // say): past it, rather than stuck on it.
+                                Err((_, e)) => {
+                                    eprintln!("sharing the analysis of {video_id}: {e}");
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
                 mark = (at, video_id);
-                let _ = store::save("analysis-shared-upto", &format!("{} {}", mark.0, mark.1));
-                // Gently: it's in the background.
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                let _ = store::save(BACKLOG_MARK, &format!("{} {}", mark.0, mark.1));
+                // Gently, and under the account's 120 saves a minute, which
+                // the app's other saves share.
+                std::thread::sleep(std::time::Duration::from_millis(700));
             }
         }
         *RUNNING.lock().unwrap() = false;

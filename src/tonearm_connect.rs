@@ -206,19 +206,15 @@ impl App {
         }
         let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
         // A mix waiting on either song's analysis (the next one downloads
-        // and is analyzed early in the song): the mix is being got ready.
+        // and is analysed early in the song): which, and what it waits on.
         if self.mixing().is_mix() && next.is_some() {
             let player = self.player.borrow();
-            let video = |id: &str| player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id) && tonearm_core::innertube::is_video(i));
-            let outstanding = |id: &str| !video(id) && tonearm_core::analysis::outstanding(id);
-            if outstanding(id) || next.as_deref().is_some_and(outstanding) {
-                return "Preparing mix".into();
+            let song = |id: &str| !player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id) && tonearm_core::innertube::is_video(i));
+            let playing = Some(id).filter(|id| song(id));
+            let next = next.as_deref().filter(|id| song(id));
+            if let Some(line) = tonearm_core::analysis::mix_wait(playing, next) {
+                return line;
             }
-        }
-        // The song playing or the next being analysed for a mix.
-        let working = |id: &str| tonearm_core::analysis::progress(id) == tonearm_core::analysis::Progress::Working;
-        if self.mixing().is_mix() && (working(id) || next.as_deref().is_some_and(working)) {
-            return "Analysing".into();
         }
         // A song with a lossless file in the library plays from it.
         if let Some(format) = tonearm_core::local_library::format_for(id).filter(|_| tonearm_core::local_library::file_for(id).is_some()) {
