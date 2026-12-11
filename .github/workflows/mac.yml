@@ -37,6 +37,31 @@ jobs:
           TONEARM_LASTFM_SECRET: ${{ secrets.TONEARM_LASTFM_SECRET }}
         run: cargo build --profile fast --locked
 
+      # Opens the app for a minute on the runner's desktop, signed out with a
+      # fresh profile, and keeps what it was doing: CPU over time, a sample
+      # of its threads, a screenshot and its output. A failure here leaves
+      # the build alone.
+      - name: Measure the app idle
+        continue-on-error: true
+        run: |
+          mkdir -p measure
+          TONEARM_PROFILE="$RUNNER_TEMP/profile" ./target/fast/tonearm > measure/output.txt 2>&1 &
+          APP=$!
+          sleep 30
+          screencapture -x measure/screen.png || true
+          top -l 10 -s 3 -stats pid,command,cpu,threads,mem -pid $APP > measure/top.txt
+          sample $APP 10 -file measure/sample.txt
+          kill $APP || true
+          grep -E "^Processes|tonearm" measure/top.txt | tail -12
+
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: measure
+          path: measure
+          retention-days: 30
+
       - name: Make Tonearm.app
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
