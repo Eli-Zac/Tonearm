@@ -2529,6 +2529,91 @@ mod tests {
         }
     }
 
+    /// Auto against every mix ever saved by hand (`library::mix_judgements`),
+    /// a pair matching when its start, entry and length are each within a
+    /// quarter beat. A save from way 1 or 2 left on an Auto length was a
+    /// 4-bar mix by default, so only its places count. With
+    /// `PROBE_BASELINE=<file>`, fails if a pair listed there no longer
+    /// matches; `PROBE_WRITE=1` writes this run's matches to it. Run with
+    /// `cargo test -p tonearm-core --lib probe_book -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe_book() {
+        let mut matched = Vec::new();
+        let mut counted = 0;
+        for (from, to, json) in crate::library::mix_judgements() {
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else { continue };
+            let Some(saved) = Settings::from_json(&json).filter(|s| !s.assistant) else { continue };
+            if saved.out_shift == 0.0 && saved.in_shift == 0.0 && saved.bars == 0 {
+                continue; // left on Auto: no judgement of timing
+            }
+            let length = a.length as f64;
+            let (ps, pa) = (plan(saved, Some(&a), length, Some(&b), 8.0), plan(Settings::auto(Some(&a), Some(&b), true), Some(&a), length, Some(&b), 8.0));
+            let (Some(s), Some(t)) = (ps.out_at, pa.out_at) else { continue };
+            let off = [(t - s) / a.beat(), (pa.in_from - ps.in_from) / b.beat(), (pa.length - ps.length) / a.beat()];
+            // Dragged on a 4-bar mix, before Auto chose its length: not
+            // comparable with a longer one, so shown but not counted.
+            if saved.timing < 3 && saved.bars == 0 {
+                println!("OLD   {from}>{to} way {} (4-bar era) off by {:+.1}/{:+.1}/{:+.1} beats", saved.timing, off[0], off[1], off[2]);
+                continue;
+            }
+            counted += 1;
+            let ok = off.iter().all(|d| d.abs() < 0.25);
+            println!("{} {from}>{to} way {} off by {:+.1}/{:+.1}/{:+.1} beats", if ok { "MATCH" } else { "OFF  " }, saved.timing, off[0], off[1], off[2]);
+            if ok {
+                matched.push(format!("{from}>{to}"));
+            }
+        }
+        // Results confirmed by ear whose saved mix has gone, one a line:
+        // `from>to out_at in_from length`, in mix-pins.txt in the data folder.
+        let pins = crate::store::data_dir().and_then(|d| std::fs::read_to_string(d.join("mix-pins.txt")).ok()).unwrap_or_default();
+        for line in pins.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let (Some((from, to)), Some(want)) = (parts.first().and_then(|p| p.split_once('>')), parts.get(1..4)) else { continue };
+            let want: Vec<f64> = want.iter().filter_map(|x| x.parse().ok()).collect();
+            let (Some(a), Some(b)) = (crate::library::analysis(from), crate::library::analysis(to)) else { continue };
+            let pa = plan(Settings::auto(Some(&a), Some(&b), true), Some(&a), a.length as f64, Some(&b), 8.0);
+            let Some(t) = pa.out_at else { continue };
+            counted += 1;
+            let off = [(t - want[0]) / a.beat(), (pa.in_from - want[1]) / b.beat(), (pa.length - want[2]) / a.beat()];
+            let ok = off.iter().all(|d| d.abs() < 0.25);
+            println!("{} {from}>{to} pinned off by {:+.1}/{:+.1}/{:+.1} beats", if ok { "MATCH" } else { "OFF  " }, off[0], off[1], off[2]);
+            if ok {
+                matched.push(format!("{from}>{to}"));
+            }
+        }
+        println!("Auto matches {} of {counted} judgements", matched.len());
+        let Ok(path) = std::env::var("PROBE_BASELINE") else { return };
+        if std::env::var("PROBE_WRITE").is_ok() {
+            std::fs::write(&path, matched.join("\n")).unwrap();
+            return;
+        }
+        let lost: Vec<String> = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|p| !p.is_empty() && !matched.iter().any(|m| m == p))
+            .map(str::to_string)
+            .collect();
+        assert!(lost.is_empty(), "no longer matching: {lost:?}");
+    }
+
+    /// What Auto picks for given pairs, saved or not: `PROBE_PAIRS=from>to,from>to`.
+    /// For checking pairs fixed earlier whose saved mix has since gone.
+    #[test]
+    #[ignore]
+    fn probe_pairs() {
+        let pairs = std::env::var("PROBE_PAIRS").unwrap_or_default();
+        for pair in pairs.split(',').filter(|p| !p.is_empty()) {
+            let Some((from, to)) = pair.split_once('>') else { continue };
+            let (Some(a), Some(b)) = (crate::library::analysis(from), crate::library::analysis(to)) else {
+                println!("{from} -> {to}: no analysis here");
+                continue;
+            };
+            let p = plan(Settings::auto(Some(&a), Some(&b), true), Some(&a), a.length as f64, Some(&b), 8.0);
+            println!("{from} -> {to}: out_at {:?} in_from {:.2} length {:.2} ({:.1} bars)", p.out_at, p.in_from, p.length, p.length / a.beat() / 4.0);
+        }
+    }
+
     /// Every mix saved by hand against Auto's, in beats on each song's grid,
     /// newest saved first. `PROBE_LATEST=<n>` shows only the newest n. Run
     /// with `cargo test -p tonearm-core --lib probe_saved -- --ignored --nocapture`.
@@ -2537,12 +2622,36 @@ mod tests {
     fn probe_saved() {
         let by_beats = |a: &Analysis, t: f64| (t - a.grid_start as f64) / a.beat();
         let latest = std::env::var("PROBE_LATEST").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
-        for (from, to, json) in crate::library::transitions().into_iter().take(latest) {
+        // The mixes saved on this computer, or with PROBE_REPORTS the
+        // corrections of reported mixes from any device, each with what the
+        // reports said.
+        let pairs: Vec<(String, String, Option<Settings>, String)> = if std::env::var("PROBE_REPORTS").is_ok() {
+            let corrections = crate::mix_report::corrections().expect("fetching the corrections (a developer account signed in?)");
+            for c in corrections.iter().filter(|c| c.beats_wrong) {
+                println!("beats wrong: {} -> {}  {:?} {:?}", c.from, c.to, c.reasons, c.notes);
+            }
+            corrections
+                .into_iter()
+                .filter(|c| c.settings.is_some())
+                .map(|c| (c.from, c.to, c.settings, format!("reported: {:?} {:?}", c.reasons, c.notes)))
+                .collect()
+        } else {
+            crate::library::transitions().into_iter().map(|(from, to, json)| (from, to, Settings::from_json(&json), String::new())).collect()
+        };
+        let pairs: Vec<_> = pairs.into_iter().take(latest).collect();
+        // Analyses this computer lacks, from the community.
+        let ids: Vec<String> = pairs.iter().flat_map(|(a, b, _, _)| [a.clone(), b.clone()]).collect();
+        crate::analysis_share::fetch_many(&ids);
+        for (from, to, saved, said) in pairs {
             let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else {
+                println!("{from} -> {to}: no analysis for a song, skipped");
                 continue;
             };
             // An assistant's is nobody's judgement by ear.
-            let Some(saved) = Settings::from_json(&json).filter(|s| !s.assistant) else { continue };
+            let Some(saved) = saved.filter(|s| !s.assistant) else { continue };
+            if !said.is_empty() {
+                println!("{said}");
+            }
             let auto = Settings::auto(Some(&a), Some(&b), true);
             let length = a.length as f64;
             let (ps, pa) = (plan(saved, Some(&a), length, Some(&b), 8.0), plan(auto, Some(&a), length, Some(&b), 8.0));

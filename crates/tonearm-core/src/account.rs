@@ -70,6 +70,30 @@ pub fn set_device(name: &str, model: &str) {
     let _ = DEVICE.set((name.trim().to_string(), model.trim().to_string()));
 }
 
+/// The app's version, as its releases name it ("0.25.1"). The app gives it
+/// at start; the account server's dashboard shows it for each device.
+static APP_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Tells the core the app's version. Call once, at start.
+pub fn set_app_version(version: &str) {
+    let _ = APP_VERSION.set(version.trim().trim_start_matches('v').to_string());
+}
+
+/// The `x-tonearm-client` header: this device's system and app version.
+fn client_header() -> Option<String> {
+    let version = APP_VERSION.get().filter(|v| !v.is_empty())?;
+    let system = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
+    Some(format!("{system} {version}"))
+}
+
 /// "phone" or "computer", for the list's icon.
 pub fn device_kind() -> &'static str {
     if cfg!(target_os = "android") { "phone" } else { "computer" }
@@ -280,11 +304,20 @@ pub(crate) fn token() -> Option<String> {
 /// An authorised or open call to the server, answering its JSON. A 401 on an
 /// authorised call means the account dropped this device: sign out here too.
 pub(crate) fn call(method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Result<Value, String> {
+    call_coded(method, path, token, body).map_err(|(_, message)| message)
+}
+
+/// `call`, with the server's status code kept on a failure: 0 when the
+/// server couldn't be reached.
+pub(crate) fn call_coded(method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Result<Value, (u16, String)> {
     let url = format!("{}{path}", server());
     let send = || {
         let mut request = agent(Duration::from_secs(20)).request(method, &url);
         if let Some(token) = token {
             request = request.set("authorization", &format!("Bearer {token}"));
+        }
+        if let Some(client) = client_header() {
+            request = request.set("x-tonearm-client", &client);
         }
         match &body {
             Some(body) => request.send_json(body.clone()),
@@ -300,7 +333,7 @@ pub(crate) fn call(method: &str, path: &str, token: Option<&str>, body: Option<V
         result = send();
     }
     match result {
-        Ok(response) => response.into_json::<Value>().map_err(|e| e.to_string()),
+        Ok(response) => response.into_json::<Value>().map_err(|e| (0, e.to_string())),
         Err(ureq::Error::Status(code, response)) => {
             if code == 401 && token.is_some() {
                 forget();
@@ -309,9 +342,9 @@ pub(crate) fn call(method: &str, path: &str, token: Option<&str>, body: Option<V
                 .into_json::<Value>()
                 .ok()
                 .and_then(|v| v["error"].as_str().map(str::to_string));
-            Err(message.unwrap_or_else(|| format!("The server answered {code}")))
+            Err((code, message.unwrap_or_else(|| format!("The server answered {code}"))))
         }
-        Err(e) => Err(format!("Couldn't reach the Tonearm server: {e}")),
+        Err(e) => Err((0, format!("Couldn't reach the Tonearm server: {e}"))),
     }
 }
 

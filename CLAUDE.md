@@ -19,6 +19,9 @@
   page rows from the `Edge` global in ui/app.slint, never with a number of
   their own; the UI crate's build refuses a row placed by hand.
 - Tappable text keeps its normal look.
+- Settings' first page shows each page's icon and name alone, never a line
+  under it: its rows are `SettingsPageRow`, which has no subtitle, and both
+  apps' builds refuse a subtitle or any other row there.
 - Slint's Skia renderer snaps anything only moved (no rotation or scale) to
   whole pixels, so slow movement steps; `transform-rotation: 0.01deg` lets it
   draw between pixels.

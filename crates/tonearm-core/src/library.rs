@@ -46,6 +46,18 @@ const MIGRATIONS: &[&str] = &[
     );",
 ];
 
+/// Every mix saved by hand, kept when the pair goes back to Auto or is saved
+/// again: what Auto's timing is measured against (`mix_judgements`). Made
+/// outside `MIGRATIONS`, as a version step would make older builds refuse
+/// the whole library; they ignore a table they don't know.
+const JUDGEMENTS: &str = "CREATE TABLE mix_judgements (
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        saved_at INTEGER NOT NULL
+    );
+    INSERT INTO mix_judgements SELECT from_id, to_id, settings, edited_at FROM transitions;";
+
 fn db() -> std::sync::MutexGuard<'static, Option<Connection>> {
     static DB: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
     let lock = DB.get_or_init(|| {
@@ -79,6 +91,14 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
         let tx = db.transaction().map_err(e)?;
         tx.execute_batch(sql).map_err(e)?;
         tx.pragma_update(None, "user_version", step as i64 + 1).map_err(e)?;
+        tx.commit().map_err(e)?;
+    }
+    let have: i64 = db
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'mix_judgements'", [], |row| row.get(0))
+        .map_err(e)?;
+    if have == 0 {
+        let tx = db.transaction().map_err(e)?;
+        tx.execute_batch(JUDGEMENTS).map_err(e)?;
         tx.commit().map_err(e)?;
     }
     Ok(())
@@ -437,6 +457,27 @@ pub fn transitions() -> Vec<(String, String, String)> {
         .unwrap_or_default()
 }
 
+/// The newest mix saved by hand for each pair ever saved, even one since
+/// put back to Auto, newest first: the record Auto's timing is checked
+/// against, so a fix for one pair can't quietly undo an earlier one.
+pub fn mix_judgements() -> Vec<(String, String, String)> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(mut query) = db.prepare(
+        "SELECT j.from_id, j.to_id, j.settings FROM mix_judgements j
+          WHERE j.saved_at = (SELECT MAX(saved_at) FROM mix_judgements k WHERE k.from_id = j.from_id AND k.to_id = j.to_id)
+          GROUP BY j.from_id, j.to_id ORDER BY j.saved_at DESC",
+    ) else {
+        return Vec::new();
+    };
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
 /// Saves a transition chosen by hand, or with None goes back to Auto.
 pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
     let guard = db();
@@ -444,11 +485,22 @@ pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
         return;
     };
     let done = match settings {
-        Some(s) => db.execute(
-            "INSERT OR REPLACE INTO transitions (from_id, to_id, settings, edited_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![from, to, s.to_json(), now()],
-        ),
+        Some(s) => db
+            .execute(
+                "INSERT OR REPLACE INTO transitions (from_id, to_id, settings, edited_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![from, to, s.to_json(), now()],
+            )
+            .and_then(|_| {
+                // Kept for good, once per distinct choice (a sync saving the
+                // same again adds nothing).
+                db.execute(
+                    "INSERT INTO mix_judgements (from_id, to_id, settings, saved_at)
+                     SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS
+                       (SELECT 1 FROM mix_judgements WHERE from_id = ?1 AND to_id = ?2 AND settings = ?3)",
+                    params![from, to, s.to_json(), now()],
+                )
+            }),
         None => db.execute(
             "DELETE FROM transitions WHERE from_id = ?1 AND to_id = ?2",
             params![from, to],

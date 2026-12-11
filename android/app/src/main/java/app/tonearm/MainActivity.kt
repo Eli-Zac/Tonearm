@@ -242,7 +242,7 @@ fun rememberNowPlaying(controller: MediaController?, core: uniffi.tonearm_androi
         val c = controller ?: run { now = null; return@LaunchedEffect }
         fun read() {
             val playback = core.playback()
-            clock.longValue = c.currentPosition
+            clock.longValue = core.positionNowMs().toLong()
             val place = TonearmPlayer.placeOf(c.currentMediaItem).takeIf { it >= 0 } ?: c.currentMediaItemIndex
             val next = if (c.mediaItemCount == 0) null else NowPlaying(
                 id = c.currentMediaItem?.mediaId,

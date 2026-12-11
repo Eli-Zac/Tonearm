@@ -1,6 +1,6 @@
 [package]
 name = "tonearm"
-version = "0.25.1"
+version.workspace = true
 edition = "2021"
 description = "Native Windows client for YouTube Music. No web views."
 license = "GPL-3.0-only"
@@ -9,6 +9,10 @@ publish = false
 
 [workspace]
 members = ["crates/tonearm-core", "crates/tonearm-android", "crates/tonearm-ui"]
+
+# The app's version, which every crate here shares. A release bumps it here.
+[workspace.package]
+version = "0.26.0"
 
 [dependencies]
 tonearm-core = { path = "crates/tonearm-core", features = ["beat-model"] }

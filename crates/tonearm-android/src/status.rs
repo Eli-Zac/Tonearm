@@ -128,20 +128,18 @@ impl Tonearm {
             queue.follows().and_then(|i| queue.items().get(i).map(|s| s.video_id.clone()))
         };
         // A mix waiting on either song's analysis (the next one downloads
-        // and is analyzed early in the song): the mix is being got ready.
+        // and is analysed early in the song): which, and what it waits on.
         if self.mixing().is_mix() && next.is_some() {
             let videos = {
                 let queue = self.queue.lock().unwrap();
                 queue.items().iter().filter(|s| s.is_video).map(|s| s.video_id.clone()).collect::<Vec<_>>()
             };
-            let outstanding = |id: &str| !videos.iter().any(|v| v == id) && analysis::outstanding(id);
-            if outstanding(&song.video_id) || next.as_deref().is_some_and(outstanding) {
-                return "Preparing mix".into();
+            let is_song = |id: &&str| !videos.iter().any(|v| v.as_str() == *id);
+            let playing = Some(song.video_id.as_str()).filter(is_song);
+            let next = next.as_deref().filter(is_song);
+            if let Some(line) = analysis::mix_wait(playing, next) {
+                return line;
             }
-        }
-        let working = |id: &str| analysis::progress(id) == analysis::Progress::Working;
-        if working(&song.video_id) || next.as_deref().is_some_and(working) {
-            return "Analysing".into();
         }
         match playback.state {
             PlayState::Playing | PlayState::Paused => quality_of(&song.video_id, playback.duration_ms).unwrap_or_default(),

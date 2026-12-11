@@ -198,6 +198,7 @@ private fun glyph(icon: MenuIcon) = when (icon) {
     MenuIcon.OPEN -> Icons.open
     MenuIcon.LIBRARY -> Icons.library
     MenuIcon.PIN -> Icons.pin
+    MenuIcon.REPORT -> Icons.warningCircle
 }
 
 @Composable
@@ -260,6 +261,17 @@ private fun Entries(
                 val link = core.sharePlayingTransition()
                 android.os.Handler(android.os.Looper.getMainLooper()).post { TransitionShare.send(context, link) }
                 "Making a link to the transition"
+            }
+            is MenuAction.ReportMix -> host.run {
+                val mix = core.lastMix()
+                when {
+                    core.tonearmAccount() == null -> "Sign in to your Tonearm account to report a mix"
+                    mix == null -> "There's no mix to report yet"
+                    else -> {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { MixReport.open = mix }
+                        null
+                    }
+                }
             }
             // Synced after, so the pin reaches the account's other devices.
             is MenuAction.TogglePin -> host.run {

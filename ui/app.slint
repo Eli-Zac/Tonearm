@@ -35,6 +35,31 @@ export struct MixMark {
     n: int,
 }
 
+// A reason on the Report last mix dialog, a chip that toggles. `row` is
+// the line it sits on, as the card has no room to wrap freely.
+export struct ReportReason {
+    label: string,
+    picked: bool,
+    row: int,
+}
+
+// A reported mix on the Mixes to fix page (developers only): its two
+// songs, how many reported it and why, and the newest note.
+export struct FixMix {
+    from-id: string,
+    to-id: string,
+    from: string,
+    from-artist: string,
+    from-art: image,
+    to: string,
+    to-artist: string,
+    to-art: image,
+    // "3 reports · Came in too early 2 · Other 1".
+    about: string,
+    note: string,
+    busy: bool,
+}
+
 // A song at one end of a transition, for the transition editor.
 export struct MixSong {
     title: string,
@@ -665,6 +690,26 @@ export global Now {
     }
 }
 
+// A small arc going round, for a button whose action is on its way. The
+// clock is only read while it is shown.
+component Spinner inherits Rectangle {
+    in property <brush> tint: Theme.text;
+    width: 14px;
+    height: 14px;
+    property <angle> from: mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+    property <angle> to: self.from + 110deg;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 2.5px;
+        MoveTo { x: 12 + 9.5 * sin(root.from); y: 12 - 9.5 * cos(root.from); }
+        ArcTo { x: 12 + 9.5 * sin(root.to); y: 12 - 9.5 * cos(root.to); radius-x: 9.5; radius-y: 9.5; sweep: true; }
+    }
+}
+
 // A ring that fills clockwise as a song downloads. Empty while it waits.
 component DownloadRing inherits Rectangle {
     in property <float> progress;
@@ -723,6 +768,42 @@ component Bars inherits Rectangle {
         y: root.height - self.height;
         border-radius: root.bar / 2;
         background: root.tint;
+    }
+}
+
+// A mix row's play button: 0 play, 1 a spinner while the mix starts, 2 the
+// playing bars while it is heard. Each face shrinks and fades as the next
+// grows in. A face is made only while it shows, so the spinner's clock
+// stops once it has gone.
+component MixPlayFace inherits Rectangle {
+    in property <int> face;
+    in property <color> tint;
+    width: 28px;
+    height: 28px;
+    property <float> play-in: root.face == 0 ? 1 : 0;
+    property <float> spin-in: root.face == 1 ? 1 : 0;
+    property <float> bars-in: root.face == 2 ? 1 : 0;
+    animate play-in, spin-in, bars-in { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    if root.play-in > 0.01: Icon {
+        text: Icons.play;
+        fill: true;
+        color: root.tint;
+        font-size: 13px;
+        opacity: root.play-in;
+        transform-scale: 0.5 + 0.5 * root.play-in;
+    }
+    if root.spin-in > 0.01: Spinner {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        opacity: root.spin-in;
+        transform-scale: 0.5 + 0.5 * root.spin-in;
+    }
+    if root.bars-in > 0.01: Bars {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        running: Now.playing;
+        opacity: root.bars-in;
+        transform-scale: 0.5 + 0.5 * root.bars-in;
     }
 }
 
@@ -2498,6 +2579,24 @@ component SubpageRow inherits Rectangle {
     }
 }
 
+// A row on Settings' first page: a page's icon and name, nothing under
+// it. It has no subtitle to set, and the UI crate's build refuses any
+// other row or a subtitle on that page.
+component SettingsPageRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> stroke;
+    in property <string> title;
+    callback clicked;
+    max-width: 880px;
+    height: 68px;
+    SubpageRow {
+        icon: root.icon;
+        stroke: root.stroke;
+        title: root.title;
+        clicked => { root.clicked(); }
+    }
+}
+
 // A number and what it counts, on the profile page.
 component StatTile inherits Rectangle {
     in property <int> value;
@@ -3126,9 +3225,8 @@ component TextButton inherits Rectangle {
     }
 }
 
-// A Field in an overlay whose content sits in `inset` 24: its box reaches
-// 12 pixels past each side, as far as a menu row's hover, so boxes and
-// highlights share their edges down the card.
+// A Field in an overlay: its box starts and ends on the card's edge, as
+// every other filled box there does, with its text inside.
 component OverlayField inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> text <=> field.text;
@@ -3136,8 +3234,7 @@ component OverlayField inherits Rectangle {
     public function take-focus() { field.take-focus(); }
     height: 40px;
     field := Field {
-        x: -12px;
-        width: root.width + 24px;
+        width: root.width;
         placeholder: root.placeholder;
         accepted(text) => { root.accepted(text); }
     }
@@ -3938,6 +4035,12 @@ component SongRow inherits Rectangle {
     callback edit-mix;
     // Plays the end of this song into the next, through the transition.
     callback preview-mix;
+    // Its transition's preview is getting ready: a spinner for the play button.
+    in property <bool> mix-waiting;
+    // The mix under this song is the one heard now.
+    in property <bool> mix-playing;
+    // A mix on this page is heard now: its row has the bars, so no song does.
+    in property <bool> mix-hides-now;
     callback activated;
     // The play button: plays the song, or pauses it if it is playing.
     callback play;
@@ -3958,7 +4061,7 @@ component SongRow inherits Rectangle {
     callback drop();
     callback loose();
     property <bool> dragging;
-    property <bool> is-now: Now.is-current(item.key);
+    property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
     // The mouse over a button or link inside the row leaves the row's own
     // touch area, so each of those says when it has the mouse too.
     property <bool> num-hot;
@@ -4399,18 +4502,17 @@ component SongRow inherits Rectangle {
         }
         // In the number column, beside the chip, while the row or the gap
         // has the mouse.
-        if root.number > 0 && (root.hovered || (gap-touch.has-hover && !Scroll.active) || (chip-touch.has-hover && !Scroll.active) || (preview-touch.has-hover && !Scroll.active)): Rectangle {
+        if root.number > 0 && (root.mix-waiting || root.mix-playing || root.hovered || (gap-touch.has-hover && !Scroll.active) || (chip-touch.has-hover && !Scroll.active) || (preview-touch.has-hover && !Scroll.active)): Rectangle {
             x: 8px;
             y: root.base + (root.height - root.base - self.height) / 2;
             width: 28px;
             height: 28px;
             border-radius: self.height / 4;
             background: (preview-touch.has-hover && !Scroll.active) ? #ffffff24 : transparent;
-            Icon {
-                text: Icons.play;
-                fill: true;
-                color: (preview-touch.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
-                font-size: 13px;
+            MixPlayFace {
+                // Hovered while heard: play, to hear it again from the start.
+                face: root.mix-waiting ? 1 : root.mix-playing && !(preview-touch.has-hover && !Scroll.active) ? 2 : 0;
+                tint: root.mix-playing ? Theme.accent : (preview-touch.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
             }
         }
         TipSource {
@@ -4479,147 +4581,6 @@ component SongRow inherits Rectangle {
             chip-touch := TouchArea {
                 mouse-cursor: Scroll.active ? default : pointer;
                 clicked => { root.edit-mix(); }
-            }
-        }
-        // Mixing out of this song right now: a white pulse runs down the
-        // line as the mix goes on, splits round both sides of the chip to
-        // meet under it, and runs on to the next song, lighting the way
-        // behind it. It keeps time on the frame clock, so it glides.
-        if Now.fade-from != "" && Now.fade-from == root.item.key: pulse := Rectangle {
-            property <duration> length: max(1ms, Now.fade-length * 1ms);
-            property <duration> start;
-            init => {
-                // Joining part way through, as when the list scrolls to it.
-                self.start = animation-tick() - Now.fade-progress * self.length;
-            }
-            property <float> p: clamp((animation-tick() - self.start) / self.length, 0, 1);
-            // Fades in at the start and out at the end.
-            property <float> env-raw: clamp(min(self.p / 0.06, (1 - self.p) / 0.08), 0, 1);
-            opacity: self.env-raw * self.env-raw * (3 - 2 * self.env-raw);
-            // The path: down to the chip, round it both ways, down to the
-            // next song's art.
-            property <length> lx: chip.x + 20px;
-            property <length> top: parent.art-bottom;
-            property <length> bottom: root.height + (root.base - 40px) / 2;
-            // Round the chip as it is drawn: along its top, a quarter
-            // circle of its corner, down its side, a quarter circle, and
-            // along its bottom.
-            property <length> r: chip.border-radius;
-            property <length> cy0: chip.y;
-            property <length> cy1: chip.y + chip.height;
-            property <length> side: chip.height - 2 * self.r;
-            property <length> s1l: self.lx - chip.x - self.r;
-            property <length> s1r: chip.x + chip.width - self.r - self.lx;
-            property <length> quarter: 3.14159 / 2 * self.r;
-            property <length> len-l: 2 * self.s1l + 2 * self.quarter + self.side;
-            property <length> len-r: 2 * self.s1r + 2 * self.quarter + self.side;
-            property <length> la: self.cy0 - self.top;
-            property <length> lb: (self.len-l + self.len-r) / 2;
-            property <length> lc: self.bottom - self.cy1;
-            property <length> d: self.p * (self.la + self.lb + self.lc);
-            // How far out from the chip's middle line a point `along` its
-            // left or right way is: its distance from the chip's edge
-            // nearest the line, so 0 on the top and bottom straights.
-            pure function out-by(along: length, straight: length) -> length {
-                if along < straight { return -(straight - along); }
-                let a = along - straight;
-                if a < self.quarter { return self.r * sin(a / self.r * 1rad); }
-                if a < self.quarter + self.side { return self.r; }
-                let b = a - self.quarter - self.side;
-                if b < self.quarter { return self.r * cos(b / self.r * 1rad); }
-                return -(b - self.quarter);
-            }
-            // How far down from the chip's top a point `along` it is.
-            pure function down-by(along: length, straight: length) -> length {
-                if along < straight { return 0px; }
-                let a = along - straight;
-                if a < self.quarter { return self.r - self.r * cos(a / self.r * 1rad); }
-                if a < self.quarter + self.side { return self.r + (a - self.quarter); }
-                let b = a - self.quarter - self.side;
-                if b < self.quarter { return self.r + self.side + self.r * sin(b / self.r * 1rad); }
-                return chip.height;
-            }
-            // A point on the path `dist` along it, by the left way round the
-            // chip, or the right when `right`. Both ways arrive together.
-            pure function at-x(dist: length, right: bool) -> length {
-                if dist <= self.la || dist >= self.la + self.lb {
-                    return self.lx;
-                }
-                let q = (dist - self.la) / self.lb;
-                if !right {
-                    let o = self.out-by(q * self.len-l, self.s1l);
-                    return chip.x + self.r - o;
-                }
-                let o = self.out-by(q * self.len-r, self.s1r);
-                return chip.x + chip.width - self.r + o;
-            }
-            pure function at-y(dist: length, right: bool) -> length {
-                if dist <= self.la {
-                    return self.top + dist;
-                }
-                if dist >= self.la + self.lb {
-                    return self.cy1 + (dist - self.la - self.lb);
-                }
-                let q = (dist - self.la) / self.lb;
-                let along = q * (right ? self.len-r : self.len-l);
-                return self.cy0 + self.down-by(along, right ? self.s1r : self.s1l);
-            }
-            // How far round the chip its edge is lit, 0 to 1.
-            property <float> q: clamp((self.d - self.la) / self.lb, 0, 1);
-            // The way behind it, faintly lit: the line above the chip, the
-            // chip's edge as it is rounded, and the line below.
-            Rectangle {
-                x: pulse.lx;
-                y: pulse.top;
-                width: 1px;
-                height: min(pulse.d, pulse.la);
-                background: #ffffff70;
-            }
-            Rectangle {
-                x: chip.x;
-                y: chip.y;
-                width: chip.width;
-                height: chip.height;
-                border-radius: chip.border-radius;
-                border-width: 1px;
-                border-color: #ffffff.with-alpha(0.55 * pulse.q);
-            }
-            if pulse.d > pulse.la + pulse.lb: Rectangle {
-                x: pulse.lx;
-                y: pulse.cy1;
-                width: 1px;
-                height: pulse.d - pulse.la - pulse.lb;
-                background: #ffffff70;
-            }
-            // A comet each way: a soft glow at the head, then a tail of
-            // dots that shrink and fade behind it. Off the chip the two
-            // ways share one path, so only one is drawn there.
-            for side in 2: Rectangle {
-                // The tail: points packed closer than their own size, so they
-                // run together into one streak that thins and fades behind
-                // the head, round the chip's curve as well as down the line.
-                for k in 56: Rectangle {
-                    property <length> dist: pulse.d - k * 0.75px;
-                    property <float> fade: 1 - k / 56;
-                    property <length> size: 0.6px + 1.8px * self.fade;
-                    visible: self.dist > 0px && (side == 0 || (self.dist > pulse.la && self.dist < pulse.la + pulse.lb));
-                    x: pulse.at-x(self.dist, side == 1) - self.size / 2;
-                    y: pulse.at-y(self.dist, side == 1) - self.size / 2;
-                    width: self.size;
-                    height: self.size;
-                    border-radius: self.size / 2;
-                    background: #ffffff.with-alpha(0.55 * self.fade * self.fade);
-                }
-                // The head: a small bright point.
-                Rectangle {
-                    visible: side == 0 || (pulse.d > pulse.la && pulse.d < pulse.la + pulse.lb);
-                    x: pulse.at-x(pulse.d, side == 1) - 1.5px;
-                    y: pulse.at-y(pulse.d, side == 1) - 1.5px;
-                    width: 3px;
-                    height: 3px;
-                    border-radius: 1.5px;
-                    background: #ffffff;
-                }
             }
         }
     }
@@ -5031,6 +4992,72 @@ component VersionSwitch inherits Rectangle {
     switch-touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.switch(); }
+    }
+}
+
+// A heading in the sidebar over a group of entries, such as Quick access.
+// Folded, a line stands in for it.
+component SideHeading inherits Rectangle {
+    in property <string> text;
+    in property <bool> collapsed;
+    height: 40px;
+    Text {
+        x: 14px;
+        y: 12px;
+        text: root.text;
+        color: Theme.dim;
+        font-size: 13px;
+        font-weight: 600;
+        opacity: root.collapsed ? 0 : 1;
+        animate opacity { duration: 160ms; }
+    }
+    Rectangle {
+        x: 10px;
+        y: 20px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: #ffffff18;
+        opacity: root.collapsed ? 1 : 0;
+        animate opacity { duration: 160ms; }
+    }
+}
+
+// A mix's two songs side by side, cover, name and artist, the old one
+// first: Report last mix and the Mixes to fix list.
+component MixPair inherits HorizontalLayout {
+    in property <string> from;
+    in property <string> from-artist;
+    in property <image> from-art;
+    in property <string> to;
+    in property <string> to-artist;
+    in property <image> to-art;
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        Art { width: 40px; height: 40px; corner: 6px; source: root.from-art; has: root.from-art.width > 0; }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: root.from; color: Theme.text; font-size: 14px; font-weight: 700; overflow: elide; }
+        Text { text: root.from-artist; color: Theme.dim; font-size: 13px; overflow: elide; }
+    }
+    Icon {
+        width: 18px;
+        text: Icons.right;
+        font-size: 16px;
+        color: Theme.dim;
+        accessible-label: "into";
+    }
+    VerticalLayout {
+        alignment: center;
+        Art { width: 40px; height: 40px; corner: 6px; source: root.to-art; has: root.to-art.width > 0; }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: root.to; color: Theme.text; font-size: 14px; font-weight: 700; overflow: elide; }
+        Text { text: root.to-artist; color: Theme.dim; font-size: 13px; overflow: elide; }
     }
 }
 
@@ -7380,8 +7407,65 @@ component Bar inherits Rectangle {
     // the fill's place, as on the phone's seek bar: only once it has taken
     // 200 ms, so a song found at once doesn't flash, and not while dragged.
     in property <bool> loading;
+    // Over the mix band: a hint, and a right click passes out as
+    // `mix-menu` at window coordinates. Empty for a bar with no mix.
+    in property <string> mix-tip;
+    callback mix-menu(length, length);
     callback picked(float);
-    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1) : value;
+    // A jump the listener didn't make, as a preview starting just before
+    // its mix or a new song at 0, glides there: the fill shows the value
+    // plus what is left of the gap, which eases away over 450 ms while the
+    // value goes on moving. Picks and drags go straight to where they are.
+    property <float> last-value;
+    property <float> shift;
+    property <duration> glide-start;
+    property <float> glide-t: root.shift == 0 ? 1 : clamp((animation-tick() - root.glide-start) / 450ms, 0, 1);
+    property <float> left: root.shift * (1 - root.glide-t) * (1 - root.glide-t) * (1 - root.glide-t);
+    // Picked: the fill stays where it was picked, moving on with the time
+    // since, until the value catches up there, so the old place reported
+    // meanwhile never shows. Given up on after 3 s. -1 when nothing is.
+    property <float> held: -1;
+    property <duration> held-start;
+    // How fast the value moves, from the last steps seen, so a held fill
+    // keeps pace with the song.
+    property <float> rate;
+    property <duration> last-step;
+    property <float> held-now: root.held < 0 ? -1 : clamp(root.held + root.rate * ((animation-tick() - root.held-start) / 1s), 0, 1);
+    changed value => {
+        if self.held >= 0 {
+            if abs(self.value - self.held-now) < 0.015 {
+                self.held = -1;
+            }
+        } else if abs(self.value - self.last-value) > 0.03 && !touch.pressed {
+            self.shift = self.last-value + self.left - self.value;
+            self.glide-start = animation-tick();
+        } else if self.value > self.last-value && animation-tick() > self.last-step {
+            self.rate = (self.value - self.last-value) / ((animation-tick() - self.last-step) / 1s);
+        }
+        self.last-step = animation-tick();
+        self.last-value = self.value;
+    }
+    Timer {
+        interval: 100ms;
+        running: root.shift != 0;
+        triggered => {
+            if animation-tick() - root.glide-start >= 450ms { root.shift = 0; }
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.held >= 0;
+        triggered => { root.held = -1; }
+    }
+    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1)
+        : root.held >= 0 ? root.held-now
+        : clamp(value + root.left, 0, 1);
+    // The band's stretch of the bar, as wide as MixBand draws it at least,
+    // with a little to spare either side for the mouse.
+    property <length> band-from: clamp(root.width * root.zone-from, 0px, root.width);
+    property <length> band-to: max(root.width * min(max(root.zone-to, root.zone-from), 1), self.band-from + 28px);
+    property <bool> over-mix: root.mix-tip != "" && root.zone-from < 1 && touch.has-hover
+        && touch.mouse-x >= self.band-from - 6px && touch.mouse-x <= self.band-to + 6px;
     property <bool> waiting;
     changed loading => {
         if (!self.loading) {
@@ -7393,21 +7477,17 @@ component Bar inherits Rectangle {
         running: root.loading && !root.waiting;
         triggered => {
             root.waiting = true;
-            root.sweeps += 1;
+            root.sweep-start = animation-tick();
         }
     }
     property <bool> sweeping: root.waiting && !touch.pressed;
-    // Each pass is one step of `sweeps`; `at` follows it with the phone's
-    // easing, and the part after the decimal point is how far the band has
-    // got. Between passes nothing moves, so a loaded bar lets the window rest.
-    property <int> sweeps;
-    property <float> at: root.sweeps;
-    animate at { duration: 1100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
-    Timer {
-        interval: 1100ms;
-        running: root.waiting;
-        triggered => { root.sweeps += 1; }
-    }
+    // How far the band has got through its 1.1 s pass, eased, timed from
+    // when the sweep began, so loading that stops and starts again can't
+    // make a pass run fast. The clock is only read while sweeping, so a
+    // loaded bar lets the window rest.
+    property <duration> sweep-start;
+    property <float> pass: root.sweeping ? mod((animation-tick() - root.sweep-start) / 1100ms, 1) : 0;
+    property <float> at: root.pass * root.pass * (3 - 2 * root.pass);
     height: 16px;
     opacity: enabled ? 1 : 0.35;
     animate opacity { duration: 120ms; }
@@ -7429,7 +7509,7 @@ component Bar inherits Rectangle {
         // to just off the other.
         if root.sweeping: Rectangle {
             property <length> band: parent.width * 0.4;
-            x: (root.at - floor(root.at)) * (parent.width + self.band) - self.band;
+            x: root.at * (parent.width + self.band) - self.band;
             width: self.band;
             background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text 50%, Theme.text.with-alpha(0) 100%);
         }
@@ -7511,6 +7591,13 @@ component Bar inherits Rectangle {
         opacity: (touch.has-hover && !Scroll.active) || touch.pressed ? 1 : 0;
         animate opacity { duration: 120ms; }
     }
+    if root.mix-tip != "": TipSource {
+        x: root.band-from;
+        width: root.band-to - root.band-from;
+        tip: root.mix-tip;
+        hovered: root.over-mix && !Scroll.active;
+        pressed: touch.pressed;
+    }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
@@ -7519,9 +7606,30 @@ component Bar inherits Rectangle {
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
             }
         }
+        // A live bar, as volume, follows the wheel: a notch (60 px, as
+        // wheel.rs sends it in steps) moves it 5%, up for up.
+        scroll-event(event) => {
+            if !root.live || event.delta-y == 0 {
+                return reject;
+            }
+            root.picked(clamp(root.value + event.delta-y / 1200px, 0, 1));
+            accept
+        }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                // Where it was picked is where it already shows: no glide,
+                // and held there till the value gets there too. A live bar,
+                // as volume, sets its value as it goes and needs no hold.
+                root.last-value = clamp(self.mouse-x / self.width, 0, 1);
+                root.shift = 0;
+                if !root.live {
+                    root.held = clamp(self.mouse-x / self.width, 0, 1);
+                    root.held-start = animation-tick();
+                }
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
+            }
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.over-mix) {
+                root.mix-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
     }
@@ -8482,6 +8590,11 @@ export component AppWindow inherits Window {
     callback analyse-now(int);
     // Plays a song's end into the next through its transition.
     callback preview-mix(int);
+    // The row whose transition preview waits for its songs to be analysed;
+    // -1 for none.
+    in property <int> mix-waiting-row: -1;
+    // The page row whose mix into the next song is heard now, or -1.
+    in property <int> mix-playing-row: -1;
     // The editor's play button: the same, with the choices on screen.
     callback mix-preview();
 
@@ -8642,7 +8755,7 @@ export component AppWindow inherits Window {
     callback open-browse(string);
     // The right click menu. Rust fills menu-entries for the item: source 0
     // is a page item by id, 1 a queue entry by index, 2 the playing track,
-    // 3 the page itself.
+    // 3 the page itself, 6 the seek bar's mix band.
     in property <[MenuEntry]> menu-entries;
     callback item-menu(int, int);
     callback menu-picked(int);
@@ -8667,6 +8780,32 @@ export component AppWindow inherits Window {
     in property <bool> prompt-confirm;
     in-out property <string> prompt-text;
     callback prompt-done(string);
+    // Report last mix (docs/mix-reports.md): the pair it was, when, the
+    // reasons and the Other line.
+    in-out property <bool> report-open;
+    in property <string> report-from;
+    in property <string> report-from-artist;
+    in property <image> report-from-art;
+    in property <image> report-to-art;
+    in property <string> report-to;
+    in property <string> report-to-artist;
+    in property <string> report-when;
+    in property <[ReportReason]> report-reasons;
+    in-out property <string> report-note;
+    in property <bool> report-busy;
+    callback report-toggle(int);
+    callback report-send();
+
+    // Mixes to fix (docs/mix-reports.md): a sidebar page for developers,
+    // who fix reported mixes. Rust fetches the list as it opens.
+    in property <bool> developer;
+    in property <[FixMix]> fix-mixes;
+    in property <bool> fix-loading;
+    in property <string> fix-note;
+    callback fix-play(int);
+    callback fix-edit(int);
+    // Dismissed (false) or the beats were tracked wrong (true).
+    callback fix-settle(int, bool);
     callback new-playlist();
     callback new-collaborative();
     // Library's New > Mix, as the phone app's "Pick music": the artists
@@ -9657,11 +9796,11 @@ export component AppWindow inherits Window {
     pure function panel-rise(t: float) -> length {
         return (1 - t) * 16px;
     }
-    // Closed, the panel leaves a rail at the window's edge with a chevron
+    // Closed, the panel leaves a rail as wide as the closed side menu, with a chevron
     // that opens Now playing. Hovered, the rail widens a little and Now
     // playing shows faintly through it.
-    property <length> rail: 32px;
-    property <length> rail-peek: 60px;
+    property <length> rail: 64px;
+    property <length> rail-peek: 88px;
     in-out property <bool> rail-hovered;
     // The mouse is over the open panel, and Now playing's heading makes
     // room for its hide button.
@@ -9960,6 +10099,22 @@ export component AppWindow inherits Window {
                     root.navigate(6);
                 }
             }
+            // Tools for developers only, as the server decides.
+            if root.developer: SideHeading {
+                text: "Developer";
+                collapsed: root.menu-collapsed;
+            }
+            if root.developer: NavItem {
+                icon: Icons.warning-circle;
+                label: "Mixes to fix";
+                can-fill: false;
+                collapsed: root.menu-collapsed;
+                selected: root.nav == 7;
+                clicked => {
+                    root.np-expanded = false;
+                    root.navigate(7);
+                }
+            }
             // Quick access takes what is left of the menu, and scrolls when
             // there are more pins than fit.
             Rectangle {
@@ -9967,28 +10122,9 @@ export component AppWindow inherits Window {
                 clip: true;
                 if root.pinned.length > 0: VerticalLayout {
                     spacing: 4px;
-                    Rectangle {
-                        height: 40px;
-                        Text {
-                            x: 14px;
-                            y: 12px;
-                            text: "Quick access";
-                            color: Theme.dim;
-                            font-size: 13px;
-                            font-weight: 600;
-                            opacity: root.menu-collapsed ? 0 : 1;
-                            animate opacity { duration: 160ms; }
-                        }
-                        // Folded, a line stands in for the title.
-                        Rectangle {
-                            x: 10px;
-                            y: 20px;
-                            width: parent.width - 20px;
-                            height: 1px;
-                            background: #ffffff18;
-                            opacity: root.menu-collapsed ? 1 : 0;
-                            animate opacity { duration: 160ms; }
-                        }
+                    SideHeading {
+                        text: "Quick access";
+                        collapsed: root.menu-collapsed;
                     }
                     pinned-view := Flickable {
                         content-height: root.pinned.length * 46px - 4px;
@@ -10043,7 +10179,7 @@ export component AppWindow inherits Window {
         background: Theme.island;
         clip: true;
         VerticalLayout {
-            if root.nav != 3 && root.nav != 5: VerticalLayout {
+            if root.nav != 3 && root.nav != 5 && root.nav != 7: VerticalLayout {
                 // Room above the page, except over a detail page's hero,
                 // whose art runs to the top edge.
                 padding-top: root.header.kind == 0 ? 14px : 0px;
@@ -10276,6 +10412,9 @@ export component AppWindow inherits Window {
                                     analysis-progress: row.analysis-progress;
                                     analyse-now => { root.analyse-now(row.item.id); }
                                     edit-mix => { root.edit-mix(row.item.id); }
+                                    mix-waiting: root.mix-waiting-row == row.item.id;
+                                    mix-playing: root.mix-playing-row == row.item.id;
+                                    mix-hides-now: root.mix-playing-row >= 0 && root.header.mixing;
                                     preview-mix => { root.preview-mix(row.item.id); }
                                     activated => { root.item-activated(row.item.id); }
                                     rested => { root.item-rested(row.item.id); }
@@ -10871,30 +11010,29 @@ export component AppWindow inherits Window {
                         font-size: 32px;
                         font-weight: 800;
                     }
-                    SubpageRow {
+                    SettingsPageRow {
                         icon: Icons.connections;
                         title: "Connections";
                         clicked => { root.settings-page = 7; }
                     }
-                    SubpageRow {
+                    SettingsPageRow {
                         icon: Icons.speaker-high;
                         title: "Playback";
                         clicked => { root.settings-page = 4; }
                     }
-                    SubpageRow {
+                    SettingsPageRow {
                         icon: Icons.sparkle;
                         title: "Customization";
                         clicked => { root.settings-page = 3; }
                     }
-                    SubpageRow {
+                    SettingsPageRow {
                         icon: Icons.download;
                         title: "Storage and history";
                         clicked => { root.settings-page = 5; }
                     }
-                    SubpageRow {
+                    SettingsPageRow {
                         stroke: "M 5 20.5 V 11 A 7 7 0 0 1 19 11 V 20.5 L 16.67 18.75 L 14.33 20.5 L 12 18.75 L 9.67 20.5 L 7.33 18.75 Z M 9.5 10.5 V 12 M 14.5 10.5 V 12";
                         title: "Stealth mode";
-                        subtitle: root.stealth-line;
                         clicked => { root.settings-page = 12; }
                     }
                     Rectangle {
@@ -11482,6 +11620,104 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // Mixes to fix: each reported mix as a card, most reported first.
+            // Play hears it as Auto mixes it now; saving it in Edit
+            // transition marks it fixed.
+            if root.nav == 7: fix-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: fix-page.preferred-height;
+                fix-page := VerticalLayout {
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Mixes to fix";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    Text {
+                        max-width: 880px;
+                        text: root.fix-note != "" ? root.fix-note
+                            : "Mixes listeners reported, most reported first. Play one to hear it as Auto mixes it now, then fix it in Edit transition and save: it's marked fixed.";
+                        color: Theme.dim;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    // The cards' place held while the list comes in.
+                    if root.fix-loading && root.fix-mixes.length == 0: VerticalLayout {
+                        spacing: 14px;
+                        for i in 3: Bone {
+                            max-width: 880px;
+                            height: 132px;
+                            corner: 12px;
+                        }
+                    }
+                    if !root.fix-loading && root.fix-mixes.length == 0 && root.fix-note == "": Text {
+                        text: "Nothing to fix: every reported mix has been handled.";
+                        color: Theme.dim;
+                        font-size: 14px;
+                    }
+                    for mix[i] in root.fix-mixes: Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        opacity: mix.busy ? 0.5 : 1;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 12px;
+                            MixPair {
+                                from: mix.from;
+                                from-artist: mix.from-artist;
+                                from-art: mix.from-art;
+                                to: mix.to;
+                                to-artist: mix.to-artist;
+                                to-art: mix.to-art;
+                            }
+                            Text {
+                                text: mix.about;
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            if mix.note != "": Text {
+                                text: "\u{201C}" + mix.note + "\u{201D}";
+                                color: Theme.text;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                PillButton {
+                                    text: "Play";
+                                    primary: true;
+                                    small: true;
+                                    clicked => { root.fix-play(i); }
+                                }
+                                PillButton {
+                                    text: "Edit transition";
+                                    small: true;
+                                    clicked => { root.fix-edit(i); }
+                                }
+                                PillButton {
+                                    text: "Beats were wrong";
+                                    small: true;
+                                    clicked => { if !mix.busy { root.fix-settle(i, true); } }
+                                }
+                                PillButton {
+                                    text: "Dismiss";
+                                    small: true;
+                                    clicked => { if !mix.busy { root.fix-settle(i, false); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if root.nav == 3 && root.settings-page == 12: stealth-flick := Flickable {
                 max-width: 100000px;
                 horizontal-stretch: 1;
@@ -15694,6 +15930,11 @@ export component AppWindow inherits Window {
                 enabled: root.has-track;
                 mouse-cursor: Scroll.active ? default : pointer;
                 clicked => { root.show-panel(3); }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                        root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
             }
         }
         // The heart sits right after the longest of the lines, as far as
@@ -15884,6 +16125,8 @@ export component AppWindow inherits Window {
             loading: root.buffering;
             zone-from: root.fade-from;
             zone-to: root.fade-to;
+            mix-tip: "The mix into the next song. Right-click to edit it";
+            mix-menu(x, y) => { root.show-menu(6, 0, x, y); }
             picked(v) => { root.seek(v); }
         }
         Text {
@@ -15901,7 +16144,7 @@ export component AppWindow inherits Window {
         // band of light running over the words: it glides across, easing in
         // and out, brightest in the middle, then rests before the next.
         status-line := HorizontalLayout {
-            property <bool> busy: root.play-status == "Buffering" || root.play-status == "Mixing" || root.play-status == "Analysing" || root.play-status == "Preparing mix";
+            property <bool> busy: root.play-status == "Buffering" || root.play-status == "Mixing" || root.play-status == "Analysing this song" || root.play-status == "Analysing next song" || root.play-status == "Downloading this song" || root.play-status == "Downloading next song";
             // 0 to 1 over a pass's first 1.4 s of 2.2 s, then held at 1.
             property <float> pass: clamp(mod(animation-tick() / 2200ms, 1) / 0.64, 0, 1);
             // Where the band's middle is, eased, and how bright it is.
@@ -15937,6 +16180,20 @@ export component AppWindow inherits Window {
         // right: the panels, then volume, from the right edge in. Left to
         // right they read lyrics, sleep timer, devices, queue, as on the
         // phone's Now playing.
+        // The wheel sets the volume anywhere over the speaker and bar, the
+        // bar's full height, not just on its thin line.
+        TouchArea {
+            x: parent.width - 16px - 96px - 34px;
+            width: 16px + 96px + 34px;
+            enabled: root.connect-volume;
+            scroll-event(event) => {
+                if event.delta-y == 0 {
+                    return reject;
+                }
+                root.set-volume(clamp(root.volume + event.delta-y / 1200px, 0, 1));
+                accept
+            }
+        }
         Bar {
             x: parent.width - 16px - 96px;
             y: (parent.height - self.height) / 2;
@@ -16365,6 +16622,94 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Report last mix: the two songs of the mix just heard, so it is never
+    // mistaken for the one coming up, then what was off. Send is always on.
+    if root.report-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Report last mix";
+        about: root.report-when;
+        card-width: 460px;
+        inset: 24px;
+        spacing: 16px;
+        closed => { root.report-open = false; }
+        Rectangle {
+            height: 64px;
+            border-radius: 10px;
+            background: #ffffff0e;
+            MixPair {
+                x: 14px;
+                width: parent.width - 28px;
+                from: root.report-from;
+                from-artist: root.report-from-artist;
+                from-art: root.report-from-art;
+                to: root.report-to;
+                to-artist: root.report-to-artist;
+                to-art: root.report-to-art;
+            }
+        }
+        Text {
+            text: "What was off?";
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 700;
+        }
+        VerticalLayout {
+            spacing: 8px;
+            // Each chip carries its gap on its right, so the chips of other
+            // rows, hidden at no width, add none.
+            for line in 4: HorizontalLayout {
+                alignment: start;
+                for reason[i] in root.report-reasons: Rectangle {
+                    visible: reason.row == line;
+                    width: reason.row == line ? reason-label.preferred-width + 28px + 8px : 0px;
+                    height: 32px;
+                    Rectangle {
+                    x: 0;
+                    width: parent.width - 8px;
+                    border-radius: 8px;
+                    background: reason.picked ? Theme.text : reason-touch.has-hover ? #ffffff24 : #ffffff14;
+                    animate background { duration: 120ms; }
+                    accessible-role: checkbox;
+                    accessible-checked: reason.picked;
+                    accessible-label: reason.label;
+                    reason-label := Text {
+                        text: reason.label;
+                        color: reason.picked ? #08080a : Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    reason-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.report-toggle(i); }
+                    }
+                    }
+                }
+            }
+        }
+        OverlayField {
+            placeholder: "Anything else? (optional)";
+            text <=> root.report-note;
+            accepted(text) => { if !root.report-busy { root.report-send(); } }
+        }
+        HorizontalLayout {
+            height: 36px;
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.report-open = false; }
+            }
+            PillButton {
+                text: root.report-busy ? "Sending…" : "Send";
+                primary: true;
+                clicked => { if !root.report-busy { root.report-send(); } }
+            }
+        }
+    }
+
     // Asked of a guest before joining a Party, as Spotify asks before a
     // Jam: who is in it, and where to listen. Nothing is joined until Join;
     // Not now, Escape or a click outside closes it.
@@ -16580,7 +16925,7 @@ export component AppWindow inherits Window {
         height: 40px;
         icon: Icons.back;
         size: 20px;
-        tint: root.can-back || root.nav == 3 || root.nav == 5 ? Theme.text : #55555e;
+        tint: root.can-back || root.nav == 3 || root.nav == 5 || root.nav == 7 ? Theme.text : #55555e;
         tip: "Back";
         clicked => { root.go-back(); }
     }

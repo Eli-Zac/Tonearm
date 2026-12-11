@@ -48,6 +48,10 @@ pub enum Action {
     LikePlaying,
     /// Shares the mix into or out of the song playing as a link.
     ShareTransition,
+    /// Opens the report sheet for the last mix heard.
+    ReportMix,
+    /// Opens the editor on the mix from the song playing into the next.
+    EditNextMix,
     /// Fetches an album or playlist, then plays or downloads its songs.
     Collection(Item, Then),
     /// Fetches an artist page and plays its shuffle, or its radio.
@@ -115,6 +119,7 @@ const PLAYING: i32 = 2;
 const PAGE: i32 = 3;
 const QUICK_ACCESS: i32 = 4;
 const SUGGESTION: i32 = 5;
+const MIX_BAND: i32 = 6;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -148,6 +153,7 @@ impl Lines<'_> {
             I::Heart => icons.get_heart(),
             I::Open => icons.get_open(),
             I::Library => icons.get_library(),
+            I::Report => icons.get_warning_circle(),
         }
     }
 }
@@ -215,6 +221,11 @@ impl App {
                     self.item_lines(&mut lines, &item, false);
                 }
             }
+            // The seek bar's band over the mix into the next song.
+            MIX_BAND => {
+                let edit = lines.icons.get_edit();
+                lines.glyph("Edit transition", edit, Action::EditNextMix);
+            }
             _ => {}
         }
         let Lines { entries, actions, .. } = lines;
@@ -231,6 +242,7 @@ impl App {
             in_library: self.on_library_page(),
             downloads: true,
             mix: playing && self.share_pair().is_some(),
+            last_mix: playing && tonearm_core::mix_report::last().is_some(),
         };
         for line in core_menu::lines(item, &context) {
             let icon = lines.icon(line.icon);
@@ -247,6 +259,7 @@ impl App {
                 core_menu::Action::Like => Action::Like(item.clone()),
                 core_menu::Action::LikePlaying => Action::LikePlaying,
                 core_menu::Action::ShareTransition => Action::ShareTransition,
+                core_menu::Action::ReportMix => Action::ReportMix,
                 core_menu::Action::AddToPlaylist => Action::AddToPlaylist(item.clone()),
                 core_menu::Action::Play => Action::Collection(item.clone(), Then::Play),
                 core_menu::Action::Shuffle => Action::Collection(item.clone(), Then::Shuffle),
@@ -500,6 +513,8 @@ impl App {
             }
             Action::LikePlaying => self.toggle_like(),
             Action::ShareTransition => self.share_playing_transition(),
+            Action::ReportMix => self.open_mix_report(),
+            Action::EditNextMix => self.edit_next_mix(),
             Action::Collection(item, then) => self.collection(item, then),
             Action::Artist(id, shuffle) => self.artist_mix(id, shuffle),
             Action::Endpoint(endpoint) => self.play_endpoint(endpoint),

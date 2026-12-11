@@ -19,7 +19,9 @@ has to fall back to its rougher analysis.
   itself song by song as computers on the new analyzer play them.
 - **Everyone contributes**, with no setting. An analysis holds nothing about
   the person. The server keeps which account sent each song, only so bad
-  data from one account can be found and removed; it is never shown.
+  data from one account can be found and removed; no other user ever sees
+  it. Only the developer dashboard (server/src/admin.ts) shows it, to its
+  allowed GitHub accounts, beside each song.
 
 ## Guards
 
@@ -28,8 +30,11 @@ has to fall back to its rougher analysis.
 - Each account adds at most 1,000 songs a day (new songs, or newer versions).
 - An upload that isn't kept (already shared, odd, from the phone) is still
   answered 200 with `kept: false`, so an app sharing its backlog carries on.
-  Only the daily limit answers an error (429), and the backlog tries again
-  at the next start.
+  The backlog stops at the daily limit (429), offline or on a server fault,
+  and tries again at the next start; at the account's limit of saves a
+  minute it waits a minute and goes on; any other refusal (too large, say)
+  skips that song, so one song never holds up the rest. An analysis can be
+  up to 2 MB, enough for an hour-long mix's waveform.
 
 ## Mix timing doesn't need re-analysis
 

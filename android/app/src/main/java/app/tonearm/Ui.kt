@@ -143,6 +143,10 @@ interface Actions {
     fun pageMenu(item: Item, followed: Boolean) = menu(item)
     /** The video id playing, to mark its row. */
     val playing: String?
+    /** The first song of a mix preview on its way, from the tap until it
+     *  plays here or on the device this one controls: its row's play
+     *  button spins meanwhile. */
+    val mixStarting: String? get() = null
     /** Whether that song is playing now rather than paused, so its play
      *  button's bars move. */
     val playingNow: Boolean get() = false
@@ -1137,6 +1141,7 @@ fun LazyListScope.shelf(
                 if (mixing && item.videoId != null) {
                     MixRowLine(
                         mixRows[item.videoId],
+                        starting = actions.mixStarting == item.videoId,
                         onPreview = { row ->
                             row.toVideoId?.let { next ->
                                 val from = mixItems[row.fromVideoId]
@@ -1732,7 +1737,7 @@ private fun SlidersMark(color: Color) {
 }
 
 @Composable
-private fun MixRowLine(row: MixRow?, onPreview: (MixRow) -> Unit, onEdit: (MixRow) -> Unit) {
+private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> Unit, onEdit: (MixRow) -> Unit) {
     // Between the two songs' covers, as the desktop's list: a line from one
     // cover down to the next with the transition's chip on it under the
     // covers, and the song's tempo and key at the right.
@@ -1756,7 +1761,11 @@ private fun MixRowLine(row: MixRow?, onPreview: (MixRow) -> Unit, onEdit: (MixRo
                         .clickable { onPreview(row) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.play, size = 13.sp, filled = true, color = Tonearm.text)
+                    if (starting) {
+                        CircularProgressIndicator(color = Tonearm.text, strokeWidth = 1.5.dp, modifier = Modifier.size(13.dp))
+                    } else {
+                        Icon(Icons.play, size = 13.sp, filled = true, color = Tonearm.text)
+                    }
                 }
                 Spacer(Modifier.width(6.dp))
                 Row(

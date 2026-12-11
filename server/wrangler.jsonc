@@ -9,7 +9,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-18",
   "routes": [
-    { "pattern": "api.tonearm.eli-zac.dev", "custom_domain": true }
+    { "pattern": "api.tonearm.eli-zac.dev", "custom_domain": true },
+    // The admin dashboard (src/admin.ts).
+    { "pattern": "admin.tonearm.eli-zac.dev", "custom_domain": true }
   ],
   "d1_databases": [
     {
@@ -55,7 +57,16 @@
     // https://<BASE_HOST>/v1/discord/callback (and the wrangler dev address
     // for testing). Tokens are encrypted with the DISCORD_TOKEN_KEY secret
     // (32 random bytes, base64); linking stays off until it is set.
-    "DISCORD_APP": "1571794017124093992"
+    "DISCORD_APP": "1571794017124093992",
+    // The admin dashboard (src/admin.ts): its address, the GitHub accounts
+    // let in (user ids, comma-separated), and the GitHub OAuth app it signs
+    // in with, whose callback is https://<ADMIN_HOST>/callback. Its secret is
+    // the GITHUB_CLIENT_SECRET secret; Cloudflare's request counts need the
+    // CF_API_TOKEN secret (Account Analytics: Read).
+    "ADMIN_HOST": "admin.tonearm.eli-zac.dev",
+    "ADMIN_GITHUB_IDS": "100636385",
+    "GITHUB_CLIENT_ID": "Ov23likVC0tRGGXexvsW",
+    "CF_ACCOUNT_ID": "2553aadd00001d5be7ee9717a990fffb"
     // MAIL_PROVIDER: "resend" or "log". Unset = resend when the RESEND_API_KEY
     // secret exists, otherwise "log" (codes are written to the Worker log).
   }

@@ -9,14 +9,17 @@
 use crate::analysis::Analysis;
 use crate::innertube::model::Item;
 use crate::transition::{self, Preset, Settings};
-use crate::{credits, library, App, AppWindow, MixSong, Place};
-use slint::{Model, ModelRc, SharedString, VecModel};
+use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
 /// A preview starts this long before the mix, so the song going out is
 /// heard first, and the next song has time to open.
 const PREVIEW_LEAD: f64 = 5.0;
+/// How long after a preview starts its lead-in still follows the plan.
+const REALIGN_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The grid, and what drags snap to, between songs that do not beat match.
 const FREE_STEP: f64 = 0.5;
@@ -34,6 +37,8 @@ pub struct PreviewTrack {
     /// The picture's left and right edges, in seconds of the transition.
     left: f64,
     right: f64,
+    /// When the preview began, as only its own lead-in is moved.
+    began: Instant,
 }
 
 /// The transition being edited.
@@ -402,22 +407,16 @@ impl App {
 
     /// The editor on the transition from `from` into `to`; the ids are
     /// their places on the page, for their covers.
-    fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
+    pub(crate) fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return;
         };
         let saved = library::transition(a, b).unwrap_or_else(|| self.auto_settings(a, b));
         // A song with no analysis yet gets one now, so its waveform fills in
-        // where the editor shows a skeleton. One saved here is queued. Any
-        // other has its sound fetched first, as it would not be analysed
-        // before it was played.
+        // where the editor shows a skeleton.
         for id in [a, b] {
             if self.analysis_of(id).is_none() {
-                if crate::offline::saved_file(id).is_some() {
-                    crate::analysis::request_at(id, crate::analysis::Priority::Now);
-                } else {
-                    self.analyze_now(id.to_string());
-                }
+                self.analyse_first(id);
             }
         }
         *self.editing.borrow_mut() = Some(Editing {
@@ -438,11 +437,39 @@ impl App {
         ui.set_mix_effects(choices(&transition::EFFECT_CHOICES));
         ui.set_mix_loops(choices(&transition::LOOP_CHOICES));
         ui.set_mix_lengths(choices(&transition::LENGTH_CHOICES));
-        ui.set_mix_from(self.mix_song(from_id, from));
-        ui.set_mix_to(self.mix_song(to_id, to));
+        ui.set_mix_from(self.mix_song(from_id, from, false));
+        ui.set_mix_to(self.mix_song(to_id, to, true));
         ui.set_mix_loading(self.editor_analysing());
         self.show_editor();
         ui.invoke_open_mix_panel();
+    }
+
+    /// The seek bar band's Edit transition: the editor on the mix from the
+    /// song playing into the one after it, here or, as a remote, on the
+    /// device it controls.
+    pub(crate) fn edit_next_mix(self: &Rc<Self>) {
+        let pair = if self.connect_showing() {
+            self.connect_remote_pair()
+        } else {
+            let next = self.crossfade_target().map(|(at, _)| at);
+            let player = self.player.borrow();
+            player.queue.current().cloned().zip(next.and_then(|at| player.queue.items().get(at).cloned()))
+        };
+        match pair {
+            Some((from, to)) => self.open_editor(usize::MAX, &from, usize::MAX, &to),
+            None => self.toast("Nothing plays after this song"),
+        }
+    }
+
+    /// Analyses a song ahead of everything else waiting. One saved here is
+    /// queued; any other has its sound fetched first, as it would not be
+    /// analysed before it was played.
+    pub(crate) fn analyse_first(&self, id: &str) {
+        if crate::offline::saved_file(id).is_some() {
+            crate::analysis::request_at(id, crate::analysis::Priority::Now);
+        } else {
+            self.analyze_now(id.to_string());
+        }
     }
 
     /// Whether the editor is open on a transition with a song still to be
@@ -538,7 +565,10 @@ impl App {
         Settings::auto(out.as_deref(), inn.as_deref(), true)
     }
 
-    fn mix_song(&self, id: usize, item: &Item) -> MixSong {
+    /// One side of the editor: `to` for the song mixed into. Its cover is
+    /// the page row's at `id`, or for a song not on the page (from the seek
+    /// bar or Mixes to fix) fetched from its own.
+    fn mix_song(self: &Rc<Self>, id: usize, item: &Item, to: bool) -> MixSong {
         let art = {
             let page = self.page.borrow();
             match page.places.get(id) {
@@ -546,6 +576,11 @@ impl App {
                 _ => None,
             }
         };
+        let art = art.or_else(|| {
+            let video_id = item.video_id.as_deref().and_then(|v| <[u8; 11]>::try_from(v.as_bytes()).ok())?;
+            let image = self.thumb(&item.thumb, 48, crate::Target::EditorCover { to, video_id })?;
+            Some((image, true))
+        });
         let found = item.video_id.as_deref().and_then(|v| self.analysis_of(v));
         let summary = tonearm_core::mix_editor::song_info(found.as_deref());
         let (art, has_art) = art.unwrap_or_default();
@@ -567,6 +602,23 @@ impl App {
         }
     }
 
+    /// An editor cover came in: shown if the editor is still on that song.
+    pub(crate) fn show_editor_cover(&self, to: bool, video_id: &str, image: slint::Image) {
+        let still = self.editing.borrow().as_ref().is_some_and(|e| {
+            let side = if to { &e.to } else { &e.from };
+            side.video_id.as_deref() == Some(video_id)
+        });
+        if !still {
+            return;
+        }
+        let (get, set): (fn(&AppWindow) -> MixSong, fn(&AppWindow, MixSong)) =
+            if to { (AppWindow::get_mix_to, AppWindow::set_mix_to) } else { (AppWindow::get_mix_from, AppWindow::set_mix_from) };
+        let mut song = get(&self.ui);
+        song.art = image;
+        song.has_art = true;
+        set(&self.ui, song);
+    }
+
     /// Plays the end of the song `id` into the one after it on the page,
     /// through their transition, or through `settings` from the editor. The
     /// rest of the page follows as the queue, in order.
@@ -581,8 +633,38 @@ impl App {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
+        // Their singing moves the mix (`Voices`): asked for now, so it is
+        // known by the time the preview is planned.
+        for item in [from, to] {
+            let (artist, seconds) = credits(item);
+            tonearm_core::vocals::prefetch(&self.client, item.video_id.as_deref().unwrap_or_default(), &item.title, &artist, seconds);
+        }
+        let items: Vec<Item> = songs[n..].iter().map(|(_, item)| item.clone()).collect();
+        let key = self.page_key();
+        // From the click until the song is heard, here or on the device
+        // this one controls: the analyses, then the song loading. Set
+        // first, as a preview with both analyses plays at once.
+        STARTING.with(|s| *s.borrow_mut() = Some(Starting { song: a.clone(), clicked: Instant::now(), started: None }));
+        self.when_analysed([a, b], move |app| app.play_preview(items, key, settings));
+        self.ui.set_mix_waiting_row(id as i32);
+    }
+
+    /// Plays `items`' first song from just before it mixes into the second,
+    /// the rest following as the queue from `key`.
+    fn play_preview(self: &Rc<Self>, items: Vec<Item>, key: String, settings: Option<Settings>) {
+        let (Some(from), Some(to)) = (items.first(), items.get(1)) else {
+            return;
+        };
+        let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
+            return;
+        };
         *self.previewing.borrow_mut() = settings.map(|s| (a.clone(), b.clone(), s));
         self.forget_plan();
+        STARTING.with(|s| {
+            if let Some(s) = s.borrow_mut().as_mut().filter(|s| s.song == a) {
+                s.started = Some(Instant::now());
+            }
+        });
         let chosen = self.transition_settings(&a, &b);
         let out = self.analysis_of(&a);
         let inn = self.analysis_of(&b);
@@ -602,9 +684,43 @@ impl App {
             speed: picture.in_speed,
             left: picture.left,
             right: picture.right,
+            began: Instant::now(),
         });
-        let items = songs[n..].iter().map(|(_, item)| item.clone()).collect();
-        self.start_queue(items, 0, self.page_key(), false, Some(start.max(0.0) as f32));
+        self.start_queue(items, 0, key, false, Some(start.max(0.0) as f32));
+    }
+
+    /// Each tick of a preview's lead-in: if the player has since planned the
+    /// mix elsewhere (as the songs' lyrics came in), the preview moves to
+    /// just before where it now is.
+    pub(crate) fn preview_realign(&self, position: f32, duration: f32) {
+        let Some((from, out_start)) = self
+            .preview_track
+            .borrow()
+            .as_ref()
+            .filter(|t| t.began.elapsed() < REALIGN_FOR)
+            .map(|t| (t.from.clone(), t.out_start))
+        else {
+            return;
+        };
+        // Only in the lead-in: not once the mix begins, nor after a seek or
+        // a play from the top took it elsewhere.
+        let position = position as f64;
+        let lead_in = out_start - PREVIEW_LEAD - 2.0..out_start - 0.5;
+        if self.playing_id().as_deref() != Some(from.as_str()) || !lead_in.contains(&position) || duration <= 0.0 {
+            return;
+        }
+        let Some((_, plan)) = self.crossfade_target().and_then(|(_, next)| self.mix_plan(&next, duration)) else {
+            return;
+        };
+        let moved = plan.out_at.unwrap_or(duration as f64 - plan.length);
+        if (moved - out_start).abs() < 1.0 {
+            return;
+        }
+        if let Some(t) = self.preview_track.borrow_mut().as_mut() {
+            t.out_start = moved;
+            t.in_from = plan.in_from;
+        }
+        self.seek_to((moved - PREVIEW_LEAD).max(0.0) as f32);
     }
 
     /// Moves the editor's playhead while a preview of its transition plays,
@@ -919,6 +1035,7 @@ impl App {
         };
         let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
         library::set_transition(&from, &to, keep);
+        self.settle_saved_mix(&from, &to, keep);
         self.sync_settings_soon();
         self.previewing.borrow_mut().take();
         self.forget_plan();
@@ -947,6 +1064,15 @@ impl App {
     /// Plays `from` into `to` from a little before their mix, for an
     /// assistant. The queue goes on after them.
     pub(crate) fn hear_mix(self: &Rc<Self>, from: Item, to: Item) {
+        let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
+            return;
+        };
+        if self.when_analysed([a, b], move |app| app.hear_mix_now(from, to)) {
+            self.toast_icon(crate::ToastIcon::Mix, "Getting the mix ready");
+        }
+    }
+
+    fn hear_mix_now(self: &Rc<Self>, from: Item, to: Item) {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
@@ -1158,3 +1284,185 @@ mod tests {
         assert_eq!(camelot_of(7), "9B");
     }
 }
+
+// ------------------------------------------------------------ waiting for a mix
+
+/// A mix to play once both its songs are analysed. `turn` tells this wait
+/// from a later one, so an old wait's timeout leaves a newer one be.
+struct MixWait {
+    ids: [String; 2],
+    // Songs whose analysis finished or was given up on, by id.
+    settled: Vec<String>,
+    turn: u32,
+    play: Box<dyn FnOnce(&Rc<App>)>,
+}
+
+thread_local! {
+    static MIX_WAIT: RefCell<Option<MixWait>> = const { RefCell::new(None) };
+}
+
+impl App {
+    /// Runs `play` once both songs are analysed: where a mix starts comes
+    /// from their beats and sections, so without them a preview would start
+    /// from a guess near the end. Analyses are asked of the community first,
+    /// then worked out here. A song that can't be analysed, or a minute
+    /// gone, plays it with what there is. A newer mix replaces one waiting.
+    /// Whether it waits, for the caller to show that it does.
+    fn when_analysed(self: &Rc<Self>, ids: [String; 2], play: impl FnOnce(&Rc<App>) + 'static) -> bool {
+        // Whatever waited gives way, its row's spinner too.
+        self.ui.set_mix_waiting_row(-1);
+        let missing: Vec<String> = ids.iter().filter(|id| self.analysis_of(id).is_none()).cloned().collect();
+        if missing.is_empty() {
+            MIX_WAIT.with(|w| w.borrow_mut().take());
+            play(self);
+            return false;
+        }
+        let turn = MIX_WAIT.with(|w| {
+            let mut w = w.borrow_mut();
+            let turn = w.as_ref().map_or(0, |w| w.turn) + 1;
+            *w = Some(MixWait { ids, settled: Vec::new(), turn, play: Box::new(play) });
+            turn
+        });
+        std::thread::spawn(move || {
+            tonearm_core::analysis_share::fetch_many(&missing);
+            on_ui(move |app| {
+                for id in &missing {
+                    // Saved by the fetch, if found: no longer known as missing.
+                    app.unanalyzed.borrow_mut().remove(id);
+                    if app.analysis_of(id).is_none() {
+                        app.analyse_first(id);
+                    }
+                }
+                app.play_waiting_mix(None);
+            });
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            on_ui(move |app| app.play_waiting_mix(Some(turn)));
+        });
+        true
+    }
+
+    /// The analyzer finished a song or gave up on it.
+    pub(crate) fn mix_wait_settled(self: &Rc<Self>, video_id: &str) {
+        MIX_WAIT.with(|w| {
+            if let Some(w) = w.borrow_mut().as_mut().filter(|w| w.ids.iter().any(|id| id == video_id)) {
+                w.settled.push(video_id.to_string());
+            }
+        });
+        self.play_waiting_mix(None);
+    }
+
+    /// Plays the waiting mix once both songs are settled, or when the wait
+    /// `timed_out` names is the one still waiting.
+    fn play_waiting_mix(self: &Rc<Self>, timed_out: Option<u32>) {
+        let ready = MIX_WAIT.with(|w| {
+            let mut w = w.borrow_mut();
+            let done = w.as_ref().is_some_and(|w| {
+                Some(w.turn) == timed_out || w.ids.iter().all(|id| w.settled.contains(id) || self.analysis_of(id).is_some())
+            });
+            if done { w.take() } else { None }
+        });
+        if let Some(w) = ready {
+            (w.play)(self);
+        }
+    }
+
+    /// Each tick: a row's spinner goes once its song plays, here or on the
+    /// device this one controls (whose song shows only once that device
+    /// says so), or when it never did: the listener played something else,
+    /// or it took too long.
+    pub(crate) fn mix_start_tick(&self) {
+        let ui = &self.ui;
+        if ui.get_mix_waiting_row() < 0 {
+            return;
+        }
+        let heard = {
+            let song = ui.global::<crate::Now>().get_song();
+            move |s: &Starting| song.as_str() == s.song
+        };
+        let playing = ui.get_playing() && !ui.get_buffering();
+        let done = STARTING.with(|s| {
+            s.borrow().as_ref().is_none_or(|s| {
+                let settled = s.started.is_some_and(|at| at.elapsed() > START_SETTLE);
+                (settled && playing && heard(s))
+                    || s.started.is_some_and(|at| at.elapsed() > START_GIVE_UP)
+                    || s.clicked.elapsed() > WAIT_GIVE_UP
+            })
+        });
+        if done {
+            // Heard: from here the row's mix plays, lead-in and all.
+            let row = ui.get_mix_waiting_row();
+            if let Some(s) = STARTING.with(|s| s.borrow_mut().take()).filter(|s| playing && heard(s)) {
+                PREVIEWED.with(|p| *p.borrow_mut() = Some((row, s.song)));
+            }
+            ui.set_mix_waiting_row(-1);
+        }
+    }
+
+    /// Each tick: the page row whose mix is heard now, for its play button's
+    /// bars: the song mixing out, while the next song on the page is the
+    /// one it mixes into, or a previewed mix's first song, still before it.
+    pub(crate) fn mix_row_tick(&self, position: f64) {
+        let now = self.ui.global::<crate::Now>();
+        let (from, song) = (now.get_fade_from(), now.get_song());
+        // Back before the lead-in, as when the song is played from the top
+        // again: the song has its bars back.
+        let before = self
+            .preview_track
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| song.as_str() == t.from && position < t.out_start - PREVIEW_LEAD - 3.0);
+        let previewed = PREVIEWED.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.as_ref().is_some_and(|(_, a)| (song.as_str() != a && from.as_str() != a) || before) {
+                *p = None;
+            }
+            p.as_ref().filter(|(_, a)| from.is_empty() && song.as_str() == a).map(|(row, _)| *row)
+        });
+        let row = previewed.or_else(|| {
+            if from.is_empty() {
+                return None;
+            }
+            let page = self.page.borrow();
+            let mut songs: Vec<(usize, usize, &str)> = page
+                .items
+                .iter()
+                .zip(&page.places)
+                .enumerate()
+                .filter_map(|(id, (item, place))| match (place, item.video_id.as_deref()) {
+                    (Place::Row(row), Some(v)) => Some((*row, id, v)),
+                    _ => None,
+                })
+                .collect();
+            songs.sort_by_key(|(row, ..)| *row);
+            songs.windows(2).find(|w| w[0].2 == from.as_str() && w[1].2 == song.as_str()).map(|w| w[0].1 as i32)
+        });
+        let row = row.unwrap_or(-1);
+        if self.ui.get_mix_playing_row() != row {
+            self.ui.set_mix_playing_row(row);
+        }
+    }
+}
+
+thread_local! {
+    /// A previewed mix's page row and first song, once that song is heard.
+    static PREVIEWED: RefCell<Option<(i32, String)>> = const { RefCell::new(None) };
+}
+
+/// A row's preview on its way: its first song, when it was clicked, and
+/// when it was handed to the player (after any wait for analyses).
+struct Starting {
+    song: String,
+    clicked: Instant,
+    started: Option<Instant>,
+}
+
+thread_local! {
+    static STARTING: RefCell<Option<Starting>> = const { RefCell::new(None) };
+}
+
+// After the player is given the preview, how long before its playing state
+// counts (the old song may still read as playing for a moment), and how
+// long before the spinner gives up on it, or on the whole wait.
+const START_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+const START_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(20);
+const WAIT_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(90);

@@ -7,10 +7,12 @@ import { ConnectHub } from "./connect";
 import * as discord from "./discord";
 import * as friends from "./friends";
 import * as transitions from "./transitions";
+import * as admin from "./admin";
+import * as mixReports from "./mix-reports";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv {
+interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
@@ -75,9 +77,9 @@ function sameText(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function body(req: Request): Promise<any> {
+async function body(req: Request, max = MAX_BODY): Promise<any> {
   const length = Number(req.headers.get("content-length") ?? 0);
-  if (length > MAX_BODY) throw new Fail(413, "too large");
+  if (length > max) throw new Fail(413, "too large");
   try {
     const value = await req.json();
     if (value && typeof value === "object") return value;
@@ -99,6 +101,13 @@ function deviceKind(value: unknown): string {
   return kind === "phone" || kind === "tablet" ? kind : "computer";
 }
 
+/** What an app says it runs, from its `x-tonearm-client: <system> <version>` header. */
+function clientOf(req: Request): { platform: string; version: string } | null {
+  const [platform, version] = (req.headers.get("x-tonearm-client") ?? "").trim().split(/\s+/);
+  if (!platform || !version || !/^(windows|mac|android|linux)$/.test(platform) || !/^[0-9A-Za-z.+-]{1,32}$/.test(version)) return null;
+  return { platform, version };
+}
+
 interface Session {
   account_id: string;
   device_id: string;
@@ -110,7 +119,7 @@ async function session(req: Request, env: Env): Promise<Session> {
   const given = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!given) throw new Fail(401, "sign in first");
   const row = await env.DB.prepare(
-    `SELECT d.id AS device_id, d.account_id, d.last_seen, a.email
+    `SELECT d.id AS device_id, d.account_id, d.last_seen, d.platform, d.version, a.email
        FROM devices d JOIN accounts a ON a.id = d.account_id
       WHERE d.token_hash = ?`,
   )
@@ -118,7 +127,13 @@ async function session(req: Request, env: Env): Promise<Session> {
     .first();
   if (!row) throw new Fail(401, "this device is signed out");
   const now = Date.now();
-  if (now - row.last_seen > SEEN_EVERY_MS) {
+  const client = clientOf(req);
+  const moved = client && (client.platform !== row.platform || client.version !== row.version);
+  if (moved) {
+    await env.DB.prepare("UPDATE devices SET last_seen = ?, platform = ?, version = ? WHERE id = ?")
+      .bind(now, client.platform, client.version, row.device_id)
+      .run();
+  } else if (now - row.last_seen > SEEN_EVERY_MS) {
     await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ?")
       .bind(now, row.device_id)
       .run();
@@ -396,14 +411,13 @@ async function writeSettings(s: Session, env: Env, req: Request): Promise<Respon
 // one per song for every user, so each song is only ever worked out once.
 // The analysis is in R2 at analysis/<video id>.json; community_analyses
 // keeps its analyzer version and who sent it.
-const MAX_ANALYSIS = 128 * 1024; // one song's, as JSON
+const MAX_ANALYSIS = 2 * 1024 * 1024; // one song's, as JSON: a long mix's waveform runs past 1 MB
 const MAX_ANALYSIS_IDS = 50; // asked for at once
 // The analyzer an analysis has to come from to be shared: the computer
 // app's, with the neural network for bar starts (core analysis_share).
 const SHARED_ANALYZER = 4;
-// New songs (or newer versions of songs) one account may add in a day.
+// New songs (or newer versions of songs) one account may add in a UTC day.
 const ANALYSES_PER_DAY = 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const cleanVideoId = (value: unknown): string => {
   const id = String(value ?? "");
@@ -454,7 +468,8 @@ async function keepAnalysis(env: Env, videoId: string, version: number, data: st
 // analysis from a newer analyzer replaces it. One that isn't kept answers
 // 200 all the same, so an app sharing its backlog carries on past it.
 async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string): Promise<Response> {
-  const input = await body(req);
+  // Sent as a JSON string inside JSON, so a little over the analysis itself.
+  const input = await body(req, MAX_ANALYSIS + 64 * 1024);
   const version = Math.floor(Number(input.version));
   if (!(version > 0 && version < 1000)) throw new Fail(400, "bad version");
   const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
@@ -465,13 +480,17 @@ async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string
   const bad = badAnalysis(data);
   if (bad) return json({ kept: false, reason: bad });
   const now = Date.now();
-  const today: any = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM community_analyses WHERE account_id = ? AND updated > ?",
-  )
-    .bind(s.account_id, now - DAY_MS)
+  const day = new Date(now).toISOString().slice(0, 10);
+  const today: any = await env.DB.prepare("SELECT n FROM analysis_uploads WHERE account_id = ? AND day = ?")
+    .bind(s.account_id, day)
     .first();
   if ((today?.n ?? 0) >= ANALYSES_PER_DAY) throw new Fail(429, "that's enough songs for today");
   await keepAnalysis(env, videoId, version, data, s.account_id, now);
+  await env.DB.prepare(
+    "INSERT INTO analysis_uploads (account_id, day, n) VALUES (?, ?, 1) ON CONFLICT (account_id, day) DO UPDATE SET n = n + 1",
+  )
+    .bind(s.account_id, day)
+    .run();
   return json({ kept: true });
 }
 
@@ -702,8 +721,14 @@ async function route(req: Request, env: Env): Promise<Response> {
     const answer = (await friends.route(req, env, path, s)) ?? (await transitions.route(req, env, path, s, env.TRANSITION_LINK));
     if (answer) return answer;
     if (path === "/v1/me" && method === "GET") {
-      return json({ account_id: s.account_id, device_id: s.device_id, email: s.email });
+      const developer = await mixReports.isDeveloper(env, s.account_id);
+      return json({ account_id: s.account_id, device_id: s.device_id, email: s.email, developer });
     }
+    if (path === "/v1/mix-reports" && method === "POST") return mixReports.report(s, env, await body(req), clientOf(req));
+    if (path === "/v1/mix-reports" && method === "GET") return mixReports.list(s, env);
+    if (path === "/v1/mix-reports/settle" && method === "POST") return mixReports.settleFromApp(s, env, await body(req));
+    if (path === "/v1/mix-reports/corrections" && method === "GET") return mixReports.corrections(s, env);
+    if (path === "/v1/mix-counts" && method === "POST") return mixReports.count(s, env, await body(req), clientOf(req));
     if (path === "/v1/auth/logout" && method === "POST") return removeDevice(s, env, s.device_id);
     if (path === "/v1/pair/start" && method === "POST") return startPairing(s, env);
     if (path === "/v1/devices" && method === "GET") return listDevices(s, env);
@@ -728,23 +753,37 @@ async function route(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
+    // The admin dashboard has an address of its own.
+    if (new URL(req.url).hostname === env.ADMIN_HOST) {
+      try {
+        return await admin.handle(req, env);
+      } catch (e) {
+        console.error("admin:", e);
+        return new Response("Something went wrong.", { status: 500 });
+      }
+    }
     try {
       return await route(req, env);
     } catch (e) {
       if (e instanceof Fail) {
+        if (e.status === 429) ctx.waitUntil(admin.logEvent(env, "limit", req, 429, e.message));
         const failed = json({ error: e.message }, e.status);
         // The Party page joins from the browser: it reads why it couldn't.
         return new URL(req.url).pathname.startsWith("/v1/party/") ? shared(failed) : failed;
       }
       console.error("unhandled:", e);
+      ctx.waitUntil(admin.logEvent(env, "error", req, 500, String((e as any)?.stack ?? e)));
       return json({ error: "something went wrong" }, 500);
     }
   },
 
-  // The daily cron (wrangler.jsonc): shared transitions past their 30 days.
+  // The daily cron (wrangler.jsonc): shared transitions past their 30 days,
+  // and the admin dashboard's day.
   async scheduled(_event: unknown, env: Env): Promise<void> {
     const gone = await transitions.sweep(env);
     if (gone) console.log(`deleted ${gone} expired shared transitions`);
+    await admin.daily(env);
+    await mixReports.sweep(env);
   },
 };

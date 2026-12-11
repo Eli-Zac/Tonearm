@@ -132,3 +132,29 @@ val checkShapes by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(checkShapes) }
+
+// Settings' first page (RootPage in SettingsScreen.kt) shows each page's
+// name alone: its rows are SettingsPageRow, which has no subtitle, and a
+// subtitle or any other row there stops the build.
+val checkSettingsRows by tasks.registering {
+    val source = file("src/main/java/app/tonearm/SettingsScreen.kt")
+    inputs.file(source)
+    doLast {
+        val lines = source.readLines()
+        val first = lines.indexOfFirst { it.startsWith("private fun RootPage(") }
+        if (first < 0) throw GradleException("SettingsScreen.kt: RootPage not found; has Settings' first page moved?")
+        val last = (first + 1 until lines.size).firstOrNull { lines[it] == "}" } ?: lines.size
+        val page = (first until last).map { it to lines[it] }
+        if (page.none { "SettingsPageRow(" in it.second }) {
+            throw GradleException("The settings row check found no rows in RootPage: has Settings' first page moved?")
+        }
+        val wrong = page.filter { (_, line) -> "subtitle" in line || "SubpageRow(" in line }
+            .map { (i, line) -> "SettingsScreen.kt:${i + 1}: ${line.trim()}" }
+        if (wrong.isNotEmpty()) {
+            throw GradleException(
+                "Settings' first page shows each page's name alone: use SettingsPageRow, with no subtitle.\n" + wrong.joinToString("\n"),
+            )
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkSettingsRows) }

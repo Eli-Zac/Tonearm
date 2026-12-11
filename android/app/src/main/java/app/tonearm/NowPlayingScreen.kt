@@ -584,7 +584,30 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         controller.seekTo(ms)
     }
     val position = target ?: now.position
-    val shown = dragging ?: if (duration > 0) position.toFloat() / duration else 0f
+    val raw = if (duration > 0) position.toFloat() / duration else 0f
+    // A jump the listener didn't make, as a preview starting just before
+    // its mix or the next song taking over, glides there: the fill shows
+    // the place plus what is left of the gap, easing away over 450 ms while
+    // the song goes on. A tap or drag goes straight where it was put.
+    val gap = remember { androidx.compose.animation.core.Animatable(0f) }
+    val glideScope = rememberCoroutineScope()
+    var lastRaw by remember { mutableFloatStateOf(raw) }
+    SideEffect {
+        if (raw != lastRaw) {
+            val jump = kotlin.math.abs(raw - lastRaw) > 0.03f && target == null && dragging == null
+            val from = lastRaw + gap.value
+            lastRaw = raw
+            glideScope.launch {
+                if (jump) {
+                    gap.snapTo(from - raw)
+                    gap.animateTo(0f, tween(450, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                } else if (target != null || dragging != null) {
+                    gap.snapTo(0f)
+                }
+            }
+        }
+    }
+    val shown = dragging ?: (raw + if (target == null) gap.value else 0f).coerceIn(0f, 1f)
     // The song's audio on its way. Only once it has taken a moment: a song
     // found at once shouldn't flash.
     var waiting by remember { mutableStateOf(false) }
@@ -772,7 +795,7 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
         if (wanted.isNotEmpty()) alpha.animateTo(1f, tween(240))
     }
     if (shown.isEmpty()) return
-    val busy = shown == "Buffering" || shown == "Mixing" || shown == "Analysing" || shown == "Preparing mix"
+    val busy = shown == "Buffering" || shown == "Mixing" || shown.startsWith("Analysing") || shown.startsWith("Downloading")
     // Where the band of light is, 0 to 1 across the words and a little past.
     // Read only while drawing.
     val sweep = if (busy) {

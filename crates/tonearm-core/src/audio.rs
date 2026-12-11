@@ -135,16 +135,31 @@ impl Status {
 /// Where a seek sent the song, for what is shown. The engine reports the
 /// old place for a moment after a seek, so a timeline drawn from its report
 /// jumps back before it catches up. Shown instead is the place picked, until
-/// the report comes within reach of it, or two seconds pass.
+/// the report comes within reach of it, or two seconds pass. A song
+/// starting part way in holds its start the same way while it loads, which
+/// can take longer, so the timeline never shows it at 0 first.
 #[derive(Default)]
 pub struct SeekHold {
-    held: Mutex<Option<(u64, Instant)>>,
+    held: Mutex<Option<Held>>,
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    target: u64,
+    since: Instant,
+    /// A song's start, not a seek: held while it loads, without moving on.
+    start: bool,
 }
 
 impl SeekHold {
     /// A seek to `ms`.
     pub fn set(&self, ms: u64) {
-        *self.held.lock().unwrap() = Some((ms, Instant::now()));
+        *self.held.lock().unwrap() = Some(Held { target: ms, since: Instant::now(), start: false });
+    }
+
+    /// A song about to start `ms` in.
+    pub fn set_start(&self, ms: u64) {
+        *self.held.lock().unwrap() = Some(Held { target: ms, since: Instant::now(), start: true });
     }
 
     pub fn clear(&self) {
@@ -155,12 +170,13 @@ impl SeekHold {
     /// picked while it is held, moving on with the time since if playing.
     pub fn apply(&self, reported: u64, playing: bool) -> u64 {
         let mut held = self.held.lock().unwrap();
-        let Some((target, since)) = *held else { return reported };
-        if reported.abs_diff(target) < 1500 || since.elapsed() > Duration::from_secs(2) {
+        let Some(h) = *held else { return reported };
+        let wait = if h.start { Duration::from_secs(20) } else { Duration::from_secs(2) };
+        if reported.abs_diff(h.target) < 1500 || h.since.elapsed() > wait {
             *held = None;
             return reported;
         }
-        target + if playing { since.elapsed().as_millis() as u64 } else { 0 }
+        h.target + if playing && !h.start { h.since.elapsed().as_millis() as u64 } else { 0 }
     }
 }
 

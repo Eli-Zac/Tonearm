@@ -55,8 +55,11 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
 
     private var playback: Playback = core.playback()
     private var queue: List<Song> = core.queue()
-    /** When `playback` was read (elapsedRealtime). */
-    private var readAt = SystemClock.elapsedRealtime()
+    /** The place Media3 was last given, when (elapsedRealtime), and whether
+     *  it runs on from there: what its controllers show now. */
+    private var toldMs = 0L
+    private var toldAt = SystemClock.elapsedRealtime()
+    private var toldPlaying = false
     /** A jump `refresh` saw, for the next state to carry as a seek. */
     private var jumpTo: Long? = null
     /** Held while we play, so other apps and calls know to ask. */
@@ -100,19 +103,23 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         // is a remote for, or the host's in a Party. Media3's controllers run
         // their own clock from the last state, so they hear of it only as a
         // discontinuity. The same song started again from a list counts too:
-        // the queue changes then, but the song playing doesn't.
+        // the queue changes then, but the song playing doesn't. Measured
+        // against what Media3 was last told, so slips the core waits out (a
+        // stream buffering while it still counts as playing) are caught
+        // too, rather than adding up into lyrics a second ahead.
         val read = SystemClock.elapsedRealtime()
-        val expected = before.positionMs.toLong() +
-            if (before.state == PlayState.PLAYING) read - readAt else 0L
-        readAt = read
+        val expected = toldMs + if (toldPlaying) read - toldAt else 0L
         val sameSong = songBefore != null && queue.getOrNull(now.index.toInt())?.videoId == songBefore
         val jumped = sameSong && now.state != PlayState.LOADING &&
-            kotlin.math.abs(now.positionMs.toLong() - expected) > 1500
+            kotlin.math.abs(now.positionMs.toLong() - expected) > 300
         if (jumped) jumpTo = now.positionMs.toLong()
         if (jumped || now.state != before.state || now.version != before.version ||
             now.durationMs != before.durationMs || now.repeat != before.repeat ||
             now.error != before.error || now.party != before.party
         ) {
+            toldMs = now.positionMs.toLong()
+            toldAt = read
+            toldPlaying = now.state == PlayState.PLAYING
             invalidateState()
         }
         noisy(!remote && now.state == PlayState.PLAYING)

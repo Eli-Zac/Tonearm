@@ -39,6 +39,7 @@ mod resume;
 mod search;
 mod settings;
 mod share;
+mod mix_report;
 mod sleep;
 mod spotify_library;
 mod status;
@@ -894,6 +895,7 @@ impl Tonearm {
             in_library,
             downloads: true,
             mix: playing && self.share_pair().is_some(),
+            last_mix: playing && tonearm_core::mix_report::last().is_some(),
         };
         let mut lines = menu::lines(&item, &context);
         // Pin or unpin, as the desktop's menu offers.
@@ -1174,6 +1176,19 @@ impl Tonearm {
         }
     }
 
+    /// The song's place to the millisecond, as Tonearm Connect and a Party
+    /// send it: for the lyrics and the seek bar, which Media3's own clock
+    /// can leave a second or more off (it runs on from the last state it
+    /// was given, through stalls the core waits out).
+    pub fn position_now_ms(&self) -> u64 {
+        let playback = self.playback();
+        if self.remote_view().is_none() && playback.state == PlayState::Playing {
+            playback.position_ms + self.audio.status.position_age_ms()
+        } else {
+            playback.position_ms
+        }
+    }
+
     /// Where playback stands. A guest's is the host's song, as the host
     /// last told it and run on since.
     pub fn playback(&self) -> Playback {
@@ -1250,7 +1265,8 @@ impl Tonearm {
             state,
             position_ms: match resume_ms {
                 Some(ms) if state == PlayState::Idle => ms,
-                _ if loading => 0,
+                // Loading: where it will start, if part way in.
+                _ if loading => self.seek_hold.apply(0, false),
                 _ => self
                     .seek_hold
                     .apply(status.position_ms.load(Ordering::SeqCst).saturating_sub(self.cast_lag_ms()), state == PlayState::Playing),
@@ -1501,6 +1517,11 @@ impl Tonearm {
             .take()
             .filter(|(id, _)| *id == song.video_id)
             .map(|(_, ms)| ms);
+        // Shown from the first while it loads, never 0 (see `playback`).
+        match start.filter(|ms| *ms > 0) {
+            Some(ms) => self.seek_hold.set_start(ms),
+            None => self.seek_hold.clear(),
+        }
         self.note.lock().unwrap().clear();
         // A song changed by hand while another plays crossfades into it,
         // when Settings say so. Not a song put back, which has a place.

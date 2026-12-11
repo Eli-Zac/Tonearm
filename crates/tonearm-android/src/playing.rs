@@ -382,6 +382,7 @@ impl Tonearm {
             next_song::Action::Start { plan, show_mix } => {
                 if let (Some((index, video_id)), Some((token, _))) = (target, opened) {
                     self.fade.lock().unwrap().take();
+                    self.note_mix(m, &video_id, &plan);
                     *self.mix_in.lock().unwrap() =
                         m.is_mix().then(|| (video_id, next_song::mix_in_span(&plan)));
                     self.mix_into(token, index, plan, show_mix);
@@ -469,6 +470,25 @@ impl Tonearm {
     /// mix (`show_mix`, mix mode or a preview) it notes when the mix started
     /// and how long it runs, for Now Playing's mix animation; a plain
     /// crossfade just fades.
+    /// Keeps the mix starting into `next_id` as the last one heard, for
+    /// Report last mix, and counts it.
+    fn note_mix(&self, m: next_song::Mixing, next_id: &str, plan: &tonearm_core::mix::Transition) {
+        let Some(from) = self.sounding.lock().unwrap().clone() else { return };
+        let settings = if m.is_mix() { self.plans.lock().unwrap().settings(&from, next_id) } else { None };
+        let queue = self.queue.lock().unwrap();
+        let side = |id: &str| {
+            let song = queue.items().iter().find(|s| s.video_id == id);
+            tonearm_core::mix_report::Side {
+                video_id: id.to_string(),
+                title: song.map(|s| s.title.clone()).unwrap_or_default(),
+                artist: song.map(|s| s.artist.clone()).unwrap_or_default(),
+            }
+        };
+        let (a, b) = (side(&from), side(next_id));
+        drop(queue);
+        tonearm_core::mix_report::started(a, b, settings, plan);
+    }
+
     fn mix_into(&self, token: u64, index: usize, plan: tonearm_core::mix::Transition, show_mix: bool) {
         let generation = self.move_on(index);
         let length_ms = (plan.length * 1000.0).max(0.0) as u64;

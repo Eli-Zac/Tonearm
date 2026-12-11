@@ -112,14 +112,15 @@ private fun lineAt(lyrics: Lyrics, t: Long): Int {
 }
 
 /**
- * The time into the song, for every frame. The session's position comes a
- * few times a second, so between readings the time runs on by the clock
- * while the song plays. Small steps back as a reading lands are smoothed
- * over; a seek jumps.
+ * The time into the song, for every frame, from the core's own place (as
+ * Tonearm Connect sends it), not Media3's clock, which can run a second
+ * ahead. Small steps back as a reading lands are smoothed over; a seek
+ * jumps.
  */
 @Composable
 fun rememberSongTime(controller: MediaController, playing: Boolean, song: String): LongState {
-    val time = remember { mutableLongStateOf(controller.currentPosition) }
+    val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
+    val time = remember { mutableLongStateOf(core.positionNowMs().toLong()) }
     // A new song starts from the top. For a moment its readings can still
     // be the last song's place, so those are passed over until one from
     // near the start comes, or a couple of seconds go by (a song resumed
@@ -132,12 +133,12 @@ fun rememberSongTime(controller: MediaController, playing: Boolean, song: String
         time.longValue = 0
     }
     LaunchedEffect(controller, playing) {
-        var raw = (controller.currentPosition - CarLag.ms()).coerceAtLeast(0)
+        var raw = (core.positionNowMs().toLong() - CarLag.ms()).coerceAtLeast(0)
         var stamp = -1L
         while (true) {
             withFrameNanos { frame ->
                 // In the car the sound arrives a little after the phone's position.
-                var reading = (controller.currentPosition - CarLag.ms()).coerceAtLeast(0)
+                var reading = (core.positionNowMs().toLong() - CarLag.ms()).coerceAtLeast(0)
                 fresh?.let { (_, since) ->
                     val waited = (System.nanoTime() - since) / 1_000_000
                     if (reading < 1500 || waited > 2500) fresh = null else reading = 0

@@ -309,6 +309,34 @@ fn camelot(key: u8) -> String {
 }
 
 impl Tonearm {
+    /// Blocks until each song is analysed: where a mix starts comes from
+    /// their beats and sections, so without them a preview would start from
+    /// a guess near the end. Analyses are asked of the community first, then
+    /// worked out here; after a minute it goes on with what there is.
+    fn wait_for_analyses(&self, items: &[&pages::Item]) {
+        let missing = |items: &[&pages::Item]| -> Vec<String> {
+            items
+                .iter()
+                .filter_map(|item| item.video_id.clone())
+                .filter(|id| !tonearm_core::library::has_analysis(id))
+                .collect()
+        };
+        let ids = missing(items);
+        if ids.is_empty() {
+            return;
+        }
+        tonearm_core::analysis_share::fetch_many(&ids);
+        for item in items {
+            // Queues one saved here; fetches the sound of any other.
+            let _ = analysis(item);
+            self.analyse_for_editor(item);
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !missing(items).is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
     /// The analyzer only takes songs saved on the phone, or ones just played.
     /// The editor wants both of its songs now, so one that is neither has its
     /// sound fetched and handed over, ahead of everything waiting.
@@ -566,7 +594,14 @@ impl Tonearm {
         Ok(())
     }
 
-    /// Plays two songs from just before their edited transition.
+    /// Whether both songs are analysed, so a preview of their mix starts at
+    /// once; otherwise it waits for them, and the app says so.
+    pub fn mix_analysed(&self, from: pages::Item, to: pages::Item) -> bool {
+        [from, to].iter().all(|item| item.video_id.as_deref().is_some_and(tonearm_core::library::has_analysis))
+    }
+
+    /// Plays two songs from just before their edited transition, once both
+    /// are analysed (see `wait_for_analyses`).
     pub fn preview_transition(
         &self,
         from: pages::Item,
@@ -577,6 +612,7 @@ impl Tonearm {
         let (Some(from_id), Some(to_id)) = (from.video_id.clone(), to.video_id.clone()) else {
             return Err("Both songs need a video id".to_string().into());
         };
+        self.wait_for_analyses(&[&from, &to]);
         let out = analysis(&from);
         let inn = analysis(&to);
         let duration = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
