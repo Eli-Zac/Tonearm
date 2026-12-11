@@ -2,66 +2,10 @@
 
 const LAME_DIR: &str = "lame-3.100";
 
-#[cfg(unix)]
-fn build() {
-    let mut config = autotools::Config::new(LAME_DIR);
-
-    #[cfg(feature = "decoder")]
-    config.enable("decoder", None);
-    #[cfg(not(feature = "decoder"))]
-    config.disable("decoder", None);
-
-    let host = std::env::var("HOST").expect("To have env:HOST");
-    let target = std::env::var("TARGET").expect("To have env:TARGET");
-    if let Ok(override_host) = std::env::var("MP3LAME_SYS_OVERRIDE_HOST") {
-        config.config_option("host", Some(override_host.as_str()));
-    } else if host != target {
-        #[cfg(not(feature = "target_host"))]
-        {
-            if target.contains("android") {
-                //Assume cross-compilation for android target
-                config.config_option("host", Some(target.as_str()));
-            } else if target.contains("apple") {
-                if target.starts_with("aarch64") {
-                    config.config_option("host", Some("arm-apple-darwin"));
-                } else if target.starts_with("x86_64") {
-                    config.config_option("host", Some("x86_64-apple-darwin"));
-                } else {
-                    println!("cargo:warning=Unsupported Apple target");
-                }
-            } else {
-                println!("cargo:warning=Cross-compilation may not be supported");
-            }
-        }
-        #[cfg(feature = "target_host")]
-        {
-            config.config_option("host", Some(target.as_str()));
-        }
-    }
-
-    //Android cross compilation may require this flag
-    if target.contains("android") || target.contains("ios") {
-        config.cflag("-DSTDC_HEADERS");
-    }
-
-    let res = config.disable_shared()
-                    .enable_static()
-                    .disable("rpath", None)
-                    .disable("frontend", None)
-                    .disable("gtktest", None)
-                    .with("pic", None)
-                    .fast_build(true)
-                    .build();
-
-    //libraries are installed in <out>/lib
-    println!("cargo:rustc-link-search=native={}/lib", res.display());
-    println!("cargo:rustc-link-lib=static=mp3lame");
-}
-
 //On windows we cannot just use `nmake` as VS solution there doesn't have x64 files
 //so instead just directly compile it.
-//On unix targets we just rely on autotools to figure shit out
-#[cfg(windows)]
+// Tonearm: built this way everywhere, since only the encoder's source is
+// kept, without autotools' configure.
 fn build() {
     const INCLUDE_MSVC: &str = ".include_msvc";
 
@@ -74,7 +18,8 @@ fn build() {
     // Tonearm: built on Windows for Android, the MSVC config's branch for
     // GCC-like compilers #defines int8_t and the rest, which breaks the
     // NDK's <stdint.h>. Its own types serve instead.
-    let android = std::env::var("TARGET").is_ok_and(|t| t.contains("android"));
+    // The same for a Mac's clang, so anything but MSVC.
+    let android = std::env::var("TARGET").is_ok_and(|t| !t.contains("msvc"));
     let config = std::fs::read_to_string(lame_dir.join("configMS.h")).expect("Read configMS.h");
     let config = if android {
         let from = config.find("#elif defined (__GNUC__)").expect("The GCC branch");
@@ -116,7 +61,7 @@ fn build() {
       .define("REAL_IS_FLOAT", Some("1"))
       .define("BS_FORMAT", Some("BINARY"))
       .define("HAVE_CONFIG_H", None)
-      .pic(std::env::var("TARGET").is_ok_and(|t| t.contains("android")))
+      .pic(android)
       .warnings(false);
 
     #[cfg(feature = "decoder")]
