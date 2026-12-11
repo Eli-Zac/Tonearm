@@ -87,7 +87,8 @@ jobs:
           mkdir dmg
           cp -R Tonearm.app dmg/
           ln -s /Applications dmg/Applications
-          hdiutil create -volname Tonearm -srcfolder dmg -ov -format UDZO "Tonearm-$VERSION-mac.dmg"
+          # hdiutil's own guess at the size sometimes comes out too small.
+          hdiutil create -volname Tonearm -srcfolder dmg -ov -format UDZO -fs HFS+ -size "$(( $(du -sm dmg | cut -f1) + 64 ))m" "Tonearm-$VERSION-mac.dmg"
 
       - name: Keep the ZIP
         uses: actions/upload-artifact@v4
