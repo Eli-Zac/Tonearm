@@ -5,6 +5,9 @@
 //! stays reportable until the next one starts, so "Report last mix" never
 //! means the one coming up. Only mixes Tonearm made: a mix the listener
 //! dragged and saved is theirs, and clears it.
+//!
+//! A device tells its Tonearm Connect remotes its last mix with its state
+//! (`shared`), so a remote reports the mix heard where the music plays.
 
 use crate::mix::Transition;
 use crate::transition::Settings;
@@ -38,11 +41,11 @@ impl Side {
 pub struct LastMix {
     pub from: Side,
     pub to: Side,
-    /// What it was planned from; None for a plain crossfade.
-    pub settings: Option<Settings>,
-    pub plan: Transition,
     /// Seconds since the Unix epoch it started.
     pub at: i64,
+    /// What Tonearm chose, as the server keeps it with a report: worked out
+    /// where it played, with that device's analyses.
+    choice: Value,
 }
 
 /// The reasons offered, keys as the server knows them, in order.
@@ -60,6 +63,9 @@ pub const REASONS: [(&str, &str); 9] = [
 pub const NOTE_MAX: usize = 200;
 
 static LAST: Mutex<Option<LastMix>> = Mutex::new(None);
+/// While this device is a Tonearm Connect remote: the playing device's last
+/// mix, which "Report last mix" means then. None while not a remote.
+static REMOTE: Mutex<Option<Option<LastMix>>> = Mutex::new(None);
 const COUNT_KEY: &str = "mix-count";
 // Sent every this many mixes, and on the first mix of a new day.
 const SEND_EVERY: u32 = 10;
@@ -77,13 +83,47 @@ pub fn started(from: Side, to: Side, settings: Option<Settings>, plan: &Transiti
         library::transition(&from.video_id, &to.video_id).is_some_and(|kept| kept.to_json() == s.to_json())
     });
     let mut last = LAST.lock().unwrap();
-    *last = (!saved && !from.video_id.is_empty() && !to.video_id.is_empty() && from.video_id != to.video_id)
-        .then(|| LastMix { from, to, settings, plan: plan.clone(), at: now() });
+    *last = (!saved && !from.video_id.is_empty() && !to.video_id.is_empty() && from.video_id != to.video_id).then(|| {
+        let choice = choice(&from, &to, settings.as_ref(), plan);
+        LastMix { from, to, at: now(), choice }
+    });
 }
 
-/// The last mix heard, when it can be reported.
+/// The last mix heard, when it can be reported: the playing device's while
+/// this one is its remote.
 pub fn last() -> Option<LastMix> {
+    if let Some(remote) = REMOTE.lock().unwrap().as_ref() {
+        return remote.clone();
+    }
     LAST.lock().unwrap().clone()
+}
+
+/// This device's last mix as it tells its remotes, with its state.
+pub(crate) fn shared() -> Value {
+    let side = |s: &Side| json!({ "video_id": s.video_id, "title": s.title, "artist": s.artist });
+    LAST.lock().unwrap().as_ref().map_or(Value::Null, |m| {
+        json!({ "from": side(&m.from), "to": side(&m.to), "at": m.at, "choice": m.choice })
+    })
+}
+
+/// Whether this device is a remote, and of a device whose `state` is
+/// this: its `last_mix` is then the one to report. None once not a remote.
+pub(crate) fn set_remote(state: Option<&Value>) {
+    let side = |v: &Value| Side {
+        video_id: v["video_id"].as_str().unwrap_or_default().to_string(),
+        title: v["title"].as_str().unwrap_or_default().to_string(),
+        artist: v["artist"].as_str().unwrap_or_default().to_string(),
+    };
+    let mix = |m: &Value| {
+        let (from, to) = (side(&m["from"]), side(&m["to"]));
+        (!from.video_id.is_empty() && !to.video_id.is_empty()).then(|| LastMix {
+            from,
+            to,
+            at: m["at"].as_i64().unwrap_or_else(now),
+            choice: m["choice"].clone(),
+        })
+    };
+    *REMOTE.lock().unwrap() = state.map(|s| mix(&s["last_mix"]));
 }
 
 /// "Mixed in 3 min ago", for the sheet.
@@ -96,20 +136,22 @@ pub fn when(m: &LastMix) -> String {
     }
 }
 
-/// What Tonearm chose, as the server keeps it with the report.
-fn choice(m: &LastMix) -> Value {
+/// What Tonearm chose, as the server keeps it with the report: the plan,
+/// the songs' names and analysis versions, and the settings it came from
+/// (None for a plain crossfade).
+fn choice(from: &Side, to: &Side, settings: Option<&Settings>, plan: &Transition) -> Value {
     let mut out = json!({
-        "out_at": m.plan.out_at,
-        "in_from": m.plan.in_from,
-        "length": m.plan.length,
-        "from_title": m.from.title,
-        "from_artist": m.from.artist,
-        "to_title": m.to.title,
-        "to_artist": m.to.artist,
-        "from_analysis": library::analysis_version(&m.from.video_id),
-        "to_analysis": library::analysis_version(&m.to.video_id),
+        "out_at": plan.out_at,
+        "in_from": plan.in_from,
+        "length": plan.length,
+        "from_title": from.title,
+        "from_artist": from.artist,
+        "to_title": to.title,
+        "to_artist": to.artist,
+        "from_analysis": library::analysis_version(&from.video_id),
+        "to_analysis": library::analysis_version(&to.video_id),
     });
-    match &m.settings {
+    match settings {
         Some(s) => {
             out["style"] = s.label().into();
             out["timing"] = s.timing.into();
@@ -132,7 +174,7 @@ pub fn send(reasons: &[String], note: &str) -> Result<(), String> {
         "to": m.to.video_id,
         "reasons": reasons.iter().filter(|r| REASONS.iter().any(|(k, _)| k == r)).collect::<Vec<_>>(),
         "note": note,
-        "choice": choice(&m),
+        "choice": m.choice,
     });
     account::call("POST", "/v1/mix-reports", Some(&token), Some(body)).map(|_| ())
 }
@@ -284,4 +326,30 @@ pub fn settle(from: &str, to: &str, fixed: bool, settings: Option<&Settings>, be
     account::call("POST", "/v1/mix-reports/settle", Some(&token), Some(body))?;
     REPORTED.lock().unwrap().retain(|r| !(r.from.video_id == from && r.to.video_id == to));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_reports_the_playing_devices_mix() {
+        let side = |id: &str| Side { video_id: id.into(), title: id.to_uppercase(), artist: "Artist".into() };
+        let (a, b) = (side("aaaaaaaaaaa"), side("bbbbbbbbbbb"));
+        // Set directly: `started` reads the library for a saved transition.
+        let choice = choice(&a, &b, None, &Transition::fade(8.0));
+        *LAST.lock().unwrap() = Some(LastMix { from: a, to: b, at: 100, choice });
+        let state = json!({ "last_mix": shared() });
+        *LAST.lock().unwrap() = None;
+
+        set_remote(Some(&state));
+        let heard = last().expect("the playing device's mix");
+        assert_eq!((heard.from.video_id.as_str(), heard.to.title.as_str(), heard.at), ("aaaaaaaaaaa", "BBBBBBBBBBB", 100));
+        assert_eq!(heard.choice["style"], "Crossfade");
+
+        // From a device too old to send one: nothing, never this device's own.
+        set_remote(Some(&json!({})));
+        assert!(last().is_none());
+        set_remote(None);
+    }
 }

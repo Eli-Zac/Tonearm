@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -305,6 +306,24 @@ fun App(core: Core, controller: MediaController?) {
     // so the library's pages load again and show it.
     var libraryEpoch by remember { mutableIntStateOf(0) }
     val now = rememberNowPlaying(controller, core)
+    // A mix preview on its way: its first song, and when the core was
+    // given it (0 while it waits for analyses). See `Actions.mixStarting`.
+    var mixStarting by remember { mutableStateOf<String?>(null) }
+    var mixStartedAt by remember { mutableLongStateOf(0L) }
+    val nowRef = rememberUpdatedState(now)
+    LaunchedEffect(mixStarting) {
+        val song = mixStarting ?: return@LaunchedEffect
+        val tapped = SystemClock.elapsedRealtime()
+        while (mixStarting == song) {
+            delay(150)
+            val clock = SystemClock.elapsedRealtime()
+            val given = mixStartedAt
+            // The old song can read as playing a moment after the switch.
+            val heard = given > 0 && clock - given > 300 && nowRef.value?.let { it.id == song && it.playing && !it.loading } == true
+            val gaveUp = (given > 0 && clock - given > 20_000) || clock - tapped > 90_000
+            if (heard || gaveUp) mixStarting = null
+        }
+    }
     // For the bars over the playing song's art in every list (`PlayingArt`).
     PlayState.running = now?.playing == true
     val playingId = now?.let { controller?.currentMediaItem?.mediaId }
@@ -497,7 +516,10 @@ fun App(core: Core, controller: MediaController?) {
         override fun mixRows(playlistId: String, songs: List<Item>) = core.mixRows(playlistId, songs)
         override fun analysisVersion() = core.analysisVersion()
         override fun editMix(from: Item, to: Item) { mixEdit = from to to }
+        override val mixStarting: String? get() = mixStarting
         override fun previewMix(from: Item, to: Item) {
+            mixStarting = from.videoId
+            mixStartedAt = 0L
             scope.launch {
                 try {
                     if (!withContext(Dispatchers.IO) { core.mixAnalysed(from, to) }) {
@@ -507,7 +529,9 @@ fun App(core: Core, controller: MediaController?) {
                         val editor = core.mixEditor(from, to)
                         core.previewTransition(from, to, editor.settings)
                     }
+                    if (mixStarting == from.videoId) mixStartedAt = SystemClock.elapsedRealtime()
                 } catch (e: Exception) {
+                    if (mixStarting == from.videoId) mixStarting = null
                     toast = e.message ?: "Couldn't play the transition"
                 }
             }

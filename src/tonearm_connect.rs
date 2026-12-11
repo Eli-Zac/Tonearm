@@ -611,6 +611,13 @@ impl App {
         Some(((from as f32 / duration).clamp(0.0, 1.0), (to as f32 / duration).clamp(0.0, 1.0)))
     }
 
+    /// The song the device this one controls plays, and the one after it.
+    pub(crate) fn connect_remote_pair(&self) -> Option<(Item, Item)> {
+        let connect = self.connect.borrow();
+        let songs = &connect.as_ref()?.link.remote()?.songs;
+        songs.first().cloned().zip(songs.get(1).cloned())
+    }
+
     /// Whether the player shows another device's songs.
     pub(crate) fn connect_showing(&self) -> bool {
         self.connect.borrow().as_ref().is_some_and(|l| l.own.is_some())

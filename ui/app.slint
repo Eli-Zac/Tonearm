@@ -771,6 +771,42 @@ component Bars inherits Rectangle {
     }
 }
 
+// A mix row's play button: 0 play, 1 a spinner while the mix starts, 2 the
+// playing bars while it is heard. Each face shrinks and fades as the next
+// grows in. A face is made only while it shows, so the spinner's clock
+// stops once it has gone.
+component MixPlayFace inherits Rectangle {
+    in property <int> face;
+    in property <color> tint;
+    width: 28px;
+    height: 28px;
+    property <float> play-in: root.face == 0 ? 1 : 0;
+    property <float> spin-in: root.face == 1 ? 1 : 0;
+    property <float> bars-in: root.face == 2 ? 1 : 0;
+    animate play-in, spin-in, bars-in { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    if root.play-in > 0.01: Icon {
+        text: Icons.play;
+        fill: true;
+        color: root.tint;
+        font-size: 13px;
+        opacity: root.play-in;
+        transform-scale: 0.5 + 0.5 * root.play-in;
+    }
+    if root.spin-in > 0.01: Spinner {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        opacity: root.spin-in;
+        transform-scale: 0.5 + 0.5 * root.spin-in;
+    }
+    if root.bars-in > 0.01: Bars {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        running: Now.playing;
+        opacity: root.bars-in;
+        transform-scale: 0.5 + 0.5 * root.bars-in;
+    }
+}
+
 // The one loading indicator. Three dots that rise and brighten in turn.
 // It only animates while it is on screen, so an idle app stays idle.
 component Loader inherits Rectangle {
@@ -4001,6 +4037,10 @@ component SongRow inherits Rectangle {
     callback preview-mix;
     // Its transition's preview is getting ready: a spinner for the play button.
     in property <bool> mix-waiting;
+    // The mix under this song is the one heard now.
+    in property <bool> mix-playing;
+    // A mix on this page is heard now: its row has the bars, so no song does.
+    in property <bool> mix-hides-now;
     callback activated;
     // The play button: plays the song, or pauses it if it is playing.
     callback play;
@@ -4021,7 +4061,7 @@ component SongRow inherits Rectangle {
     callback drop();
     callback loose();
     property <bool> dragging;
-    property <bool> is-now: Now.is-current(item.key);
+    property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
     // The mouse over a button or link inside the row leaves the row's own
     // touch area, so each of those says when it has the mouse too.
     property <bool> num-hot;
@@ -4462,19 +4502,17 @@ component SongRow inherits Rectangle {
         }
         // In the number column, beside the chip, while the row or the gap
         // has the mouse.
-        if root.number > 0 && (root.mix-waiting || root.hovered || (gap-touch.has-hover && !Scroll.active) || (chip-touch.has-hover && !Scroll.active) || (preview-touch.has-hover && !Scroll.active)): Rectangle {
+        if root.number > 0 && (root.mix-waiting || root.mix-playing || root.hovered || (gap-touch.has-hover && !Scroll.active) || (chip-touch.has-hover && !Scroll.active) || (preview-touch.has-hover && !Scroll.active)): Rectangle {
             x: 8px;
             y: root.base + (root.height - root.base - self.height) / 2;
             width: 28px;
             height: 28px;
             border-radius: self.height / 4;
             background: (preview-touch.has-hover && !Scroll.active) ? #ffffff24 : transparent;
-            if root.mix-waiting: Spinner {}
-            if !root.mix-waiting: Icon {
-                text: Icons.play;
-                fill: true;
-                color: (preview-touch.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
-                font-size: 13px;
+            MixPlayFace {
+                // Hovered while heard: play, to hear it again from the start.
+                face: root.mix-waiting ? 1 : root.mix-playing && !(preview-touch.has-hover && !Scroll.active) ? 2 : 0;
+                tint: root.mix-playing ? Theme.accent : (preview-touch.has-hover && !Scroll.active) ? Theme.text : Theme.dim;
             }
         }
         TipSource {
@@ -4543,147 +4581,6 @@ component SongRow inherits Rectangle {
             chip-touch := TouchArea {
                 mouse-cursor: Scroll.active ? default : pointer;
                 clicked => { root.edit-mix(); }
-            }
-        }
-        // Mixing out of this song right now: a white pulse runs down the
-        // line as the mix goes on, splits round both sides of the chip to
-        // meet under it, and runs on to the next song, lighting the way
-        // behind it. It keeps time on the frame clock, so it glides.
-        if Now.fade-from != "" && Now.fade-from == root.item.key: pulse := Rectangle {
-            property <duration> length: max(1ms, Now.fade-length * 1ms);
-            property <duration> start;
-            init => {
-                // Joining part way through, as when the list scrolls to it.
-                self.start = animation-tick() - Now.fade-progress * self.length;
-            }
-            property <float> p: clamp((animation-tick() - self.start) / self.length, 0, 1);
-            // Fades in at the start and out at the end.
-            property <float> env-raw: clamp(min(self.p / 0.06, (1 - self.p) / 0.08), 0, 1);
-            opacity: self.env-raw * self.env-raw * (3 - 2 * self.env-raw);
-            // The path: down to the chip, round it both ways, down to the
-            // next song's art.
-            property <length> lx: chip.x + 20px;
-            property <length> top: parent.art-bottom;
-            property <length> bottom: root.height + (root.base - 40px) / 2;
-            // Round the chip as it is drawn: along its top, a quarter
-            // circle of its corner, down its side, a quarter circle, and
-            // along its bottom.
-            property <length> r: chip.border-radius;
-            property <length> cy0: chip.y;
-            property <length> cy1: chip.y + chip.height;
-            property <length> side: chip.height - 2 * self.r;
-            property <length> s1l: self.lx - chip.x - self.r;
-            property <length> s1r: chip.x + chip.width - self.r - self.lx;
-            property <length> quarter: 3.14159 / 2 * self.r;
-            property <length> len-l: 2 * self.s1l + 2 * self.quarter + self.side;
-            property <length> len-r: 2 * self.s1r + 2 * self.quarter + self.side;
-            property <length> la: self.cy0 - self.top;
-            property <length> lb: (self.len-l + self.len-r) / 2;
-            property <length> lc: self.bottom - self.cy1;
-            property <length> d: self.p * (self.la + self.lb + self.lc);
-            // How far out from the chip's middle line a point `along` its
-            // left or right way is: its distance from the chip's edge
-            // nearest the line, so 0 on the top and bottom straights.
-            pure function out-by(along: length, straight: length) -> length {
-                if along < straight { return -(straight - along); }
-                let a = along - straight;
-                if a < self.quarter { return self.r * sin(a / self.r * 1rad); }
-                if a < self.quarter + self.side { return self.r; }
-                let b = a - self.quarter - self.side;
-                if b < self.quarter { return self.r * cos(b / self.r * 1rad); }
-                return -(b - self.quarter);
-            }
-            // How far down from the chip's top a point `along` it is.
-            pure function down-by(along: length, straight: length) -> length {
-                if along < straight { return 0px; }
-                let a = along - straight;
-                if a < self.quarter { return self.r - self.r * cos(a / self.r * 1rad); }
-                if a < self.quarter + self.side { return self.r + (a - self.quarter); }
-                let b = a - self.quarter - self.side;
-                if b < self.quarter { return self.r + self.side + self.r * sin(b / self.r * 1rad); }
-                return chip.height;
-            }
-            // A point on the path `dist` along it, by the left way round the
-            // chip, or the right when `right`. Both ways arrive together.
-            pure function at-x(dist: length, right: bool) -> length {
-                if dist <= self.la || dist >= self.la + self.lb {
-                    return self.lx;
-                }
-                let q = (dist - self.la) / self.lb;
-                if !right {
-                    let o = self.out-by(q * self.len-l, self.s1l);
-                    return chip.x + self.r - o;
-                }
-                let o = self.out-by(q * self.len-r, self.s1r);
-                return chip.x + chip.width - self.r + o;
-            }
-            pure function at-y(dist: length, right: bool) -> length {
-                if dist <= self.la {
-                    return self.top + dist;
-                }
-                if dist >= self.la + self.lb {
-                    return self.cy1 + (dist - self.la - self.lb);
-                }
-                let q = (dist - self.la) / self.lb;
-                let along = q * (right ? self.len-r : self.len-l);
-                return self.cy0 + self.down-by(along, right ? self.s1r : self.s1l);
-            }
-            // How far round the chip its edge is lit, 0 to 1.
-            property <float> q: clamp((self.d - self.la) / self.lb, 0, 1);
-            // The way behind it, faintly lit: the line above the chip, the
-            // chip's edge as it is rounded, and the line below.
-            Rectangle {
-                x: pulse.lx;
-                y: pulse.top;
-                width: 1px;
-                height: min(pulse.d, pulse.la);
-                background: #ffffff70;
-            }
-            Rectangle {
-                x: chip.x;
-                y: chip.y;
-                width: chip.width;
-                height: chip.height;
-                border-radius: chip.border-radius;
-                border-width: 1px;
-                border-color: #ffffff.with-alpha(0.55 * pulse.q);
-            }
-            if pulse.d > pulse.la + pulse.lb: Rectangle {
-                x: pulse.lx;
-                y: pulse.cy1;
-                width: 1px;
-                height: pulse.d - pulse.la - pulse.lb;
-                background: #ffffff70;
-            }
-            // A comet each way: a soft glow at the head, then a tail of
-            // dots that shrink and fade behind it. Off the chip the two
-            // ways share one path, so only one is drawn there.
-            for side in 2: Rectangle {
-                // The tail: points packed closer than their own size, so they
-                // run together into one streak that thins and fades behind
-                // the head, round the chip's curve as well as down the line.
-                for k in 56: Rectangle {
-                    property <length> dist: pulse.d - k * 0.75px;
-                    property <float> fade: 1 - k / 56;
-                    property <length> size: 0.6px + 1.8px * self.fade;
-                    visible: self.dist > 0px && (side == 0 || (self.dist > pulse.la && self.dist < pulse.la + pulse.lb));
-                    x: pulse.at-x(self.dist, side == 1) - self.size / 2;
-                    y: pulse.at-y(self.dist, side == 1) - self.size / 2;
-                    width: self.size;
-                    height: self.size;
-                    border-radius: self.size / 2;
-                    background: #ffffff.with-alpha(0.55 * self.fade * self.fade);
-                }
-                // The head: a small bright point.
-                Rectangle {
-                    visible: side == 0 || (pulse.d > pulse.la && pulse.d < pulse.la + pulse.lb);
-                    x: pulse.at-x(pulse.d, side == 1) - 1.5px;
-                    y: pulse.at-y(pulse.d, side == 1) - 1.5px;
-                    width: 3px;
-                    height: 3px;
-                    border-radius: 1.5px;
-                    background: #ffffff;
-                }
             }
         }
     }
@@ -7510,8 +7407,65 @@ component Bar inherits Rectangle {
     // the fill's place, as on the phone's seek bar: only once it has taken
     // 200 ms, so a song found at once doesn't flash, and not while dragged.
     in property <bool> loading;
+    // Over the mix band: a hint, and a right click passes out as
+    // `mix-menu` at window coordinates. Empty for a bar with no mix.
+    in property <string> mix-tip;
+    callback mix-menu(length, length);
     callback picked(float);
-    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1) : value;
+    // A jump the listener didn't make, as a preview starting just before
+    // its mix or a new song at 0, glides there: the fill shows the value
+    // plus what is left of the gap, which eases away over 450 ms while the
+    // value goes on moving. Picks and drags go straight to where they are.
+    property <float> last-value;
+    property <float> shift;
+    property <duration> glide-start;
+    property <float> glide-t: root.shift == 0 ? 1 : clamp((animation-tick() - root.glide-start) / 450ms, 0, 1);
+    property <float> left: root.shift * (1 - root.glide-t) * (1 - root.glide-t) * (1 - root.glide-t);
+    // Picked: the fill stays where it was picked, moving on with the time
+    // since, until the value catches up there, so the old place reported
+    // meanwhile never shows. Given up on after 3 s. -1 when nothing is.
+    property <float> held: -1;
+    property <duration> held-start;
+    // How fast the value moves, from the last steps seen, so a held fill
+    // keeps pace with the song.
+    property <float> rate;
+    property <duration> last-step;
+    property <float> held-now: root.held < 0 ? -1 : clamp(root.held + root.rate * ((animation-tick() - root.held-start) / 1s), 0, 1);
+    changed value => {
+        if self.held >= 0 {
+            if abs(self.value - self.held-now) < 0.015 {
+                self.held = -1;
+            }
+        } else if abs(self.value - self.last-value) > 0.03 && !touch.pressed {
+            self.shift = self.last-value + self.left - self.value;
+            self.glide-start = animation-tick();
+        } else if self.value > self.last-value && animation-tick() > self.last-step {
+            self.rate = (self.value - self.last-value) / ((animation-tick() - self.last-step) / 1s);
+        }
+        self.last-step = animation-tick();
+        self.last-value = self.value;
+    }
+    Timer {
+        interval: 100ms;
+        running: root.shift != 0;
+        triggered => {
+            if animation-tick() - root.glide-start >= 450ms { root.shift = 0; }
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.held >= 0;
+        triggered => { root.held = -1; }
+    }
+    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1)
+        : root.held >= 0 ? root.held-now
+        : clamp(value + root.left, 0, 1);
+    // The band's stretch of the bar, as wide as MixBand draws it at least,
+    // with a little to spare either side for the mouse.
+    property <length> band-from: clamp(root.width * root.zone-from, 0px, root.width);
+    property <length> band-to: max(root.width * min(max(root.zone-to, root.zone-from), 1), self.band-from + 28px);
+    property <bool> over-mix: root.mix-tip != "" && root.zone-from < 1 && touch.has-hover
+        && touch.mouse-x >= self.band-from - 6px && touch.mouse-x <= self.band-to + 6px;
     property <bool> waiting;
     changed loading => {
         if (!self.loading) {
@@ -7637,6 +7591,13 @@ component Bar inherits Rectangle {
         opacity: (touch.has-hover && !Scroll.active) || touch.pressed ? 1 : 0;
         animate opacity { duration: 120ms; }
     }
+    if root.mix-tip != "": TipSource {
+        x: root.band-from;
+        width: root.band-to - root.band-from;
+        tip: root.mix-tip;
+        hovered: root.over-mix && !Scroll.active;
+        pressed: touch.pressed;
+    }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
@@ -7645,9 +7606,30 @@ component Bar inherits Rectangle {
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
             }
         }
+        // A live bar, as volume, follows the wheel: a notch (60 px, as
+        // wheel.rs sends it in steps) moves it 5%, up for up.
+        scroll-event(event) => {
+            if !root.live || event.delta-y == 0 {
+                return reject;
+            }
+            root.picked(clamp(root.value + event.delta-y / 1200px, 0, 1));
+            accept
+        }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                // Where it was picked is where it already shows: no glide,
+                // and held there till the value gets there too. A live bar,
+                // as volume, sets its value as it goes and needs no hold.
+                root.last-value = clamp(self.mouse-x / self.width, 0, 1);
+                root.shift = 0;
+                if !root.live {
+                    root.held = clamp(self.mouse-x / self.width, 0, 1);
+                    root.held-start = animation-tick();
+                }
                 root.picked(clamp(self.mouse-x / self.width, 0, 1));
+            }
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && root.over-mix) {
+                root.mix-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
     }
@@ -8611,6 +8593,8 @@ export component AppWindow inherits Window {
     // The row whose transition preview waits for its songs to be analysed;
     // -1 for none.
     in property <int> mix-waiting-row: -1;
+    // The page row whose mix into the next song is heard now, or -1.
+    in property <int> mix-playing-row: -1;
     // The editor's play button: the same, with the choices on screen.
     callback mix-preview();
 
@@ -8771,7 +8755,7 @@ export component AppWindow inherits Window {
     callback open-browse(string);
     // The right click menu. Rust fills menu-entries for the item: source 0
     // is a page item by id, 1 a queue entry by index, 2 the playing track,
-    // 3 the page itself.
+    // 3 the page itself, 6 the seek bar's mix band.
     in property <[MenuEntry]> menu-entries;
     callback item-menu(int, int);
     callback menu-picked(int);
@@ -9812,11 +9796,11 @@ export component AppWindow inherits Window {
     pure function panel-rise(t: float) -> length {
         return (1 - t) * 16px;
     }
-    // Closed, the panel leaves a rail at the window's edge with a chevron
+    // Closed, the panel leaves a rail as wide as the closed side menu, with a chevron
     // that opens Now playing. Hovered, the rail widens a little and Now
     // playing shows faintly through it.
-    property <length> rail: 32px;
-    property <length> rail-peek: 60px;
+    property <length> rail: 64px;
+    property <length> rail-peek: 88px;
     in-out property <bool> rail-hovered;
     // The mouse is over the open panel, and Now playing's heading makes
     // room for its hide button.
@@ -10429,6 +10413,8 @@ export component AppWindow inherits Window {
                                     analyse-now => { root.analyse-now(row.item.id); }
                                     edit-mix => { root.edit-mix(row.item.id); }
                                     mix-waiting: root.mix-waiting-row == row.item.id;
+                                    mix-playing: root.mix-playing-row == row.item.id;
+                                    mix-hides-now: root.mix-playing-row >= 0 && root.header.mixing;
                                     preview-mix => { root.preview-mix(row.item.id); }
                                     activated => { root.item-activated(row.item.id); }
                                     rested => { root.item-rested(row.item.id); }
@@ -15944,6 +15930,11 @@ export component AppWindow inherits Window {
                 enabled: root.has-track;
                 mouse-cursor: Scroll.active ? default : pointer;
                 clicked => { root.show-panel(3); }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                        root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
             }
         }
         // The heart sits right after the longest of the lines, as far as
@@ -16134,6 +16125,8 @@ export component AppWindow inherits Window {
             loading: root.buffering;
             zone-from: root.fade-from;
             zone-to: root.fade-to;
+            mix-tip: "The mix into the next song. Right-click to edit it";
+            mix-menu(x, y) => { root.show-menu(6, 0, x, y); }
             picked(v) => { root.seek(v); }
         }
         Text {
@@ -16187,6 +16180,20 @@ export component AppWindow inherits Window {
         // right: the panels, then volume, from the right edge in. Left to
         // right they read lyrics, sleep timer, devices, queue, as on the
         // phone's Now playing.
+        // The wheel sets the volume anywhere over the speaker and bar, the
+        // bar's full height, not just on its thin line.
+        TouchArea {
+            x: parent.width - 16px - 96px - 34px;
+            width: 16px + 96px + 34px;
+            enabled: root.connect-volume;
+            scroll-event(event) => {
+                if event.delta-y == 0 {
+                    return reject;
+                }
+                root.set-volume(clamp(root.volume + event.delta-y / 1200px, 0, 1));
+                accept
+            }
+        }
         Bar {
             x: parent.width - 16px - 96px;
             y: (parent.height - self.height) / 2;

@@ -6,9 +6,11 @@ mix-timing-review.md for why corrections, not one-off fixes, drive Auto.
 
 ## Reporting (both apps)
 
-- **Report last mix**: in the playing song's right-click menu on Windows and
-  Now playing's ••• menu on the phone, for the last mix heard on that device.
-  Not yet from a Tonearm Connect remote, nor the seek bar's mix band.
+- **Report last mix**: in the playing song's right-click menu on Windows
+  (the seek bar's mix band, the mix still to come, offers Edit transition
+  only), and Now playing's ••• menu on the phone, for
+  the last mix heard. On a Tonearm Connect remote it means the playing
+  device's last mix, which each device sends with its state (`last_mix`).
 - Only mixes Tonearm made (Auto beat-matched mixes and plain crossfades),
   never one the listener dragged and saved.
 - A Tonearm account is needed.
@@ -70,5 +72,4 @@ goes with it. Corrections are kept for good.
 
 ## Later
 
-Report from a remote and from the mix band; saves as exact seconds, then the
-tuner (mix-timing-review.md, Next).
+Saves as exact seconds, then the tuner (mix-timing-review.md, Next).

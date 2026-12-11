@@ -50,6 +50,8 @@ pub enum Action {
     ShareTransition,
     /// Opens the report sheet for the last mix heard.
     ReportMix,
+    /// Opens the editor on the mix from the song playing into the next.
+    EditNextMix,
     /// Fetches an album or playlist, then plays or downloads its songs.
     Collection(Item, Then),
     /// Fetches an artist page and plays its shuffle, or its radio.
@@ -117,6 +119,7 @@ const PLAYING: i32 = 2;
 const PAGE: i32 = 3;
 const QUICK_ACCESS: i32 = 4;
 const SUGGESTION: i32 = 5;
+const MIX_BAND: i32 = 6;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -217,6 +220,11 @@ impl App {
                 if let Some(crate::Pick::Item(item)) = pick {
                     self.item_lines(&mut lines, &item, false);
                 }
+            }
+            // The seek bar's band over the mix into the next song.
+            MIX_BAND => {
+                let edit = lines.icons.get_edit();
+                lines.glyph("Edit transition", edit, Action::EditNextMix);
             }
             _ => {}
         }
@@ -506,6 +514,7 @@ impl App {
             Action::LikePlaying => self.toggle_like(),
             Action::ShareTransition => self.share_playing_transition(),
             Action::ReportMix => self.open_mix_report(),
+            Action::EditNextMix => self.edit_next_mix(),
             Action::Collection(item, then) => self.collection(item, then),
             Action::Artist(id, shuffle) => self.artist_mix(id, shuffle),
             Action::Endpoint(endpoint) => self.play_endpoint(endpoint),

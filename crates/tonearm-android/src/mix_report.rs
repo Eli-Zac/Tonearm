@@ -9,7 +9,7 @@ use tonearm_core::mix_report;
 pub struct ReportSide {
     pub title: String,
     pub artist: String,
-    /// The cover's link; empty when the song has left the queue.
+    /// The cover's link: from the queue, else the song's own.
     pub cover: String,
 }
 
@@ -40,7 +40,7 @@ impl Tonearm {
             ReportSide {
                 title: if s.title.is_empty() { "Unknown song".into() } else { s.title.clone() },
                 artist: s.artist.clone(),
-                cover: song.map(|q| q.cover.clone()).unwrap_or_default(),
+                cover: song.map(|q| q.cover.clone()).or_else(|| s.item().map(|i| i.thumb)).unwrap_or_default(),
             }
         };
         Some(LastMix { from: side(&last.from), to: side(&last.to), mixed: mix_report::when(&last) })

@@ -256,6 +256,7 @@ pub fn state(
         "shuffle": shuffle,
         "repeat": repeat.number(),
         "heard_ms": heard_ms.min(MAX_HEARD_MS),
+        "last_mix": crate::mix_report::shared(),
     })
 }
 
@@ -837,6 +838,9 @@ impl Link {
             None if self.remote.take().is_some() => Role::LeftRemote,
             None => Role::Own,
         };
+        if matches!(role, Role::BecameRemote | Role::Remote { changed: true } | Role::LeftRemote) {
+            crate::mix_report::set_remote(self.remote.as_ref().map(|r| &r.state));
+        }
         if self.pacer.due(&mine) {
             self.live.send_state(mine);
         }
@@ -1034,6 +1038,7 @@ impl Link {
     /// After carrying out [`Todo::TakeOver`]: this device is active now.
     pub fn took_over(&mut self, playing: bool) {
         self.remote = None;
+        crate::mix_report::set_remote(None);
         let now = self.server_now();
         self.since = Some(now);
         // Moved here paused, it holds playback for a while as if it paused here.

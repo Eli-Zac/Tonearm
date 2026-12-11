@@ -238,6 +238,10 @@ enum Target {
     /// A song cover on Report last mix: false the song mixed out of, true
     /// the song mixed into.
     ReportCover { to: bool },
+    /// A song cover in Edit transition opened on songs not on the page: false
+    /// the song mixed out of, true the one mixed into, with its video id so
+    /// one that comes after the editor moved on is dropped.
+    EditorCover { to: bool, video_id: [u8; 11] },
     /// A song cover on the Mixes to fix page, on every card with that song:
     /// its video id, eleven characters, kept as bytes so Target stays Copy.
     FixCover { video_id: [u8; 11] },
@@ -1144,6 +1148,7 @@ impl App {
                 if to { self.ui.set_report_to_art(image) } else { self.ui.set_report_from_art(image) }
             }
             Target::FixCover { video_id } => self.show_fix_cover(std::str::from_utf8(&video_id).unwrap_or_default(), image),
+            Target::EditorCover { to, video_id } => self.show_editor_cover(to, std::str::from_utf8(&video_id).unwrap_or_default(), image),
             Target::Account => {
                 if self.ui.get_signed_in() {
                     self.ui.set_account_art(image);
@@ -3581,7 +3586,10 @@ impl App {
             return;
         };
         let key = history::key_of(&item).unwrap_or_default();
-        if self.is_current(&key) && self.player.borrow().resume_at.is_none() {
+        // While a mix on the page plays, its row has the bars, not this song,
+        // so this song's button plays it rather than pausing.
+        let mixing = self.ui.get_mix_playing_row() >= 0;
+        if self.is_current(&key) && self.player.borrow().resume_at.is_none() && !mixing {
             self.toggle_play();
             return;
         }
@@ -4165,8 +4173,21 @@ impl App {
         if album.is_empty() {
             self.find_album(index, &item, generation);
         }
-        // A seek held for the last song is not this one's place.
+        // A seek held for the last song is not this one's place. A song
+        // starting part way in shows that place from the first, never 0.
         self.seek_hold.clear();
+        let start = self
+            .player
+            .borrow()
+            .resume_at
+            .as_ref()
+            .filter(|(at, _)| item.video_id.as_ref() == Some(at))
+            .map(|(_, s)| *s)
+            .filter(|s| *s > 0.0)
+            .unwrap_or(0.0);
+        if start > 0.0 {
+            self.seek_hold.set_start((start * 1000.0) as u64);
+        }
         // Whether the song is liked comes after. It only ever fills the
         // heart, so a press made meanwhile isn't undone.
         if let Some(video_id) = item.video_id.clone().filter(|_| self.client.signed_in()) {
@@ -4183,8 +4204,8 @@ impl App {
                 });
             });
         }
-        ui.set_progress(0.0);
-        ui.set_position_text(clock_text(0.0));
+        ui.set_progress(if seconds > 0.0 { (start / seconds).min(1.0) } else { 0.0 });
+        ui.set_position_text(clock_text(start));
         ui.set_duration_text(clock_text(seconds));
         ui.set_playing(false);
         *self.cover.borrow_mut() = None;
@@ -4874,7 +4895,7 @@ impl App {
     /// The queue position and video id of the song the playing one runs
     /// into at its end, when that can be a crossfade. Never under repeat
     /// one, where the song plays again.
-    fn crossfade_target(&self) -> Option<(usize, String)> {
+    pub(crate) fn crossfade_target(&self) -> Option<(usize, String)> {
         let player = self.player.borrow();
         // The sleep timer stops after this song, so nothing follows it.
         if self.sleep.get() == Sleep::EndOfSong {
@@ -6348,6 +6369,7 @@ impl App {
             time = time.saturating_sub(status.lag_ms.load(Ordering::SeqCst));
             let seconds = time as f32 / 1000.0;
             self.show_playhead(seconds);
+            self.preview_realign(seconds, duration);
             self.cast_now_playing(seconds, duration, playing);
             // Marks where the next song will start to mix in.
             // Mixes and Automix crossfades: a Basic crossfade leaves it alone.
@@ -6382,6 +6404,8 @@ impl App {
             ui.set_lastfm_plays(self.connect_remote_plays().map_or(-1, |n| n.min(i32::MAX as u32) as i32));
         }
         *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
+        self.mix_start_tick();
+        self.mix_row_tick(time as f64 / 1000.0);
 
         self.show_chapter(time as u64);
         let lyrics_live = (seen && matches!(ui.get_panel(), 2 | 3) || ui.get_video_full()) && self.lyrics.borrow().synced;

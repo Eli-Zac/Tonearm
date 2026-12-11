@@ -29,13 +29,17 @@ impl App {
         ui.set_report_to(name(&last.to).into());
         ui.set_report_to_artist(last.to.artist.as_str().into());
         ui.set_report_when(mix_report::when(&last).into());
-        // Covers from the queue, where both songs still are.
+        // Covers from the queue, where both songs usually still are; else,
+        // as for another device's mix, the song's own.
         let covers: Vec<String> = {
             let player = self.player.borrow();
             let items = player.queue.items();
             [&last.from, &last.to]
                 .iter()
-                .map(|s| items.iter().find(|i| i.video_id.as_deref() == Some(s.video_id.as_str())).map(|i| i.thumb.clone()).unwrap_or_default())
+                .map(|s| {
+                    let queued = items.iter().find(|i| i.video_id.as_deref() == Some(s.video_id.as_str()));
+                    queued.map(|i| i.thumb.clone()).or_else(|| s.item().map(|i| i.thumb)).unwrap_or_default()
+                })
                 .collect()
         };
         let from_art = self.thumb(&covers[0], 40, crate::Target::ReportCover { to: false });
