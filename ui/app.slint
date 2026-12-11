@@ -12578,9 +12578,9 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    // Through the cloud (docs/assistants-cloud.md): developers
-                    // only until it opens to everyone.
-                    if root.assistants-on && root.developer && root.tonearm-email != "": SettingCard {
+                    // Through the cloud (docs/assistants-cloud.md), for any
+                    // signed-in account.
+                    if root.assistants-on && root.tonearm-email != "": SettingCard {
                         SettingRow {
                             title: "Claude connector";
                             subtitle: "Works from Claude on the web, your phone or computer, while any of your devices has Tonearm open. In Claude, add a custom connector with this address, then sign in with your Tonearm account.";

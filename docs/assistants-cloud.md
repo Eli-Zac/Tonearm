@@ -12,7 +12,7 @@ are in; a local test against `wrangler dev` (fake devices and assistant)
 passes. Two tools only the cloud has, answered by the hub: `list_devices`
 and `play_on` (moves playback as the Devices panel does). Both apps list
 the connected assistants in Settings with a Disconnect button. Open to
-developers only (`ASSISTANTS_OPEN`).
+everyone since 0.26.2 (`ASSISTANTS_OPEN`).
 
 Decisions (2026-12-12):
 - **No player card** in the cloud version for now (section 2, "Cards").

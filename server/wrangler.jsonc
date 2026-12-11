@@ -50,8 +50,8 @@
   ],
   "vars": {
     // "1" opens AI assistants through the cloud (/mcp) to every account;
-    // until then only developers can connect one (docs/assistants-cloud.md).
-    "ASSISTANTS_OPEN": "0",
+    // "0" keeps it to developers (docs/assistants-cloud.md).
+    "ASSISTANTS_OPEN": "1",
     // Where Party links point: the landing page, which opens the app.
     "PARTY_LINK": "https://tonearm.eli-zac.dev/party/",
     // Where shared transition links point: the page that plays the clip.
