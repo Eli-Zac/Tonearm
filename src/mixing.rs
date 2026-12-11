@@ -633,18 +633,9 @@ impl App {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
-        // Their singing moves the mix (`Voices`): asked for now, so it is
-        // known by the time the preview is planned.
-        for item in [from, to] {
-            let (artist, seconds) = credits(item);
-            tonearm_core::vocals::prefetch(&self.client, item.video_id.as_deref().unwrap_or_default(), &item.title, &artist, seconds);
-        }
+        self.preview_starting(from, to);
         let items: Vec<Item> = songs[n..].iter().map(|(_, item)| item.clone()).collect();
         let key = self.page_key();
-        // From the click until the song is heard, here or on the device
-        // this one controls: the analyses, then the song loading. Set
-        // first, as a preview with both analyses plays at once.
-        STARTING.with(|s| *s.borrow_mut() = Some(Starting { song: a.clone(), clicked: Instant::now(), started: None }));
         self.when_analysed([a, b], move |app| app.play_preview(items, key, settings));
         self.ui.set_mix_waiting_row(id as i32);
     }
@@ -875,8 +866,8 @@ impl App {
 
     /// Plays the transition being edited, as it is on screen.
     fn start_editing_preview(self: &Rc<Self>) {
-        let editing = self.editing.borrow().as_ref().map(|e| (e.from.clone(), e.settings));
-        let Some((from, settings)) = editing else {
+        let editing = self.editing.borrow().as_ref().map(|e| (e.from.clone(), e.to.clone(), e.settings));
+        let Some((from, to, settings)) = editing else {
             return;
         };
         let id = self
@@ -884,9 +875,38 @@ impl App {
             .into_iter()
             .find(|(_, item)| item.video_id.is_some() && item.video_id == from.video_id)
             .map(|(id, _)| id);
-        if let Some(id) = id {
-            self.preview_mix(id, Some(settings));
+        match id {
+            Some(id) => self.preview_mix(id, Some(settings)),
+            // Opened from Mixes to fix or the seek bar's mix band, with the
+            // two songs on no page: they play alone.
+            None => self.preview_pair(from, to, settings),
         }
+    }
+
+    /// What every preview does on the click, before the analyses are in:
+    /// asks for both songs' lyrics, as their singing moves the mix
+    /// (`Voices`) and must be known when the preview is planned, and starts
+    /// the spinner, which lasts until the song is heard here or on the
+    /// device this one controls. Set first, as a preview with both analyses
+    /// plays at once.
+    fn preview_starting(&self, from: &Item, to: &Item) {
+        for item in [from, to] {
+            let (artist, seconds) = credits(item);
+            tonearm_core::vocals::prefetch(&self.client, item.video_id.as_deref().unwrap_or_default(), &item.title, &artist, seconds);
+        }
+        let song = from.video_id.clone().unwrap_or_default();
+        STARTING.with(|s| *s.borrow_mut() = Some(Starting { song, clicked: Instant::now(), started: None }));
+    }
+
+    /// Plays `from` into `to` with `settings`, just the two of them, from
+    /// just before the mix.
+    fn preview_pair(self: &Rc<Self>, from: Item, to: Item, settings: Settings) {
+        let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
+            return;
+        };
+        self.preview_starting(&from, &to);
+        let key = crate::tonearm_connect::CONNECT_MIX_KEY.to_string();
+        self.when_analysed([a, b], move |app| app.play_preview(vec![from, to], key, Some(settings)));
     }
 
     /// About how long mixes last, in seconds.
