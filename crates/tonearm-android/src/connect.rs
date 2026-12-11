@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tonearm_core::connect::HandOff;
 use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
+use tonearm_core::innertube::model::Item;
 use tonearm_core::queue::Added;
 use tonearm_core::{account, settings};
 
@@ -69,6 +70,29 @@ static HEARD_MS: AtomicU64 = AtomicU64::new(0);
 /// The core, for starting the link from where only `&self` is at hand.
 static ME: OnceLock<Weak<Tonearm>> = OnceLock::new();
 
+/// Songs an AI assistant queued by id alone, for `look_up_and_add`'s worker.
+static LOOK_UPS: Mutex<Option<std::sync::mpsc::Sender<(Item, bool)>>> = Mutex::new(None);
+
+/// Looks up the title, artist and cover of a song sent by its id alone, then
+/// queues it. One worker keeps the songs in the order they came.
+fn look_up_and_add(item: Item, next: bool) {
+    let mut sender = LOOK_UPS.lock().unwrap();
+    let send = sender.get_or_insert_with(|| {
+        let (send, receive) = std::sync::mpsc::channel::<(Item, bool)>();
+        std::thread::spawn(move || {
+            for (item, next) in receive {
+                let Some(me) = ME.get().and_then(Weak::upgrade) else { continue };
+                let Some(id) = item.video_id.clone() else { continue };
+                let found = me.client.song(&id);
+                // Not found: queued as it came, its title filled in as it plays.
+                me.add_item(found.unwrap_or(item), next);
+            }
+        });
+        send
+    });
+    let _ = send.send((item, next));
+}
+
 fn bump() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
@@ -83,7 +107,7 @@ pub(crate) fn begin() {
     if LINK.lock().unwrap().is_some() || !settings::connect_on() || account::current().is_none() {
         return;
     }
-    let Some(mut link) = Link::start(env!("CARGO_PKG_VERSION")) else { return };
+    let Some(mut link) = Link::start(env!("CARGO_PKG_VERSION"), tonearm_core::connect::ASSISTANT_BASIC) else { return };
     // A Party joined before connecting becomes the account's.
     if let Some(ticket) = crate::party::ticket() {
         link.set_party(Some(&ticket));
@@ -338,6 +362,8 @@ impl Tonearm {
             Todo::Stealth(on) => self.stealth_follow(on),
             // Home looks for it itself (App.kt).
             Todo::DjMaking => {}
+            // The hub sends the phone basic controls as commands, never calls.
+            Todo::AssistantCall { .. } => {}
         }
     }
 
@@ -361,6 +387,21 @@ impl Tonearm {
         if !hand.from_name.is_empty() {
             note(format!("Moved here from {}", hand.from_name));
         }
+    }
+
+    /// Queues a song another device sent, after the one playing or at the end.
+    fn add_item(&self, item: Item, next: bool) {
+        let Some(song) = song(&item) else { return };
+        let id = song.video_id.clone();
+        let added = {
+            let mut queue = self.queue.lock().unwrap();
+            if next {
+                queue.play_next(song, |s| s.video_id == id)
+            } else {
+                queue.add(song, |s| s.video_id == id)
+            }
+        };
+        let _ = self.after_adding(added, String::new(), String::new());
     }
 
     /// A command from another device (or a Party guest), carried out with
@@ -392,19 +433,10 @@ impl Tonearm {
                 self.queue.lock().unwrap().repeat = mode;
                 self.changed();
             }
-            Command::Add { item, next } => {
-                let Some(song) = song(&item) else { return };
-                let id = song.video_id.clone();
-                let added = {
-                    let mut queue = self.queue.lock().unwrap();
-                    if next {
-                        queue.play_next(song, |s| s.video_id == id)
-                    } else {
-                        queue.add(song, |s| s.video_id == id)
-                    }
-                };
-                let _ = self.after_adding(added, String::new(), String::new());
-            }
+            // An AI assistant sends a song by its id alone: look it up first,
+            // in order, off this thread.
+            Command::Add { item, next } if item.title.is_empty() && item.video_id.is_some() => look_up_and_add(item, next),
+            Command::Add { item, next } => self.add_item(item, next),
             // Remove from queue on a remote: still that song at that place.
             Command::Remove { item, index } => {
                 let removed = {
@@ -414,6 +446,22 @@ impl Tonearm {
                     same && queue.remove(at, |a, b| a.video_id == b.video_id)
                 };
                 if removed {
+                    self.changed();
+                }
+            }
+            // A drag on a remote: still that song at that place.
+            Command::Move { item, from, to } => {
+                let moved = {
+                    let mut queue = self.queue.lock().unwrap();
+                    let (at, to) = (queue.index() + 1 + from, queue.index() + 1 + to);
+                    let same = queue.items().get(at).is_some_and(|s| item.video_id.as_deref() == Some(s.video_id.as_str()));
+                    let fits = to < queue.items().len();
+                    if same && fits {
+                        queue.move_item(at, to);
+                    }
+                    same && fits
+                };
+                if moved {
                     self.changed();
                 }
             }
@@ -499,6 +547,13 @@ impl Tonearm {
     pub(crate) fn connect_remote_remove(&self, index: usize) {
         if let Some(link) = LINK.lock().unwrap().as_mut() {
             link.remote_remove(index);
+        }
+    }
+
+    /// A drag in the queue while a remote: places in the remote's view.
+    pub(crate) fn connect_remote_move(&self, from: usize, to: usize) {
+        if let Some(link) = LINK.lock().unwrap().as_mut() {
+            link.remote_move(from, to);
         }
     }
 

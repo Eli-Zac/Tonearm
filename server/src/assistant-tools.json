@@ -1,0 +1,752 @@
+{
+  "card_key": "tonearm/card",
+  "card_page": "ui://tonearm/card.html",
+  "card_type": "text/html;profile=mcp-app",
+  "cover_hosts": [
+    "https://lh3.googleusercontent.com",
+    "https://yt3.googleusercontent.com",
+    "https://yt3.ggpht.com",
+    "https://i.ytimg.com",
+    "https://music.youtube.com",
+    "https://www.gstatic.com",
+    "https://i.scdn.co",
+    "https://mosaic.scdn.co"
+  ],
+  "instructions": "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "The song playing with its tempo (bpm) and key, where it is up to, what comes next, the volume, and whether it is liked. The tempo and key are missing until Tonearm has analysed the song; song_info waits for them.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "now_playing",
+      "title": "Now playing"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tonearm/card.html"
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Everything Tonearm knows about a song: its tempo (bpm), key and Camelot key, sections and where it is sung, measured from its sound, and its credits (writers, producers). Times are in seconds. A song not analysed yet is analysed now, which can take half a minute.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "description": "Default the song playing.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "song_info",
+      "title": "About a song"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tonearm/card.html"
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "The song playing and the ones after it.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "get_queue",
+      "title": "Get the queue"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Searches YouTube Music. Every result has an id the other tools take.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "type": {
+            "description": "Default all.",
+            "enum": [
+              "all",
+              "songs",
+              "videos",
+              "albums",
+              "artists",
+              "playlists"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search",
+      "title": "Search"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tonearm/card.html"
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Shows songs, albums, artists or playlists to the user as a card with their covers, each playing with a click. Use it when you recommend music or the user asks to see some, once you have picked what to show; don't list them again in text.",
+      "inputSchema": {
+        "properties": {
+          "ids": {
+            "description": "Ids from the other tools, in order. At most 50.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "title": {
+            "description": "A short heading, such as Songs for a rainy day.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "ids"
+        ],
+        "type": "object"
+      },
+      "name": "show_songs",
+      "title": "Show songs"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "The songs of an album, playlist or artist, by its id.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "limit": {
+            "description": "Default 100.",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "list_songs",
+      "title": "List songs"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "The playlists in the user's library.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_playlists",
+      "title": "List playlists"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Songs the user played lately and the artists they play most.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "listening_history",
+      "title": "Listening history"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Plays songs, an album, a playlist or an artist, in place of the queue: what plays now stops. Several ids play in the order given. One song goes on with similar songs after it. To mix from the song playing into another, use add_to_queue with next and mix instead, which keeps it playing.",
+      "inputSchema": {
+        "properties": {
+          "ids": {
+            "description": "Ids from the other tools.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "mix": {
+            "description": "Mixes each song into the next like a DJ, through their transitions. Default false, but a playlist with mix mode on always mixes.",
+            "type": "boolean"
+          },
+          "shuffle": {
+            "description": "Plays them in a random order. Default false.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "name": "play",
+      "title": "Play"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Adds songs to the queue without stopping what plays. With next and mix, the song playing mixes into the first one added, like a DJ, through their transition (set_transition changes it).",
+      "inputSchema": {
+        "properties": {
+          "ids": {
+            "description": "Song ids, in order. At most 50.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "mix": {
+            "description": "Mixes each song into the next from here on, as play's mix does, without restarting the song playing. Default false.",
+            "type": "boolean"
+          },
+          "next": {
+            "description": "Right after the song playing, rather than after others queued by hand. Default false.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "name": "add_to_queue",
+      "title": "Add to queue"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Takes songs after the one playing out of the queue. Each id takes out the next time it comes up.",
+      "inputSchema": {
+        "properties": {
+          "ids": {
+            "description": "Song ids from get_queue. At most 50.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "name": "remove_from_queue",
+      "title": "Remove from the queue"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Plays, pauses or skips.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "play",
+              "pause",
+              "next",
+              "previous"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "control",
+      "title": "Control playback"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Moves to a place in the song playing.",
+      "inputSchema": {
+        "properties": {
+          "seconds": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "seconds"
+        ],
+        "type": "object"
+      },
+      "name": "seek",
+      "title": "Seek"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Sets Tonearm's volume.",
+      "inputSchema": {
+        "properties": {
+          "percent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "percent"
+        ],
+        "type": "object"
+      },
+      "name": "set_volume",
+      "title": "Set the volume"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Likes a song, or takes the like back.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "description": "Default the song playing.",
+            "type": "string"
+          },
+          "liked": {
+            "description": "False takes the like back. Default true.",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "like_song",
+      "title": "Like a song"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tonearm/card.html"
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Makes a private playlist in the user's library.",
+      "inputSchema": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "ids": {
+            "description": "Song ids, in order.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "name": "create_playlist",
+      "title": "Create a playlist"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Adds songs to one of the user's playlists. Songs already in it are skipped.",
+      "inputSchema": {
+        "properties": {
+          "ids": {
+            "description": "Song ids, in order.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "playlist_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "playlist_id",
+          "ids"
+        ],
+        "type": "object"
+      },
+      "name": "add_to_playlist",
+      "title": "Add to a playlist"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Turns mix mode on or off for a playlist. With it on, the playlist's songs mix into each other like a DJ set, through their transitions.",
+      "inputSchema": {
+        "properties": {
+          "on": {
+            "type": "boolean"
+          },
+          "playlist_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "playlist_id",
+          "on"
+        ],
+        "type": "object"
+      },
+      "name": "set_mix_mode",
+      "title": "Set mix mode"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Puts songs in an order where each mixes well into the next, by tempo, key and energy. Changes nothing itself: play them with mix true, or make a playlist of them. Songs Tonearm hasn't analysed yet come back apart and are analysed now; ask again in a minute or two to place them.",
+      "inputSchema": {
+        "properties": {
+          "build_up": {
+            "description": "Starts with the calmest song and builds. Default false.",
+            "type": "boolean"
+          },
+          "ids": {
+            "description": "Song ids, or one playlist's or album's id. The first song starts.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "name": "order_to_mix",
+      "title": "Order songs to mix well"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "description": "How one song mixes into another: each song's tempo, key, sections and where it is sung, then the transition between them as it would play. Read it before set_transition. All times are in seconds.",
+      "inputSchema": {
+        "properties": {
+          "from_id": {
+            "description": "The song going out.",
+            "type": "string"
+          },
+          "to_id": {
+            "description": "The song coming in.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_id",
+          "to_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_transition",
+      "title": "Get a transition"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tonearm/card.html"
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Makes or changes the transition from one song into another and saves it. It plays when the two songs follow each other in a playlist with mix mode on, or when played with mix true. What is left out stays as it is; a style starts over from that style. You can't hear the result, so play it to the user with preview_transition and change it by what they say.",
+      "inputSchema": {
+        "properties": {
+          "bars": {
+            "description": "How long it lasts. 0 is automatic. A longer one starts earlier and ends in the same place, unless starts_at is given too.",
+            "enum": [
+              0,
+              2,
+              4,
+              8,
+              16
+            ],
+            "type": "integer"
+          },
+          "beat_match": {
+            "description": "Lines the beats up, changing the new song's speed.",
+            "type": "boolean"
+          },
+          "effect": {
+            "description": "An effect on the old song as it goes.",
+            "enum": [
+              "Reverb out center",
+              "Reverb cut end",
+              "Reverb out end",
+              "Delay ½ cut end",
+              "Delay ¾ cut end",
+              "Echo ½ cut end",
+              "Echo ½ out end",
+              "Echo ¾ cut end",
+              "Echo ¾ out end",
+              "Echo 1 cut end",
+              "Echo 1 out end",
+              "None"
+            ],
+            "type": "string"
+          },
+          "eq": {
+            "description": "What the bass, mids and highs do.",
+            "enum": [
+              "Center bass swap",
+              "End bass swap",
+              "Start bass swap",
+              "3-band fade",
+              "Quick bass cut",
+              "Long bass cut",
+              "Start fade out",
+              "Bass fade out",
+              "None"
+            ],
+            "type": "string"
+          },
+          "filter": {
+            "description": "A filter sweep. In is the new song, out the old one.",
+            "enum": [
+              "Low pass filter out",
+              "Low pass filter in",
+              "Low pass filter in low pass filter out",
+              "Low pass filter in high pass filter out",
+              "High pass filter out",
+              "High pass filter in",
+              "High pass filter in high pass filter out",
+              "High pass filter in low pass filter out",
+              "High pass filter half out",
+              "Noise out end",
+              "None"
+            ],
+            "type": "string"
+          },
+          "from_id": {
+            "description": "The song going out.",
+            "type": "string"
+          },
+          "key_lock": {
+            "description": "Keeps the new song's pitch as its speed changes.",
+            "type": "boolean"
+          },
+          "loop": {
+            "description": "Loops the old song's last beats through the mix.",
+            "enum": [
+              "1 beat loop",
+              "2 beat loop",
+              "4 beat loop",
+              "8 beat loop",
+              "16 beat loop",
+              "None"
+            ],
+            "type": "string"
+          },
+          "new_song_from": {
+            "description": "Where in the new song it comes in. Lands on the nearest beat.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "replace": {
+            "description": "Needed to change a transition the user made by hand. Only with their say so.",
+            "type": "boolean"
+          },
+          "starts_at": {
+            "description": "Where in the old song the mix starts. Lands on the nearest beat; a section's start suits best.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "style": {
+            "description": "Auto is Tonearm's own choice for the two songs. Blend swaps the bass halfway. Sweep does too under filters, for keys that clash. Rise thins the old song out. Fade is a plain crossfade, for songs that don't beat match. Cut swaps on the downbeat.",
+            "enum": [
+              "Auto",
+              "Fade",
+              "Blend",
+              "Sweep",
+              "Rise",
+              "Cut"
+            ],
+            "type": "string"
+          },
+          "to_id": {
+            "description": "The song coming in.",
+            "type": "string"
+          },
+          "volume": {
+            "description": "How the volumes cross.",
+            "enum": [
+              "Smooth crossfade",
+              "Overlap",
+              "Fade in fade out",
+              "Cut in fade out",
+              "Fade in cut out",
+              "Center cut",
+              "Crossfade",
+              "Fade in fast out",
+              "Cut on the beat"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_id",
+          "to_id"
+        ],
+        "type": "object"
+      },
+      "name": "set_transition",
+      "title": "Make a transition"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Plays the transition between two songs, from a few seconds before it. It stops what is playing; the queue goes on after the two songs.",
+      "inputSchema": {
+        "properties": {
+          "from_id": {
+            "description": "The song going out.",
+            "type": "string"
+          },
+          "to_id": {
+            "description": "The song coming in.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_id",
+          "to_id"
+        ],
+        "type": "object"
+      },
+      "name": "preview_transition",
+      "title": "Preview a transition"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Only for the buttons on Tonearm's card in the chat. Assistants use control and seek.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "toggle",
+              "next",
+              "previous",
+              "seek",
+              "jump"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seconds": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "shown": {
+            "description": "The answer a card is for: its tool, arguments and text.",
+            "type": "object"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "card_player",
+      "title": "Player buttons"
+    }
+  ],
+  "versions": [
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05"
+  ]
+}

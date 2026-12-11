@@ -106,7 +106,7 @@ fn main() {
     let profile = args.first().cloned().unwrap_or_default();
     store::set_home(std::path::PathBuf::from(profile));
 
-    let Some(connect) = Connect::start(env!("CARGO_PKG_VERSION"), true) else {
+    let Some(connect) = Connect::start(env!("CARGO_PKG_VERSION"), true, "") else {
         println!("this profile is not signed in");
         return;
     };

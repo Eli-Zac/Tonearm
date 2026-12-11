@@ -23,7 +23,28 @@ const SWEEP_MS = 30_000;
 // move off: the move takes over from its last state at once.
 const QUIET_MS = 20_000;
 
-const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add"]);
+const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add", "remove", "move"]);
+
+// AI assistants through the cloud (docs/assistants-cloud.md). A device's
+// answer to a call may be as long as the local server takes one.
+const MAX_REPLY = 1024 * 1024;
+// How long a call waits for the device, as the local server does.
+const ASSISTANT_WAIT_MS = 120_000;
+// How long a command to the phone waits for its state to say it's done.
+const PHONE_WAIT_MS = 3_000;
+const MOST_QUEUED = 50;
+const SONG_ID = /^[A-Za-z0-9_-]{11}$/;
+const NOT_OPEN = "Tonearm isn't open. Ask the user to open it, then try again.";
+const NO_ANSWER = "Tonearm didn't answer.";
+/** Who asked for a move an assistant started: no device, so told nothing. */
+const ASSISTANT = "assistant";
+
+/** A tool call through the cloud: what it answers with. */
+interface AssistantAnswer {
+  ok?: string;
+  error?: string;
+  card?: unknown;
+}
 
 const TIMEOUT = "the other device didn't start playing in time";
 const OFFLINE = "the other device went offline";
@@ -43,6 +64,11 @@ interface Info {
   library?: { url: string; key: string; count: number };
   /** When the hub last heard from the socket, other than a ping. */
   seen?: number;
+  /**
+   * The AI assistant calls it runs through the cloud: "full" (every tool,
+   * the desktop) or "basic" (the basic controls as commands, the phone).
+   */
+  assistant?: string;
   /** Dropped by the hub for being silent; no longer counts as online. */
   dropped?: boolean;
 }
@@ -101,6 +127,15 @@ export class ConnectHub extends DurableObject {
   declare env: any;
   /** Messages each socket sent lately, for the rate limit. Lost on hibernation, which is fine. */
   private sent = new Map<any, number[]>();
+  /**
+   * Assistant calls waiting on a device, by call id. An open call keeps the
+   * hub awake, so these aren't lost to hibernation.
+   */
+  private calls = new Map<string, { device: string; done: (answer: AssistantAnswer) => void }>();
+  /** Commands from an assistant waiting for the phone's next state, by device. */
+  private stateWaits = new Map<string, Array<() => void>>();
+  /** An assistant's move under way, waiting to hear how it ended (null: done). */
+  private assistantMove: ((failed: string | null) => void) | null = null;
 
   constructor(ctx: any, env: any) {
     super(ctx, env);
@@ -266,6 +301,7 @@ export class ConnectHub extends DurableObject {
 
   /** Drops a device the hub can no longer hear: closes its sockets, forgets what it played, and tells the others. */
   private async dropSilent(id: string) {
+    for (const call of [...this.calls.values()]) if (call.device === id) call.done({ error: NO_ANSWER });
     for (const ws of this.sockets(id)) {
       const info: Info | null = ws.deserializeAttachment();
       if (info) ws.serializeAttachment({ ...info, dropped: true });
@@ -277,11 +313,38 @@ export class ConnectHub extends DurableObject {
     this.broadcastDevices();
   }
 
+  /**
+   * Starts moving what plays on `from` to `to`, for `by` (a device, or
+   * ASSISTANT): the reason it can't, or null once it has begun.
+   */
+  private async startTransfer(from: string, to: string, by: string): Promise<string | null> {
+    const storage = this.ctx.storage;
+    const now = Date.now();
+    if (await storage.get("transfer")) return "a move is already under way";
+    if (!this.isOnline(from) || !(await storage.get(`state:${from}`))) return "nothing is playing there";
+    const target = this.devices().find((d) => d.id === to);
+    if (!target || !target.can_play) return "that device can't play";
+    if (to === from) return "it is already playing there";
+    const transfer: Transfer = { from, to, by, stage: "giving", started: now, deadline: now + TRANSFER_MS };
+    await storage.put("transfer", transfer);
+    // Gone quiet, as a phone put away does: it can't hand off, so the
+    // move takes over from what it last played.
+    if (this.quietFor(from, now) > QUIET_MS && (await this.takeOverFromState(transfer, now))) {
+      await this.dropSilent(from);
+      await this.armAlarm();
+      return null;
+    }
+    await this.armAlarm();
+    this.toDevice(from, { type: "give_up", to, to_name: target.name });
+    return null;
+  }
+
   /** Gives up a move: the device that was giving up carries on, and whoever asked is told why. */
   private async failTransfer(reason: string) {
     const transfer: Transfer | undefined = await this.ctx.storage.get("transfer");
     if (!transfer) return;
     await this.ctx.storage.delete("transfer");
+    this.endAssistantMove(reason);
     this.toDevice(transfer.from, { type: "carry_on" });
     this.toDevice(transfer.by, { type: "error", error: reason });
     if (transfer.stage === "taking") this.toDevice(transfer.to, { type: "take_over_cancelled" });
@@ -294,6 +357,15 @@ export class ConnectHub extends DurableObject {
     if (url.pathname === "/online" && req.method === "GET") {
       const ids = new Set(this.sockets().map((ws) => this.ctx.getTags(ws)[0]));
       return reply({ devices: ids.size });
+    }
+
+    // From assistants.ts: an AI assistant's tool call, for a device to run.
+    if (url.pathname === "/assistant" && req.method === "POST") {
+      const input: any = await req.json();
+      const tool = String(input?.tool ?? "");
+      const args = input?.arguments && typeof input.arguments === "object" ? input.arguments : {};
+      const client = String(input?.client ?? "").slice(0, 60) || "AI assistant";
+      return reply(await this.assistantCall(tool, args, client));
     }
 
     // From friends.ts: a message for every device of this account.
@@ -362,8 +434,192 @@ export class ConnectHub extends DurableObject {
     return reply({ error: "not found" }, 404);
   }
 
+  /**
+   * The online device of `kind` an assistant's call goes to: the one playing,
+   * else the one heard from last. Null for none.
+   */
+  private async assistantDevice(kind: string): Promise<Info | null> {
+    const now = Date.now();
+    const able = this.devices().filter((d) => d.assistant === kind);
+    if (!able.length) return null;
+    const states = await this.states();
+    const playing = able.find((d) => (states[d.id]?.state as any)?.playing === true);
+    if (playing) return playing;
+    return able.sort((a, b) => this.quietFor(a.id, now) - this.quietFor(b.id, now))[0];
+  }
+
+  /** Carries out an assistant's tool call on the best device for it. */
+  private async assistantCall(tool: string, args: any, client: string): Promise<AssistantAnswer> {
+    // The hub's own tools: the account's devices, which only it sees.
+    if (tool === "list_devices") return this.listDevices();
+    if (tool === "play_on") return this.playOn(String(args.device ?? ""));
+    const computer = await this.assistantDevice("full");
+    if (computer) return this.callDevice(computer.id, tool, args);
+    const phone = await this.assistantDevice("basic");
+    if (phone) return this.phoneCall(phone, tool, args, client);
+    return { error: NOT_OPEN };
+  }
+
+  /** The device whose music an assistant means: the one playing, else the one paused last. */
+  private async playingDevice(): Promise<Info | null> {
+    const states = await this.states();
+    const withSong = this.devices().filter((d) => (states[d.id]?.state as any)?.song);
+    const playing = withSong.find((d) => (states[d.id].state as any).playing === true);
+    return playing ?? withSong.sort((a, b) => states[b.id].at - states[a.id].at)[0] ?? null;
+  }
+
+  /** list_devices: the account's devices online, and what each plays. */
+  private async listDevices(): Promise<AssistantAnswer> {
+    const devices = this.devices();
+    if (!devices.length) return { error: NOT_OPEN };
+    const states = await this.states();
+    const lines = devices.map((d) => {
+      const state: any = states[d.id]?.state;
+      const song = state?.song;
+      const what = !song
+        ? d.can_play ? "nothing playing" : "can't play"
+        : `${state.playing === true ? "playing" : "paused on"} ${song.title}${song.subtitle ? ` by ${song.subtitle}` : ""}`;
+      return `- ${d.name} (${d.kind || "device"}): ${what}`;
+    });
+    return { ok: `Devices online:\n${lines.join("\n")}` };
+  }
+
+  /** The online device that can play whose name best matches `asked`, or why none does. */
+  private deviceNamed(asked: string): Info | string {
+    const able = this.devices().filter((d) => d.can_play);
+    const names = able.map((d) => d.name).join(", ");
+    const fold = (s: string) => s.toLowerCase().replace(/[’']/g, "").trim();
+    const want = fold(asked);
+    if (!want) return `Name a device: ${names}.`;
+    const exact = able.filter((d) => fold(d.name) === want);
+    const close = exact.length ? exact : able.filter((d) => fold(d.name).includes(want) || want.includes(fold(d.name)));
+    // "Eli's phone": the only phone, when no name matches.
+    const found = close.length ? close : able.filter((d) => d.kind && want.includes(d.kind));
+    if (found.length === 1) return found[0];
+    if (!found.length) return `No device online is called ${asked}. Online: ${names || "none"}.`;
+    return `More than one device matches ${asked}: ${found.map((d) => d.name).join(", ")}.`;
+  }
+
+  /** play_on: moves what's playing to another device, as the Devices panel does. */
+  private async playOn(asked: string): Promise<AssistantAnswer> {
+    const target = this.deviceNamed(asked);
+    if (typeof target === "string") return { error: target };
+    const from = await this.playingDevice();
+    if (!from) return { error: "Nothing is playing to move." };
+    if (from.id === target.id) return { ok: `Already playing on ${target.name}.` };
+    if (this.assistantMove) return { error: "A move is already under way." };
+    const ended = new Promise<string | null>((resolve) => {
+      // The move gives up on its own after its two steps.
+      const timer = setTimeout(() => this.endAssistantMove(TIMEOUT), 2 * TRANSFER_MS + 2_000);
+      this.assistantMove = (failed) => {
+        clearTimeout(timer);
+        resolve(failed);
+      };
+    });
+    const refused = await this.startTransfer(from.id, target.id, ASSISTANT);
+    if (refused) this.endAssistantMove(refused);
+    const failed = await ended;
+    if (failed) return { error: `${failed.charAt(0).toUpperCase()}${failed.slice(1)}.` };
+    return { ok: `Moved from ${from.name} to ${target.name}.` };
+  }
+
+  /** Tells an assistant's move, if one waits, how it ended. */
+  private endAssistantMove(failed: string | null) {
+    const done = this.assistantMove;
+    this.assistantMove = null;
+    done?.(failed);
+  }
+
+  /** Sends a call down a device's socket and waits for its answer. */
+  private callDevice(device: string, tool: string, args: any): Promise<AssistantAnswer> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish({ error: NO_ANSWER }), ASSISTANT_WAIT_MS);
+      const finish = (answer: AssistantAnswer) => {
+        clearTimeout(timer);
+        this.calls.delete(id);
+        resolve(answer);
+      };
+      this.calls.set(id, { device, done: finish });
+      this.toDevice(device, { type: "assistant_call", id, tool, arguments: args });
+    });
+  }
+
+  /** Waits up to PHONE_WAIT_MS for device `id` to send its state; true if it did. */
+  private nextState(id: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), PHONE_WAIT_MS);
+      const list = this.stateWaits.get(id) ?? [];
+      list.push(() => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+      this.stateWaits.set(id, list);
+    });
+  }
+
+  /** A command from an assistant, as another device would send it. */
+  private assistantCommand(to: string, client: string, command: string, args: unknown) {
+    this.toDevice(to, { type: "command", from: "assistant", from_name: client, command, args });
+  }
+
+  /**
+   * The basic controls an assistant may use with only a phone online, sent
+   * as the commands the phone takes from other devices
+   * (docs/assistants-cloud.md, "Phone fallback").
+   */
+  private async phoneCall(phone: Info, tool: string, args: any, client: string): Promise<AssistantAnswer> {
+    const kept: Kept | undefined = await this.ctx.storage.get(`state:${phone.id}`);
+    const state: any = kept?.state ?? null;
+    const sent = async (done: string): Promise<AssistantAnswer> =>
+      (await this.nextState(phone.id)) ? { ok: done } : { ok: `Sent to ${phone.name}.` };
+
+    if (tool === "control") {
+      const action = String(args.action ?? "");
+      if (!["play", "pause", "next", "previous"].includes(action)) return { error: "The action is play, pause, next or previous." };
+      if (!state?.song) return { error: "Nothing is in the queue." };
+      if (action === "play" && state.playing === true) return { ok: "Already playing." };
+      if (action === "pause" && state.playing !== true) return { ok: "Already paused." };
+      const waiting = sent("Done.");
+      this.assistantCommand(phone.id, client, action, {});
+      return waiting;
+    }
+
+    if (tool === "set_volume") {
+      const percent = Number(args.percent);
+      if (!Number.isFinite(percent)) return { error: "No percent given." };
+      // A phone keeps its volume to itself, so its state has none.
+      if (typeof state?.volume !== "number") return { error: "The device playing keeps its volume to itself." };
+      const level = Math.min(Math.max(percent, 0), 100);
+      const waiting = sent(`Volume at ${Math.round(level)}%.`);
+      this.assistantCommand(phone.id, client, "volume", { level: level / 100 });
+      return waiting;
+    }
+
+    if (tool === "add_to_queue") {
+      const ids: string[] = (Array.isArray(args.ids) ? args.ids : []).map((id: unknown) => String(id).trim()).filter(Boolean);
+      if (!ids.length) return { error: "No ids given." };
+      if (ids.length > MOST_QUEUED) return { error: "At most 50 songs at a time." };
+      if (args.mix === true) return { error: "Mixing in needs Tonearm on a Windows computer." };
+      const wrong = ids.find((id) => !SONG_ID.test(id));
+      if (wrong) return { error: `${wrong} isn't a song's id. Search for the song first.` };
+      const next = args.next === true;
+      // Each goes right after the song playing, so the last goes in first.
+      const order = next ? [...ids].reverse() : ids;
+      const waiting = sent(`Added ${ids.length} to the queue.`);
+      for (const id of order) this.assistantCommand(phone.id, client, "add", { item: { video_id: id }, next });
+      return waiting;
+    }
+
+    return {
+      error: `This needs Tonearm open on a Windows computer. With only ${phone.name} online, Tonearm can play, pause, skip, change the volume and queue songs.`,
+    };
+  }
+
   async webSocketMessage(ws: any, raw: string | ArrayBuffer) {
-    if (typeof raw !== "string" || raw.length > MAX_MESSAGE) {
+    // An answer to an assistant's call may be as long as the local server takes.
+    const long = typeof raw === "string" && raw.length <= MAX_REPLY && raw.includes('"assistant_reply"');
+    if (typeof raw !== "string" || (raw.length > MAX_MESSAGE && !long)) {
       this.send(ws, { type: "error", error: "message too large" });
       return;
     }
@@ -400,10 +656,12 @@ export class ConnectHub extends DurableObject {
 
     switch (type) {
       case "hello": {
+        const assistant = ["full", "basic"].includes(message.assistant) ? message.assistant : undefined;
         ws.serializeAttachment({
           ...me,
           version: String(message.version ?? "").slice(0, 40),
           can_play: message.can_play !== false,
+          assistant,
         });
         this.broadcastDevices();
         return;
@@ -480,11 +738,18 @@ export class ConnectHub extends DurableObject {
         if (state === null) await storage.delete(`state:${me.id}`);
         else await storage.put(`state:${me.id}`, { state, at: now } as Kept);
         this.broadcast({ type: "state", from: me.id, state, state_at: now }, ws);
+        // Commands from an assistant waiting to hear they were done.
+        const waits = this.stateWaits.get(me.id);
+        if (waits) {
+          this.stateWaits.delete(me.id);
+          for (const wake of waits) wake();
+        }
         await this.activityChanged();
         // The device a move was waiting for has started: the move is done.
         const transfer: Transfer | undefined = await storage.get("transfer");
         if (transfer && transfer.stage === "taking" && me.id === transfer.to && state !== null) {
           await storage.delete("transfer");
+          this.endAssistantMove(null);
           this.toDevice(transfer.from, { type: "released", to: me.id });
         }
         return;
@@ -521,36 +786,17 @@ export class ConnectHub extends DurableObject {
 
       // Moves what `from` plays to `to`; `from` stops once `to` plays.
       case "transfer": {
-        const from = String(message.from ?? "");
-        const to = String(message.to ?? "");
-        if (await storage.get("transfer")) {
-          this.send(ws, { type: "error", error: "a move is already under way" });
-          return;
-        }
-        if (!this.isOnline(from) || !(await storage.get(`state:${from}`))) {
-          this.send(ws, { type: "error", error: "nothing is playing there" });
-          return;
-        }
-        const target = this.devices().find((d) => d.id === to);
-        if (!target || !target.can_play) {
-          this.send(ws, { type: "error", error: "that device can't play" });
-          return;
-        }
-        if (to === from) {
-          this.send(ws, { type: "error", error: "it is already playing there" });
-          return;
-        }
-        const transfer: Transfer = { from, to, by: me.id, stage: "giving", started: now, deadline: now + TRANSFER_MS };
-        await storage.put("transfer", transfer);
-        // Gone quiet, as a phone put away does: it can't hand off, so the
-        // move takes over from what it last played.
-        if (this.quietFor(from, now) > QUIET_MS && (await this.takeOverFromState(transfer, now))) {
-          await this.dropSilent(from);
-          await this.armAlarm();
-          return;
-        }
-        await this.armAlarm();
-        this.toDevice(from, { type: "give_up", to, to_name: target.name });
+        const refused = await this.startTransfer(String(message.from ?? ""), String(message.to ?? ""), me.id);
+        if (refused) this.send(ws, { type: "error", error: refused });
+        return;
+      }
+
+      // A device's answer to an assistant's call (see callDevice).
+      case "assistant_reply": {
+        const call = this.calls.get(String(message.id ?? ""));
+        if (!call || call.device !== me.id) return;
+        if (typeof message.ok === "string") call.done({ ok: message.ok, card: message.card ?? null });
+        else call.done({ error: typeof message.error === "string" ? message.error : NO_ANSWER });
         return;
       }
 
@@ -582,6 +828,10 @@ export class ConnectHub extends DurableObject {
   async webSocketClose(ws: any) {
     this.sent.delete(ws);
     const info: Info | null = ws.deserializeAttachment();
+    // Calls waiting on a device that left end now, not after the wait.
+    if (info && !this.isOnline(info.id, (s: any) => s === ws)) {
+      for (const call of [...this.calls.values()]) if (call.device === info.id) call.done({ error: NO_ANSWER });
+    }
     // Already dropped for silence, and forgotten then.
     if (!info || info.dropped) return;
     const left = (s: any) => s === ws;

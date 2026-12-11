@@ -122,7 +122,7 @@ fn main() {
         return;
     }
 
-    let Some(connect) = Connect::start("friends-example", true) else {
+    let Some(connect) = Connect::start("friends-example", true, "") else {
         eprintln!("this profile isn't signed in");
         return;
     };

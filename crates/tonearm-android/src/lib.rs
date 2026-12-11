@@ -401,6 +401,10 @@ impl Tonearm {
         resume::check_elsewhere(Arc::downgrade(&tonearm));
         // Tonearm Connect, when signed in to a Tonearm account.
         connect::remember(Arc::downgrade(&tonearm));
+        let me = Arc::downgrade(&tonearm);
+        tonearm_core::analysis_share::name_songs_with(move |id| {
+            me.upgrade().and_then(|t| tonearm_core::analysis_share::look_up_name(&t.client, id))
+        });
         connect::begin();
         friends::begin();
         stealth::begin();
@@ -828,7 +832,12 @@ impl Tonearm {
     /// Moves the song at `from` in the queue to `to`, as a row dragged in
     /// the queue view. The song playing carries on.
     pub fn move_in_queue(&self, from: u32, to: u32) {
-        if self.party_remote_move(from as usize, to as usize) || self.connect_remote_view().is_some() {
+        if self.party_remote_move(from as usize, to as usize) {
+            return;
+        }
+        if self.connect_remote_view().is_some() {
+            self.connect_remote_move(from as usize, to as usize);
+            self.changed();
             return;
         }
         self.queue.lock().unwrap().move_item(from as usize, to as usize);

@@ -336,6 +336,17 @@ impl Tonearm {
 
     // --------------------------------------------------------- connections
 
+    /// The account's AI assistants switch (docs/assistants-cloud.md): with
+    /// no Windows computer online, assistants use this phone's basic controls.
+    pub fn assistants_on(&self) -> bool {
+        tonearm_core::settings::assistants_on()
+    }
+
+    /// Then Kotlin syncs settings, so the account takes it up.
+    pub fn set_assistants_on(&self, on: bool) {
+        tonearm_core::settings::set_assistants_on(on);
+    }
+
     pub fn connections(&self) -> Connections {
         let s = self.service_settings.lock().unwrap();
         let link = tonearm_core::discord_link::cached();

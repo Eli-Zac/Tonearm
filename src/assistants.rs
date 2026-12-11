@@ -31,8 +31,6 @@ use tonearm_core::mix_editor;
 
 /// Where the open Tonearm listens, and the key to it.
 const LINK: &str = "mcp-link";
-/// The setting.
-const ON: &str = "mcp-on";
 /// The longest call taken, in bytes.
 const LONGEST: u64 = 1 << 20;
 /// The page a chat app shows a tool's answer on (MCP Apps), and where in
@@ -58,6 +56,8 @@ const COVER_HOSTS: [&str; 8] = [
 /// The MCP versions spoken, newest first. They don't differ in what is
 /// used here.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// What the assistant is told about Tonearm as it connects.
+const INSTRUCTIONS: &str = "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.";
 /// The most songs one call plays or adds.
 const MOST_SONGS: usize = 500;
 /// The most songs one call puts in order.
@@ -66,8 +66,9 @@ const MOST_ORDERED: usize = 100;
 /// call after a minute.
 const ANALYSIS_WAIT: Duration = Duration::from_secs(40);
 
+/// The account's switch signed in, this computer's own signed out.
 pub fn is_on() -> bool {
-    store::load(ON).is_some_and(|text| text.trim() == "1")
+    tonearm_core::settings::assistants_on()
 }
 
 // ------------------------------------------------------------------ tools
@@ -237,7 +238,7 @@ fn answer(line: &str, call: impl Fn(&str, &Value) -> Result<Reply, String>) -> O
                 "protocolVersion": VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]),
                 "capabilities": { "tools": {}, "resources": {} },
                 "serverInfo": { "name": "tonearm", "title": "Tonearm", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.",
+                "instructions": INSTRUCTIONS,
             })
         }
         "ping" => json!({}),
@@ -313,7 +314,7 @@ impl Link {
         store::save(LINK, &json!({ "port": port, "key": key }).to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let tools = Arc::new(Tools { client, seen: Mutex::default() });
+        let tools = shared_tools(&client);
         std::thread::Builder::new()
             .name("assistants".into())
             .spawn(move || {
@@ -325,22 +326,82 @@ impl Link {
                     let (tools, key) = (tools.clone(), key.clone());
                     let _ = std::thread::Builder::new()
                         .name("assistant-call".into())
-                        .spawn(move || take_call(stream, &key, |tool, arguments| {
-                            let text = tools.run(tool, arguments)?;
-                            // Claude keeps an answer's _meta from the card,
-                            // which then asks for what it shows.
-                            let shown = &arguments["shown"];
-                            let card = match shown["tool"].as_str().filter(|_| tool == "card_player") {
-                                Some(asked) => tools.card(asked, &shown["arguments"], shown["text"].as_str().unwrap_or_default()),
-                                None => tools.card(tool, arguments, &text),
-                            };
-                            let card = card.unwrap_or_default();
-                            Ok(Reply { text, card })
-                        }));
+                        .spawn(move || take_call(stream, &key, |tool, arguments| run_call(&tools, tool, arguments, false)));
                 }
             })
             .map_err(|e| e.to_string())?;
         Ok(Link { port, stop })
+    }
+}
+
+/// The one set of tools for the local server and calls through the cloud,
+/// so both know what was listed to the assistant.
+fn shared_tools(client: &Arc<Client>) -> Arc<Tools> {
+    static TOOLS: std::sync::OnceLock<Arc<Tools>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| Arc::new(Tools { client: client.clone(), seen: Mutex::default() })).clone()
+}
+
+/// The tools whose card is the player, which polls: calls through the cloud
+/// go without it (docs/assistants-cloud.md, "Cards").
+const PLAYER_CARDS: [&str; 3] = ["now_playing", "play", "card_player"];
+
+/// Carries out one tool call, from the local server or (`cloud`) the cloud,
+/// and makes its card.
+fn run_call(tools: &Tools, tool: &str, arguments: &Value, cloud: bool) -> Result<Reply, String> {
+    let text = tools.run(tool, arguments)?;
+    // Claude keeps an answer's _meta from the card, which then asks for
+    // what it shows.
+    let shown = &arguments["shown"];
+    let (asked, arguments, said) = match shown["tool"].as_str().filter(|_| tool == "card_player") {
+        Some(asked) => (asked, &shown["arguments"], shown["text"].as_str().unwrap_or_default()),
+        None => (tool, arguments, text.as_str()),
+    };
+    let card = match cloud && PLAYER_CARDS.contains(&asked) {
+        true => None,
+        false => tools.card(asked, arguments, said),
+    };
+    Ok(Reply { text, card: card.unwrap_or_default() })
+}
+
+/// What the cloud server answers protocol messages with: the tools (the
+/// player card left out), the instructions, the MCP versions and where the
+/// card may load covers from. Kept in `server/src/assistant-tools.json`,
+/// which a test keeps the same as this.
+#[cfg(test)]
+fn cloud_description() -> Value {
+    let mut tools = tools();
+    for tool in tools.as_array_mut().into_iter().flatten() {
+        if PLAYER_CARDS[..2].iter().any(|name| tool["name"] == *name) {
+            if let Some(tool) = tool.as_object_mut() {
+                tool.remove("_meta");
+            }
+        }
+    }
+    json!({
+        "tools": tools,
+        "instructions": INSTRUCTIONS,
+        "versions": VERSIONS,
+        "cover_hosts": COVER_HOSTS,
+        "card_page": CARD_PAGE,
+        "card_type": CARD_TYPE,
+        "card_key": CARD,
+    })
+}
+
+impl App {
+    /// A tool call from an AI assistant through the cloud, sent down the
+    /// Tonearm Connect link: carried out off the UI thread, as the tools
+    /// wait on it, then answered on the same link.
+    pub(crate) fn assistant_call_from_cloud(self: &Rc<Self>, id: String, tool: String, arguments: Value) {
+        let tools = shared_tools(&self.client);
+        let _ = std::thread::Builder::new().name("assistant-cloud".into()).spawn(move || {
+            let reply = run_call(&tools, &tool, &arguments, true).map(|r| (r.text, r.card));
+            on_ui(move |app| {
+                if let Some(linked) = app.connect.borrow().as_ref() {
+                    linked.link.assistant_reply(&id, reply);
+                }
+            });
+        });
     }
 }
 
@@ -1315,8 +1376,66 @@ impl App {
     }
 
     pub(crate) fn set_assistants(self: &Rc<Self>, on: bool) {
-        // Saved at once: the assistant's copy reads it with every call.
-        let _ = store::save(ON, if on { "1" } else { "0" });
+        // Saved at once: the assistant's copy reads it with every call. The
+        // account's other devices follow at the next sync.
+        tonearm_core::settings::set_assistants_on(on);
+        self.sync_settings_soon();
+        self.assistants_follow();
+    }
+
+    /// The assistants connected to the account through the cloud, for the
+    /// page's list. None signed out.
+    pub(crate) fn assistants_list(self: &Rc<Self>) {
+        if tonearm_core::account::current().is_none() {
+            self.show_assistants(Vec::new());
+            return;
+        }
+        self.api.run(|| {
+            let list = tonearm_core::account::assistants();
+            on_ui(move |app| match list {
+                Ok(list) => app.show_assistants(list),
+                Err(message) => app.toast_problem(message),
+            });
+        });
+    }
+
+    fn show_assistants(&self, list: Vec<tonearm_core::account::ConnectedAssistant>) {
+        use slint::{ModelRc, VecModel};
+        use tonearm_core::words::ago;
+        *self.assistants_connected.borrow_mut() = list.iter().map(|a| a.id.clone()).collect();
+        let rows: Vec<crate::ConnectedAssistant> = list
+            .into_iter()
+            .map(|a| crate::ConnectedAssistant {
+                name: a.name.into(),
+                about: format!("Connected {} · last used {}", ago(a.created), ago(a.last_used)).into(),
+            })
+            .collect();
+        self.ui.set_assistants_connected(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// Disconnect: the assistant at `index` in the list has to sign in again.
+    pub(crate) fn assistants_disconnect(self: &Rc<Self>, index: usize) {
+        let Some(id) = self.assistants_connected.borrow().get(index).cloned() else { return };
+        self.api.run(move || {
+            let result = tonearm_core::account::disconnect_assistant(&id);
+            on_ui(move |app| {
+                match result {
+                    Ok(()) => app.toast("Disconnected"),
+                    Err(message) => app.toast_problem(message),
+                }
+                app.assistants_list();
+            });
+        });
+    }
+
+    /// The switch changed, here or through a sync: the local connection
+    /// opens or closes to match.
+    pub(crate) fn assistants_follow(self: &Rc<Self>) {
+        let on = is_on();
+        self.ui.set_assistants_on(on);
+        if on == self.assistants.borrow().is_some() {
+            return;
+        }
         self.assistants.borrow_mut().take();
         if on {
             self.assistants_open();
@@ -1324,11 +1443,16 @@ impl App {
     }
 
     /// The page's buttons: 0 adds Tonearm to Claude Desktop, 1 copies Claude
-    /// Code's command, 2 copies the setup other apps take.
+    /// Code's command, 2 copies the setup other apps take, 3 copies the
+    /// cloud connector's address.
     pub(crate) fn assistants_set_up(self: &Rc<Self>, which: i32) {
         self.disk.run(move || {
             let result = match which {
                 0 => add_to_claude_desktop().map(|_| (ToastIcon::Done, "Added to Claude Desktop. Quit Claude and open it again to use it.")),
+                3 => match crate::party::copy_text(&format!("{}/mcp", tonearm_core::account::server())) {
+                    true => Ok((ToastIcon::Link, "Address copied. Add it as a custom connector in Claude.")),
+                    false => Err("Could not copy it".into()),
+                },
                 _ => refresh_copy().and_then(|path| {
                     let text = if which == 1 {
                         format!("claude mcp add --scope user tonearm -- \"{}\" --mcp", path.display())
@@ -1427,6 +1551,35 @@ mod tests {
         assert!(with_tonearm("", path).is_ok());
         assert!(with_tonearm("{ broken", path).is_err());
         assert!(with_tonearm("[]", path).is_err());
+    }
+
+    /// The cloud server answers from `server/src/assistant-tools.json`.
+    /// `TONEARM_WRITE_TOOLS=1 cargo test` writes it afresh after a change.
+    #[test]
+    fn cloud_tool_list_is_current() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("server/src/assistant-tools.json");
+        let now = serde_json::to_string_pretty(&cloud_description()).unwrap() + "\n";
+        if std::env::var("TONEARM_WRITE_TOOLS").is_ok() {
+            std::fs::write(&path, &now).unwrap();
+        }
+        let kept = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(kept == now, "server/src/assistant-tools.json is out of date: run with TONEARM_WRITE_TOOLS=1");
+        // The one difference from the local list: no player card.
+        let cloud = cloud_description();
+        let local = tools();
+        let names = |list: &Value| list.as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>();
+        assert_eq!(names(&cloud["tools"]), names(&local));
+        for (cloud, local) in cloud["tools"].as_array().unwrap().iter().zip(local.as_array().unwrap()) {
+            match cloud["name"].as_str().unwrap() {
+                "now_playing" | "play" => {
+                    assert!(cloud["_meta"].is_null());
+                    let mut local = local.clone();
+                    local.as_object_mut().unwrap().remove("_meta");
+                    assert_eq!(cloud, &local);
+                }
+                _ => assert_eq!(cloud, local),
+            }
+        }
     }
 
     #[test]

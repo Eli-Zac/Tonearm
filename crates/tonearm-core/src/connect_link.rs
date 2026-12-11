@@ -62,6 +62,9 @@ pub enum Todo {
     Stealth(bool),
     /// Another device began making Tonearm DJ's mixes: Home shows the card.
     DjMaking,
+    /// An AI assistant's tool call through the cloud, for the desktop to
+    /// carry out and answer with [`Link::assistant_reply`].
+    AssistantCall { id: String, tool: String, arguments: Value },
 }
 
 /// The account's seat in a Party, as the hub keeps it.
@@ -145,6 +148,9 @@ pub enum Command {
     /// Remove from queue: the song at `index` among the next songs, taken
     /// out when it is still that song there.
     Remove { item: Item, index: usize },
+    /// A remote dragged a song in the queue: the song at `from` among the
+    /// next songs goes to `to`, when it is still that song there.
+    Move { item: Item, from: usize, to: usize },
 }
 
 impl Command {
@@ -176,6 +182,11 @@ impl Command {
             },
             "add" => Command::Add { item: party::song_from(&args["item"])?, next: args["next"].as_bool().unwrap_or(false) },
             "remove" => Command::Remove { item: party::song_from(&args["item"])?, index: args["index"].as_u64()? as usize },
+            "move" => Command::Move {
+                item: party::song_from(&args["item"])?,
+                from: args["from"].as_u64()? as usize,
+                to: args["to"].as_u64()? as usize,
+            },
             _ => return None,
         })
     }
@@ -479,9 +490,10 @@ pub struct Link {
 const SKIP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Link {
-    /// Connects as this device. None when it isn't signed in.
-    pub fn start(version: &str) -> Option<Link> {
-        Some(Link::with(Connect::start(version, true)?))
+    /// Connects as this device. None when it isn't signed in. `assistant`
+    /// as [`Connect::start`] takes it.
+    pub fn start(version: &str, assistant: &str) -> Option<Link> {
+        Some(Link::with(Connect::start(version, true, assistant)?))
     }
 
     fn with(live: Connect) -> Link {
@@ -517,6 +529,11 @@ impl Link {
     /// devices (`library_share::advert`).
     pub fn send_library(&self, library: Value) {
         self.live.send_library(library);
+    }
+
+    /// See [`Connect::assistant_reply`].
+    pub fn assistant_reply(&self, id: &str, reply: Result<(String, Value), String>) {
+        self.live.assistant_reply(id, reply);
     }
 
     pub fn set_party(&mut self, ticket: Option<&Ticket>) {
@@ -709,6 +726,7 @@ impl Link {
                 Event::Reconnecting => self.live_now = false,
                 Event::SignedOut => todo.push(Todo::SignedOut),
                 Event::Friends(update) => todo.push(Todo::Friends(update)),
+                Event::AssistantCall { id, tool, arguments } => todo.push(Todo::AssistantCall { id, tool, arguments }),
             }
         }
         todo
@@ -925,6 +943,26 @@ impl Link {
             }
         }
         self.remote_command("remove", json!({ "item": party::song_json(&item), "index": index - 1 }))
+    }
+
+    /// A drag in the queue while a remote: the song at `from` in
+    /// [`Remote::songs`] goes to `to` (neither 0, the one playing) in the view
+    /// at once, and the active device is asked to move it too.
+    pub fn remote_move(&mut self, from: usize, to: usize) -> bool {
+        let Some(remote) = self.remote.as_mut() else { return false };
+        let len = remote.songs.len();
+        if from == 0 || to == 0 || from >= len || to >= len || from == to {
+            return true;
+        }
+        let item = remote.songs.remove(from);
+        remote.songs.insert(to, item.clone());
+        if let Some(next) = remote.state["next"].as_array_mut() {
+            if from - 1 < next.len() && to - 1 < next.len() {
+                let song = next.remove(from - 1);
+                next.insert(to - 1, song);
+            }
+        }
+        self.remote_command("move", json!({ "item": party::song_json(&item), "from": from - 1, "to": to - 1 }))
     }
 
     /// A remote's play/pause button: the opposite of what the active device does.

@@ -47,7 +47,7 @@ fn main() {
         None
     } else {
         store::set_home(std::path::PathBuf::from(&profile));
-        match Link::start("party-account-test") {
+        match Link::start("party-account-test", "") {
             Some(link) => Some(link),
             None => {
                 println!("{profile} isn't signed in");

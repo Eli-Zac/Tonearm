@@ -374,6 +374,13 @@ export struct ConnectDevice {
 }
 
 // One of the Tonearm account's devices, for its list in Settings.
+// An AI assistant connected to the Tonearm account, for Settings.
+export struct ConnectedAssistant {
+    name: string,
+    // "Connected 3 days ago · last used 5 minutes ago"
+    about: string,
+}
+
 export struct AccountDevice {
     name: string,
     // "phone", "tablet" or "computer", for its icon.
@@ -9417,6 +9424,11 @@ export component AppWindow inherits Window {
     in-out property <bool> assistants-on;
     callback assistants-changed(bool);
     callback assistants-set-up(int);
+    // Assistants connected to the account through the cloud, each with a
+    // Disconnect button; refreshed as the page opens.
+    in property <[ConnectedAssistant]> assistants-connected;
+    callback assistants-page-open();
+    callback assistants-disconnect(int);
     // Discord's cover hover text adds the Last.fm play count. Off unless
     // turned on.
     in-out property <bool> discord-plays;
@@ -9446,6 +9458,9 @@ export component AppWindow inherits Window {
     changed settings-page => {
         if root.settings-page == 6 {
             root.tonearm-open();
+        }
+        if root.settings-page == 11 {
+            root.assistants-page-open();
         }
     }
     in property <string> services-note;
@@ -12552,13 +12567,39 @@ export component AppWindow inherits Window {
                     SettingCard {
                         SettingRow {
                             title: "Let AI assistants control Tonearm";
-                            subtitle: "Ask Claude, or another assistant that supports MCP, to play music, change your queue, make a playlist or mix two songs together. It can see your queue, playlists and listening history, and can't delete songs or playlists. It works while Tonearm is open on this computer.";
+                            subtitle: "Ask Claude, or another assistant that supports MCP, to play music, change your queue, make a playlist or mix two songs together. It can see your queue, playlists and listening history, and can't delete songs or playlists."
+                                + (root.tonearm-email != "" ? " For all your devices on your Tonearm account." : " It works while Tonearm is open on this computer.");
                             Switch {
                                 on: root.assistants-on;
                                 toggled(on) => {
                                     root.assistants-on = on;
                                     root.assistants-changed(on);
                                 }
+                            }
+                        }
+                    }
+                    // Through the cloud (docs/assistants-cloud.md): developers
+                    // only until it opens to everyone.
+                    if root.assistants-on && root.developer && root.tonearm-email != "": SettingCard {
+                        SettingRow {
+                            title: "Claude connector";
+                            subtitle: "Works from Claude on the web, your phone or computer, while any of your devices has Tonearm open. In Claude, add a custom connector with this address, then sign in with your Tonearm account.";
+                            PillButton {
+                                text: "Copy address";
+                                primary: true;
+                                clicked => { root.assistants-set-up(3); }
+                            }
+                        }
+                    }
+                    if root.assistants-connected.length > 0: Section {
+                        title: "Connected assistants";
+                        for assistant[i] in root.assistants-connected: SettingRow {
+                            title: assistant.name;
+                            subtitle: assistant.about;
+                            PillButton {
+                                text: "Disconnect";
+                                danger: true;
+                                clicked => { root.assistants-disconnect(i); }
                             }
                         }
                     }

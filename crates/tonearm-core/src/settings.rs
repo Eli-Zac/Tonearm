@@ -120,6 +120,40 @@ pub fn set_connect_on(on: bool) {
     let _ = store::save("connect", if on { "1" } else { "0" });
 }
 
+/// The account's AI assistants switch, which syncs (docs/assistants-cloud.md).
+pub const ASSISTANTS: &str = "assistants";
+/// A computer's own switch, kept for the local MCP server signed out.
+const ASSISTANTS_HERE: &str = "mcp-on";
+
+/// Whether AI assistants may control Tonearm: the account's switch when
+/// signed in to a Tonearm account, this device's own when not. Off until
+/// turned on.
+pub fn assistants_on() -> bool {
+    let key = if crate::account::token().is_some() { ASSISTANTS } else { ASSISTANTS_HERE };
+    store::load(key).is_some_and(|text| text.trim() == "1")
+}
+
+/// Turns AI assistants on or off: for every device of the account when
+/// signed in (the next sync sends it), for this one alone when not.
+pub fn set_assistants_on(on: bool) {
+    let value = if on { "1" } else { "0" };
+    if crate::account::token().is_some() {
+        let _ = store::save(ASSISTANTS, value);
+    }
+    // Kept as well, so signing out leaves the switch as it was.
+    let _ = store::save(ASSISTANTS_HERE, value);
+}
+
+/// After a sync: an account with no switch yet starts on when this device
+/// had its own on before the switch was the account's. True if it did.
+pub(crate) fn adopt_assistants_switch() -> bool {
+    let had = store::load(ASSISTANTS_HERE).is_some_and(|text| text.trim() == "1");
+    if !had || store::load(ASSISTANTS).is_some() {
+        return false;
+    }
+    store::save(ASSISTANTS, "1").is_ok()
+}
+
 /// What the TV shows when casting to Tonearm's receiver: lyrics, album
 /// cover, song titles and the queue. Each is on until turned off, and
 /// syncs through the account as "1" or "0".

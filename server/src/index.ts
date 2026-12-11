@@ -9,10 +9,11 @@ import * as friends from "./friends";
 import * as transitions from "./transitions";
 import * as admin from "./admin";
 import * as mixReports from "./mix-reports";
+import * as assistants from "./assistants";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv {
+interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv, assistants.AssistantsEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
@@ -144,6 +145,12 @@ async function session(req: Request, env: Env): Promise<Session> {
 // POST /v1/auth/code {email}
 async function requestCode(req: Request, env: Env): Promise<Response> {
   const email = cleanEmail((await body(req)).email);
+  await sendSignInCode(env, email);
+  return json({ ok: true, expires_in: CODE_TTL_MS / 1000 });
+}
+
+/** Emails a sign-in code to `email`, within the limits on how often. */
+async function sendSignInCode(env: Env, email: string): Promise<void> {
   const now = Date.now();
 
   await env.DB.prepare("DELETE FROM code_sends WHERE at < ?").bind(now - 3_600_000).run();
@@ -178,17 +185,33 @@ async function requestCode(req: Request, env: Env): Promise<Response> {
     console.error("sending the sign-in code failed:", e);
     throw new Fail(502, "couldn't send the email; try again");
   }
-  return json({ ok: true, expires_in: CODE_TTL_MS / 1000 });
 }
 
 // POST /v1/auth/verify {email, code, device}
 async function verifyCode(req: Request, env: Env): Promise<Response> {
   const input = await body(req);
   const email = cleanEmail(input.email);
-  const code = String(input.code ?? "").replace(/\s/g, "");
   const name = String(input.device ?? "").trim().slice(0, 60) || "Device";
   const kind = deviceKind(input.kind);
   const model = String(input.model ?? "").trim().slice(0, 60);
+  const now = Date.now();
+  const account = { id: await checkSignInCode(env, email, String(input.code ?? "")) };
+  const deviceId = crypto.randomUUID();
+  const secret = token();
+  await env.DB.prepare(
+    "INSERT INTO devices (id, account_id, name, kind, model, token_hash, created, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(deviceId, account.id, name, kind, model, await sha256(secret), now, now)
+    .run();
+  return json({ token: secret, account_id: account.id, device_id: deviceId, email });
+}
+
+/**
+ * Checks an emailed sign-in code and uses it up. The account's id, made
+ * now if the address has none yet.
+ */
+async function checkSignInCode(env: Env, email: string, given: string): Promise<string> {
+  const code = given.replace(/\s/g, "");
   const now = Date.now();
   const wrong = new Fail(400, "that code isn't right or has expired");
 
@@ -206,14 +229,7 @@ async function verifyCode(req: Request, env: Env): Promise<Response> {
       .run();
     account = { id };
   }
-  const deviceId = crypto.randomUUID();
-  const secret = token();
-  await env.DB.prepare(
-    "INSERT INTO devices (id, account_id, name, kind, model, token_hash, created, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(deviceId, account.id, name, kind, model, await sha256(secret), now, now)
-    .run();
-  return json({ token: secret, account_id: account.id, device_id: deviceId, email });
+  return account.id;
 }
 
 const PAIR_TTL_MS = 5 * 60_000;
@@ -474,6 +490,7 @@ async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string
   if (!(version > 0 && version < 1000)) throw new Fail(400, "bad version");
   const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
   if (data.length > MAX_ANALYSIS) throw new Fail(413, "analysis too large");
+  await keepSongNames(env, [{ video_id: videoId, title: input.title, artist: input.artist }]);
   if (version < SHARED_ANALYZER) return json({ kept: false, reason: "only the computer app's analyses are shared" });
   const there: any = await env.DB.prepare("SELECT version FROM community_analyses WHERE video_id = ?").bind(videoId).first();
   if (there && there.version >= version) return json({ kept: false, reason: "already shared" });
@@ -486,6 +503,7 @@ async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string
     .first();
   if ((today?.n ?? 0) >= ANALYSES_PER_DAY) throw new Fail(429, "that's enough songs for today");
   await keepAnalysis(env, videoId, version, data, s.account_id, now);
+  await keepSongNames(env, [{ video_id: videoId, title: input.title, artist: input.artist }]);
   await env.DB.prepare(
     "INSERT INTO analysis_uploads (account_id, day, n) VALUES (?, ?, 1) ON CONFLICT (account_id, day) DO UPDATE SET n = n + 1",
   )
@@ -531,7 +549,58 @@ async function readAnalyses(s: Session, env: Env, url: URL): Promise<Response> {
       analyses[row.video_id] = { version: row.version, data: row.data };
     }
   }
-  return json({ analyses });
+  // Songs the dashboard has no name for, which the app names from its
+  // signed-in YouTube Music (writeSongNames): YouTube's public lookup
+  // can't name every song.
+  const sent = Object.keys(analyses);
+  let unnamed: string[] = [];
+  if (sent.length) {
+    const { results: named } = await env.DB.prepare(
+      `SELECT video_id FROM admin_songs WHERE video_id IN (${sent.map(() => "?").join(",")}) AND title IS NOT NULL`,
+    )
+      .bind(...sent)
+      .all();
+    const have = new Set((named as any[]).map((r) => r.video_id));
+    unnamed = sent.filter((id) => !have.has(id));
+  }
+  return json({ analyses, unnamed });
+}
+
+const MAX_NAME = 300;
+const MAX_NAMES = 50; // sent at once
+
+/**
+ * Keeps songs' names from an app, for the dashboard, where it has none yet:
+ * only for songs in the community's analyses, and never over a name found.
+ */
+async function keepSongNames(env: Env, names: { video_id: string; title: unknown; artist: unknown }[]) {
+  const now = Date.now();
+  const writes = names.flatMap((n) => {
+    const title = typeof n.title === "string" ? n.title.trim().slice(0, MAX_NAME) : "";
+    if (!title) return [];
+    const artist = typeof n.artist === "string" ? n.artist.trim().slice(0, MAX_NAME) : "";
+    return [
+      env.DB.prepare(
+        `INSERT INTO admin_songs (video_id, title, artist, named)
+         SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM community_analyses WHERE video_id = ?)
+         ON CONFLICT(video_id) DO UPDATE SET title = excluded.title, artist = excluded.artist, named = excluded.named
+         WHERE admin_songs.title IS NULL`,
+      ).bind(n.video_id, title, artist, now, n.video_id),
+    ];
+  });
+  if (writes.length) await env.DB.batch(writes);
+}
+
+// POST /v1/analysis-names {names: [{video_id, title, artist}]}  ->  {}
+// Names for the songs readAnalyses said it had none for.
+async function writeSongNames(env: Env, req: Request): Promise<Response> {
+  const input = await body(req, 64 * 1024);
+  const names = Array.isArray(input.names) ? input.names.slice(0, MAX_NAMES) : [];
+  await keepSongNames(
+    env,
+    names.map((n: any) => ({ video_id: cleanVideoId(n?.video_id), title: n?.title, artist: n?.artist })),
+  );
+  return json({});
 }
 
 const MAX_DJ = 512 * 1024; // the day's mixes, as JSON
@@ -691,6 +760,19 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/v1/config" && method === "GET") {
     return json({ host: env.BASE_HOST, api: "v1" });
   }
+  // The logo, for the tab of the pages served here (the assistant sign-in).
+  if (path === "/favicon.svg" || path === "/favicon.ico") return admin.siteFile("/logo.svg", "image/svg+xml");
+  // AI assistants through the cloud: /mcp and its OAuth sign-in.
+  if (path === "/mcp" || path.startsWith("/oauth/") || path.startsWith("/.well-known/oauth-")) {
+    const answer = await assistants.route(req, env, path, {
+      sendCode: (email) => sendSignInCode(env, email),
+      checkCode: (email, code) => checkSignInCode(env, email, code),
+      cleanEmail,
+      sha256,
+      token,
+    });
+    if (answer) return answer;
+  }
   if (path === "/v1/auth/code" && method === "POST") return requestCode(req, env);
   if (path === "/v1/auth/verify" && method === "POST") return verifyCode(req, env);
   if (path === "/v1/pair/claim" && method === "POST") return claimPairing(req, env);
@@ -736,9 +818,14 @@ async function route(req: Request, env: Env): Promise<Response> {
       return removeDevice(s, env, path.slice("/v1/devices/".length));
     }
     if (path === "/v1/connect" && method === "GET") return connect(s, env, req);
+    if (path === "/v1/assistants" && method === "GET") return assistants.list(env, s.account_id);
+    if (path.startsWith("/v1/assistants/") && method === "DELETE") {
+      return assistants.disconnect(env, s.account_id, decodeURIComponent(path.slice("/v1/assistants/".length)));
+    }
     if (path === "/v1/settings" && method === "GET") return readSettings(s, env, url);
     if (path === "/v1/settings" && method === "PUT") return writeSettings(s, env, req);
     if (path === "/v1/analysis" && method === "GET") return readAnalyses(s, env, url);
+    if (path === "/v1/analysis-names" && method === "POST") return writeSongNames(env, req);
     if (path.startsWith("/v1/analysis/") && method === "PUT") {
       return writeAnalysis(s, env, req, cleanVideoId(decodeURIComponent(path.slice("/v1/analysis/".length))));
     }
@@ -751,6 +838,9 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   throw new Fail(404, "not found");
 }
+
+/** The daily cron in wrangler.jsonc; the other one is hourly. */
+const DAILY_CRON = "17 4 * * *";
 
 export default {
   async fetch(req: Request, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
@@ -778,9 +868,11 @@ export default {
     }
   },
 
-  // The daily cron (wrangler.jsonc): shared transitions past their 30 days,
-  // and the admin dashboard's day.
-  async scheduled(_event: unknown, env: Env): Promise<void> {
+  // The crons (wrangler.jsonc): hourly, names for the dashboard's songs;
+  // daily, shared transitions past their 30 days and the dashboard's day.
+  async scheduled(event: { cron: string }, env: Env): Promise<void> {
+    await admin.nameSongs(env);
+    if (event.cron !== DAILY_CRON) return;
     const gone = await transitions.sweep(env);
     if (gone) console.log(`deleted ${gone} expired shared transitions`);
     await admin.daily(env);

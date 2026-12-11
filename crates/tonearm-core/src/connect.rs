@@ -99,11 +99,21 @@ pub enum Event {
     Refused(String),
     /// Friends: a friend's song, a request, an invite or ask (docs/friends.md).
     Friends(crate::friends::Update),
+    /// An AI assistant's tool call, through the cloud (docs/assistants-cloud.md),
+    /// for a device that said it runs them. Answered with
+    /// [`Connect::assistant_reply`] and the same `id`.
+    AssistantCall { id: String, tool: String, arguments: Value },
     /// The connection dropped; it is being made again.
     Reconnecting,
     /// This device is signed out or was removed. The connection stops.
     SignedOut,
 }
+
+/// A device that runs every AI assistant tool (the desktop).
+pub const ASSISTANT_FULL: &str = "full";
+/// A device that takes the basic controls an assistant sends as commands
+/// (the phone).
+pub const ASSISTANT_BASIC: &str = "basic";
 
 /// How long a device keeps playback after it stops playing (paused, or the
 /// app quit): long enough for a call or a cup of tea, after which nothing
@@ -217,6 +227,7 @@ fn event(v: &Value) -> Option<Event> {
         "carry_on" => Event::CarryOn,
         "error" => Event::Refused(text(v, "error")),
         "removed" => Event::SignedOut,
+        "assistant_call" => Event::AssistantCall { id: text(v, "id"), tool: text(v, "tool"), arguments: v["arguments"].clone() },
         _ => Event::Friends(crate::friends::update_from(v)?),
     })
 }
@@ -258,18 +269,24 @@ pub struct Connect {
 impl Connect {
     /// Connects as this device. None when it isn't signed in.
     /// `version` is the app's; `can_play` false for a remote-only device.
-    pub fn start(version: &str, can_play: bool) -> Option<Connect> {
+    /// `assistant` is the AI assistant calls it runs through the cloud:
+    /// [`ASSISTANT_FULL`], [`ASSISTANT_BASIC`] or "" for none.
+    pub fn start(version: &str, can_play: bool, assistant: &str) -> Option<Connect> {
         let token = account::token()?;
-        Some(Connect::with_token(token, version, can_play))
+        Some(Connect::with_token(token, version, can_play, assistant))
     }
 
     /// As [`Connect::start`], with a device token given.
-    pub fn with_token(token: String, version: &str, can_play: bool) -> Connect {
+    pub fn with_token(token: String, version: &str, can_play: bool, assistant: &str) -> Connect {
+        let mut hello = json!({ "type": "hello", "version": version, "can_play": can_play });
+        if !assistant.is_empty() {
+            hello["assistant"] = json!(assistant);
+        }
         let socket = Socket::open(Options {
             path: "/v1/connect".into(),
             token,
             name: "connect",
-            hello: Some(json!({ "type": "hello", "version": version, "can_play": can_play })),
+            hello: Some(hello),
             resend: &["state", "library"],
             ends: &["removed"],
         });
@@ -302,6 +319,17 @@ impl Connect {
     /// devices (null: none). Sent again on reconnecting.
     pub fn send_library(&self, library: Value) {
         self.socket.send(json!({ "type": "library", "library": library }));
+    }
+
+    /// The answer to [`Event::AssistantCall`]: `Ok` with the text the
+    /// assistant reads and the card (null for none), or `Err` with why not.
+    pub fn assistant_reply(&self, id: &str, reply: Result<(String, Value), String>) {
+        let message = match reply {
+            Ok((text, card)) if card.is_null() => json!({ "type": "assistant_reply", "id": id, "ok": text }),
+            Ok((text, card)) => json!({ "type": "assistant_reply", "id": id, "ok": text, "card": card }),
+            Err(error) => json!({ "type": "assistant_reply", "id": id, "error": error }),
+        };
+        self.socket.send(message);
     }
 
     /// Asks device `to` to do something: see [`Event::Command`] for the

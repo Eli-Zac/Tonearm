@@ -296,6 +296,44 @@ pub fn remove_device(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// An AI assistant connected to the account through the cloud
+/// (docs/assistants-cloud.md).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectedAssistant {
+    pub id: String,
+    /// The name it registered with, such as "Claude".
+    pub name: String,
+    /// When it was connected and last used, ms (last used to the hour).
+    pub created: i64,
+    pub last_used: i64,
+}
+
+/// The assistants connected to the account, oldest first.
+pub fn assistants() -> Result<Vec<ConnectedAssistant>, String> {
+    let token = token().ok_or("Not signed in")?;
+    let answer = call("GET", "/v1/assistants", Some(&token), None)?;
+    Ok(answer["assistants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            Some(ConnectedAssistant {
+                id: a["id"].as_str()?.to_string(),
+                name: a["name"].as_str().unwrap_or("AI assistant").to_string(),
+                created: a["created"].as_i64().unwrap_or(0),
+                last_used: a["last_used"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+/// Disconnects an assistant: it has to sign in again to control Tonearm.
+pub fn disconnect_assistant(id: &str) -> Result<(), String> {
+    let token = token().ok_or("Not signed in")?;
+    call("DELETE", &format!("/v1/assistants/{id}"), Some(&token), None)?;
+    Ok(())
+}
+
 /// The sign-in token, for the other account calls (settings sync).
 pub(crate) fn token() -> Option<String> {
     store::load("account-token").filter(|t| !t.is_empty())

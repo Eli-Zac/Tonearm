@@ -588,10 +588,30 @@ function bytes(n) {
 const thumb = (id) => id ? '<img src="https://i.ytimg.com/vi/' + encodeURIComponent(id) + '/mqdefault.jpg" alt="" loading="lazy">' : '<img alt="">';
 const ytm = (id) => "https://music.youtube.com/watch?v=" + encodeURIComponent(id);
 // A song: its picture, its title linking to YouTube Music, and its artist.
-function songCell(id, title, artist, meta) {
-  return '<td><div class="song">' + thumb(id) + "<span>" +
+// waiting: its name is yet to be looked up, which nameWaiting does.
+function songCell(id, title, artist, meta, waiting) {
+  return '<td><div class="song"' + (waiting && id ? ' data-unnamed="' + esc(id) + '"' : "") + ">" + thumb(id) + "<span>" +
     (id ? '<a class="t" href="' + esc(ytm(id)) + '" target="_blank" rel="noopener">' + esc(title || id) + "</a>" : '<span class="t">' + esc(title || "Unknown song") + "</span>") +
-    '<span class="a">' + (title ? esc(artist || "") : "No name found") + "</span>" + (meta ? '<span class="meta">' + esc(meta) + "</span>" : "") + "</span></div></td>";
+    '<span class="a">' + (title ? esc(artist || "") : waiting ? "Looking up name…" : "No name found") + "</span>" + (meta ? '<span class="meta">' + esc(meta) + "</span>" : "") + "</span></div></td>";
+}
+// Looks up the names a song table is still waiting for, a batch at a time,
+// and writes each into its row.
+async function nameWaiting() {
+  const cells = [...document.querySelectorAll("[data-unnamed]")];
+  for (let i = 0; i < cells.length; i += 40) {
+    const batch = cells.slice(i, i + 40);
+    let names = [];
+    try {
+      names = (await get("/api/song-names?ids=" + batch.map((c) => c.dataset.unnamed).join(","))).names;
+    } catch (e) {}
+    const byVideo = new Map(names.map((n) => [n.video_id, n]));
+    for (const cell of batch) {
+      const n = byVideo.get(cell.dataset.unnamed);
+      cell.removeAttribute("data-unnamed");
+      if (n && n.title) cell.querySelector(".t").textContent = n.title;
+      cell.querySelector(".a").textContent = n && n.title ? n.artist || "" : "No name found";
+    }
+  }
 }
 const who = (x) => x.username ? "@" + x.username : x.email || "";
 // An account's profile picture, or its first letter on a colour of its own.
@@ -624,7 +644,7 @@ function songTable(a, withAccount, sorting, empty) {
   const th = (label, key, first, numeric) => sorting ? sortTh(label, key, sorting.q, first, sorting.href, numeric) : "<th" + (numeric ? ' class="num"' : "") + ">" + esc(label) + "</th>";
   const rows = a.analyses.map((x) => {
     const meta = [x.bpm ? Math.round(x.bpm) + " BPM" : "", x.key != null ? keyName(x.key).split(" · ")[0] : "", withAccount ? who(x) : "", ago(x.updated)].filter(Boolean).join(" · ");
-    return '<tr class="tall">' + songCell(x.video_id, x.title, x.artist, meta) +
+    return '<tr class="tall">' + songCell(x.video_id, x.title, x.artist, meta, !x.title && !x.looked_up) +
       '<td class="num">' + (x.bpm ? x.bpm.toFixed(1) : '<span class="dim">–</span>') + "</td><td>" + (x.key != null ? esc(keyName(x.key)) : '<span class="dim">–</span>') +
       "</td><td>" + "v" + x.version + (x.version < a.newest ? ' <span class="dim">older</span>' : "") + '</td><td class="num">' + bytes(x.size) + "</td><td>" + esc(ago(x.updated)) + "</td>" +
       (withAccount ? accountCell(x) : "") + "</tr>";
@@ -1178,6 +1198,7 @@ function render(parts) {
   charts.clear();
   current.view.fill(current, parts);
   drawCharts();
+  nameWaiting();
 }
 
 async function load(manual) {

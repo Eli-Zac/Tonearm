@@ -71,6 +71,52 @@ fn from_json(v: &Value) -> Option<Analysis> {
     (analysis.length > 0.0 && analysis.bpm.is_finite()).then_some(analysis)
 }
 
+// ------------------------------------------------------------ song names
+
+/// A song's title and artist by its id, from the app's signed-in YouTube
+/// Music, which names songs YouTube's public lookup can't (the server's
+/// dashboard lists the community's songs by name).
+type Namer = Box<dyn Fn(&str) -> Option<(String, String)> + Send + Sync>;
+static NAMER: std::sync::OnceLock<Namer> = std::sync::OnceLock::new();
+
+/// Gives the shared analyses a way to name songs; set once by each app.
+pub fn name_songs_with(namer: impl Fn(&str) -> Option<(String, String)> + Send + Sync + 'static) {
+    let _ = NAMER.set(Box::new(namer));
+}
+
+/// A song's title and artist from YouTube Music: what each app's namer does.
+pub fn look_up_name(client: &crate::innertube::Client, video_id: &str) -> Option<(String, String)> {
+    let song = client.song(video_id)?;
+    let artist = if song.artists.is_empty() {
+        song.subtitle
+    } else {
+        song.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+    };
+    Some((song.title, artist))
+}
+
+fn song_name(video_id: &str) -> Option<(String, String)> {
+    NAMER.get().and_then(|name| name(video_id))
+}
+
+/// Sends the names of songs the server said it has none for, on a thread
+/// of its own so whoever asked for the analyses isn't kept waiting.
+fn send_names(token: &str, ids: Vec<String>) {
+    if ids.is_empty() || NAMER.get().is_none() {
+        return;
+    }
+    let token = token.to_string();
+    let _ = std::thread::Builder::new().name("song names".into()).spawn(move || {
+        let names: Vec<Value> = ids
+            .iter()
+            .filter_map(|id| song_name(id).map(|(title, artist)| json!({ "video_id": id, "title": title, "artist": artist })))
+            .collect();
+        if !names.is_empty() {
+            let _ = account::call("POST", "/v1/analysis-names", Some(&token), Some(json!({ "names": names })));
+        }
+    });
+}
+
 // ------------------------------------------------------------ uploading
 
 /// Shares an analysis just made, on its own thread. Only a build with the
@@ -94,7 +140,11 @@ fn send(video_id: &str, data: Value) -> Result<(), String> {
 /// `send`, keeping the server's status code on a failure (0: not reached).
 fn send_coded(video_id: &str, data: Value) -> Result<(), (u16, String)> {
     let token = account::token().ok_or((401, "Not signed in".to_string()))?;
-    let body = json!({ "version": crate::analysis::ANALYZER_VERSION, "data": data.to_string() });
+    let mut body = json!({ "version": crate::analysis::ANALYZER_VERSION, "data": data.to_string() });
+    if let Some((title, artist)) = song_name(video_id) {
+        body["title"] = json!(title);
+        body["artist"] = json!(artist);
+    }
     account::call_coded("PUT", &format!("/v1/analysis/{video_id}"), Some(&token), Some(body)).map(|_| ())
 }
 
@@ -236,6 +286,8 @@ fn ask(ids: &[String], token: &str) -> Vec<String> {
             }
         };
         ASKED.lock().unwrap().get_or_insert_with(HashSet::new).extend(chunk.iter().cloned());
+        let unnamed = answer["unnamed"].as_array().into_iter().flatten().filter_map(|id| id.as_str());
+        send_names(token, unnamed.filter(|id| chunk.iter().any(|c| c == id)).map(str::to_string).collect());
         let Some(analyses) = answer["analyses"].as_object() else { continue };
         for (id, entry) in analyses {
             let version = entry["version"].as_u64().unwrap_or(0) as u32;

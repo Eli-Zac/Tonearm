@@ -19,7 +19,9 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
+    // Whether AI assistants may control the account's devices.
+    crate::settings::ASSISTANTS,
     "crossfade",
     "crossfade-manual",
     "crossfade-mode",
@@ -212,6 +214,19 @@ fn remotes(answer: &Value) -> Vec<Remote> {
 /// that changed here, so the app can reload what it shows ("pin/..." for pins).
 /// Safe to call from any thread; calls run one after another.
 pub fn sync() -> Result<Vec<String>, String> {
+    let mut changed = sync_once()?;
+    // Only once the account's switch is known to be missing, so another
+    // device turning it off isn't overruled. Sent at once.
+    if crate::settings::adopt_assistants_switch() {
+        changed.push(crate::settings::ASSISTANTS.to_string());
+        changed.extend(sync_once()?);
+        changed.sort();
+        changed.dedup();
+    }
+    Ok(changed)
+}
+
+fn sync_once() -> Result<Vec<String>, String> {
     let token = account::token().ok_or("Not signed in")?;
     account::follow_move();
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -689,6 +689,8 @@ struct App {
     lastfm_token: RefCell<String>,
     /// The Tonearm account's devices, by id, as listed in Settings.
     tonearm_devices: RefCell<Vec<String>>,
+    /// The assistants connected to the account, by id, as listed in Settings.
+    assistants_connected: RefCell<Vec<String>>,
     /// Counts pairing codes made, so an old code's timer leaves a newer one.
     tonearm_pair: Cell<u32>,
     /// Counts Discord link attempts, so an old one's wait leaves a newer one.
@@ -8147,7 +8149,7 @@ fn probe(args: &[String]) {
             // `--probe devices` joins Tonearm Connect as a remote for a few
             // seconds and prints who is online and their libraries (keys
             // left out).
-            let Some(connect) = tonearm_core::connect::Connect::start(update::VERSION, false) else {
+            let Some(connect) = tonearm_core::connect::Connect::start(update::VERSION, false, "") else {
                 return println!("not signed in");
             };
             let until = std::time::Instant::now() + Duration::from_secs(8);
@@ -8596,6 +8598,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     ui.set_app_version(update::VERSION.trim_start_matches('v').into());
     let client = Arc::new(Client::new());
+    {
+        let client = client.clone();
+        tonearm_core::analysis_share::name_songs_with(move |id| tonearm_core::analysis_share::look_up_name(&client, id));
+    }
     let session = load_session(&client);
     let signed_in = session.is_some();
     let resolver: Option<Arc<dyn resolver::Resolver>> = resolver::default().map(Arc::from);
@@ -8623,6 +8629,7 @@ fn main() -> Result<(), slint::PlatformError> {
         settings: RefCell::new(settings),
         lastfm_token: RefCell::default(),
         tonearm_devices: RefCell::default(),
+        assistants_connected: RefCell::default(),
         tonearm_pair: Cell::new(0),
         discord_link_try: Cell::new(0),
         listen: RefCell::default(),
@@ -8845,6 +8852,8 @@ translate: Cell::new(load_translate()),
     on!(on_close_choice_changed, |app, choice| app.set_close_to_tray(choice == 0));
     on!(on_assistants_changed, |app, on| app.set_assistants(on));
     on!(on_assistants_set_up, |app, which| app.assistants_set_up(which));
+    on!(on_assistants_page_open, |app| app.assistants_list());
+    on!(on_assistants_disconnect, |app, i| app.assistants_disconnect(i as usize));
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
             let _ = store::save("menu-collapsed", if collapsed { "1" } else { "0" });
@@ -8860,9 +8869,21 @@ translate: Cell::new(load_translate()),
         let weak = Rc::downgrade(&app);
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(app) = weak.upgrade() {
-                if !app.party_remote_move(from as usize, to as usize) && !app.connect_showing() {
-                    app.move_queued(from as usize, to as usize);
+                let (from, to) = (from as usize, to as usize);
+                if app.party_remote_move(from, to) {
+                    return;
                 }
+                // A remote shows the active device's songs in its order:
+                // moved here at once, and there too.
+                if app.connect_showing() {
+                    let len = app.player.borrow().queue.items().len();
+                    if from > 0 && to > 0 && from < len && to < len && from != to && app.connect_move(from, to) {
+                        app.player.borrow_mut().queue.move_item(from, to);
+                        app.rebuild_queue_model();
+                    }
+                    return;
+                }
+                app.move_queued(from, to);
             }
         });
     });

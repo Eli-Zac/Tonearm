@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Account
 import uniffi.tonearm_android.Choices
+import uniffi.tonearm_android.ConnectedAssistant
 import uniffi.tonearm_android.Connections
 import uniffi.tonearm_android.Tonearm as Core
 
@@ -115,6 +116,7 @@ object SettingsPages {
     const val customization = "tonearm:settings/customization"
     const val storage = "tonearm:settings/storage"
     const val stealth = "tonearm:settings/stealth"
+    const val assistants = "tonearm:settings/assistants"
     const val signIn = "tonearm:settings/sign-in"
     const val spotifySignIn = "tonearm:settings/spotify-sign-in"
 
@@ -160,6 +162,7 @@ fun SettingsScreen(
                 SettingsPages.customization -> "Customization"
                 SettingsPages.storage -> "Storage and history"
                 SettingsPages.stealth -> "Stealth mode"
+                SettingsPages.assistants -> "AI assistants"
                 else -> "Settings"
             },
             onBack = onBack,
@@ -175,6 +178,7 @@ fun SettingsScreen(
                 SettingsPages.customization -> CustomizationPage(core)
                 SettingsPages.storage -> StoragePage(core, onToast)
                 SettingsPages.stealth -> StealthPage(core, onToast)
+                SettingsPages.assistants -> AssistantsPage(core, onToast)
                 else -> RootPage(core, onOpen)
             }
         }
@@ -322,6 +326,63 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
         logo = R.drawable.logo_discord,
         brand = brandDiscord,
     ) { onOpen(SettingsPages.discord) }
+    // The account's switch: only signed in, as the phone has no local server.
+    if (tonearm != null) {
+        SubpageRow(
+            title = "AI assistants",
+            subtitle = if (core.assistantsOn()) "On" else "Off",
+            icon = Icons.sparkle,
+        ) { onOpen(SettingsPages.assistants) }
+    }
+}
+
+/** AI assistants (docs/assistants-cloud.md): the account's one switch. With
+ *  no Windows computer online, an assistant uses this phone's basic controls. */
+@Composable
+private fun AssistantsPage(core: Core, onToast: (String) -> Unit) {
+    var on by remember { mutableStateOf(core.assistantsOn()) }
+    val scope = rememberCoroutineScope()
+    var refresh by remember { mutableIntStateOf(0) }
+    // Run off the main thread; a failure shows as a toast and gives null.
+    suspend fun <T> account(work: () -> T): T? =
+        withContext(Dispatchers.IO) { runCatching(work) }.onFailure { onToast(it.message ?: "Something went wrong") }.getOrNull()
+    val connected by produceState<List<ConnectedAssistant>?>(null, refresh) {
+        value = account { core.connectedAssistants() }
+    }
+    Card {
+        SwitchSetting(
+            "Let AI assistants control Tonearm",
+            on,
+            Modifier.padding(20.dp),
+            subtitle = "Ask Claude, or another assistant that supports MCP, to play music, change your queue, make a playlist or mix two songs together. For all your devices on your Tonearm account. With only this phone online, it can play, pause, skip and queue songs. Set an assistant up from Tonearm on a Windows computer.",
+        ) {
+            on = it
+            core.setAssistantsOn(it)
+            Prefs.syncSoon(core, wait = 0)
+        }
+    }
+    val list = connected
+    if (!list.isNullOrEmpty()) {
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Title("Connected assistants", size = 16.sp)
+                list.forEach { a ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Title(a.name, size = 16.sp, lines = 2)
+                            Dim(a.about, 14.sp, lines = 2)
+                        }
+                        PillButton("Disconnect", danger = true) {
+                            scope.launch {
+                                if (account { core.disconnectAssistant(a.id) } != null) onToast("Disconnected")
+                                refresh++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

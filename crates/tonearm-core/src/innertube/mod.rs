@@ -44,9 +44,26 @@ pub fn sized(url: &str, px: u32) -> String {
     }
     let resizable = url.contains("googleusercontent.com") || url.contains("ggpht.com");
     match url.rfind('=') {
-        Some(i) if resizable => format!("{}=w{px}-h{px}-l90-rj", &url[..i]),
+        Some(i) if resizable => {
+            let px = ready_size(px);
+            format!("{}=w{px}-h{px}-l90-rj", &url[..i])
+        }
         _ => url.to_string(),
     }
+}
+
+/// The size to ask Google's image server for, for a picture `px` across.
+/// It makes each size the first time it is asked for, and a large one it
+/// hasn't made (1125, a 900 cover at 125%) can take 20 seconds or fail,
+/// leaving the player without its cover. The large sizes YouTube's own apps
+/// use are always made, so a large picture asks for the next one up and is
+/// scaled down here.
+fn ready_size(px: u32) -> u32 {
+    const READY: [u32; 2] = [720, 1200];
+    if px <= 544 {
+        return px;
+    }
+    READY.into_iter().find(|&ready| ready >= px).unwrap_or(px)
 }
 
 /// A mix's art, as the Discover Mix's: `music.youtube.com/image/mixart?r=…`,
@@ -107,6 +124,16 @@ mod sized_tests {
         // 600 is how YouTube Music asks for its larger one.
         assert_eq!(sized(small, 600), big);
         assert_eq!(sized(big, 200), small);
+    }
+
+    #[test]
+    fn large_covers_ask_for_a_size_that_is_made() {
+        let cover = "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj";
+        assert_eq!(sized(cover, 120), "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj");
+        assert_eq!(sized(cover, 544), cover);
+        assert_eq!(sized(cover, 600), "https://yt3.googleusercontent.com/abc=w720-h720-l90-rj");
+        assert_eq!(sized(cover, 1125), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
+        assert_eq!(sized(cover, 1600), "https://yt3.googleusercontent.com/abc=w1600-h1600-l90-rj");
     }
 }
 
@@ -857,6 +884,13 @@ impl Client {
     pub fn suggest(&self, input: &str) -> Result<(Vec<String>, Vec<Item>), String> {
         let response = self.post("music/get_search_suggestions", json!({"input": input}))?;
         Ok(parse::suggestions(&response))
+    }
+
+    /// A song by its id alone, as its radio lists it first: for its name
+    /// when only the id is known.
+    pub fn song(&self, video_id: &str) -> Option<Item> {
+        let (items, _) = self.queue(Some(video_id), None).ok()?;
+        items.into_iter().find(|i| i.video_id.as_deref() == Some(video_id))
     }
 
     /// The play queue for a song, a playlist, or both. With only a song we

@@ -644,13 +644,28 @@ async function analyses(env: AdminEnv, url: URL): Promise<Response> {
     analyses: list.map((r) => ({
       video_id: r.video_id, version: r.version, updated: r.updated, size: r.size,
       account_id: r.account_id, email: r.email, username: r.username, picture_hash: r.picture_hash,
-      title: r.title, artist: r.artist, bpm: r.bpm, key: r.song_key,
+      title: r.title, artist: r.artist, looked_up: Number(r.named) > 0, bpm: r.bpm, key: r.song_key,
     })),
     total: old ? older : all,
     counts: { all, old: older },
     newest,
     page: at, per: PER_PAGE, sort, dir: dir.toLowerCase(), old: !!old,
   });
+}
+
+// Names for the songs a page shows that its own load had no lookups left
+// for (one request may only make so many), asked for by the page itself.
+async function songNames(env: AdminEnv, url: URL): Promise<Response> {
+  const ids = [...new Set((url.searchParams.get("ids") ?? "").split(","))].filter((id) => /^[\w-]{11}$/.test(id)).slice(0, LOOKUPS_AT_ONCE);
+  if (!ids.length) return data({ names: [] });
+  const { results } = await env.DB.prepare(
+    `SELECT ca.video_id, ca.version, s.title, s.artist, s.named, s.bpm, s.song_key, s.info_version
+       FROM community_analyses ca LEFT JOIN admin_songs s ON s.video_id = ca.video_id
+      WHERE ca.video_id IN (${ids.map(() => "?").join(",")})`,
+  ).bind(...ids).all();
+  const rows = results as any[];
+  await describe(env, rows);
+  return data({ names: rows.map((r) => ({ video_id: r.video_id, title: r.title, artist: r.artist })) });
 }
 
 // The shared transition links still live, newest first.
@@ -803,7 +818,7 @@ async function storage(env: AdminEnv): Promise<Response> {
 }
 
 /** The landing page's file at `path`, kept a day. */
-async function siteFile(path: string, type: string): Promise<Response> {
+export async function siteFile(path: string, type: string): Promise<Response> {
   const file = await fetch(SITE + path, { cf: { cacheTtl: 86400 } } as any);
   return new Response(file.body, {
     status: file.status,
@@ -854,6 +869,7 @@ export async function handle(req: Request, env: AdminEnv): Promise<Response> {
   if (path === "/api/events") return events(env, url);
   if (path === "/api/accounts") return accounts(env, url);
   if (path === "/api/analyses") return analyses(env, url);
+  if (path === "/api/song-names") return songNames(env, url);
   if (path === "/api/transitions") return sharedTransitions(env, url);
   if (path === "/api/dj") return djMixes(env, url);
   if (path === "/api/parties") return parties(env);
@@ -889,14 +905,21 @@ export async function daily(env: AdminEnv): Promise<void> {
     env.DB.prepare("DELETE FROM analysis_uploads WHERE day < ?").bind(day),
     env.DB.prepare("DELETE FROM admin_sessions WHERE expires < ?").bind(now),
   ]);
-  // Names for songs nobody has paged to yet, so searching by title finds more each day.
+}
+
+/**
+ * Names songs nobody has paged to yet, newest first, so searching by title
+ * finds more: as many as one run may look up, so the hourly cron
+ * (wrangler.jsonc) runs it.
+ */
+export async function nameSongs(env: AdminEnv): Promise<void> {
   try {
     const { results } = await env.DB.prepare(
-    `SELECT ca.video_id, ca.version, s.title, s.artist, s.named, s.bpm, s.song_key, s.info_version
-       FROM community_analyses ca LEFT JOIN admin_songs s ON s.video_id = ca.video_id
-      WHERE s.video_id IS NULL OR (s.title IS NULL AND s.named < ?)
-      ORDER BY ca.updated DESC LIMIT ?`,
-  ).bind(now - RENAME_AFTER_MS, LOOKUPS_AT_ONCE).all();
+      `SELECT ca.video_id, ca.version, s.title, s.artist, s.named, s.bpm, s.song_key, s.info_version
+         FROM community_analyses ca LEFT JOIN admin_songs s ON s.video_id = ca.video_id
+        WHERE s.video_id IS NULL OR (s.title IS NULL AND s.named < ?)
+        ORDER BY ca.updated DESC LIMIT ?`,
+    ).bind(Date.now() - RENAME_AFTER_MS, LOOKUPS_AT_ONCE).all();
     await describe(env, results as any[]);
   } catch (e) {
     console.error("naming songs failed:", e);

@@ -29,6 +29,16 @@ pub struct AccountDevice {
 }
 
 /// A code for another device to join with, `XXXX-XXXX`.
+/// An AI assistant connected to the account through the cloud.
+#[derive(uniffi::Record, Clone)]
+pub struct ConnectedAssistant {
+    pub id: String,
+    /// Such as "Claude".
+    pub name: String,
+    /// "Connected 3 days ago · last used 5 minutes ago"
+    pub about: String,
+}
+
 #[derive(uniffi::Record, Clone)]
 pub struct Pairing {
     pub code: String,
@@ -130,6 +140,24 @@ impl Tonearm {
     /// Signs one device out of the account (this one too, if it is this one).
     pub fn account_remove_device(&self, id: String) -> Result<(), TonearmError> {
         Ok(account::remove_device(&id)?)
+    }
+
+    /// The assistants connected to the account, oldest first. Blocks.
+    pub fn connected_assistants(&self) -> Result<Vec<ConnectedAssistant>, TonearmError> {
+        use tonearm_core::words::ago;
+        Ok(account::assistants()?
+            .into_iter()
+            .map(|a| ConnectedAssistant {
+                about: format!("Connected {} · last used {}", ago(a.created), ago(a.last_used)),
+                id: a.id,
+                name: a.name,
+            })
+            .collect())
+    }
+
+    /// Disconnects an assistant: it has to sign in again. Blocks.
+    pub fn disconnect_assistant(&self, id: String) -> Result<(), TonearmError> {
+        Ok(account::disconnect_assistant(&id)?)
     }
 
     /// Brings the shared settings in step with the account's. Gives the keys

@@ -24,13 +24,17 @@
   // Shared transitions' MP3s (src/transitions.ts), deleted after 30 days by
   // the daily cron below.
   "r2_buckets": [{ "binding": "CLIPS", "bucket_name": "tonearm-transitions" }],
-  "triggers": { "crons": ["17 4 * * *"] },
+  // Hourly names the dashboard's songs; the daily one also does its day (src/index.ts).
+  "triggers": { "crons": ["17 4 * * *", "47 * * * *"] },
   // Saves an account may make a minute, all its devices together (src/index.ts,
   // WRITES_PER_MINUTE): more than any app sends, so only a runaway or a
   // script calling the API is held back. Counted at each Cloudflare location,
   // so a little loose.
   "ratelimits": [
-    { "name": "WRITES", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }
+    { "name": "WRITES", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+    // AI assistants' tool calls an account may make a minute, and client
+    // registrations from one address (src/assistants.ts).
+    { "name": "ASSISTANT", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }
   ],
   // One PartyRoom per Party (src/party.ts) and one ConnectHub per account
   // (src/connect.ts), with SQLite storage, which the free plan includes.
@@ -45,6 +49,9 @@
     { "tag": "v2", "new_sqlite_classes": ["ConnectHub"] }
   ],
   "vars": {
+    // "1" opens AI assistants through the cloud (/mcp) to every account;
+    // until then only developers can connect one (docs/assistants-cloud.md).
+    "ASSISTANTS_OPEN": "0",
     // Where Party links point: the landing page, which opens the app.
     "PARTY_LINK": "https://tonearm.eli-zac.dev/party/",
     // Where shared transition links point: the page that plays the clip.

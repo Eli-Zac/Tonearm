@@ -42,7 +42,7 @@ pub(crate) fn note_stream(video_id: &str, url: &str) {
 
 /// The link while signed in and on, with what the desktop keeps beside it.
 pub(crate) struct Linked {
-    link: Link,
+    pub(crate) link: Link,
     /// This computer's own queue and volume, while a remote.
     own: Option<(Own, f32)>,
     /// The Devices panel's lines as shown.
@@ -70,7 +70,7 @@ impl App {
         if self.connect.borrow().is_some() || !settings::connect_on() || account::current().is_none() {
             return;
         }
-        let Some(mut link) = Link::start(crate::update::VERSION) else { return };
+        let Some(mut link) = Link::start(crate::update::VERSION, tonearm_core::connect::ASSISTANT_FULL) else { return };
         // A Party joined before connecting becomes the account's.
         if let Some(here) = self.party.borrow().as_ref() {
             link.set_party(Some(here.ticket()));
@@ -329,6 +329,7 @@ impl App {
             Todo::Party(ticket) => self.party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
             Todo::DjMaking => self.dj_making_elsewhere(),
+            Todo::AssistantCall { id, tool, arguments } => self.assistant_call_from_cloud(id, tool, arguments),
         }
     }
 
@@ -414,6 +415,23 @@ impl App {
                     same && player.queue.remove(at, |a, b| a.video_id.is_some() && a.video_id == b.video_id)
                 };
                 if removed {
+                    self.rebuild_queue_model();
+                    self.prefetch_next();
+                }
+            }
+            // A drag on a remote: still that song at that place.
+            Command::Move { item, from, to } => {
+                let moved = {
+                    let mut player = self.player.borrow_mut();
+                    let (at, to) = (player.queue.index() + 1 + from, player.queue.index() + 1 + to);
+                    let same = player.queue.items().get(at).is_some_and(|i| i.video_id.is_some() && i.video_id == item.video_id);
+                    let fits = to < player.queue.items().len();
+                    if same && fits {
+                        player.queue.move_item(at, to);
+                    }
+                    same && fits
+                };
+                if moved {
                     self.rebuild_queue_model();
                     self.prefetch_next();
                 }
@@ -707,6 +725,12 @@ impl App {
     /// Whether this computer is a remote.
     pub(crate) fn connect_remove(&self, index: usize) -> bool {
         self.with_remote(|link| link.remote_remove(index))
+    }
+
+    /// A drag in the queue while a remote: asks the active device to move
+    /// the song too. Whether this computer is a remote.
+    pub(crate) fn connect_move(&self, from: usize, to: usize) -> bool {
+        self.with_remote(|link| link.remote_move(from, to))
     }
 
     pub(crate) fn connect_add(self: &Rc<Self>, item: &Item, next: bool) -> bool {

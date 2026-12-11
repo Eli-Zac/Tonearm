@@ -149,6 +149,7 @@ impl App {
                         app.sync_settings_soon();
                         app.connect_begin();
                         app.friends_begin();
+                        app.assistants_follow();
                     }
                     Err(message) => app.ui.set_tonearm_note(message.into()),
                 }
@@ -226,6 +227,7 @@ impl App {
                     self.apply_services("");
                 }
                 "stealth" => self.show_stealth(),
+                tonearm_core::settings::ASSISTANTS => self.assistants_follow(),
                 "crossfade" => {
                     self.crossfade.set(settings::crossfade());
                     self.ui.set_crossfade_choice(settings::crossfade_choice() as i32);
@@ -336,9 +338,14 @@ impl App {
             if tonearm_core::discord_link::linked() {
                 services.stop_and_wait(Duration::from_secs(3));
             }
+            // Signed out, the AI assistants switch is this computer's own,
+            // kept as the account's was.
+            let assistants = tonearm_core::settings::assistants_on();
             account::sign_out();
+            tonearm_core::settings::set_assistants_on(assistants);
             services.send(services::Event::DiscordLinkChanged);
             on_ui(|app| {
+                app.assistants_follow();
                 app.show_services();
                 app.ui.set_tonearm_note("".into());
                 app.show_tonearm_account();
