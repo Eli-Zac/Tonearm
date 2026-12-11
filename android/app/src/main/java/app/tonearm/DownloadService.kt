@@ -43,7 +43,7 @@ class DownloadService : Service() {
      *  the service ends once it is empty. */
     private val tick = object : Runnable {
         override fun run() {
-            val core = (application as TonearmApp).core
+            val core = tonearmCore
             val version = core.downloadsVersion()
             if (version != seen) {
                 seen = version

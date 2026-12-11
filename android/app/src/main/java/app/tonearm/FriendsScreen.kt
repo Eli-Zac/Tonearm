@@ -771,7 +771,7 @@ class FriendsActionReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra("id") ?: return
         val yes = intent.getBooleanExtra("yes", false)
         NotificationManagerCompat.from(context).cancel(intent.getIntExtra("notification", 0))
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         val pending = goAsync()
         Thread {
             try {

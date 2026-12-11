@@ -98,10 +98,5 @@ impl From<&core::Lyrics> for Lyrics {
 
 /// "3:12" or "1:02:03" in seconds. Zero when it isn't a length.
 pub fn seconds_of(duration: &str) -> f32 {
-    let mut total = 0u32;
-    for part in duration.trim().split(':') {
-        let Ok(n) = part.parse::<u32>() else { return 0.0 };
-        total = total * 60 + n;
-    }
-    total as f32
+    tonearm_core::words::clock_parse(duration).unwrap_or(0) as f32
 }

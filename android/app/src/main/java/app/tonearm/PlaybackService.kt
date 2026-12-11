@@ -47,7 +47,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        val core = (application as TonearmApp).core
+        val core = tonearmCore
         // Tapping the notification opens the app.
         val open = PendingIntent.getActivity(
             this, 0,
@@ -333,7 +333,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         // Discord would keep showing the last song otherwise.
-        runCatching { (application as TonearmApp).core.endPresence() }
+        runCatching { tonearmCore.endPresence() }
         screenOn?.let { runCatching { unregisterReceiver(it) } }
         screenOn = null
         WidgetUpdater.stopped(this)

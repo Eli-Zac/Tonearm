@@ -119,7 +119,7 @@ private fun lineAt(lyrics: Lyrics, t: Long): Int {
  */
 @Composable
 fun rememberSongTime(controller: MediaController, playing: Boolean, song: String): LongState {
-    val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
+    val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
     val time = remember { mutableLongStateOf(core.positionNowMs().toLong()) }
     // A new song starts from the top. For a moment its readings can still
     // be the last song's place, so those are passed over until one from

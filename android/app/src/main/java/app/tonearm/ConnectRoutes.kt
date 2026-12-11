@@ -27,7 +27,7 @@ import java.util.concurrent.Executors
 class ConnectRoutes : MediaRoute2ProviderService() {
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor()
-    private val core get() = (applicationContext as TonearmApp).core
+    private val core get() = tonearmCore
 
     /** The devices as last published: route id to its place in connect_view's list. */
     private var routes: Map<String, Int> = emptyMap()

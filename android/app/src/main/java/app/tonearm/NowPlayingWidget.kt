@@ -139,7 +139,7 @@ object WidgetUpdater {
      *  the Tonearm Connect device or the Cast device this phone controls,
      *  else this phone. */
     private fun device(context: Context): String = runCatching {
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         val playback = core.playback()
         if (playback.connect && playback.party.startsWith("Playing on ")) return playback.party.removePrefix("Playing on ")
         if (core.casting()) {
@@ -188,7 +188,7 @@ object WidgetUpdater {
     /** Nothing heard from the player yet (the widget just placed, or the
      *  app not running): what the core last played. */
     private fun fromCore(context: Context): Now? = runCatching {
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         val song = core.nowPlaying() ?: return null
         val p = core.playback()
         Now(song.videoId, song.title, song.artist, song.cover.ifEmpty { null }, device(context), false,

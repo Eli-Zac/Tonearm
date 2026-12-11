@@ -617,7 +617,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
     }
     // Where the mix into the next song starts and ends, from the core once
     // it has planned it, as shares of the bar; null for none.
-    val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
+    val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
     // Read again at once when the song changes, and kept with the song it
     // was read for, so the last song's times never land on the new one.
     var spanOf by remember { mutableStateOf<Pair<String?, List<Long>>>(null to emptyList()) }
@@ -771,7 +771,7 @@ private fun MixMark(span: Pair<Float, Float>?) {
  */
 @Composable
 private fun PlayStatus(modifier: Modifier = Modifier) {
-    val core = (androidx.compose.ui.platform.LocalContext.current.applicationContext as TonearmApp).core
+    val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
     var wanted by remember { mutableStateOf("") }
     LaunchedEffect(core) {
         var last = ""

@@ -40,7 +40,7 @@ object PartyArt {
     /** Black modules on white, with the four-module quiet border a camera
      *  needs to find the code, in sun or shade. */
     private fun qr(context: Context, code: String): Bitmap {
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         val qr = core.partyQr(code) ?: throw FileNotFoundException("no qr")
         val size = qr.size.toInt()
         val module = 16

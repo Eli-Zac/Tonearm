@@ -3123,14 +3123,9 @@ impl App {
                 4 => mixing::key_sort_key(&data.camelot),
                 // "3:08" or "1:02:10" as seconds, padded so they sort as
                 // numbers.
-                5 => {
-                    let secs = data
-                        .item
-                        .duration
-                        .split(':')
-                        .try_fold(0u64, |total, part| part.trim().parse::<u64>().ok().map(|n| total * 60 + n));
-                    secs.map(|n| format!("{n:010}")).unwrap_or_default()
-                }
+                5 => tonearm_core::words::clock_parse(&data.item.duration)
+                    .map(|n| format!("{n:010}"))
+                    .unwrap_or_default(),
                 _ => String::new(),
             };
             list.push((id, key, data));

@@ -23,3 +23,7 @@ class TonearmApp : Application() {
         }
     }
 }
+
+/** The app's one core, from any context: a screen's, a widget's, a service's. */
+val android.content.Context.tonearmCore: Tonearm
+    get() = (applicationContext as TonearmApp).core

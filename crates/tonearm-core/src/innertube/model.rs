@@ -124,14 +124,7 @@ pub enum Trend {
 
 impl Item {
     pub fn duration_secs(&self) -> f32 {
-        let mut total = 0u32;
-        for part in self.duration.split(':') {
-            match part.trim().parse::<u32>() {
-                Ok(n) => total = total * 60 + n,
-                Err(_) => return 0.0,
-            }
-        }
-        total as f32
+        crate::words::clock_parse(&self.duration).unwrap_or(0) as f32
     }
 
     /// The artist and album links as JSON, for the files that keep items.

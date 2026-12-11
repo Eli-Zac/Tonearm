@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val core = (application as TonearmApp).core
+        val core = tonearmCore
         Connection.start(applicationContext)
         // Light status bar icons on the dark background.
         enableEdgeToEdge(
@@ -102,14 +102,14 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         if (intent.getBooleanExtra("preview_update", false)) {
             intent.removeExtra("preview_update")
-            Updater.preview((application as TonearmApp).core, applicationContext)
+            Updater.preview(tonearmCore, applicationContext)
             return
         }
         // For testing the shared analyses on the server: forgets this
         // phone's own (`--ez forget_analyses true`).
         if (intent.getBooleanExtra("forget_analyses", false)) {
             intent.removeExtra("forget_analyses")
-            val gone = (application as TonearmApp).core.forgetAnalyses()
+            val gone = tonearmCore.forgetAnalyses()
             android.widget.Toast.makeText(this, "Forgot $gone song analyses", android.widget.Toast.LENGTH_LONG).show()
             return
         }
@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val link = intent.data?.toString() ?: return
-        val core = (application as TonearmApp).core
+        val core = tonearmCore
         // A shared transition: plays its two songs, mixed as shared.
         core.transitionIdFrom(link)?.let { id ->
             intent.data = null
@@ -342,7 +342,7 @@ fun MiniPlayer(
     // out the songs already played, and a Tonearm Connect remote's queue
     // starts at the song playing, so the one before comes from the core
     // (from the device that plays, for a remote).
-    val core = (LocalContext.current.applicationContext as TonearmApp).core
+    val core = LocalContext.current.tonearmCore
     val before = remember(now.id, now.queueVersion) { runCatching { core.songBefore() }.getOrNull() }
     val previous = if (before != null) now.index - 1 else null
     fun songAt(index: Int?): uniffi.tonearm_android.Song? = when {

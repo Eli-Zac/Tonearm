@@ -25,7 +25,7 @@ object Connection {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
         // The core plays a music video as its song when the video wouldn't
         // show, which on Wi-Fi only depends on the connection being metered.
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         online = manager.getNetworkCapabilities(manager.activeNetwork)?.isUsable() ?: false
         core.setMetered(manager.isActiveNetworkMetered)
         runCatching {
