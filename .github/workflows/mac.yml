@@ -64,7 +64,8 @@ jobs:
 
       - name: Make Tonearm.app
         run: |
-          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          # The workspace's shared version (the package's line only points at it).
+          VERSION=$(grep -m1 '^version = "' Cargo.toml | cut -d '"' -f2)
           APP=dist/Tonearm.app
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp target/fast/tonearm "$APP/Contents/MacOS/tonearm"
