@@ -656,6 +656,28 @@ pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, done: impl Fn
                     done();
                 }
             }
+            // Shrunk to the strip with nothing being made: it holds still and
+            // only its countdown changes, once a second, so an idle Home
+            // doesn't redraw the window every frame.
+            let resting = tonearm_core::dj::progress().is_none()
+                && CARD.with(|c| {
+                    let card = c.borrow();
+                    shrink(&card, card.now()) >= 1.0
+                });
+            TIMER.with(|t| {
+                let every = Duration::from_millis(if resting { 1000 } else { 16 });
+                if t.interval() != every {
+                    t.set_interval(every);
+                }
+            });
+            if resting {
+                let g = ui.global::<DjCard>();
+                g.set_small(1.0);
+                let left = next.saturating_duration_since(std::time::Instant::now()).as_secs();
+                g.set_count(format!("Fresh mixes in {}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60).into());
+                g.set_come_back(format!("Come back {words}").into());
+                return;
+            }
             CARD.with(|c| {
                 let mut card = c.borrow_mut();
                 card.frame();

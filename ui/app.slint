@@ -6260,7 +6260,16 @@ component DjMaking inherits Rectangle {
     // has shrunk to it.
     in property <bool> strip;
     property <float> small: root.strip ? 1 : DjCard.small;
-    property <float> secs: animation-tick() / 1s;
+    // The glow drifts only while the card is up: the strip holds it where
+    // it was, as following the clock would redraw the window every frame.
+    property <bool> still: root.small >= 1;
+    property <float> held;
+    changed still => {
+        if self.still {
+            self.held = animation-tick() / 1s;
+        }
+    }
+    property <float> secs: root.still ? root.held : animation-tick() / 1s;
     property <float> drift: 0.5 - 0.5 * cos(secs * 180deg / 9);
     // The deck: as tall as the card, at its right, in 112 units. In the
     // strip it's a little bigger than the strip, the record centred down it.
