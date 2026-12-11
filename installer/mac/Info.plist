@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Tonearm.app's description, made by .github/workflows/mac.yml, which
+     puts the version in for @VERSION@. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Tonearm</string>
+    <key>CFBundleDisplayName</key>
+    <string>Tonearm</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.tonearm</string>
+    <key>CFBundleExecutable</key>
+    <string>tonearm</string>
+    <key>CFBundleIconFile</key>
+    <string>Tonearm</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.music</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!-- Tonearm Connect and casting find devices on the local network. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Tonearm finds your speakers and your other devices on this network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_googlecast._tcp</string>
+    </array>
+</dict>
+</plist>

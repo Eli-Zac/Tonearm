@@ -40,6 +40,10 @@ pub fn check(http: &ureq::Agent) -> Result<Option<Release>, String> {
 /// The latest release when it is newer than `current`. A preview of the
 /// new-version dialog passes `0.0.0`, so the latest release always shows.
 pub fn check_as(http: &ureq::Agent, current: &str) -> Result<Option<Release>, String> {
+    // Releases hold the Windows installer alone so far.
+    if cfg!(not(windows)) {
+        return Ok(None);
+    }
     let release = latest_matching(http, REPO, is_installer)?;
     Ok(newer(&release.version, current).then_some(release))
 }

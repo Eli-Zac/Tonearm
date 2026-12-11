@@ -1,0 +1,79 @@
+name: Mac build
+
+# Builds Tonearm for a Mac with Apple silicon and keeps it as the run's
+# artifacts: Tonearm.app in a ZIP, and the same in a DMG. Runs on every push
+# to the mac branch, or by hand from the Actions tab.
+#
+# The app is signed ad hoc, not by a developer account, so the first time it
+# opens macOS asks for it to be allowed in System Settings, Privacy &
+# Security, "Open Anyway".
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for Mac
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mac
+          cache-on-failure: true
+
+      - name: Build
+        env:
+          CARGO_INCREMENTAL: "0"
+          TONEARM_DISCORD_APP: ${{ secrets.TONEARM_DISCORD_APP }}
+          TONEARM_LASTFM_KEY: ${{ secrets.TONEARM_LASTFM_KEY }}
+          TONEARM_LASTFM_SECRET: ${{ secrets.TONEARM_LASTFM_SECRET }}
+        run: cargo build --profile fast --locked
+
+      - name: Make Tonearm.app
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          APP=dist/Tonearm.app
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/fast/tonearm "$APP/Contents/MacOS/tonearm"
+          # The icon, at every size macOS asks for.
+          mkdir -p icon.iconset
+          for size in 16 32 128 256 512; do
+            sips -z $size $size assets/logo-1024.png --out icon.iconset/icon_${size}x${size}.png > /dev/null
+            double=$((size * 2))
+            sips -z $double $double assets/logo-1024.png --out icon.iconset/icon_${size}x${size}@2x.png > /dev/null
+          done
+          iconutil -c icns icon.iconset -o "$APP/Contents/Resources/Tonearm.icns"
+          sed "s/@VERSION@/$VERSION/g" installer/mac/Info.plist > "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Make the ZIP and DMG
+        run: |
+          cd dist
+          ditto -c -k --keepParent Tonearm.app "Tonearm-$VERSION-mac.zip"
+          mkdir dmg
+          cp -R Tonearm.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Tonearm -srcfolder dmg -ov -format UDZO "Tonearm-$VERSION-mac.dmg"
+
+      - name: Keep the ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tonearm-${{ env.VERSION }}-mac-zip
+          path: dist/Tonearm-${{ env.VERSION }}-mac.zip
+          retention-days: 30
+
+      - name: Keep the DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tonearm-${{ env.VERSION }}-mac-dmg
+          path: dist/Tonearm-${{ env.VERSION }}-mac.dmg
+          retention-days: 30

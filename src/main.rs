@@ -28,7 +28,7 @@ mod share_transition;
 #[cfg(windows)]
 mod shell;
 mod stealth;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod sign_in;
 #[cfg(windows)]
 mod single;
@@ -7061,13 +7061,13 @@ impl App {
         self.check_account();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn open_sign_in(self: &Rc<Self>) {
         self.ui.set_settings_note("".into());
         sign_in::open(self);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn open_sign_in(self: &Rc<Self>) {
         self.ui.set_cookie_paste_open(true);
     }

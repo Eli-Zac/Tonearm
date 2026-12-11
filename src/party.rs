@@ -148,16 +148,22 @@ fn qr_image(code: &str) -> Option<Image> {
     Some(Image::from_rgba8(buffer))
 }
 
-/// Puts text on the clipboard with Windows' own clip.exe.
+/// Puts text on the clipboard with Windows' own clip.exe, or a Mac's
+/// pbcopy.
 pub(crate) fn copy_text(text: &str) -> bool {
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(mut child) = std::process::Command::new("clip")
-        .stdin(std::process::Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    else {
+    #[cfg(windows)]
+    let child = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("clip")
+            .stdin(std::process::Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+    };
+    #[cfg(not(windows))]
+    let child = std::process::Command::new("pbcopy").stdin(std::process::Stdio::piped()).spawn();
+    let Ok(mut child) = child else {
         return false;
     };
     let wrote = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
