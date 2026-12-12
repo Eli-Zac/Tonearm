@@ -43,6 +43,7 @@ mod motion;
 mod music_video;
 #[cfg(windows)]
 mod notify;
+mod output_device;
 mod update;
 mod overscroll;
 mod wheel;
@@ -3689,6 +3690,7 @@ impl App {
         shuffle: bool,
         at: Option<f32>,
     ) {
+        tonearm_core::queue_log::note(&format!("picked here ({from})"), items.len(), items.get(index).map_or("", |i| i.title.as_str()));
         // A Party guest's pick goes to the Party; their own queue stays.
         if let Some(item) = items.get(index) {
             // A remote's list goes with where to start and whether it mixes,
@@ -4971,7 +4973,7 @@ impl App {
             }
             let voices = tonearm_core::transition::Voices::of(&playing, next_id);
             let pair = next_song::Pair { out: out.as_deref(), inn: inn.as_deref(), saved, preview, voices: Some(&voices) };
-            next_song::plan_next(m, &pair, duration)
+            next_song::plan_next_at(m, &pair, duration, position)
         })
     }
 
@@ -5073,6 +5075,11 @@ impl App {
                 false
             }
             next_song::Action::Prepare => {
+                // A song lined up to follow gaplessly that isn't next any
+                // more (taken out, moved) must not still start.
+                if self.fade_next.borrow_mut().take().is_some_and(|n| n.armed) {
+                    self.audio.unfollow();
+                }
                 if let Some((index, video_id)) = target {
                     self.prepare_next(generation, index, video_id);
                 }
@@ -5274,15 +5281,23 @@ impl App {
     fn prefetch_next(self: &Rc<Self>) {
         // A music video next that wouldn't show is swapped for its song
         // first, well before a crossfade or a gapless start opens it.
-        let next_index = self.player.borrow().queue.index() + 1;
+        // The song that follows, as `next` picks it: the first again at the
+        // end under repeat all.
+        let next_index = self.crossfade_target().map(|(n, _)| n).unwrap_or(self.player.borrow().queue.index() + 1);
         if self.swap_for_song(next_index, |app| app.prefetch_next()) {
             return;
         }
-        let (next, after) = {
+        let (playing, next, after) = {
             let player = self.player.borrow();
             let id = |n: usize| player.queue.items().get(n).and_then(|item| item.video_id.clone());
-            (id(player.queue.index() + 1), id(player.queue.index() + 2))
+            (player.queue.current().and_then(|i| i.video_id.clone()), id(next_index), id(next_index + 1))
         };
+        // A song taken out or moved back stops downloading, and loses its
+        // place at the front of the analyzer, so the song next now isn't
+        // kept waiting behind it.
+        let keep: Vec<&str> = [playing.as_deref(), next.as_deref()].into_iter().flatten().collect();
+        offline::keep_ahead(&keep);
+        analysis::keep_soon(&keep);
         // The song after next only gets its link, which costs no download.
         if let Some(video_id) = after {
             self.warm_link(video_id);
@@ -8521,6 +8536,7 @@ fn main() -> Result<(), slint::PlatformError> {
     frames::install(&ui);
     home_fade::install(&ui);
     cover_fade::install(&ui);
+    output_device::watch(&ui);
     // Another font for the whole window, to compare how text draws:
     // TONEARM_FONT="Segoe UI Variable Text".
     if let Ok(font) = std::env::var("TONEARM_FONT") {

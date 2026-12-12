@@ -70,6 +70,8 @@ struct State {
     /// How far each running download has got, from 0 to 1.
     progress: HashMap<String, f32>,
     cache_mb: Option<u64>,
+    /// Songs being fetched ahead, each with what stops it.
+    ahead: HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -813,15 +815,36 @@ pub fn fetch_ahead(resolver: &dyn Resolver, video_id: &str) {
     if cache_limit_mb() == 0 || has_local(video_id) {
         return;
     }
-    if !state().busy.insert(video_id.to_string()) {
-        return;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut state = state();
+        if !state.busy.insert(video_id.to_string()) {
+            return;
+        }
+        state.ahead.insert(video_id.to_string(), stop.clone());
     }
+    let stopped = || stop.load(std::sync::atomic::Ordering::SeqCst);
     if let Ok(stream) = resolver.resolve(video_id) {
-        if let Ok(bytes) = crate::audio::fetch_all(&stream.url, &stream.headers) {
-            store_cache(video_id, &bytes);
+        if !stopped() {
+            if let Ok(bytes) = crate::audio::fetch_all_until(&stream.url, &stream.headers, stop.clone()) {
+                store_cache(video_id, &bytes);
+            }
         }
     }
-    state().busy.remove(video_id);
+    let mut state = state();
+    state.busy.remove(video_id);
+    state.ahead.remove(video_id);
+}
+
+/// Stops fetching ahead every song but `keep`: one taken out of the queue,
+/// or moved back, no longer holds a worker or the connection up for the
+/// song that is next now.
+pub fn keep_ahead(keep: &[&str]) {
+    for (id, stop) in &state().ahead {
+        if !keep.contains(&id.as_str()) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// The storage line in Settings.

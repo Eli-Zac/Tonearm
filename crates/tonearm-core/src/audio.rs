@@ -1063,6 +1063,15 @@ struct Shared {
     /// A song playing: a dropped connection is waited out and the download
     /// carries on from where it stopped, rather than the song failing.
     patient: bool,
+    /// Set from outside to stop the download, as for a song fetched ahead
+    /// that is no longer next.
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
+    }
 }
 
 /// Stops the download when the last reader of it goes away.
@@ -1077,6 +1086,17 @@ impl Drop for Cancel {
 /// Fetches a whole track into memory. Blocks, so run it on a worker.
 pub fn fetch_all(url: &str, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
     fetch_all_with(url, headers, None)
+}
+
+/// `fetch_all`, given up (an error) once `stop` is set.
+pub fn fetch_all_until(url: &str, headers: &[(String, String)], stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
+    let shared = Shared { stop: Some(stop), ..Shared::default() };
+    download(url, headers, &shared)?;
+    let buffer = shared.buffer.into_inner().unwrap();
+    if buffer.data.is_empty() || buffer.total.is_some_and(|t| t != buffer.data.len() as u64) {
+        return Err("The download stopped early".into());
+    }
+    Ok(buffer.data)
 }
 
 /// `fetch_all`, telling `progress` the bytes so far and the whole size.
@@ -1157,7 +1177,7 @@ impl HttpSource {
 fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<(), String> {
     let http = crate::innertube::agent(Duration::from_secs(20));
     loop {
-        if shared.cancelled.load(Ordering::SeqCst) {
+        if shared.stopped() {
             return Ok(());
         }
         // The bytes are kept in order from the start, so what is there says
@@ -1209,7 +1229,7 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
                 }
                 Err(e) => return Err(format!("{STREAM_FAILED}: the connection dropped ({})", e.kind())),
             };
-            if n == 0 || shared.cancelled.load(Ordering::SeqCst) {
+            if n == 0 || shared.stopped() {
                 break;
             }
             let mut buffer = shared.buffer.lock().unwrap();
@@ -1243,7 +1263,7 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
 /// short when the song is let go of.
 fn wait_to_retry(shared: &Shared) {
     for _ in 0..8 {
-        if shared.cancelled.load(Ordering::SeqCst) {
+        if shared.stopped() {
             return;
         }
         std::thread::sleep(Duration::from_millis(250));

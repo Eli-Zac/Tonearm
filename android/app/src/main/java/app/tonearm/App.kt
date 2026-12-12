@@ -705,7 +705,7 @@ fun App(core: Core, controller: MediaController?) {
                 }
                 if (now != null && controller != null) {
                     Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { playerHeight = it.height }) {
-                        MiniPlayer(now, controller, cast, onDevices = { castOpen = true }) { nowPlayingOpen = true }
+                        MiniPlayer(now, controller, cast, connect, onDevices = { castOpen = true }) { nowPlayingOpen = true }
                     }
                 } else if (playerHeight != 0) {
                     SideEffect { playerHeight = 0 }
@@ -732,6 +732,7 @@ fun App(core: Core, controller: MediaController?) {
                     onPanel = { panel = it },
                     onMenu = { menuItem = MenuRequest(it) },
                     cast = cast,
+                    connect = connect,
                     onCast = { castOpen = true },
                     sleeping = (sleep?.choice ?: 0u) != 0u,
                     onSleep = { sleepOpen = true },
@@ -1029,6 +1030,10 @@ fun App(core: Core, controller: MediaController?) {
                 CastSheet(
                     cast,
                     connect,
+                    output = rememberOutputDevice(),
+                    inParty = partyUi.party != null,
+                    onParty = { castOpen = false; partyUi.sheet = true },
+                    onClose = { castOpen = false },
                     onConnectPick = { index ->
                         scope.launch {
                             val told = withContext(Dispatchers.IO) { runCatching { core.connectPick(index.toUInt()) }.getOrNull() }

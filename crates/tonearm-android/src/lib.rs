@@ -398,7 +398,6 @@ impl Tonearm {
         tonearm.restore();
         // On from the start when the crossfade mode is Automix.
         tonearm.analyze_when_needed();
-        resume::check_elsewhere(Arc::downgrade(&tonearm));
         // Tonearm Connect, when signed in to a Tonearm account.
         connect::remember(Arc::downgrade(&tonearm));
         let me = Arc::downgrade(&tonearm);
@@ -734,6 +733,9 @@ impl Tonearm {
         in_order: bool,
         mix: bool,
     ) -> Result<(), TonearmError> {
+        let first = songs.get(index as usize).map_or("", |s| s.title.as_str());
+        tonearm_core::queue_log::note(&format!("picked here ({})", playlist_id.as_deref().unwrap_or("")), songs.len(), first);
+        crate::playing::log(&format!("queue replaced: picked here, {} songs from {first}", songs.len()));
         // A guest's pick plays in the Party, or joins its queue when the
         // host only lets others add songs. Their own queue stays as it is.
         // Anything else played ends a preview, here or on a remote's device.
@@ -1813,11 +1815,20 @@ impl Tonearm {
     /// connection, and the one after it given its stream link. With the
     /// cache off, the next song gets its link only.
     fn ready_next(self: &Arc<Self>) {
-        let (next, after) = {
+        let (playing, next, after) = {
             let queue = self.queue.lock().unwrap();
             let id = |n: usize| queue.items().get(n).map(|s| s.video_id.clone());
-            (id(queue.index() + 1), id(queue.index() + 2))
+            // The song that follows, as `next` picks it: the first again at
+            // the end under repeat all.
+            let next = queue.follows().unwrap_or(queue.index() + 1);
+            (queue.current().map(|s| s.video_id.clone()), id(next), id(next + 1))
         };
+        // A song taken out or moved back stops downloading, and loses its
+        // place at the front of the analyzer, so the song next now isn't
+        // kept waiting behind it.
+        let keep: Vec<&str> = [playing.as_deref(), next.as_deref()].into_iter().flatten().collect();
+        offline::keep_ahead(&keep);
+        tonearm_core::analysis::keep_soon(&keep);
         let resolver = self.resolver.clone();
         std::thread::Builder::new()
             .name("ready-next".into())

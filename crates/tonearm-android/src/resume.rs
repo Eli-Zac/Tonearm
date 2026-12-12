@@ -231,6 +231,7 @@ impl Tonearm {
             return;
         }
         let id = top.video_id.clone();
+        tonearm_core::queue_log::note("played elsewhere (account history)", 1, &top.title);
         self.stop_spotify_filling();
         self.drop_playing_from(false);
         {
@@ -251,7 +252,18 @@ impl Tonearm {
     }
 }
 
-/// Looks at the account's history once the app has started.
+#[uniffi::export]
+impl Tonearm {
+    /// The user opened the app's screen: what played elsewhere may take
+    /// the player's place. Never at the process's own start, which a
+    /// headset's Play or the system's resumption also causes: that swapped
+    /// the queue for another song right as the Play started it.
+    pub fn check_played_elsewhere(self: Arc<Self>) {
+        check_elsewhere(Arc::downgrade(&self));
+    }
+}
+
+/// Looks at the account's history, on a thread of its own.
 pub(crate) fn check_elsewhere(tonearm: Weak<Tonearm>) {
     std::thread::Builder::new()
         .name("last played".into())

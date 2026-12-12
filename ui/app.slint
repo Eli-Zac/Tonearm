@@ -499,10 +499,21 @@ global PartyIcon {
     out property <string> shape: "M244.8,150.4a8,8,0,0,1-11.2-1.6A51.6,51.6,0,0,0,192,128a8,8,0,0,1-7.37-4.89,8,8,0,0,1,0-6.22A8,8,0,0,1,192,112a24,24,0,1,0-23.24-30,8,8,0,1,1-15.5-4A40,40,0,1,1,219,117.51a67.94,67.94,0,0,1,27.43,21.68A8,8,0,0,1,244.8,150.4ZM190.92,212a8,8,0,1,1-13.84,8,57,57,0,0,0-98.16,0,8,8,0,1,1-13.84-8,72.06,72.06,0,0,1,33.74-29.92,48,48,0,1,1,58.36,0A72.06,72.06,0,0,1,190.92,212ZM128,176a32,32,0,1,0-32-32A32,32,0,0,0,128,176ZM72,120a8,8,0,0,0-8-8A24,24,0,1,1,87.24,82a8,8,0,1,0,15.5-4A40,40,0,1,0,37,117.51,67.94,67.94,0,0,0,9.6,139.19a8,8,0,1,0,12.8,9.61A51.6,51.6,0,0,1,64,128,8,8,0,0,0,72,120Z";
 }
 
-// The cast button's icon: a screen with the corner waves, as a filled
-// path in a 24 unit box. The icon font has no cast glyph.
-global CastIcon {
-    out property <string> shape: "M 2 8 L 2 4 L 22 4 L 22 20 L 14 20 L 14 18.5 L 20.5 18.5 L 20.5 5.5 L 3.5 5.5 L 3.5 8 Z M 2 17.8 A 2.2 2.2 0 0 1 4.2 20 L 2 20 Z M 2 13.5 A 6.5 6.5 0 0 1 8.5 20 L 7 20 A 5 5 0 0 0 2 15 Z M 2 9.5 A 10.5 10.5 0 0 1 12.5 20 L 11 20 A 9 9 0 0 0 2 11 Z";
+// The devices' icons, as outlines in a 24 unit box, for CastLine, the
+// player bar's Devices button and the strip under it. The icon font has
+// none for devices. Kinds: 0 a speaker, 1 a TV, 2 a speaker group, 3 a
+// computer, 4 a phone, 5 headphones, 6 playing here (a speaker with a
+// device behind it).
+global DeviceIcons {
+    public pure function shape(kind: int) -> string {
+        if kind == 0 { return "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 10.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7zM12 6.5h.01"; }
+        if kind == 1 { return "M4.5 5h15A1.5 1.5 0 0 1 21 6.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16.5v-10A1.5 1.5 0 0 1 4.5 5zM8.5 21h7"; }
+        if kind == 2 { return "M4 4h5a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 9 20H4a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 4 4zM15 4h5a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 20 20h-5a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 15 4zM6.5 12a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM17.5 12a2 2 0 1 0 0 4a2 2 0 1 0 0-4z"; }
+        if kind == 4 { return "M7.5 2.5h9A1.5 1.5 0 0 1 18 4v16a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V4a1.5 1.5 0 0 1 1.5-1.5zM11 18.5h2"; }
+        if kind == 5 { return "M3.5 16v-3.5a8.5 8.5 0 0 1 17 0V16M3.5 15.5A1.5 1.5 0 0 1 5 14h1.5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1.5 1.5 0 0 1-1.5-1.5zM20.5 15.5A1.5 1.5 0 0 0 19 14h-1.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1H19a1.5 1.5 0 0 0 1.5-1.5z"; }
+        if kind == 6 { return "M11.5 3h7A1.5 1.5 0 0 1 20 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 19.5v-15A1.5 1.5 0 0 1 11.5 3zM15 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM15 7h.01M7 5.5H5.5A1.5 1.5 0 0 0 4 7v10a1.5 1.5 0 0 0 1.5 1.5H7"; }
+        return "M5.5 5h13A1.5 1.5 0 0 1 20 6.5V15H4V6.5A1.5 1.5 0 0 1 5.5 5zM2.5 18.5h19";
+    }
 }
 
 // A synced pair on the Syncs page: the playlist it was made from, the one
@@ -1474,6 +1485,9 @@ component IconButton inherits Rectangle {
     // A filled path in a 24 unit box (or `shape-box`), drawn instead of `icon`.
     in property <string> shape;
     in property <float> shape-box: 24;
+    // An outline in a 24 unit box (DeviceIcons), drawn instead of `icon`
+    // at the icon font's line weight.
+    in property <string> line;
     // Draw the icon from the fill weight.
     in property <bool> fill;
     // A small dot under the icon, for a toggle that is on.
@@ -1502,7 +1516,22 @@ component IconButton inherits Rectangle {
     animate background { duration: 120ms; }
     // A dim icon lights up under the mouse, as CloseButton's X does.
     property <color> shown-tint: root.tint == Theme.dim && root.hovered ? Theme.text : root.tint;
-    if shape == "": Icon {
+    if line != "": Path {
+        x: (parent.width - size) / 2;
+        y: (parent.height - size) / 2;
+        width: size;
+        height: size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: line;
+        fill: transparent;
+        stroke: filled ? #08080a : shown-tint;
+        // The icon font's regular weight: 1.5 units of 24.
+        stroke-width: size * 1.5 / 24;
+        stroke-line-cap: round;
+        animate stroke { duration: 120ms; }
+    }
+    if shape == "" && line == "": Icon {
         text: icon;
         fill: root.fill;
         font-size: size;
@@ -8227,20 +8256,22 @@ component PartyMenuLine inherits Rectangle {
     }
 }
 
-// A line of the cast menu: a device, or this computer. `kind` as in
-// CastDevice, with 3 for a computer and 4 for a phone. The icons are drawn, as the icon
-// font has none for devices.
+// A line of the Devices panel: a device, or this computer, drawn from
+// DeviceIcons (`kind` as there). Placed 8px in from the page's edge, its
+// icon and words start on the edge itself. `pickable` off: a line only
+// shown, as the device playing, with no hover and no click.
 component CastLine inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
     in property <int> kind;
     in property <bool> active;
+    in property <bool> pickable: true;
     callback clicked;
     height: 46px;
     border-radius: 8px;
-    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    background: root.pickable && (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     Path {
-        x: 10px;
+        x: 12px;
         y: (parent.height - self.height) / 2;
         width: 22px;
         height: 22px;
@@ -8249,20 +8280,8 @@ component CastLine inherits Rectangle {
         fill: transparent;
         stroke: root.active ? Theme.accent : Theme.dim;
         stroke-width: 1.6px;
-        commands: root.kind == 0
-            // a speaker
-            ? "M 8 3 L 16 3 A 2 2 0 0 1 18 5 L 18 19 A 2 2 0 0 1 16 21 L 8 21 A 2 2 0 0 1 6 19 L 6 5 A 2 2 0 0 1 8 3 Z M 9 14.5 A 3 3 0 1 0 15 14.5 A 3 3 0 1 0 9 14.5 M 11 8 A 1 1 0 1 0 13 8 A 1 1 0 1 0 11 8"
-            : root.kind == 1
-            // a TV on its stand
-            ? "M 4 4 L 20 4 A 2 2 0 0 1 22 6 L 22 15 A 2 2 0 0 1 20 17 L 4 17 A 2 2 0 0 1 2 15 L 2 6 A 2 2 0 0 1 4 4 Z M 8 21 L 16 21 M 12 17 L 12 21"
-            : root.kind == 2
-            // two speakers
-            ? "M 4 4 L 9 4 A 1.5 1.5 0 0 1 10.5 5.5 L 10.5 18.5 A 1.5 1.5 0 0 1 9 20 L 4 20 A 1.5 1.5 0 0 1 2.5 18.5 L 2.5 5.5 A 1.5 1.5 0 0 1 4 4 Z M 15 4 L 20 4 A 1.5 1.5 0 0 1 21.5 5.5 L 21.5 18.5 A 1.5 1.5 0 0 1 20 20 L 15 20 A 1.5 1.5 0 0 1 13.5 18.5 L 13.5 5.5 A 1.5 1.5 0 0 1 15 4 Z M 4.5 14 A 2 2 0 1 0 8.5 14 A 2 2 0 1 0 4.5 14 M 15.5 14 A 2 2 0 1 0 19.5 14 A 2 2 0 1 0 15.5 14"
-            : root.kind == 4
-            // a phone
-            ? "M 8 2.5 L 16 2.5 A 2 2 0 0 1 18 4.5 L 18 19.5 A 2 2 0 0 1 16 21.5 L 8 21.5 A 2 2 0 0 1 6 19.5 L 6 4.5 A 2 2 0 0 1 8 2.5 Z M 10.5 18.5 L 13.5 18.5"
-            // a laptop
-            : "M 5 5 L 19 5 A 1 1 0 0 1 20 6 L 20 16 L 4 16 L 4 6 A 1 1 0 0 1 5 5 Z M 2 19 L 22 19";
+        stroke-line-cap: round;
+        commands: DeviceIcons.shape(root.kind);
     }
     Text {
         x: 44px;
@@ -8296,7 +8315,8 @@ component CastLine inherits Rectangle {
         background: Theme.accent;
     }
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: root.pickable;
+        mouse-cursor: root.pickable && !Scroll.active ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -8692,6 +8712,8 @@ export component AppWindow inherits Window {
     // Seconds of the transition a beat lasts, which a song dragged snaps
     // to; 0 to move freely.
     in property <float> mix-snap-step: 0;
+    // The new song's lane's, when it differs (see transition::in_lane_step).
+    in property <float> mix-in-snap-step: 0;
     // Whether the two songs can be beat matched at all.
     in property <bool> mix-can-beatmatch: true;
     // A song dragged along by `seconds` of the transition: 0 the one going
@@ -9780,7 +9802,47 @@ export component AppWindow inherits Window {
     property <length> player-height: 84px;
     // The bar across the top of the window: back, home and search.
     property <length> top-bar: 64px;
-    property <length> body-height: root.height - player-height - gap * 2 - top-bar;
+    property <length> body-height: root.height - player-height - strip-space - gap * 2 - top-bar;
+
+    // Where the music plays, for the Devices panel, the player bar's
+    // Devices button and the strip under the bar. The output this computer
+    // plays through (src/output_device.rs): its name, and whether it is
+    // headphones.
+    in property <string> output-name;
+    in property <bool> output-headphones;
+    // A move picked in the Devices panel, until it lands: the device's name
+    // ("This computer" for here). The panel closes at once; the strip
+    // under the player bar says "Connecting to …" meanwhile.
+    in-out property <string> moving-to;
+    property <bool> moving: root.moving-to != "";
+    property <bool> casting-now: root.cast-name != "";
+    property <bool> remote-now: root.connect-remote != "";
+    property <int> cast-kind: root.cast-active >= 0 && root.cast-active < root.cast-devices.length ? root.cast-devices[root.cast-active].kind : 0;
+    // The icon of where it plays: the other device, else headphones, else
+    // this computer's own.
+    property <int> playing-kind: remote-now ? root.connect-remote-kind : casting-now ? cast-kind : root.output-headphones ? 5 : 6;
+    property <bool> landed: moving
+        && (root.moving-to == "This computer" ? !remote-now && !casting-now
+            : (root.connect-remote == root.moving-to || (root.cast-name == root.moving-to && !root.cast-connecting)));
+    changed landed => {
+        if landed { root.moving-to = ""; }
+    }
+    // A move that never lands stops saying it is on its way.
+    Timer {
+        interval: 15s;
+        running: root.moving;
+        triggered => { root.moving-to = ""; }
+    }
+    function move-to(name: string) {
+        root.moving-to = name;
+        // The panel closes at once, back to Now playing as its X does.
+        root.show-panel(5);
+    }
+    property <bool> strip-connecting: moving || root.cast-connecting;
+    property <bool> strip-on: strip-connecting || remote-now || casting-now;
+    property <length> strip-space: strip-on ? 34px : 0px;
+    property <color> strip-ink: strip-connecting ? Theme.text : Theme.bg;
+    animate strip-space { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // How open the side panel is, from 0 to 1. It slides rather than pops,
     // and the page beside it narrows along with it.
     property <float> panel-t: panel != 0 ? 1 : 0;
@@ -14549,117 +14611,141 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Devices: where the music plays now, then the other Cast devices
-        // on the network to move it to, with this computer among them while
-        // casting.
+        // Devices: a card with where the music plays now and a way into a
+        // Party, then every other device to move it to, this computer
+        // first. Picking one closes the panel; the strip under the player
+        // bar shows the move.
         if root.cast-t > 0: Rectangle {
             x: 0;
             y: 52px + root.panel-rise(root.cast-t);
             opacity: root.cast-t;
             width: parent.width;
             height: parent.height - 52px;
-            property <bool> casting: root.cast-name != "";
+            property <string> quality: root.quality-wifi-choice == 0 ? "Low" : root.quality-wifi-choice == 1 ? "Normal" : "High";
             // Devices other than the one playing.
-            property <int> others: root.cast-devices.length - (root.cast-active >= 0 ? 1 : 0) + (casting ? 1 : 0);
-            // Another of the account's devices plays, and this computer is a
-            // remote for it (Tonearm Connect).
-            property <bool> remote: root.connect-remote != "";
+            property <int> others: root.connect-devices.length + (root.casting-now ? 1 : 0)
+                + root.cast-devices.length - (root.cast-active >= 0 ? 1 : 0);
+            Rectangle {
+                x: 8px;
+                y: 0;
+                width: parent.width - 16px;
+                height: 104px;
+                border-radius: Theme.radius;
+                // See-through, so the song's colours on the panel show through it.
+                background: #ffffff0d;
+                CastLine {
+                    x: 0;
+                    y: 4px;
+                    width: parent.width;
+                    pickable: false;
+                    active: true;
+                    kind: root.playing-kind;
+                    title: root.remote-now ? root.connect-remote
+                        : root.casting-now ? root.cast-name
+                        : root.output-headphones && root.output-name != "" ? root.output-name
+                        : "This computer";
+                    subtitle: root.remote-now ? "Tonearm Connect"
+                        : root.casting-now ? (root.cast-connecting ? "Connecting…" : "Casting from this computer")
+                        : (root.output-headphones && root.output-name != "" ? "This computer · " : "") + quality;
+                }
+                Text {
+                    x: 12px;
+                    y: parent.height - 12px - 32px;
+                    width: parent.width - 24px - party-pill.width - 8px;
+                    height: 32px;
+                    text: root.party-on ? "You're in a Party" : "Listen with friends anywhere";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                party-pill := PillButton {
+                    x: parent.width - 12px - self.width;
+                    y: parent.height - 12px - self.height;
+                    small: true;
+                    text: root.party-on ? "Open Party" : "Start a Party";
+                    clicked => {
+                        root.party-joining = false;
+                        root.show-panel(7);
+                    }
+                }
+            }
             SectionLabel {
                 x: 20px;
-                y: 0;
-                text: "Playing on";
-            }
-            CastLine {
-                x: 8px;
-                y: 28px;
-                width: parent.width - 16px;
-                title: remote ? root.connect-remote : casting ? root.cast-name : "This computer";
-                subtitle: remote ? "Tonearm Connect" : !casting ? "" : root.cast-connecting ? "Connecting…" : "Casting from this computer";
-                kind: remote ? root.connect-remote-kind : !casting ? 3 : root.cast-active >= 0 ? root.cast-devices[root.cast-active].kind : 0;
-                active: true;
+                y: 104px + 18px;
+                text: others == 0 ? "No other devices found" : "Select a device";
             }
             devices-flick := Flickable {
                 x: 8px;
-                y: 84px;
+                y: 104px + 18px + 24px + 6px;
                 width: parent.width - 16px;
-                height: parent.height - 84px - 64px;
+                height: parent.height - self.y - 64px;
                 content-height: devices-list.preferred-height;
                 devices-list := VerticalLayout {
                     alignment: start;
-                    // Tonearm Connect: the account's other devices online.
-                    // Picking one moves playback there.
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-top: 8px;
-                        SectionLabel { text: "Tonearm Connect"; }
+                    // While casting, this computer first, right under the
+                    // one playing. (While another of the account's devices
+                    // plays, Tonearm Connect lists it first itself.)
+                    if root.casting-now: CastLine {
+                        title: "This computer";
+                        subtitle: root.output-headphones ? root.output-name : "";
+                        kind: root.output-headphones ? 5 : 3;
+                        clicked => {
+                            root.move-to("This computer");
+                            root.cast-picked(-1);
+                        }
                     }
                     for device[i] in root.connect-devices: CastLine {
                         title: device.name;
                         subtitle: device.subtitle;
-                        kind: device.kind;
-                        clicked => { root.connect-picked(i); }
-                    }
-                    if root.connect-devices.length == 0: HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-top: 4px;
-                        padding-bottom: 8px;
-                        Text {
-                            text: root.tonearm-email == ""
-                                ? "Sign in to a Tonearm account to see what your other devices play, control them and move playback between them."
-                                : root.connect-choice != 0 ? "Tonearm Connect is off on this computer. It plays on its own."
-                                : !root.connect-live ? "Connecting…"
-                                : "Your other devices show up here while Tonearm is open on them.";
-                            color: Theme.dim;
-                            font-size: 14px;
-                            wrap: word-wrap;
+                        kind: device.kind == 3 && device.name == "This computer" && root.output-headphones ? 5 : device.kind;
+                        clicked => {
+                            root.move-to(device.name);
+                            root.connect-picked(i);
                         }
                     }
-                    if root.tonearm-email == "" || root.connect-choice != 0: HorizontalLayout {
-                        padding-left: 12px;
-                        padding-bottom: 8px;
-                        alignment: start;
-                        PillButton {
-                            text: root.tonearm-email == "" ? "Tonearm account" : "Turn on";
-                            clicked => {
-                                if root.tonearm-email == "" {
-                                    root.open-tonearm-account();
-                                } else {
-                                    root.connect-choice = 0;
-                                    root.connect-choice-changed(0);
-                                }
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-top: 12px;
-                        SectionLabel { text: "Cast"; }
-                    }
-                    if others == 0: HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-top: 4px;
-                        Text {
-                            text: "Looking for speakers and TVs on your network…";
-                            color: Theme.dim;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    if casting: CastLine {
-                        title: "This computer";
-                        kind: 3;
-                        clicked => { root.cast-picked(-1); }
-                    }
-                    // The one playing is listed above, so it takes no room here.
+                    // The one playing is in the card, so it takes no room here.
                     for device[i] in root.cast-devices: CastLine {
                         height: i == root.cast-active ? 0px : 46px;
                         visible: i != root.cast-active;
                         title: device.name;
                         subtitle: device.kind == 2 ? "Speaker group" : device.model;
                         kind: device.kind;
-                        clicked => { root.cast-picked(i); }
+                        clicked => {
+                            root.move-to(device.name);
+                            root.cast-picked(i);
+                        }
+                    }
+                    // Signed out, or Tonearm Connect off: the account's other
+                    // devices as a line of their own, saying what a click does.
+                    if root.tonearm-email == "" || root.connect-choice != 0: CastLine {
+                        title: "Your other devices";
+                        subtitle: root.tonearm-email == ""
+                            ? "Sign in to a Tonearm account to see and control them"
+                            : "Turn on Tonearm Connect to see and control them";
+                        kind: 4;
+                        clicked => {
+                            if root.tonearm-email == "" {
+                                root.open-tonearm-account();
+                            } else {
+                                root.connect-choice = 0;
+                                root.connect-choice-changed(0);
+                            }
+                        }
+                    }
+                    // Signed in with nothing to move to: what would make
+                    // devices show up.
+                    if others == 0 && root.tonearm-email != "" && root.connect-choice == 0: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 8px;
+                        Text {
+                            text: !root.connect-live ? "Connecting to your other devices…"
+                                : "Open Tonearm on another device signed in to your account, or check that speakers and TVs are on the same Wi-Fi.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
@@ -14668,7 +14754,7 @@ export component AppWindow inherits Window {
                 y: parent.height - 56px;
                 width: parent.width - 40px;
                 height: 44px;
-                text: "Chromecasts, Google TVs and Nest speakers on your network show up here. While casting, skips take a moment to be heard.";
+                text: "Your devices show up wherever they are. Chromecasts, Google TVs and Nest speakers show up on the same Wi-Fi.";
                 color: Theme.dim;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -14857,6 +14943,8 @@ export component AppWindow inherits Window {
                         // Songs snap to the lines shown, but never further
                         // than a bar.
                         property <length> snap-px: self.step-px * min(self.every, 4);
+                        property <length> in-step-px: root.mix-in-snap-step > 0 ? self.width * root.mix-in-snap-step / root.mix-span : self.step-px;
+                        property <length> in-snap-px: self.step-px > 0 ? self.snap-px * self.in-step-px / self.step-px : 0px;
                         property <bool> exact;
                         // Off for the instant the picture is redrawn where the
                         // song was let go, so it doesn't ease back from there.
@@ -14864,7 +14952,7 @@ export component AppWindow inherits Window {
                         property <bool> nudging;
                         property <bool> dragging: out-touch.pressed || in-touch.pressed;
                         property <length> out-snapped: self.exact || self.step-px <= 0 ? self.out-drag : round(self.out-drag / self.snap-px) * self.snap-px;
-                        property <length> in-snapped: self.exact || self.step-px <= 0 ? self.in-drag : round(self.in-drag / self.snap-px) * self.snap-px;
+                        property <length> in-snapped: self.exact || self.step-px <= 0 ? self.in-drag : round(self.in-drag / self.in-snap-px) * self.in-snap-px;
                         property <length> out-shown: self.out-snapped;
                         property <length> in-shown: self.in-snapped;
                         animate out-shown, in-shown { duration: picture.glide ? 160ms : 0ms; easing: ease-out; }
@@ -14894,7 +14982,7 @@ export component AppWindow inherits Window {
                             if side == 0 {
                                 picture.out-drag += beats * picture.step-px;
                             } else {
-                                picture.in-drag += beats * picture.step-px;
+                                picture.in-drag += beats * picture.in-step-px;
                             }
                             picture.nudging = true;
                         }
@@ -15926,7 +16014,7 @@ export component AppWindow inherits Window {
         property <length> centre: max(240px, min(720px, self.width * 0.4, self.width - 2 * 330px));
         property <length> side: (self.width - centre) / 2;
         x: gap;
-        y: root.height - player-height - gap;
+        y: root.height - player-height - strip-space - gap;
         width: root.width - gap * 2;
         height: player-height;
         border-radius: Theme.radius;
@@ -16299,13 +16387,14 @@ export component AppWindow inherits Window {
             tip: root.sleep-choice != 0 ? "Sleep timer: " + root.sleep-options[root.sleep-choice] : "Sleep timer";
             clicked => { sleep-menu.show(); }
         }
-        // Devices: opens the panel of devices to cast to. Lights up while
-        // casting, as on other players, and shows its dot while open.
+        // Devices: its icon shows where the music plays (this computer,
+        // headphones, or the other device, lit up). Shows its dot while
+        // the panel is open, as Queue and Lyrics do.
         IconButton {
             x: parent.width - 16px - 96px - 28px - 4px - 72px;
             y: (parent.height - self.height) / 2;
-            shape: CastIcon.shape;
-            size: 19px;
+            line: DeviceIcons.shape(root.playing-kind);
+            size: 20px;
             tint: root.cast-name != "" || root.connect-remote != "" || root.panel == 5 ? Theme.accent : Theme.dim;
             dot: root.panel == 5;
             tip: root.panel == 5 ? "Hide devices"
@@ -16386,7 +16475,7 @@ export component AppWindow inherits Window {
     // right corner above the player, the newest at the bottom.
     if root.friends-popups.length > 0: VerticalLayout {
         x: root.width - gap - self.width;
-        y: root.height - player-height - gap - self.height - 12px;
+        y: root.height - player-height - strip-space - gap - self.height - 12px;
         width: 380px;
         height: self.preferred-height;
         spacing: 8px;
@@ -16444,6 +16533,58 @@ export component AppWindow inherits Window {
         }
     }
 
+    // The strip under the player bar while the music moves or plays on
+    // another device: "Connecting to …" with a spinner, then "Playing on …"
+    // in the accent. A click opens the Devices panel.
+    if root.strip-space > 0: Rectangle {
+        x: gap;
+        y: root.height - gap - 28px + (34px - root.strip-space);
+        width: root.width - gap * 2;
+        height: 28px;
+        border-radius: self.height / 4;
+        background: root.strip-connecting ? Theme.raised : Theme.accent;
+        animate background { duration: 250ms; }
+        opacity: root.strip-space / 34px;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+            alignment: end;
+            if root.strip-connecting: Spinner {
+                y: (parent.height - self.height) / 2;
+                tint: root.strip-ink;
+            }
+            if !root.strip-connecting: Path {
+                y: (parent.height - 16px) / 2;
+                width: 16px;
+                height: 16px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: DeviceIcons.shape(root.playing-kind);
+                fill: transparent;
+                stroke: root.strip-ink;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+            }
+            Text {
+                text: root.moving
+                    ? (root.moving-to == "This computer" ? "Moving playback here…" : "Connecting to " + root.moving-to + "…")
+                    : root.cast-connecting ? "Connecting to " + root.cast-name + "…"
+                    : "Playing on " + (root.remote-now ? root.connect-remote : root.cast-name);
+                color: root.strip-ink;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if root.panel != 5 { root.show-panel(5); }
+            }
+        }
+    }
+
     // The toast: a light card over the player bar, as Spotify's, with an
     // icon for what happened, a few words, and a button where there is
     // something to do about it. It rises in and fades away.
@@ -16463,7 +16604,7 @@ export component AppWindow inherits Window {
         width: min(root.width - 48px, self.lead + message.preferred-width + self.tail);
         height: 48px;
         x: (root.width - self.width) / 2;
-        y: root.height - player-height - gap - self.height - 12px + (self.shown ? 0px : 16px);
+        y: root.height - player-height - strip-space - gap - self.height - 12px + (self.shown ? 0px : 16px);
         animate y { duration: self.shown ? 320ms : 160ms; easing: self.shown ? cubic-bezier(0.2, 1.2, 0.35, 1) : ease-in; }
         opacity: self.shown ? 1 : 0;
         animate opacity { duration: self.shown ? 180ms : 160ms; easing: ease-out; }

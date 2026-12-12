@@ -8,8 +8,8 @@
 //! YouTube Music plays, under the same video id.
 
 use crate::innertube::model::{Item, Kind, Layout, Page, Shelf};
-use crate::innertube::Client;
-use crate::search_results::TOP;
+use crate::innertube::{kind_label, Client};
+use crate::search_results::{bare_copy, popularity, TOP};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -74,8 +74,10 @@ fn song(v: &Value) -> Option<Item> {
         .and_then(|t| t["url"].as_str())
         .map(|u| u.split('?').next().unwrap_or(u).to_string())
         .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
-    // As YouTube Music's Songs tab writes a song: "Artist • Album • 3:07".
-    let subtitle = [Some(artist.as_str()), album.as_deref(), Some(length.as_str()).filter(|l| !l.is_empty())]
+    // As YouTube Music writes a song: "Artist • 1.2M plays • Album • 3:07".
+    // Its views are its plays, as YouTube Music counts them: "1.2M views".
+    let plays = runs(&v["shortViewCountText"]).trim().strip_suffix(" views").map(|n| format!("{n} plays"));
+    let subtitle = [Some(artist.as_str()), plays.as_deref(), album.as_deref(), Some(length.as_str()).filter(|l| !l.is_empty())]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -238,10 +240,37 @@ pub fn names(query: &str, item: &Item) -> bool {
     !title.is_empty() && title.iter().all(|w| asked.contains(w))
 }
 
+/// Whether `query` names one of the song's artists too, every word of it.
+fn names_artist(query: &str, item: &Item) -> bool {
+    let asked: HashSet<String> = words(query).into_iter().collect();
+    item.artists.iter().any(|(name, _)| {
+        let name = words(name);
+        !name.is_empty() && name.iter().all(|w| asked.contains(w))
+    })
+}
+
 /// Adds the songs YouTube found that the query names and YouTube Music's
-/// results leave out: on All (`tab` 0) the first of them becomes the top
-/// result, on Songs (`tab` 1) they lead the list.
+/// results leave out. On All (`tab` 0) one becomes the top result only
+/// when YouTube Music found nothing called that and the query names its
+/// artist as well; the rest follow YouTube Music's own songs. A short
+/// search names many little-known songs ("blinding" names one called
+/// "Blinding"), which took the top from the song meant. On Songs (`tab`
+/// 1) they lead the list.
 pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
+    // A song YouTube Music lists without its plays (as under its top
+    // result) takes them from YouTube's copy of the same upload.
+    for item in page.shelves.iter_mut().flat_map(|s| &mut s.items) {
+        if item.subtitle.contains(" plays") || item.subtitle.contains(" views") {
+            continue;
+        }
+        let plays = found
+            .iter()
+            .filter(|f| f.video_id.is_some() && f.video_id == item.video_id)
+            .find_map(|f| f.subtitle.split(" • ").find(|p| p.ends_with(" plays")));
+        if let Some(plays) = plays {
+            item.subtitle = [item.subtitle.trim(), plays].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" • ");
+        }
+    }
     let present: HashSet<String> =
         page.shelves.iter().flat_map(|s| &s.items).filter_map(|i| i.video_id.clone()).collect();
     let mut seen = HashSet::new();
@@ -256,8 +285,6 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
     }
     match tab {
         0 => {
-            let mut missing = missing.into_iter();
-            let top = missing.next().into_iter().collect();
             let shelf = |title: &str, items: Vec<Item>| Shelf {
                 title: title.to_string(),
                 carousel: false,
@@ -265,11 +292,18 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
                 items,
                 more: None,
             };
-            let rest: Vec<Item> = missing.collect();
-            if !rest.is_empty() {
-                page.shelves.insert(0, shelf("Songs", rest));
+            let mut missing = missing;
+            let found_here = page.shelves.iter().flat_map(|s| &s.items).any(|i| i.video_id.is_some() && names(query, i));
+            let lead = if found_here { None } else { missing.iter().position(|i| names_artist(query, i)) };
+            if !missing.is_empty() {
+                let rest: Vec<Item> = missing.iter().enumerate().filter(|(n, _)| Some(*n) != lead).map(|(_, i)| i.clone()).collect();
+                if !rest.is_empty() {
+                    page.shelves.push(shelf("Songs", rest));
+                }
             }
-            page.shelves.insert(0, shelf(TOP, top));
+            if let Some(n) = lead {
+                page.shelves.insert(0, shelf(TOP, vec![missing.remove(n)]));
+            }
         }
         _ => match page.shelves.iter_mut().find(|s| !s.carousel) {
             Some(list) => {
@@ -302,7 +336,77 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
     if let Some(found) = found {
         join(&mut page, found, query, tab);
     }
+    if tab == 0 {
+        full_copies(client, &mut page);
+    }
     Ok(page)
+}
+
+/// Songs YouTube Music sent without their plays ("VOGUE" for the
+/// listed "VOGUE (feat. Tame Impala & FKA Twigs)"), given them: swapped
+/// for the full copy when a search of the song by name finds one, else
+/// with the views YouTube's own search gives the same upload. YouTube
+/// Music's answers vary from call to call, so both are asked. Four songs
+/// at most, all at once.
+fn full_copies(client: &Client, page: &mut Page) {
+    let bare: Vec<(usize, usize, String)> = page
+        .shelves
+        .iter()
+        .enumerate()
+        .flat_map(|(s, shelf)| shelf.items.iter().enumerate().map(move |(n, i)| (s, n, i)))
+        .filter_map(|(s, n, i)| {
+            let artist = i.artists.first().map(|a| a.0.clone()).or_else(|| {
+                i.subtitle.split(" • ").find(|p| !matches!(p.trim(), "" | "Song" | "Video")).map(str::to_string)
+            })?;
+            (kind_label(i) == "Song" && popularity(i) == 0 && !artist.trim().is_empty())
+                .then(|| (s, n, format!("{} {}", i.title, artist.trim())))
+        })
+        .take(4)
+        .collect();
+    if bare.is_empty() {
+        return;
+    }
+    let answers: Vec<(Option<Page>, Vec<Item>)> = std::thread::scope(|scope| {
+        let runs: Vec<_> = bare
+            .iter()
+            .map(|(_, _, q)| {
+                let music = scope.spawn(move || client.search_in(q, 1).ok());
+                let youtube = scope.spawn(move || search(client, q).unwrap_or_default());
+                (music, youtube)
+            })
+            .collect();
+        runs.into_iter()
+            .map(|(m, y)| (m.join().ok().flatten(), y.join().unwrap_or_default()))
+            .collect()
+    });
+    for ((s, n, q), (music, youtube)) in bare.iter().zip(answers) {
+        let item = &mut page.shelves[*s].items[*n];
+        // The best known full copy either search found, then YouTube's
+        // count for this very upload.
+        let full = music
+            .into_iter()
+            .flat_map(|m| m.shelves)
+            .flat_map(|sh| sh.items)
+            .chain(youtube.iter().cloned())
+            .filter(|f| bare_copy(item, f, q))
+            .max_by_key(popularity);
+        if let Some(mut full) = full {
+            full.subtitle = full.subtitle.strip_prefix("Song • ").unwrap_or(&full.subtitle).to_string();
+            // The square cover YouTube Music gave, not a video frame.
+            if !item.thumb.is_empty() {
+                full.thumb = std::mem::take(&mut item.thumb);
+            }
+            *item = full;
+            continue;
+        }
+        let plays = youtube
+            .iter()
+            .filter(|f| f.video_id.is_some() && f.video_id == item.video_id)
+            .find_map(|f| f.subtitle.split(" • ").find(|p| p.ends_with(" plays")).map(str::to_string));
+        if let Some(plays) = plays {
+            item.subtitle = [item.subtitle.trim(), plays.as_str()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" • ");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -378,10 +482,26 @@ mod tests {
             shelves: vec![Shelf { title: TOP.into(), items: vec![item("2TONE")], ..Shelf::default() }],
             ..Page::default()
         };
-        join(&mut page, vec![item("2 MUCH $"), item("2TONE")], "2 much $ don toliver", 0);
+        let mut missing = item("2 MUCH $");
+        missing.artists = vec![("Don Toliver".into(), None)];
+        join(&mut page, vec![missing, item("2TONE")], "2 much $ don toliver", 0);
         assert_eq!(page.shelves[0].title, TOP);
         assert_eq!(page.shelves[0].items[0].title, "2 MUCH $");
         // Already there: not added twice.
         assert_eq!(page.shelves.iter().flat_map(|s| &s.items).filter(|i| i.title == "2TONE").count(), 1);
+    }
+
+    #[test]
+    fn a_short_search_keeps_youtube_musics_top_result() {
+        let mut page = Page {
+            shelves: vec![Shelf { title: TOP.into(), items: vec![item("Blinding Lights")], ..Shelf::default() }],
+            ..Page::default()
+        };
+        let mut little_known = item("Blinding");
+        little_known.artists = vec![("Someone".into(), None)];
+        join(&mut page, vec![little_known], "blinding", 0);
+        assert_eq!(page.shelves[0].items[0].title, "Blinding Lights");
+        // Listed after YouTube Music's songs instead.
+        assert_eq!(page.shelves.last().unwrap().items[0].title, "Blinding");
     }
 }

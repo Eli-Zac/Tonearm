@@ -73,6 +73,7 @@ fun NowPlayingScreen(
     onMenu: (Item) -> Unit,
     /** The Cast devices, and the button that opens the Devices sheet. */
     cast: CastState? = null,
+    connect: uniffi.tonearm_android.ConnectView? = null,
     onCast: () -> Unit = {},
     /** Whether a sleep timer runs, and the button that opens its choices. */
     sleeping: Boolean = false,
@@ -439,7 +440,8 @@ fun NowPlayingScreen(
                     Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onCast),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CastMark(if (cast != null && (cast.active >= 0 || cast.connecting)) Tonearm.accent else Tonearm.dim)
+                    val away = !connect?.remote.isNullOrEmpty() || (cast != null && (cast.active >= 0 || cast.connecting))
+                    DeviceIcon(DeviceKind.playing(cast, connect, rememberOutputDevice()), if (away) Tonearm.accent else Tonearm.dim)
                 }
                 Spacer(Modifier.weight(1f))
                 // The queue rises over all of this as its own sheet.

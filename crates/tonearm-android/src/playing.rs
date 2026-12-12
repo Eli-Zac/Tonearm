@@ -298,7 +298,7 @@ impl Tonearm {
                 let voices = tonearm_core::transition::Voices::of(&playing, video_id);
                 let pair =
                     next_song::Pair { out: out.as_ref(), inn: inn.as_ref(), saved, preview, voices: Some(&voices) };
-                next_song::plan_next(m, &pair, duration)
+                next_song::plan_next_at(m, &pair, duration, position)
             });
         }
         // The mix a Party host plays, for guests listening along to play too.
@@ -367,6 +367,11 @@ impl Tonearm {
                 }
             }
             next_song::Action::Prepare => {
+                // A song lined up to follow gaplessly that isn't next any
+                // more (taken out, moved) must not still start.
+                if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
+                    self.audio.unfollow();
+                }
                 if let Some((index, video_id)) = target {
                     self.prepare_next(generation, index, video_id);
                 }

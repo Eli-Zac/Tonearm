@@ -43,6 +43,15 @@ pub const HAND_MIX_BARS: u32 = 2;
 /// How soon after the picked song opens a quick mix starts, at the least:
 /// time to hand it over before its downbeat.
 pub const HAND_MIX_LEAD: f32 = 1.0;
+/// A mix planned late (the next song changed near the end of this one)
+/// starts at least this far ahead of the playhead: time to open the new
+/// next song, rather than starting at once, part way through. Under the
+/// editor's preview lead-in (5 s), so a preview plays the mix as drawn.
+pub const FIT_LEAD: f32 = 3.0;
+/// A beat matched plan that comes in late (the next song just analyzed)
+/// still takes over from a plain fade when it starts at least this far
+/// ahead: the next song is open by then.
+pub const SWAP_LEAD: f32 = 1.5;
 /// A fade shorter than this, left after a late start, is not worth it.
 pub const SHORTEST_FADE: f32 = 0.5;
 /// How long a song picked by hand may take to open before it starts the
@@ -130,6 +139,58 @@ pub fn plan_next(m: Mixing, pair: &Pair, duration: f32) -> Option<(Settings, Tra
     Some((settings, plan))
 }
 
+/// `plan_next`, made with the playing song at `position`: a mix that
+/// would already have started is fitted into the time left (`fit`) rather
+/// than starting at once, unmatched, part way through.
+pub fn plan_next_at(m: Mixing, pair: &Pair, duration: f32, position: f32) -> Option<(Settings, Transition)> {
+    let planned = plan_next(m, pair, duration)?;
+    Some(fit(m, pair, duration, position, planned))
+}
+
+/// A plan starting before `FIT_LEAD` from the playhead, made to start
+/// after it: beat matched over fewer bars where both songs are analyzed,
+/// on the planned point if it is still to come or from the next downbeat
+/// after the lead, else a plain fade over the end of the song. A plan that
+/// starts in time is left as it is.
+pub fn fit(m: Mixing, pair: &Pair, duration: f32, position: f32, planned: (Settings, Transition)) -> (Settings, Transition) {
+    let soonest = position + FIT_LEAD;
+    if start_of(duration, &planned.1) >= soonest {
+        return planned;
+    }
+    let (settings, plan) = planned;
+    let ends_in_song = |p: &Transition| start_of(duration, p) + p.length as f32 <= duration + 0.05;
+    if let (true, true, Some(a), Some(b)) = (m.is_mix(), plan.out_at.is_some(), pair.out, pair.inn) {
+        for bars in [8u32, 4, 2] {
+            let seconds = 4.0 * bars as f64 * a.beat();
+            if seconds >= plan.length - 0.05 {
+                continue;
+            }
+            // The same style, over fewer bars, where it lands of itself.
+            let mut fewer = settings;
+            fewer.bars = bars;
+            let p = transition::plan_with(fewer, Some(a), duration as f64, Some(b), seconds, pair.voices);
+            if p.out_at.is_some_and(|at| at as f32 >= soonest) && ends_in_song(&p) {
+                return (fewer, p);
+            }
+            // Or moved to the next downbeat after the lead.
+            if let Some(moved) = quick_mix(Some(a), Some(b), duration, soonest - HAND_MIX_LEAD, bars) {
+                return moved;
+            }
+        }
+    }
+    // Not beat matched: a fade over what is left after the lead, at the
+    // very end, never from part way through at once.
+    let left = duration - soonest;
+    if left < SHORTEST_FADE {
+        return (settings, plan);
+    }
+    let mut fade = settings;
+    fade.beatmatch = false;
+    fade.bars = 0;
+    let seconds = (plan.length as f32).min(left) as f64;
+    (fade, transition::plan(fade, None, duration as f64, None, seconds))
+}
+
 /// Bumped whenever a planned transition may have gone stale: a saved
 /// transition changed, or a song was analyzed.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -197,21 +258,27 @@ impl PlanCache {
                 if let Some((position, duration)) = at {
                     let old = start_of(duration, &k.planned.1) - position;
                     // Still to come, or late enough to recover, and close.
-                    if old >= -LATE_MOST && old < LOCK_AHEAD {
+                    // A plain fade, planned before the songs were analyzed,
+                    // may still give way to a beat matched mix below.
+                    let matched = k.planned.1.out_at.is_some();
+                    if old >= -LATE_MOST && old < LOCK_AHEAD && matched {
                         k.epoch = now;
                         return Some(k.planned.clone());
                     }
                     if old >= -LATE_MOST {
-                        keep_if_late = Some((position, duration));
+                        keep_if_late = Some((position, duration, matched));
                     }
                 }
             }
         }
         let planned = make()?;
-        if let Some((position, duration)) = keep_if_late {
+        if let Some((position, duration, matched)) = keep_if_late {
             // The new plan would start too soon (or already passed): the
-            // old one, still ahead, plays.
-            if start_of(duration, &planned.1) - position < LOCK_AHEAD {
+            // old one, still ahead, plays. Unless the old one is a plain
+            // fade and the new one beat matched, still to come.
+            let new = start_of(duration, &planned.1) - position;
+            let better = !matched && planned.1.out_at.is_some() && new >= SWAP_LEAD;
+            if new < LOCK_AHEAD && !better {
                 let k = self.kept.as_mut().expect("kept above");
                 k.epoch = now;
                 return Some(k.planned.clone());
@@ -517,13 +584,27 @@ pub fn hand_plan(duration: f32, seconds: f32) -> Transition {
 /// None when the two songs can't be beat matched (not analyzed, tempos too
 /// far apart) or too little of the playing song is left, for a plain fade.
 pub fn hand_mix(out: Option<&Analysis>, inn: Option<&Analysis>, duration: f32, position: f32) -> Option<Transition> {
+    quick_mix(out, inn, duration, position, HAND_MIX_BARS).map(|(_, plan)| plan)
+}
+
+/// A beat matched mix over `bars` bars from the playing song's next
+/// downbeat at least `HAND_MIX_LEAD` seconds after `position`, into the
+/// new song's intro. None when the songs can't be beat matched or it
+/// would run past the end of the playing song.
+pub fn quick_mix(
+    out: Option<&Analysis>,
+    inn: Option<&Analysis>,
+    duration: f32,
+    position: f32,
+    bars: u32,
+) -> Option<(Settings, Transition)> {
     let (a, b) = (out?, inn?);
-    let seconds = 4.0 * HAND_MIX_BARS as f64 * a.beat();
-    transition::why_unmatched_riding(Some(a), duration as f64, Some(b), seconds, HAND_MIX_BARS, true)
+    let seconds = 4.0 * bars as f64 * a.beat();
+    transition::why_unmatched_riding(Some(a), duration as f64, Some(b), seconds, bars, true)
         .is_none()
         .then_some(())?;
     let mut settings = Settings::auto(Some(a), Some(b), true);
-    settings.bars = HAND_MIX_BARS;
+    settings.bars = bars;
     // Moved by hand counts from the 4 bar timing, which a moved mix keeps.
     settings.timing = 2;
     settings.out_shift = 1e-6;
@@ -538,7 +619,7 @@ pub fn hand_mix(out: Option<&Analysis>, inn: Option<&Analysis>, duration: f32, p
     let at = plan.out_at? as f32;
     // Somewhere without a steady beat the move doesn't land on one.
     let on_beat = a.beats.iter().any(|&beat| (beat - at).abs() < 0.03);
-    (on_beat && at >= position + HAND_MIX_LEAD / 2.0 && at + plan.length as f32 <= duration).then_some(plan)
+    (on_beat && at >= position + HAND_MIX_LEAD / 2.0 && at + plan.length as f32 <= duration).then_some((settings, plan))
 }
 
 #[cfg(test)]
@@ -847,6 +928,53 @@ mod tests {
         replan();
         let new = cache.plan_at("a", "b", mix, Some((50.0, 200.0)), first(120.0)).unwrap();
         assert_eq!(new.1.out_at, Some(120.0));
+    }
+
+    #[test]
+    fn a_plain_fade_gives_way_to_a_beat_matched_mix_close_to_it() {
+        let mut cache = PlanCache::default();
+        let mix = Mixing::Mix(8.0);
+        cache.plan_at("a", "b", mix, Some((10.0, 200.0)), || Some((Settings::preset(Preset::Fade), Transition::fade(16.0))));
+        // The next song is analyzed four seconds before the fade: the beat
+        // matched mix, six seconds ahead, takes over.
+        replan();
+        let first = || Some((Settings::preset(Preset::Blend), matched_at(186.0, 8.0)));
+        let new = cache.plan_at("a", "b", mix, Some((180.0, 200.0)), first).unwrap();
+        assert_eq!(new.1.out_at, Some(186.0));
+        // One that would start in a moment doesn't.
+        let mut cache = PlanCache::default();
+        cache.plan_at("a", "b", mix, Some((10.0, 200.0)), || Some((Settings::preset(Preset::Fade), Transition::fade(16.0))));
+        replan();
+        let soon = || Some((Settings::preset(Preset::Blend), matched_at(180.5, 8.0)));
+        assert_eq!(cache.plan_at("a", "b", mix, Some((180.0, 200.0)), soon).unwrap().1.out_at, None);
+    }
+
+    #[test]
+    fn a_mix_planned_late_starts_ahead_on_the_beat_not_at_once() {
+        let (out, inn) = (steady(128.0, 0.4, 200.0), steady(126.0, 1.1, 180.0));
+        let pair = Pair { out: Some(&out), inn: Some(&inn), ..Pair::default() };
+        let m = Mixing::Mix(8.0);
+        let planned = plan_next(m, &pair, 200.0).unwrap();
+        assert!(planned.1.out_at.is_some());
+        let start = start_of(200.0, &planned.1);
+        // In time: left as it is.
+        assert_eq!(fit(m, &pair, 200.0, start - 30.0, planned.clone()).1.out_at, planned.1.out_at);
+        // The next song changed after its mix would have started.
+        let position = start + 3.0;
+        let (_, plan) = fit(m, &pair, 200.0, position, planned);
+        let at = plan.out_at.expect("still beat matched") as f32;
+        assert!(at >= position + FIT_LEAD - 0.01, "{at} {position}");
+        assert!(out.beats.iter().any(|&b| (b - at).abs() < 0.03), "{at}");
+        assert!(at + plan.length as f32 <= 200.05);
+    }
+
+    #[test]
+    fn a_late_mix_without_analysis_fades_over_the_end() {
+        let m = Mixing::Mix(8.0);
+        let planned = plan_next(m, &Pair::default(), 200.0).unwrap();
+        let (_, plan) = fit(m, &Pair::default(), 200.0, 190.0, planned);
+        assert!(plan.out_at.is_none());
+        assert!(start_of(200.0, &plan) >= 190.0 + FIT_LEAD - 0.01, "{}", start_of(200.0, &plan));
     }
 
     #[test]

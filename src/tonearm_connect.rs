@@ -439,6 +439,7 @@ impl App {
             // A place to start from keeps the list in order, as a
             // transition's play button does here.
             Command::PlayList { items, index, start_ms, mix, transition } => {
+                tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
                 let from = if mix || transition.is_some() { CONNECT_MIX_KEY.to_string() } else { String::new() };
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair, until a song outside it comes on.
@@ -562,6 +563,8 @@ impl App {
     fn connect_take_over(self: &Rc<Self>, hand: HandOff) {
         let server_now = self.connect.borrow().as_ref().map(|l| l.link.server_now());
         let start_ms = hand.start_ms(server_now);
+        let first = hand.session.queue.get(hand.session.index).map_or("", |i| i.title.as_str());
+        tonearm_core::queue_log::note(&format!("moved here from {}", hand.from_name), hand.session.queue.len(), first);
         // A remote's own queue makes way for the one handed over.
         let own = self.connect.borrow_mut().as_mut().and_then(|l| l.own.take());
         let volume = own.as_ref().map_or_else(|| self.local_volume(), |(_, v)| *v);
@@ -597,7 +600,12 @@ impl App {
             let Some(row) = linked.rows.get(index) else { return };
             linked.link.move_to(row)
         };
-        self.toast(told);
+        // A move on its way shows in the strip under the player bar; only
+        // one that can't start says so.
+        if !told.starts_with("Moving") {
+            self.ui.set_moving_to("".into());
+            self.toast(told);
+        }
     }
 
     /// The status line of the device this one controls, as its state says

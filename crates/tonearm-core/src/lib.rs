@@ -49,6 +49,7 @@ pub mod party;
 pub mod party_sync;
 pub mod pool;
 pub mod queue;
+pub mod queue_log;
 pub mod quick_access;
 pub mod recognise;
 pub mod recommend;

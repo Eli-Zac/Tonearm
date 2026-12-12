@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val core = tonearmCore
+        // Only a screen the user opened picks up what played elsewhere.
+        if (savedInstanceState == null) core.checkPlayedElsewhere()
         Connection.start(applicationContext)
         // Light status bar icons on the dark background.
         enableEdgeToEdge(
@@ -303,6 +305,7 @@ fun MiniPlayer(
     now: NowPlaying,
     controller: MediaController,
     cast: uniffi.tonearm_android.CastState?,
+    connect: uniffi.tonearm_android.ConnectView?,
     onDevices: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -488,7 +491,7 @@ fun MiniPlayer(
                 contentAlignment = Alignment.Center,
             ) {
                 val away = now.connect || (cast != null && (cast.active >= 0 || cast.connecting))
-                CastMark(if (away) Tonearm.accent else Tonearm.text)
+                DeviceIcon(DeviceKind.playing(cast, connect, output), if (away) Tonearm.accent else Tonearm.text, size = 22.dp)
             }
             IconButton(if (now.playing) Icons.pause else Icons.play, size = 26) {
                 if (now.playing) controller.pause() else controller.play()
@@ -582,7 +585,7 @@ private fun miniLine(
         casting != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CastMark(Tonearm.accent, Modifier.size(12.dp))
+                    DeviceIcon(DeviceKind.of(casting.kind), Tonearm.accent, size = 12.dp, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText((if (cast.connecting) "Connecting to " else "") + casting.name)
                 }
@@ -604,10 +607,7 @@ private fun miniLine(
         output != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painterResource(if (output.bluetooth) R.drawable.ic_bluetooth else R.drawable.ic_headphones),
-                        null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
-                    )
+                    DeviceIcon(DeviceKind.HEADPHONES, Tonearm.accent, size = 12.dp, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText(output.name)
                 }

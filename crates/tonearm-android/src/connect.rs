@@ -372,6 +372,8 @@ impl Tonearm {
     fn connect_take_over(self: &Arc<Self>, hand: HandOff) {
         let server_now = LINK.lock().unwrap().as_ref().map(Link::server_now);
         let start_ms = hand.start_ms(server_now);
+        let first = hand.session.queue.get(hand.session.index).map_or("", |i| i.title.as_str());
+        tonearm_core::queue_log::note(&format!("moved here from {}", hand.from_name), hand.session.queue.len(), first);
         self.audio.stop();
         let mut session = hand.session;
         session.position = start_ms as f32 / 1000.0;
@@ -466,6 +468,7 @@ impl Tonearm {
                 }
             }
             Command::PlayList { items, index, start_ms, mix, transition } => {
+                tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
                 let at = songs.iter().position(|s| Some(&s.video_id) == picked.as_ref()).unwrap_or(0);

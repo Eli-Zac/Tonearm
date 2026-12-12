@@ -682,6 +682,37 @@ pub fn want_soon(video_id: &str, priority: Priority) {
     }
 }
 
+/// Only `keep` (the song playing and the next one) are still wanted soon:
+/// a song taken out of the queue, or moved back, goes behind the rest
+/// rather than ahead of the song that is next now.
+pub fn keep_soon(keep: &[&str]) {
+    {
+        let mut soon = SOON.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(soon) = soon.as_mut() {
+            soon.retain(|id, _| keep.contains(&id.as_str()));
+        }
+    }
+    worker().demote_except(keep);
+}
+
+impl Worker {
+    /// Songs waiting as the one playing or the next that are neither any
+    /// more go behind the rest. Asked for by hand stays first.
+    fn demote_except(&mut self, keep: &[&str]) {
+        let stale: Vec<usize> = (0..self.pending.len())
+            .filter(|&n| {
+                let job = &self.pending[n];
+                matches!(job.priority, Priority::Playing | Priority::Next) && !keep.contains(&job.video_id.as_str())
+            })
+            .collect();
+        for n in stale.into_iter().rev() {
+            let mut job = self.pending.remove(n).expect("found above");
+            job.priority = Priority::Later;
+            self.enqueue(job);
+        }
+    }
+}
+
 /// The status line while a mix waits on a song's analysis, the playing
 /// song's first: "Analysing this song" once it is in the analyzer (asked of
 /// the community, in line or worked on), "Downloading next song" while its
@@ -1652,6 +1683,16 @@ mod tests {
 
     fn order(w: &Worker) -> Vec<&str> {
         w.pending.iter().map(|j| j.video_id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_song_no_longer_next_goes_behind_the_rest() {
+        let mut w = worker_with_nothing();
+        w.enqueue(job("removed", Priority::Next));
+        w.enqueue(job("next", Priority::Next));
+        w.enqueue(job("later", Priority::Later));
+        w.demote_except(&["next"]);
+        assert_eq!(order(&w), ["next", "later", "removed"]);
     }
 
     fn worker_with_nothing() -> Worker {

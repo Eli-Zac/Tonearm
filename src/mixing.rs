@@ -1180,6 +1180,8 @@ impl App {
         ui.set_mix_span(picture.span);
         // The beat lines a dragged song snaps to, a beat apart.
         ui.set_mix_snap_step(snap_step as f32);
+        let in_step = tonearm_core::transition::in_lane_step(&s, out.as_deref(), out_length, inn.as_deref(), self.mix_length());
+        ui.set_mix_in_snap_step(in_step as f32);
 
         for (get, set) in [
             (AppWindow::get_mix_from as fn(&AppWindow) -> MixSong, AppWindow::set_mix_from as fn(&AppWindow, MixSong)),
