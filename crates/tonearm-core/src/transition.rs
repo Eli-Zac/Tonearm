@@ -321,11 +321,12 @@ fn off_the_kick(out: &Analysis, t: &Timing) -> bool {
 }
 
 /// Mix `t` halved, down to two bars, until it plays at most `QUICK_MIX`,
-/// ending where it did with both songs where they were then.
+/// ending where it did with the new song coming in from the same point,
+/// so whole bars later against the old one.
 fn quick(mut t: Timing) -> Timing {
     while t.length > QUICK_MIX && t.length / (4.0 * t.beat) > 2.5 && t.out_loop.is_none() {
         let half = t.length / 2.0;
-        t = Timing { out_at: t.out_at + half, in_from: t.in_from + half * t.speed, length: half, ..t };
+        t = Timing { out_at: t.out_at + half, length: half, ..t };
     }
     t
 }
@@ -2271,7 +2272,7 @@ mod tests {
         assert!(!off_the_kick(&kick_from(0.0, 200.0), &t));
         // Halved to 8 seconds, ending where it did.
         let q = quick(t);
-        assert_eq!((q.out_at, q.in_from, q.length), (98.0, 29.0, 8.0));
+        assert_eq!((q.out_at, q.in_from, q.length), (98.0, 13.0, 8.0));
     }
 
     #[test]
