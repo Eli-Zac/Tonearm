@@ -101,7 +101,40 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
         tx.execute_batch(JUDGEMENTS).map_err(e)?;
         tx.commit().map_err(e)?;
     }
+    db.execute_batch(SUNG).map_err(e)?;
     Ok(())
+}
+
+/// When someone sings in each song, from its synced lyrics, kept so a mix
+/// is planned the same before its lyrics are fetched again as after. Made
+/// outside `MIGRATIONS`, as `JUDGEMENTS` is.
+const SUNG: &str = "CREATE TABLE IF NOT EXISTS sung (
+        video_id TEXT PRIMARY KEY,
+        spans BLOB NOT NULL,
+        learned_at INTEGER NOT NULL
+    );";
+
+/// When someone sings in `video_id`, as last learned from its lyrics.
+pub fn sung(video_id: &str) -> Option<Vec<(f64, f64)>> {
+    let guard = db();
+    let db = guard.as_ref()?;
+    let blob: Vec<u8> = db
+        .query_row("SELECT spans FROM sung WHERE video_id = ?1", params![video_id], |row| row.get(0))
+        .optional()
+        .ok()??;
+    let values = blob_to_floats(&blob);
+    Some(values.chunks_exact(2).map(|p| (p[0] as f64, p[1] as f64)).collect())
+}
+
+/// Keeps when someone sings in `video_id`.
+pub fn save_sung(video_id: &str, spans: &[(f64, f64)]) {
+    let guard = db();
+    let Some(db) = guard.as_ref() else { return };
+    let values: Vec<f32> = spans.iter().flat_map(|&(a, b)| [a as f32, b as f32]).collect();
+    let _ = db.execute(
+        "INSERT OR REPLACE INTO sung (video_id, spans, learned_at) VALUES (?1, ?2, ?3)",
+        params![video_id, floats_to_blob(&values), now()],
+    );
 }
 
 fn now() -> i64 {
