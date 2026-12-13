@@ -102,7 +102,61 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
         tx.commit().map_err(e)?;
     }
     db.execute_batch(SUNG).map_err(e)?;
+    db.execute_batch(LIBRARY_MIXES).map_err(e)?;
     Ok(())
+}
+
+/// The correction library's mixes (docs/automix-plan.md, step 2): pairs a
+/// developer fixed, as last fetched for their old song. Made outside
+/// `MIGRATIONS`, as `JUDGEMENTS` is.
+const LIBRARY_MIXES: &str = "CREATE TABLE IF NOT EXISTS library_mixes (
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        PRIMARY KEY (from_id, to_id)
+    );";
+
+/// The correction library's mix from one song into another, if it has one.
+pub fn library_mix(from: &str, to: &str) -> Option<Settings> {
+    let guard = db();
+    let text: String = guard
+        .as_ref()?
+        .query_row(
+            "SELECT settings FROM library_mixes WHERE from_id = ?1 AND to_id = ?2",
+            params![from, to],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    Settings::from_json(&text)
+}
+
+/// The mix that plays from one song into another: the listener's own saved
+/// one, else the correction library's. None leaves it to Auto.
+pub fn played_mix(from: &str, to: &str) -> Option<Settings> {
+    transition(from, to).or_else(|| library_mix(from, to))
+}
+
+/// Keeps the library's mixes out of `from_ids` as just fetched, `mixes`
+/// being (from, to, settings JSON): those songs' older rows go, so a mix
+/// taken out of the library stops playing.
+pub fn keep_library_mixes(from_ids: &[String], mixes: &[(String, String, String)]) {
+    let mut guard = db();
+    let Some(db) = guard.as_mut() else { return };
+    let Ok(tx) = db.transaction() else { return };
+    for id in from_ids {
+        let _ = tx.execute("DELETE FROM library_mixes WHERE from_id = ?1", params![id]);
+    }
+    for (from, to, settings) in mixes {
+        if from_ids.contains(from) {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO library_mixes (from_id, to_id, settings) VALUES (?1, ?2, ?3)",
+                params![from, to, settings],
+            );
+        }
+    }
+    let _ = tx.commit();
 }
 
 /// When someone sings in each song, from its synced lyrics, kept so a mix

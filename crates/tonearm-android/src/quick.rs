@@ -20,9 +20,19 @@ const PAGE: usize = 9;
 /// One tile of Quick access.
 #[derive(uniffi::Record)]
 pub struct QuickTile {
+    /// What a tap opens; for a folder, its first pin.
     pub item: Item,
     /// Pinned to Quick access, so its tile shows the pin.
     pub pinned: bool,
+    /// A folder of pins, opened over Quick access by a tap.
+    pub folder: Option<QuickFolder>,
+}
+
+/// A folder in Quick access: its name and what is in it, in pin order.
+#[derive(uniffi::Record)]
+pub struct QuickFolder {
+    pub name: String,
+    pub items: Vec<Item>,
 }
 
 #[uniffi::export]
@@ -32,16 +42,35 @@ impl Tonearm {
     /// songs you played. Empty when there is nothing yet.
     pub fn quick_access_tiles(&self) -> Vec<QuickTile> {
         let pins = QuickAccess::load();
-        let mut seen: HashSet<String> = HashSet::new();
+        // A folder's pins after its first show only inside it.
+        let mut seen: HashSet<String> = pins
+            .folder_names()
+            .iter()
+            .flat_map(|f| pins.in_folder(f).into_iter().skip(1))
+            .filter_map(|i| history::key_of(&pins.items()[i]))
+            .collect();
         let mut out: Vec<QuickTile> = Vec::new();
         let mut add = |item: &model::Item, pinned: bool, out: &mut Vec<QuickTile>| {
             let Some(key) = history::key_of(item) else { return };
             if out.len() < MOST && seen.insert(key) {
-                out.push(QuickTile { item: pages::item(item), pinned });
+                out.push(QuickTile { item: pages::item(item), pinned, folder: None });
             }
         };
-        for pin in pins.items() {
-            add(pin, true, &mut out);
+        // The pins, a folder as one tile where its first pin is.
+        for row in pins.rows() {
+            match row {
+                quick_access::Row::Pin(i) => add(&pins.items()[i], true, &mut out),
+                quick_access::Row::Folder(name) => {
+                    let inside: Vec<&model::Item> = pins.in_folder(&name).into_iter().map(|i| &pins.items()[i]).collect();
+                    let Some(first) = inside.first() else { continue };
+                    let before = out.len();
+                    add(first, true, &mut out);
+                    if out.len() > before {
+                        let folder = QuickFolder { name, items: inside.iter().map(|i| pages::item(i)).collect() };
+                        out[before].folder = Some(folder);
+                    }
+                }
+            }
         }
         // Then YouTube Music's own picks, in its order, as its app's Speed
         // dial has them: its home's "Listen again".
@@ -99,6 +128,79 @@ impl Tonearm {
         QuickAccess::load().contains(&pages::core_item(&item))
     }
 
+    /// The folder a pin is in, if it is pinned and in one.
+    pub fn pin_folder(&self, item: Item) -> Option<String> {
+        QuickAccess::load().folder_of(&pages::core_item(&item)).map(str::to_string)
+    }
+
+    /// Quick access's folders, in the order they stand.
+    pub fn pin_folders(&self) -> Vec<String> {
+        QuickAccess::load().folder_names()
+    }
+
+    /// Pins into a folder (None: Quick access, in no folder), or moves the
+    /// pin there. Says what it did, for a toast; the app syncs after.
+    pub fn pin_to(&self, item: Item, folder: Option<String>) -> String {
+        let core = pages::core_item(&item);
+        let mut pins = QuickAccess::load();
+        let moved = pins.contains(&core);
+        pins.place(&core, folder.as_deref());
+        QuickAccess::save(pins.serialize());
+        let place = folder.as_deref().map(str::trim).filter(|f| !f.is_empty()).unwrap_or("Quick access");
+        if moved {
+            format!("Moved {} to {place}", item.title)
+        } else {
+            format!("Pinned {} to {place}", item.title)
+        }
+    }
+
+    pub fn rename_pin_folder(&self, from: String, to: String) {
+        let mut pins = QuickAccess::load();
+        pins.rename_folder(&from, &to);
+        QuickAccess::save(pins.serialize());
+    }
+
+    /// Takes a folder away; its pins stay in Quick access.
+    pub fn remove_pin_folder(&self, name: String) {
+        let mut pins = QuickAccess::load();
+        pins.remove_folder(&name);
+        QuickAccess::save(pins.serialize());
+    }
+
+    /// The pinned tile `from` (a pin or a folder, counted as
+    /// `quick_access_tiles` lays them out) dragged to stand at tile `to`.
+    pub fn move_pin_tile(&self, from: u32, to: u32) {
+        let mut pins = QuickAccess::load();
+        let mut rows = pin_tiles(&pins);
+        if from as usize >= rows.len() {
+            return;
+        }
+        let moving = rows.remove(from as usize);
+        let before = rows.get(to as usize).and_then(|r| first_key(&pins, r));
+        match moving {
+            // Tiles are pins in no folder: it stays in none.
+            quick_access::Row::Pin(i) => {
+                let Some(key) = quick_access::key(&pins.items()[i]).map(str::to_string) else { return };
+                pins.move_pin(&key, before.as_deref(), None);
+            }
+            quick_access::Row::Folder(name) => pins.move_folder(&name, before.as_deref()),
+        }
+        QuickAccess::save(pins.serialize());
+    }
+
+    /// The pinned tile `from` dropped onto the folder `folder`. Says what it
+    /// did, for a toast; empty when nothing moved. The app syncs after.
+    pub fn pin_tile_into(&self, from: u32, folder: String) -> String {
+        let mut pins = QuickAccess::load();
+        let Some(quick_access::Row::Pin(i)) = pin_tiles(&pins).get(from as usize).cloned() else {
+            return String::new();
+        };
+        let item = pins.items()[i].clone();
+        pins.place(&item, Some(&folder));
+        QuickAccess::save(pins.serialize());
+        format!("Moved {} to {folder}", item.title)
+    }
+
     /// Pins an album, artist or playlist to Quick access, or unpins it,
     /// as the desktop's menu does. Says which, for a toast. The app syncs
     /// the settings after, so the pin reaches the account's other devices.
@@ -113,4 +215,28 @@ impl Tonearm {
             format!("Unpinned {} from Quick access", item.title)
         }
     }
+}
+
+/// The pinned tiles, in the order `quick_access_tiles` shows them: each
+/// pin in no folder, and each folder, as rows of the pins.
+fn pin_tiles(pins: &QuickAccess) -> Vec<quick_access::Row> {
+    pins.rows()
+        .into_iter()
+        .filter(|row| match row {
+            quick_access::Row::Pin(i) => history::key_of(&pins.items()[*i]).is_some(),
+            quick_access::Row::Folder(name) => {
+                pins.in_folder(name).first().is_some_and(|&i| history::key_of(&pins.items()[i]).is_some())
+            }
+        })
+        .take(MOST)
+        .collect()
+}
+
+/// The key of a row's pin, or of a folder's first pin.
+fn first_key(pins: &QuickAccess, row: &quick_access::Row) -> Option<String> {
+    let i = match row {
+        quick_access::Row::Pin(i) => *i,
+        quick_access::Row::Folder(name) => *pins.in_folder(name).first()?,
+    };
+    quick_access::key(&pins.items()[i]).map(str::to_string)
 }

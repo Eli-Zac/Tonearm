@@ -276,7 +276,7 @@ impl App {
                 _ => {}
             }
         }
-        if keys.iter().any(|k| k.starts_with("pin/")) {
+        if keys.iter().any(|k| k.starts_with("pin/") || k == "quick-access-layout") {
             *self.quick_access.borrow_mut() = tonearm_core::quick_access::QuickAccess::load();
             self.show_quick_access();
         }

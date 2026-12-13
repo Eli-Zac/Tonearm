@@ -9,6 +9,7 @@ import * as friends from "./friends";
 import * as transitions from "./transitions";
 import * as admin from "./admin";
 import * as mixReports from "./mix-reports";
+import * as mixLibrary from "./mix-library";
 import * as assistants from "./assistants";
 
 export { PartyRoom, ConnectHub };
@@ -409,7 +410,10 @@ async function writeSettings(s: Session, env: Env, req: Request): Promise<Respon
       ).bind(s.account_id, key, value, updated, s.device_id),
     );
   }
-  if (writes.length) await env.DB.batch(writes);
+  if (writes.length) {
+    await env.DB.batch(writes);
+    await nudgeSettings(env, s);
+  }
 
   const stored = [];
   for (const key of new Set(keys)) {
@@ -512,7 +516,20 @@ async function writeAnalysis(s: Session, env: Env, req: Request, videoId: string
   return json({ kept: true });
 }
 
-// GET /v1/analysis?ids=a,b,c  ->  {analyses: {<id>: {version, data}}}, only those kept
+/** Tells the account's devices that synced settings changed, so they
+ *  sync now rather than at their next turn. The writer skips its own. */
+async function nudgeSettings(env: Env, s: Session): Promise<void> {
+  try {
+    await hub(env, s.account_id).fetch(
+      new Request("https://connect/push", {
+        method: "POST",
+        body: JSON.stringify({ type: "settings", from: s.device_id }),
+      }),
+    );
+  } catch {}
+}
+
+// GET /v1/analysis?ids=a,b,c  ->  {analyses: {<id>: {version, data}}, unnamed, mixes: [{from, to, settings}]}, only those kept
 // A song the community hasn't got yet, but one account shared before
 // sharing was the community's (the analyses table), is brought over the
 // first time it's asked for.
@@ -563,7 +580,10 @@ async function readAnalyses(s: Session, env: Env, url: URL): Promise<Response> {
     const have = new Set((named as any[]).map((r) => r.video_id));
     unnamed = sent.filter((id) => !have.has(id));
   }
-  return json({ analyses, unnamed });
+  // Mixes the correction library has from these songs, played where the
+  // listener saved none of their own.
+  const mixes = await mixLibrary.forSongs(env, ids);
+  return json({ analyses, unnamed, mixes });
 }
 
 const MAX_NAME = 300;
@@ -810,6 +830,10 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path === "/v1/mix-reports" && method === "GET") return mixReports.list(s, env);
     if (path === "/v1/mix-reports/settle" && method === "POST") return mixReports.settleFromApp(s, env, await body(req));
     if (path === "/v1/mix-reports/corrections" && method === "GET") return mixReports.corrections(s, env);
+    if (path === "/v1/mix-library" && method === "PUT") return mixLibrary.share(s, env, await body(req));
+    if (path === "/v1/mix-library" && method === "DELETE") return mixLibrary.unshare(s, env, await body(req));
+    if (path === "/v1/mix-library" && method === "GET") return mixLibrary.list(s, env);
+    if (path === "/v1/mix-library/for" && method === "GET") return mixLibrary.forRequest(env, url);
     if (path === "/v1/mix-counts" && method === "POST") return mixReports.count(s, env, await body(req), clientOf(req));
     if (path === "/v1/auth/logout" && method === "POST") return removeDevice(s, env, s.device_id);
     if (path === "/v1/pair/start" && method === "POST") return startPairing(s, env);

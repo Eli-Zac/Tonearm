@@ -147,6 +147,14 @@ fun MixSheet(
     var previewAt by remember(from.videoId, to.videoId) { mutableFloatStateOf(-1f) }
     // Asked to preview, the songs still opening.
     var starting by remember(from.videoId, to.videoId) { mutableStateOf(false) }
+    // Developers: Share this fix, the saved mix into the correction library.
+    var developer by remember { mutableStateOf(false) }
+    var shareFix by remember(from.videoId, to.videoId) { mutableStateOf(true) }
+
+    LaunchedEffect(from.videoId, to.videoId) {
+        developer = withContext(Dispatchers.IO) { core.mixDeveloper() }
+        if (developer) shareFix = withContext(Dispatchers.IO) { core.shareFixDefault(from, to) }
+    }
 
     LaunchedEffect(from.videoId, to.videoId) {
         try {
@@ -357,6 +365,17 @@ fun MixSheet(
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { core.setTransition(from, to, current) }
+                            if (developer) {
+                                val share = shareFix
+                                // Saved either way; the library catches up when it can.
+                                scope.launch(Dispatchers.IO) {
+                                    try {
+                                        core.shareFix(from, to, share)
+                                    } catch (e: Exception) {
+                                        withContext(Dispatchers.Main) { onError(e.message ?: "Couldn't update the shared mix") }
+                                    }
+                                }
+                            }
                             // The playlist's chips read again, so the saved
                             // transition's name shows on its row.
                             MixSaves.count++
@@ -489,6 +508,10 @@ fun MixSheet(
                 Spacer(Modifier.height(8.dp))
                 ToggleRow("Key lock", data!!.keyLock, data!!.canBeatmatch && data!!.beatmatch) {
                     update { current -> core.mixEditorKeyLock(current, data!!.canBeatmatch) }
+                }
+                if (developer) {
+                    Spacer(Modifier.height(8.dp))
+                    ToggleRow("Share this fix", shareFix, true) { shareFix = !shareFix }
                 }
                 Spacer(Modifier.height(14.dp))
             }

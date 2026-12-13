@@ -280,7 +280,7 @@ impl Tonearm {
                 let inn = tonearm_core::library::analysis(video_id);
                 // Mixes edited by hand play in a playlist with mix mode on.
                 let saved = if preview.is_none() && mixed_playlist {
-                    tonearm_core::library::transition(&playing, video_id)
+                    tonearm_core::library::played_mix(&playing, video_id)
                 } else {
                     None
                 };

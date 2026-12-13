@@ -87,6 +87,19 @@ pub enum Action {
     /// Pins an album, artist or playlist to the side menu's Quick access,
     /// or unpins it.
     Pin(Item),
+    /// Turns the menu into the places a pin can go: Quick access and its
+    /// folders. Nothing pins until one is picked.
+    PinPlaces(Item),
+    /// Pins into a folder (None: in none), or moves the pin there.
+    PinTo(Item, Option<String>),
+    /// Asks a name, then pins into a new folder of that name.
+    NewPinFolder(Item),
+    /// Opens something pinned, from a folder's menu.
+    Open(Item),
+    /// Asks a new name for a Quick access folder.
+    RenamePinFolder(String),
+    /// Takes a Quick access folder away, keeping its pins.
+    RemovePinFolder(String),
     /// Copies a Spotify playlist into YouTube Music: its browse id and name.
     CopyToYouTube(String, String),
     /// Pairs a playlist with one on the other service and syncs them: a
@@ -110,6 +123,10 @@ pub enum Action {
 pub enum Prompt {
     /// Yes to delete this playlist, with its title.
     Delete(String, String),
+    /// A name for a new Quick access folder, to pin this into.
+    NewFolder(Item),
+    /// A new name for this Quick access folder.
+    RenameFolder(String),
 }
 
 /// Where a right click came from, as the window numbers it.
@@ -207,12 +224,30 @@ impl App {
             PAGE => self.page_lines(&mut lines),
             // An entry in the side menu's Quick access: the same lines as
             // its card, ending with Unpin.
-            QUICK_ACCESS => {
-                let item = self.quick_access.borrow().items().get(id).cloned();
-                if let Some(item) = item {
-                    self.item_lines(&mut lines, &item, false);
+            QUICK_ACCESS => match self.pinned_row(id) {
+                Some(crate::Shown::Pin(index)) => {
+                    let item = self.quick_access.borrow().items().get(index).cloned();
+                    if let Some(item) = item {
+                        self.item_lines(&mut lines, &item, false);
+                    }
                 }
-            }
+                // A folder: what is in it (all a folded side menu shows of
+                // it), then Rename and Delete.
+                Some(crate::Shown::Folder(name)) => {
+                    let inside: Vec<Item> = {
+                        let pins = self.quick_access.borrow();
+                        pins.in_folder(&name).into_iter().filter_map(|i| pins.items().get(i).cloned()).collect()
+                    };
+                    let library = lines.icons.get_library();
+                    for item in inside {
+                        lines.glyph(item.title.clone(), library.clone(), Action::Open(item));
+                    }
+                    let (edit, trash) = (lines.icons.get_edit(), lines.icons.get_trash());
+                    lines.glyph("Rename folder", edit, Action::RenamePinFolder(name.clone()));
+                    lines.glyph("Delete folder", trash, Action::RemovePinFolder(name));
+                }
+                None => {}
+            },
             // A song, album or artist under the search box. Typed and
             // recent searches are only text, and offer nothing.
             SUGGESTION => {
@@ -349,12 +384,44 @@ impl App {
             return;
         }
         let label = if self.quick_access.borrow().contains(item) {
-            "Unpin from Quick access"
+            "Move in Quick access"
         } else {
             "Pin to Quick access"
         };
         let pin = lines.icons.get_pin();
-        lines.glyph(label, pin, Action::Pin(item.clone()));
+        lines.glyph(label, pin, Action::PinPlaces(item.clone()));
+    }
+
+    /// The menu turned into where a pin can go, as Add to playlist turns
+    /// it into the playlists: Quick access, each folder, a new folder, and
+    /// Unpin when pinned. A tick marks where it is now.
+    fn pin_places(self: &Rc<Self>, item: Item) {
+        let (pinned, here, folders) = {
+            let pins = self.quick_access.borrow();
+            (pins.contains(&item), pins.folder_of(&item).map(str::to_string), pins.folder_names())
+        };
+        let mut lines = Lines {
+            icons: self.ui.global::<Icons>(),
+            entries: Vec::new(),
+            actions: Vec::new(),
+        };
+        let (pin, library, check) = (lines.icons.get_pin(), lines.icons.get_library(), lines.icons.get_check_circle());
+        let top = if pinned && here.is_none() { check.clone() } else { pin };
+        lines.glyph("Quick access (no folder)", top, Action::PinTo(item.clone(), None));
+        for folder in folders {
+            let icon = if here.as_deref() == Some(folder.as_str()) { check.clone() } else { library.clone() };
+            lines.glyph(folder.clone(), icon, Action::PinTo(item.clone(), Some(folder)));
+        }
+        let edit = lines.icons.get_edit();
+        lines.glyph("New folder…", edit, Action::NewPinFolder(item.clone()));
+        if pinned {
+            let trash = lines.icons.get_trash();
+            lines.glyph("Unpin", trash, Action::Pin(item));
+        }
+        let Lines { entries, actions, .. } = lines;
+        *self.menu.borrow_mut() = actions;
+        self.ui.set_menu_entries(ModelRc::new(VecModel::from(entries)));
+        self.ui.invoke_reopen_menu();
     }
 
     /// The album, artist or playlist the open page is, as a pin.
@@ -615,6 +682,14 @@ impl App {
             }
             Action::EditOrder => self.reorder_open(),
             Action::Pin(item) => self.toggle_pin(&item),
+            Action::PinPlaces(item) => self.pin_places(item),
+            Action::PinTo(item, folder) => self.pin_to(&item, folder.as_deref()),
+            Action::NewPinFolder(item) => self.ask(Prompt::NewFolder(item), "New folder", "Pin", "", false),
+            Action::Open(item) => self.open_item(item),
+            Action::RenamePinFolder(name) => {
+                self.ask(Prompt::RenameFolder(name.clone()), "Rename folder", "Rename", &name, false)
+            }
+            Action::RemovePinFolder(name) => self.remove_pin_folder(&name),
             Action::CopyToYouTube(id, title) => self.copy_spotify(id, title),
             Action::StartSync(id, title) => self.start_sync(id, title),
             Action::SyncNow(key) => self.sync_pair(key, false),
@@ -695,7 +770,6 @@ impl App {
     /// The prompt was answered: `text` is the name typed, if it asked one.
     pub fn prompt_done(self: &Rc<Self>, text: String) {
         let Some(prompt) = self.prompt.borrow_mut().take() else { return };
-        let _ = text;
         let client = self.client.clone();
         match prompt {
             Prompt::Delete(playlist, title) => {
@@ -717,6 +791,12 @@ impl App {
                     });
                 });
             }
+            Prompt::NewFolder(item) => {
+                if !text.trim().is_empty() {
+                    self.pin_to(&item, Some(text.trim()));
+                }
+            }
+            Prompt::RenameFolder(from) => self.rename_pin_folder(&from, &text),
         }
     }
 

@@ -2883,7 +2883,7 @@ private fun PageViewBody(
                         amount = { if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f },
                     ),
                 state = state,
-                userScrollEnabled = edit == null || edit.from < 0,
+                userScrollEnabled = edit == null || edit.drag.from < 0,
                 // Room under the last song for Edit order's bar.
                 contentPadding = PaddingValues(bottom = (if (edit != null) 96.dp else 24.dp) + LocalUnderPlayer.current),
             ) {

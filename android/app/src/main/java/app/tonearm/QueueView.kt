@@ -48,8 +48,6 @@ import kotlin.math.roundToInt
 // order. Keep the two alike.
 
 private val ROW = 60.dp
-/** How the rows passed by a dragged one slide aside, as on desktop. */
-internal val slideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * The queue as a full-screen sheet over Now playing, as Spotify's phone
@@ -159,17 +157,12 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     }
     remember { party.refresh(core) }
     LaunchedEffect(core) { party.follow(core) }
-    // The row picked up, among those up next; -1 when none.
-    var from by remember { mutableIntStateOf(-1) }
+    // A drag among the songs up next.
+    val drag = remember { RowDrag() }
     // A guest whose host only lets others add songs: the list is to look at.
     var locked by remember { mutableStateOf(core.party()?.let { !it.canControl } ?: false) }
     // Only the Party's host takes songs out (or anyone, with no Party).
     var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
-    // Where the finger is down the list's view, and where on the row it
-    // took hold.
-    var fingerY by remember { mutableFloatStateOf(0f) }
-    var grab by remember { mutableFloatStateOf(0f) }
-    var viewHeight by remember { mutableFloatStateOf(0f) }
     val list = rememberLazyListState()
 
     // The queue as the core has it, read again whenever it changes. Not
@@ -179,13 +172,13 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
         var seen: ULong? = null
         var seenParty: ULong? = null
         while (true) {
-            if (from < 0) {
+            if (!drag.active) {
                 val read = withContext(Dispatchers.IO) {
                     val playback = core.playback()
                     val list = if (playback.version != seen) core.queue() else null
                     Triple(playback.version, playback.index.toInt(), list)
                 }
-                if (from < 0) {
+                if (!drag.active) {
                     read.third?.let { songs = it; seen = read.first }
                     index = read.second
                 }
@@ -211,89 +204,32 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
         return
     }
     val upNext = songs.subList(index + 1, songs.size)
-    val density = LocalDensity.current
-    val rowPx = with(density) { ROW.toPx() }
-    val handlePx = with(density) { 56.dp.toPx() }
-    val edgePx = with(density) { 72.dp.toPx() }
-    // Where the first song up next would sit in the view, scrolled or not;
-    // kept from the last time one of them was in sight.
-    // Not state: it is worked out while composing, from the list's layout.
-    val rowsTop = remember { floatArrayOf(0f) }
-
-    // Where the dragged row would drop: the slot nearest the raised copy.
-    // The Party above the songs is any height, so the rows are measured
-    // from one of them in sight rather than from the top of the list.
-    fun target(): Int {
-        list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= LEAD }?.let {
-            rowsTop[0] = it.offset - (it.index - LEAD) * rowPx
-        }
-        return ((fingerY - grab - rowsTop[0]) / rowPx).roundToInt().coerceIn(0, upNext.size - 1)
-    }
-    val to = if (from < 0) -1 else target()
-
-    // Near the list's top or bottom edge, the list scrolls under the row
-    // being dragged, faster the closer it gets.
-    LaunchedEffect(from >= 0) {
-        if (from < 0) return@LaunchedEffect
-        while (true) {
-            withFrameNanos { }
-            val speed = when {
-                fingerY < edgePx -> -(edgePx - fingerY) / edgePx * 22f
-                fingerY > viewHeight - edgePx -> (fingerY - (viewHeight - edgePx)) / edgePx * 22f
-                else -> 0f
-            }
-            if (speed != 0f) list.scrollBy(speed)
-        }
-    }
+    val rowPx = with(LocalDensity.current) { ROW.toPx() }
 
     Box(modifier) {
             LazyColumn(
                 Modifier
                     .fillMaxSize()
-                    .onSizeChanged { viewHeight = it.height.toFloat() }
-                    // A press on a row's handle picks the row up. Caught here,
-                    // ahead of the list, so the list doesn't scroll instead,
-                    // and so the drag lives on when the row scrolls away.
-                    .pointerInput(index, upNext.size, locked) {
-                        if (locked) return@pointerInput
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            if (down.position.x < size.width - handlePx) return@awaitEachGesture
-                            // Only a song up next has a handle; the Party's
-                            // buttons and the song playing are left alone.
-                            val row = list.layoutInfo.visibleItemsInfo.firstOrNull {
-                                down.position.y >= it.offset && down.position.y < it.offset + it.size
-                            }?.takeIf { it.index - LEAD in upNext.indices } ?: return@awaitEachGesture
-                            down.consume()
-                            grab = down.position.y - row.offset
-                            fingerY = down.position.y
-                            from = row.index - LEAD
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    change.consume()
-                                    if (!change.pressed) break
-                                    fingerY = change.position.y.coerceIn(0f, viewHeight)
-                                }
-                                val a = from
-                                val b = target()
-                                if (a >= 0 && a != b) {
-                                    // The new order shows at once; the core
-                                    // catches up off the main thread.
-                                    val start = index + 1
-                                    val moved = songs.toMutableList()
-                                    moved.add(start + b, moved.removeAt(start + a))
-                                    songs = moved
-                                    scope.launch(Dispatchers.IO) { core.moveInQueue((start + a).toUInt(), (start + b).toUInt()) }
-                                }
-                            } finally {
-                                from = -1
-                            }
-                        }
+                    // Only a song up next has a handle; the Party's buttons
+                    // and the song playing are left alone.
+                    .rowDrag(
+                        drag,
+                        list,
+                        rowPx,
+                        upNext.size,
+                        enabled = !locked,
+                        place = { info -> (info.index - LEAD).takeIf { it in upNext.indices } ?: -1 },
+                    ) { a, b ->
+                        // The new order shows at once; the core catches up
+                        // off the main thread.
+                        val start = index + 1
+                        val moved = songs.toMutableList()
+                        moved.add(start + b, moved.removeAt(start + a))
+                        songs = moved
+                        scope.launch(Dispatchers.IO) { core.moveInQueue((start + a).toUInt(), (start + b).toUInt()) }
                     },
                 state = list,
-                userScrollEnabled = from < 0,
+                userScrollEnabled = !drag.active,
             ) {
                 // LEAD counts these three.
                 item(key = "now-label") { SectionLabel("Now playing") }
@@ -307,19 +243,6 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                     }
                 }
                 itemsIndexed(upNext) { i, song ->
-                    val lifted = i == from
-                    // Rows between the dragged one and where it is going step
-                    // up or down by a row. When the drag ends they snap back
-                    // as the list takes its new order underneath.
-                    val shift by animateFloatAsState(
-                        when {
-                            from < 0 || lifted -> 0f
-                            to > from && i in (from + 1)..to -> -rowPx
-                            to < from && i in to until from -> rowPx
-                            else -> 0f
-                        },
-                        if (from < 0) snap() else tween(180, easing = slideEasing),
-                    )
                     val place = index + 1 + i
                     // Swiped right to left it goes, as Spotify's queue: gone
                     // from the list at once, the core catching up off the
@@ -340,13 +263,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                             adder = adders[song.videoId],
                             // The row picked up leaves a gap; its raised copy
                             // is drawn over the list.
-                            modifier = Modifier.graphicsLayer {
-                                // Off at once when the drag ends: the animated
-                                // value lags a frame behind, which drew the
-                                // rows a row out of place over the new order.
-                                translationY = if (from < 0) 0f else shift
-                                alpha = if (lifted) 0f else 1f
-                            },
+                            modifier = Modifier.rowShift(drag, i, rowPx),
                             onClick = if (locked) null else {
                                 { scope.launch(Dispatchers.IO) { runCatching { core.skipTo(place.toUInt()) } } }
                             },
@@ -356,16 +273,14 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 }
             }
             // The raised copy, riding on the finger, kept within the view.
-            upNext.getOrNull(from)?.let { song ->
+            upNext.getOrNull(drag.from)?.let { song ->
                 QueueRow(
                     song,
                     current = false,
                     lifted = true,
                     handle = true,
                     adder = adders[song.videoId],
-                    modifier = Modifier.offset {
-                        IntOffset(0, (fingerY - grab).coerceIn(0f, (viewHeight - rowPx).coerceAtLeast(0f)).roundToInt())
-                    },
+                    modifier = Modifier.liftedAt(drag, rowPx),
                 )
             }
     }
@@ -395,20 +310,11 @@ private fun QueueRow(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val shape = Tonearm.rowShape
     Row(
         modifier
             .fillMaxWidth()
             .height(ROW)
-            .graphicsLayer {
-                if (lifted) {
-                    shadowElevation = 18.dp.toPx()
-                    this.shape = shape
-                    clip = true
-                }
-            }
-            .clip(shape)
-            .background(if (lifted) Tonearm.raised else Color.Transparent)
+            .raisedRow(lifted)
             .then(
                 if (onClick != null || onLongClick != null) {
                     Modifier.combinedClickable(onClick = { onClick?.invoke() }, onLongClick = onLongClick)

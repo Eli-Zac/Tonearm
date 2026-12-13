@@ -360,6 +360,7 @@ impl Tonearm {
             Todo::Friends(update) => crate::friends::update(update),
             Todo::Party(ticket) => self.clone().party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
+            Todo::SyncSettings => crate::account::SYNC_WANTED.store(true, std::sync::atomic::Ordering::SeqCst),
             // Home looks for it itself (App.kt).
             Todo::DjMaking => {}
             // The hub sends the phone basic controls as commands, never calls.

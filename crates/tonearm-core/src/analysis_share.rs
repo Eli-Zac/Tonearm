@@ -95,6 +95,11 @@ pub fn look_up_name(client: &crate::innertube::Client, video_id: &str) -> Option
     Some((song.title, artist))
 }
 
+/// A song's title and artist, by the app's namer (YouTube Music). Waits.
+pub fn name_of(video_id: &str) -> Option<(String, String)> {
+    song_name(video_id)
+}
+
 fn song_name(video_id: &str) -> Option<(String, String)> {
     NAMER.get().and_then(|name| name(video_id))
 }
@@ -288,6 +293,10 @@ fn ask(ids: &[String], token: &str) -> Vec<String> {
         ASKED.lock().unwrap().get_or_insert_with(HashSet::new).extend(chunk.iter().cloned());
         let unnamed = answer["unnamed"].as_array().into_iter().flatten().filter_map(|id| id.as_str());
         send_names(token, unnamed.filter(|id| chunk.iter().any(|c| c == id)).map(str::to_string).collect());
+        // Servers before the correction library send no mixes: nothing kept.
+        if answer.get("mixes").is_some() {
+            crate::mix_library::keep(chunk, &answer["mixes"]);
+        }
         let Some(analyses) = answer["analyses"].as_object() else { continue };
         for (id, entry) in analyses {
             let version = entry["version"].as_u64().unwrap_or(0) as u32;
@@ -325,6 +334,8 @@ pub fn fetch_many(video_ids: &[String]) {
 /// coming up, asked about together ahead of their turn, and songs with only
 /// a rougher one here. Each found is announced as done.
 pub(crate) fn want(video_id: &str) {
+    // Whatever its analysis, a song coming up may have a library mix.
+    crate::mix_library::want(video_id);
     if !worth_asking(video_id) {
         return;
     }

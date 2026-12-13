@@ -89,6 +89,7 @@ object Prefs {
                 withContext(Dispatchers.Main) {
                     changed()
                     MixSaves.afterSync(keys)
+                    if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
             }
         }

@@ -60,6 +60,9 @@ pub enum Todo {
     /// or it already was when this one came online): the app follows, as
     /// [`crate::stealth::follow`].
     Stealth(bool),
+    /// Another device changed synced settings (Quick access, mixes and the
+    /// rest): the app syncs now rather than at its next turn.
+    SyncSettings,
     /// Another device began making Tonearm DJ's mixes: Home shows the card.
     DjMaking,
     /// An AI assistant's tool call through the cloud, for the desktop to
@@ -686,6 +689,11 @@ impl Link {
                 }
                 Event::Party(party) => self.party_from_hub(seat_from(&party), &mut todo),
                 Event::Stealth(on) => self.stealth_from_hub(on, &mut todo),
+                Event::Settings { from } => {
+                    if from != self.you {
+                        todo.push(Todo::SyncSettings);
+                    }
+                }
                 Event::Dj(making) => self.dj_from_hub(making, &mut todo),
                 Event::Devices(devices) => {
                     self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));

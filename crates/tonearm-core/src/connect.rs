@@ -68,6 +68,8 @@ pub enum Event {
     Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value, stealth: bool, dj: Option<(u8, u32, u32)> },
     /// Another device turned stealth mode on or off for the account.
     Stealth(bool),
+    /// A device of the account changed synced settings (`from`, its id).
+    Settings { from: String },
     /// Another device making Tonearm DJ's mixes: the part it's on, how many
     /// done of how many; None once it's done.
     Dj(Option<(u8, u32, u32)>),
@@ -203,6 +205,7 @@ fn event(v: &Value) -> Option<Event> {
         "dj" => Event::Dj(making(&v["making"])),
         "party" => Event::Party(v["party"].clone()),
         "stealth" => Event::Stealth(v["on"].as_bool()?),
+        "settings" => Event::Settings { from: text(v, "from") },
         "devices" => Event::Devices(devices(&v["devices"])),
         "state" => Event::State { from: text(v, "from"), state: v["state"].clone() },
         "command" => Event::Command {

@@ -60,6 +60,18 @@ export struct FixMix {
     busy: bool,
 }
 
+// A saved mix on Share saved mixes (developers only): its two songs and
+// whether it's in the correction library.
+export struct SharedMix {
+    from-id: string,
+    to-id: string,
+    from: string,
+    from-artist: string,
+    to: string,
+    to-artist: string,
+    shared: bool,
+}
+
 // A song at one end of a transition, for the transition editor.
 export struct MixSong {
     title: string,
@@ -143,6 +155,17 @@ export struct ItemData {
     can-vote: bool,
     votes: int,
     vote-mine: int,
+}
+
+// What a row of Quick access in the side menu is, beside its ItemData: a
+// folder (its name in the ItemData's title), with how many pins are in it
+// and whether it is open, or a pin, at depth 1 when it sits in an open
+// folder.
+export struct PinRow {
+    folder: bool,
+    open: bool,
+    depth: int,
+    count: int,
 }
 
 // A member of a collaborative playlist, on its Collaborate panel: what
@@ -1162,6 +1185,272 @@ component SkeletonPage inherits Rectangle {
 // one late jump instead of a smooth stream of small steps.
 export global Scroll {
     in property <bool> active;
+}
+
+// Dragging rows into a new order, the same in every list that has it: the
+// queue's Next up, Edit order on a playlist page and Quick access. Each row
+// presses through a `DragTouch`; each list has one `DragList`. The row
+// picked up stays where it was, shaded darker; a label with its title
+// rides beside the pointer; a `DropLine` shows where it would land, and a
+// row it would drop into is outlined. Where it would drop nowhere, the
+// pointer says so.
+global Lift {
+    out property <brush> background: Theme.raised;
+    out property <length> blur: 20px;
+    out property <length> drop: 7px;
+    out property <color> shadow: #00000090;
+    // The held row, where it was.
+    out property <brush> held: #00000070;
+    // How fast a list scrolls while a row is held near its top or bottom.
+    out property <length> scroll-step: 14px;
+}
+
+// The drag going on now, of whichever list: where the pointer is in the
+// window, for the label riding beside it, and whether the held row would
+// drop anywhere, for the pointer's look.
+global DragNow {
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <bool> aimless;
+    out property <MouseCursor> cursor: self.aimless ? MouseCursor.not-allowed : MouseCursor.grabbing;
+}
+
+// A row's press: a tap, a right click, or once it moves past `threshold`,
+// a drag, reported to the row's `DragList`.
+component DragTouch inherits TouchArea {
+    in property <length> threshold: 6px;
+    // Nothing drags, as in a Party guest's queue; taps still work.
+    in property <bool> still;
+    out property <bool> dragging;
+    // A drag just ended: the click that comes with its release is no tap.
+    property <bool> dropped;
+    callback begin();
+    // How far the pointer has moved since the press, and where the press
+    // was in the window.
+    callback drag(length, length);
+    callback drop();
+    // The list took the mouse away mid drag, as when the row scrolls out of
+    // view. The drag carries on from the `DragList`.
+    callback loose();
+    callback tapped();
+    // A right click, at window coordinates.
+    callback menu(length, length);
+    mouse-cursor: root.dragging ? DragNow.cursor : Scroll.active ? default : pointer;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+            root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            root.dragging = false;
+            root.dropped = false;
+            root.begin();
+        }
+        if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+            root.dragging = false;
+            root.dropped = true;
+            root.drop();
+        }
+        if event.kind == PointerEventKind.cancel && root.dragging {
+            root.dragging = false;
+            root.loose();
+        }
+    }
+    moved => {
+        if self.pressed && !root.still && !root.dragging && abs(self.mouse-y - self.pressed-y) > root.threshold {
+            root.dragging = true;
+        }
+        if root.dragging {
+            DragNow.x = self.absolute-position.x + self.mouse-x;
+            DragNow.y = self.absolute-position.y + self.mouse-y;
+            root.drag(self.mouse-y - self.pressed-y, self.absolute-position.y + self.pressed-y);
+        }
+    }
+    clicked => {
+        if !root.dragging && !root.dropped {
+            root.tapped();
+        }
+        root.dropped = false;
+    }
+}
+
+// One list's drag: which row is held, and where it would land. The rows
+// hold still while it moves, so a row aimed at stays where it was: the
+// held row leaves a faded copy in its place, a line shows the gap it
+// would drop into, and over the middle of a row that takes drops (a
+// folder) that row lights up instead. Place it among the window's last
+// children: while a drag is on it covers the window, so the drag carries
+// on even after the row loses the mouse (the list drops rows that scroll
+// out of view, and the press goes with them), and a press after a release
+// lost outside the window puts the row down.
+component DragList inherits TouchArea {
+    // A row's height with its gap, and how many rows it may drop among.
+    in property <length> step;
+    in property <int> count;
+    // The list's scroll (two-way with its Flickable's content-y), height
+    // and content height, and how near its top or bottom a held row
+    // scrolls it.
+    in-out property <length> scroll;
+    in-out property <length> view;
+    in-out property <length> content;
+    // The list grown taller (the window made bigger) or its rows fewer:
+    // scrolled back in range, so its top isn't left cut off.
+    changed view => { root.scroll = max(root.scroll, min(0px, root.view - root.content)); }
+    changed content => { root.scroll = max(root.scroll, min(0px, root.view - root.content)); }
+    in property <length> edge-top;
+    in property <length> edge-bottom;
+    // The row held, -1 when none; how far it has moved, and where its
+    // place is in the list.
+    out property <int> from: -1;
+    out property <length> offset;
+    out property <length> row-y;
+    // The gap it would drop into, from 0 above the first row to `count`
+    // under the last, -1 when it would drop into a row or stay put; the
+    // row it would drop into, -1 when none; and the place it would end up
+    // in, for a row that shows its number.
+    out property <int> gap: -1;
+    out property <int> into: -1;
+    out property <int> place: root.from < 0 ? -1 : root.gap < 0 ? root.from : root.gap > root.from ? root.gap - 1 : root.gap;
+    // Where the gap's line sits in the list.
+    out property <length> line-y: root.row-y + (root.gap - root.from) * root.step;
+    // Where the press was in the window, less the scroll at the time.
+    property <length> anchor;
+    // Escape mid drag: the rest of that press moves nothing.
+    property <bool> cancelled;
+    property <bool> loose;
+    // Whether row `i` takes the held row into it.
+    pure callback takes(int) -> bool;
+    // Dropped in a new place: from row, to the place it ends up in.
+    callback reordered(int, int);
+    // Dropped into a row that takes it.
+    callback dropped-into(int, int);
+    // The held row's title, for the label beside the pointer.
+    in property <string> label;
+    visible: root.loose;
+    mouse-cursor: DragNow.cursor;
+
+    // A press on a row: a drag may start again after an Escape.
+    public function begin() {
+        root.cancelled = false;
+    }
+
+    // Row `index`, whose place is `y` in the list, has moved `moved-by`
+    // since the press at `pressed-at` in the window.
+    public function grab(index: int, y: length, moved-by: length, pressed-at: length) {
+        if root.cancelled {
+            return;
+        }
+        root.row-y = y;
+        root.anchor = pressed-at - root.scroll;
+        root.follow(index, moved-by);
+        // Ready to take over. While the row keeps the mouse the window
+        // hears nothing, so this changes nothing.
+        root.loose = true;
+    }
+
+    // The row lost the mouse mid drag.
+    public function let-go() {
+        if !root.cancelled && root.from >= 0 {
+            root.loose = true;
+        }
+    }
+
+    function follow(index: int, moved-by: length) {
+        root.from = index;
+        // It stays near the list's rows: up to a whole row past the first
+        // or the last, so it never covers the line it would drop at.
+        let lowest = -(index + 1) * root.step;
+        let highest = (root.count - index) * root.step;
+        root.offset = clamp(moved-by, lowest, highest);
+        // Where its middle is, in rows from the top of the first.
+        let at = index + 0.5 + root.offset / root.step;
+        let row = floor(at);
+        let part = at - row;
+        if row >= 0 && row < root.count && row != index && part > 0.25 && part < 0.75 && root.takes(row) {
+            root.into = row;
+            root.gap = -1;
+        } else {
+            root.into = -1;
+            let gap = clamp(round(at), 0, root.count);
+            // Just above or under itself is where it already is.
+            root.gap = gap == index || gap == index + 1 ? -1 : gap;
+        }
+        DragNow.aimless = root.gap < 0 && root.into < 0;
+        let top = root.row-y + root.offset + root.scroll;
+        if top + root.step > root.view - root.edge-bottom && moved-by < highest {
+            root.scroll = max(root.scroll - Lift.scroll-step, min(0px, root.view - root.content));
+        } else if top < root.edge-top && moved-by > lowest {
+            root.scroll = min(root.scroll + Lift.scroll-step, 0px);
+        }
+    }
+
+    function clear() {
+        root.from = -1;
+        root.gap = -1;
+        root.into = -1;
+        root.offset = 0px;
+        root.loose = false;
+        DragNow.aimless = false;
+    }
+
+    public function drop() {
+        root.cancelled = false;
+        if root.from >= 0 && root.into >= 0 {
+            root.dropped-into(root.from, root.into);
+        } else if root.from >= 0 && root.gap >= 0 {
+            root.reordered(root.from, root.place);
+        }
+        root.clear();
+    }
+
+    // Escape, or the window losing focus: the row goes back where it was.
+    public function cancel() {
+        if root.from >= 0 {
+            root.cancelled = true;
+        }
+        root.clear();
+    }
+
+    // The held row's title, riding just right of and under the pointer.
+    if root.from >= 0 && root.label != "": Rectangle {
+        x: DragNow.x + 14px;
+        y: DragNow.y + 6px;
+        width: min(label-text.preferred-width + 20px, 240px);
+        height: 28px;
+        border-radius: 6px;
+        background: Theme.raised;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000080;
+        label-text := Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.move {
+            DragNow.x = self.mouse-x;
+            DragNow.y = self.mouse-y;
+            root.follow(root.from, self.mouse-y - root.anchor - root.scroll);
+        }
+        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.down {
+            root.drop();
+        }
+    }
+}
+
+// Where a held row would drop: a thin line across the gap in the accent
+// colour. Place its middle on the gap.
+component DropLine inherits Rectangle {
+    height: 2px;
+    border-radius: 1px;
+    background: Theme.accent;
 }
 
 // Counting down to a release not out yet, as Apple Music's pre-release
@@ -4110,12 +4399,13 @@ component SongRow inherits Rectangle {
     in property <bool> editing;
     in property <int> was;
     in property <bool> raised;
-    // A press has started to drag the row.
+    // Held in Edit order: shaded where it is.
+    in property <bool> held;
+    // A drag, passed on to the list's `DragList`; see `DragTouch`.
     callback begin();
     callback drag(length, length);
     callback drop();
     callback loose();
-    property <bool> dragging;
     property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
     // The mouse over a button or link inside the row leaves the row's own
     // touch area, so each of those says when it has the mouse too.
@@ -4157,10 +4447,10 @@ component SongRow inherits Rectangle {
         y: 0;
         height: root.base;
         border-radius: 10px;
-        background: root.raised ? Theme.raised : root.current ? #ffffff14 : (root.editing ? edit-touch.has-hover && !Scroll.active : root.hovered) ? Theme.hover : transparent;
-        drop-shadow-blur: root.raised ? 22px : 0px;
-        drop-shadow-offset-y: root.raised ? 8px : 0px;
-        drop-shadow-color: root.raised ? #000000a0 : transparent;
+        background: root.raised ? Lift.background : root.held ? Lift.held : root.current ? #ffffff14 : (root.editing ? edit-touch.has-hover && !Scroll.active : root.hovered) ? Theme.hover : transparent;
+        drop-shadow-blur: root.raised ? Lift.blur : 0px;
+        drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
+        drop-shadow-color: root.raised ? Lift.shadow : transparent;
         animate background { duration: 120ms; }
     }
     touch := TouchArea {
@@ -4641,38 +4931,15 @@ component SongRow inherits Rectangle {
     }
     // Edit order: over the whole song, so nothing in it plays or opens; a
     // press that moves picks it up, as a queue row.
-    function end-drag() {
-        if root.dragging {
-            root.dragging = false;
-            root.drop();
-        }
-    }
-    edit-touch := TouchArea {
+    edit-touch := DragTouch {
         y: 0;
         height: root.base;
         visible: root.editing && !root.raised;
-        mouse-cursor: root.dragging ? grabbing : grab;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                root.dragging = false;
-            }
-            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                root.end-drag();
-            }
-            if event.kind == PointerEventKind.cancel && root.dragging {
-                root.dragging = false;
-                root.loose();
-            }
-        }
-        moved => {
-            if self.pressed && !root.dragging && abs(self.mouse-y - self.pressed-y) > 4px {
-                root.dragging = true;
-                root.begin();
-            }
-            if root.dragging {
-                root.drag(self.mouse-y - self.pressed-y, self.absolute-position.y + self.pressed-y);
-            }
-        }
+        mouse-cursor: self.dragging ? DragNow.cursor : grab;
+        begin => { root.begin(); }
+        drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
+        drop => { root.drop(); }
+        loose => { root.loose(); }
     }
 }
 
@@ -5160,13 +5427,11 @@ component CoverHover inherits Rectangle {
 component QueueRow inherits Rectangle {
     in property <ItemData> item;
     in property <bool> current;
-    // Picked up. The list cannot draw one row over the others, so the row
-    // hides here and the panel draws a raised copy of it above the list.
+    // Picked up: it fades where it was, and the panel draws a raised copy
+    // of it above the list.
     in property <bool> lifted;
     // The raised copy that follows the pointer.
     in property <bool> raised;
-    // How far the row steps aside to make room for the one dragged.
-    in property <length> shift;
     // Who in the Party added it; an empty letter for none.
     in property <PartyAdder> adder;
     // A Party guest's row the host doesn't let them move or play: only the
@@ -5174,30 +5439,21 @@ component QueueRow inherits Rectangle {
     in property <bool> still;
     callback activated;
     callback menu(length, length);
-    // How far the pointer has moved since the press, while dragging, and
-    // the press's height in the window.
+    // A drag, passed on to the list's `DragList`; see `DragTouch`.
+    callback begin();
     callback drag(length, length);
     callback drop();
-    // The list took the mouse away mid drag, as when the pointer leaves
-    // it. The drag carries on from the window; see `drag-catcher`.
     callback loose();
-    property <bool> dragging;
-    // A drag just ended. The click that comes with its release is not a play.
-    property <bool> dropped;
     height: 60px;
     card := Rectangle {
-        opacity: root.lifted ? 0 : 1;
         width: root.width;
         height: root.height;
-        y: root.lifted ? touch.mouse-y - touch.pressed-y : root.shift;
-        // Follows the pointer at once, and eases into place otherwise.
-        animate y { duration: root.lifted ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         border-radius: 8px;
-        background: root.raised ? Theme.raised : (touch.has-hover && !Scroll.active) && !root.dragging ? Theme.hover : transparent;
+        background: root.raised ? Lift.background : root.lifted ? Lift.held : (touch.has-hover && !Scroll.active) && !touch.dragging ? Theme.hover : transparent;
         // Only the raised copy has a shadow. Skia draws one even with no blur.
-        drop-shadow-blur: root.raised ? 18px : 0px;
-        drop-shadow-offset-y: root.raised ? 6px : 0px;
-        drop-shadow-color: root.raised ? #00000070 : transparent;
+        drop-shadow-blur: root.raised ? Lift.blur : 0px;
+        drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
+        drop-shadow-color: root.raised ? Lift.shadow : transparent;
         animate background { duration: 120ms; }
         HorizontalLayout {
             padding-left: 8px;
@@ -5252,49 +5508,18 @@ component QueueRow inherits Rectangle {
             }
         }
     }
-    // Ends a drag once, however the press ended.
-    function end-drag() {
-        if root.dragging {
-            root.dragging = false;
-            root.dropped = true;
-            root.drop();
-        }
-    }
-    touch := TouchArea {
+    touch := DragTouch {
         // The raised copy only shows. The row in the list does the work.
         enabled: !root.raised;
-        mouse-cursor: root.still ? default : root.dragging ? grabbing : (Scroll.active ? default : pointer);
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-            }
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                root.dragging = false;
-                root.dropped = false;
-            }
-            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                root.end-drag();
-            }
-            if event.kind == PointerEventKind.cancel && root.dragging {
-                root.dragging = false;
-                root.loose();
-            }
-        }
-        moved => {
-            if self.pressed && !root.still && !root.dragging && abs(self.mouse-y - self.pressed-y) > 6px {
-                root.dragging = true;
-            }
-            if root.dragging {
-                root.drag(self.mouse-y - self.pressed-y, self.absolute-position.y + self.pressed-y);
-            }
-        }
+        still: root.still;
+        mouse-cursor: root.still ? default : self.dragging ? DragNow.cursor : (Scroll.active ? default : pointer);
+        menu(x, y) => { root.menu(x, y); }
+        begin => { root.begin(); }
+        drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
+        drop => { root.drop(); }
+        loose => { root.loose(); }
         // Only a press that stayed put plays.
-        clicked => {
-            if !root.dragging && !root.dropped {
-                root.activated();
-            }
-            root.dropped = false;
-        }
+        tapped => { root.activated(); }
     }
 }
 
@@ -7756,15 +7981,33 @@ component NavItem inherits Rectangle {
 // the menu is open.
 component PinnedItem inherits Rectangle {
     in property <ItemData> item;
+    // A folder, or a pin inside an open one.
+    in property <PinRow> kind;
     in property <bool> collapsed;
+    // Picked up: it hides, and the list draws a raised copy that follows
+    // the pointer. `raised` is that copy.
+    in property <bool> lifted;
+    in property <bool> raised;
+    // A folder the held row would drop into.
+    in property <bool> target;
     callback clicked;
     // A right click, at window coordinates.
     callback menu(length, length);
+    // A drag, passed on to the list's `DragList`; see `DragTouch`.
+    callback begin();
+    callback drag(length, length);
+    callback drop();
+    callback loose();
     height: 42px;
-    clip: true;
+    clip: !root.raised;
     border-radius: 10px;
-    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    background: root.raised ? Lift.background : root.lifted ? Lift.held : (touch.has-hover && !Scroll.active && !touch.dragging) ? Theme.hover : transparent;
     animate background { duration: 120ms; }
+    drop-shadow-blur: root.raised ? Lift.blur : 0px;
+    drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
+    drop-shadow-color: root.raised ? Lift.shadow : transparent;
+    border-width: root.target ? 2px : 0px;
+    border-color: Theme.accent;
     TipSource {
         tip: root.collapsed ? root.item.title : "";
         // Above or under would cover the next item in the menu.
@@ -7772,19 +8015,36 @@ component PinnedItem inherits Rectangle {
         hovered: touch.has-hover;
         pressed: touch.pressed;
     }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.clicked(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+    touch := DragTouch {
+        enabled: !root.raised;
+        tapped => {
+            // Folded, the menu has no room to open a folder in, so a
+            // folder lists what is in it beside the menu instead.
+            if root.collapsed && root.kind.folder {
+                root.menu(self.absolute-position.x + self.width, self.absolute-position.y);
+            } else {
+                root.clicked();
             }
         }
+        menu(x, y) => { root.menu(x, y); }
+        begin => { root.begin(); }
+        drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
+        drop => { root.drop(); }
+        loose => { root.loose(); }
     }
+    // Pins in an open folder sit in from it, by the width of the line that
+    // runs down beside them; folded, everything centres.
+    property <length> indent: root.collapsed ? 0px : root.kind.depth * 20px;
     // Placed by hand like a NavItem's icon, so the name never sizes the item.
-    property <length> art-x: root.collapsed ? (root.width - 28px) / 2 : 10px;
+    property <length> art-x: root.collapsed ? (root.width - 28px) / 2 : 10px + root.indent;
     animate art-x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    Rectangle {
+    if root.kind.depth > 0 && !root.collapsed: Rectangle {
+        x: 23px;
+        width: 2px;
+        height: 100%;
+        background: Theme.line;
+    }
+    if !root.kind.folder: Rectangle {
         x: root.art-x;
         y: 7px;
         width: 28px;
@@ -7799,9 +8059,30 @@ component PinnedItem inherits Rectangle {
             image-fit: cover;
         }
     }
+    // A folder: a folder drawn on a raised square, where a pin has its art.
+    if root.kind.folder: Rectangle {
+        x: root.art-x;
+        y: 7px;
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        background: #ffffff14;
+        Path {
+            x: 6px;
+            y: 7px;
+            width: 16px;
+            height: 13px;
+            viewbox-width: 16;
+            viewbox-height: 13;
+            stroke: Theme.dim;
+            stroke-width: 1.5px;
+            fill: transparent;
+            commands: "M 1 2.5 Q 1 1 2.5 1 L 6 1 L 7.5 2.5 L 13.5 2.5 Q 15 2.5 15 4 L 15 10.5 Q 15 12 13.5 12 L 2.5 12 Q 1 12 1 10.5 Z";
+        }
+    }
     Text {
         x: root.art-x + 28px + 12px;
-        width: max(0px, root.width - self.x - 10px);
+        width: max(0px, root.width - self.x - (root.kind.folder ? 48px : 10px));
         text: root.item.title;
         color: Theme.dim;
         font-size: 15px;
@@ -7810,6 +8091,27 @@ component PinnedItem inherits Rectangle {
         overflow: elide;
         opacity: root.collapsed ? 0 : 1;
         animate opacity { duration: 160ms; }
+    }
+    // A folder's count, and the arrow that turns down while it is open.
+    if root.kind.folder && !root.collapsed: Text {
+        x: root.width - 46px;
+        width: 20px;
+        height: 100%;
+        text: root.kind.count;
+        color: Theme.faint;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    if root.kind.folder && !root.collapsed: Icon {
+        x: root.width - 22px;
+        width: 14px;
+        height: 100%;
+        text: Icons.right;
+        font-size: 14px;
+        color: Theme.dim;
+        rotation-angle: root.kind.open ? 90deg : 0deg;
+        animate rotation-angle { duration: 180ms; easing: ease-out; }
     }
 }
 
@@ -8853,6 +9155,16 @@ export component AppWindow inherits Window {
     callback fix-edit(int);
     // Dismissed (false) or the beats were tracked wrong (true).
     callback fix-settle(int, bool);
+    // The correction library (docs/automix-plan.md, step 2): Edit
+    // transition's Share this fix, and Share saved mixes from Mixes to fix.
+    in-out property <bool> mix-share-fix: true;
+    in-out property <bool> share-open;
+    in property <[SharedMix]> share-mixes;
+    in property <bool> share-loading;
+    in property <string> share-note;
+    callback share-picker();
+    callback share-toggle(int, bool);
+    callback share-all();
     callback new-playlist();
     callback new-collaborative();
     // Library's New > Mix, as the phone app's "Pick music": the artists
@@ -9209,48 +9521,8 @@ export component AppWindow inherits Window {
 
     // side panel: 0 closed, 1 queue, 2 lyrics, 3 now playing
     in-out property <int> panel: 0;
-    // A drag in "Next up": the row picked up and the gap it would drop
-    // into, both counted within up-next. -1 when nothing is dragged.
     // The side panel's background, which the Now playing cover fades into.
     property <color> panel-color: root.shown-tint.mix(Theme.island, 0.42);
-    property <int> drag-from: -1;
-    property <int> drag-to: -1;
-    // How far the dragged row has moved from its place, for its raised copy.
-    property <length> drag-offset;
-    // The list's scroll, height and content height, so a drag can scroll it.
-    property <length> drag-scroll;
-    property <length> drag-view;
-    property <length> drag-content;
-    // Where the press was in the window, less the scroll at the time.
-    property <length> drag-anchor;
-    // The window carries the drag on if the dragged row loses the mouse.
-    // Set as the drag starts, as the row can lose it without a word: the
-    // list drops rows that scroll out of view, and the press goes with them.
-    property <bool> drag-loose;
-
-    // The row at `index` has moved `offset` from its place. Picks the slot
-    // it would take, and scrolls when it nears an edge of the list.
-    function drag-row(index: int, offset: length) {
-        root.drag-from = index;
-        root.drag-offset = offset;
-        root.drag-to = clamp(round((index * 60px + offset) / 60px), 0, root.up-next.length - 1);
-        if index * 60px + offset + 60px + root.drag-scroll > root.drag-view {
-            root.drag-scroll = max(root.drag-scroll - 12px, min(0px, root.drag-view - root.drag-content));
-        } else if index * 60px + offset + root.drag-scroll < 0px {
-            root.drag-scroll = min(root.drag-scroll + 12px, 0px);
-        }
-    }
-
-    function drop-row() {
-        // Dropped where it started is no move at all.
-        if root.drag-from >= 0 && root.drag-to >= 0 && root.drag-to != root.drag-from {
-            root.queue-moved(root.queue-index + 1 + root.drag-from, root.queue-index + 1 + root.drag-to);
-        }
-        root.drag-from = -1;
-        root.drag-to = -1;
-        root.drag-offset = 0px;
-        root.drag-loose = false;
-    }
 
     // Edit order, on the playlist's own page: its songs get handles and
     // can be dragged into a new order, and a bar floats over the list.
@@ -9267,17 +9539,10 @@ export component AppWindow inherits Window {
     callback ro-undo();
     callback ro-discard();
     callback ro-save();
-    // A drag: the song picked up and the place it would drop into (both
-    // from 0), how far it has moved, its row as it was picked up, where
-    // that row sits in the list and how tall a song's row is.
-    property <int> ro-from: -1;
-    property <int> ro-to: -1;
-    property <length> ro-offset;
+    // A drag (see `ro-drag`): the song's row as it was picked up, and how
+    // tall a song's row is.
     property <RowData> ro-row;
-    property <length> ro-row-y;
     property <length> ro-h: 56px;
-    // Where the press was in the window, less the list's scroll then.
-    property <length> ro-anchor;
     // The page list's scroll, height and content height.
     in-out property <length> ro-scroll;
     out property <Point> page-at;
@@ -9286,59 +9551,11 @@ export component AppWindow inherits Window {
     out property <length> page-w;
     out property <length> ro-list-h;
     out property <length> ro-list-content;
-    property <bool> ro-loose;
-
-    // How far song `i` steps aside to open the dragged song's gap.
-    function ro-shift(i: int) -> length {
-        return root.ro-from < 0 || i == root.ro-from ? 0px
-            : root.ro-to > root.ro-from && i > root.ro-from && i <= root.ro-to ? -root.ro-h
-            : root.ro-to < root.ro-from && i >= root.ro-to && i < root.ro-from ? root.ro-h
-            : 0px;
-    }
 
     // Escape, or the window losing focus, mid drag: the song goes back
     // where it was, and the rest of that press moves nothing.
-    property <bool> ro-cancelled;
     public function ro-cancel() {
-        if root.ro-from >= 0 {
-            root.ro-cancelled = true;
-        }
-        root.ro-from = -1;
-        root.ro-to = -1;
-        root.ro-offset = 0px;
-        root.ro-loose = false;
-    }
-
-    function ro-drag-row(index: int, offset: length) {
-        if root.ro-cancelled {
-            return;
-        }
-        root.ro-from = index;
-        // The song stays among the playlist's songs: from the first's place
-        // to the last's, never out over the recommended songs under them.
-        let lowest = -index * root.ro-h;
-        let highest = (root.ro-count - 1 - index) * root.ro-h;
-        root.ro-offset = clamp(offset, lowest, highest);
-        root.ro-to = clamp(index + round(root.ro-offset / root.ro-h), 0, root.ro-count - 1);
-        // Near the list's top or bottom, the list scrolls on, but no
-        // further than the first or last song.
-        let at = root.ro-row-y + root.ro-offset + root.ro-scroll;
-        if at + root.ro-h > root.ro-list-h - 110px && offset < highest {
-            root.ro-scroll = max(root.ro-scroll - 14px, min(0px, root.ro-list-h - root.ro-list-content));
-        } else if at < 40px && offset > lowest {
-            root.ro-scroll = min(root.ro-scroll + 14px, 0px);
-        }
-    }
-
-    function ro-drop-row() {
-        root.ro-cancelled = false;
-        if root.ro-from >= 0 && root.ro-to >= 0 && root.ro-to != root.ro-from {
-            root.ro-dragged(root.ro-from, root.ro-to);
-        }
-        root.ro-from = -1;
-        root.ro-to = -1;
-        root.ro-offset = 0px;
-        root.ro-loose = false;
+        ro-drag.cancel();
     }
 
     // lyrics: state 0 none, 1 loading, 2 ready, 3 not found
@@ -9810,7 +10027,13 @@ export component AppWindow inherits Window {
     // Albums, artists and playlists pinned under the side menu, and the one
     // clicked.
     in property <[ItemData]> pinned;
+    // Beside `pinned`, row for row: which are folders.
+    in property <[PinRow]> pinned-kinds;
     callback pinned-clicked(int);
+    // A Quick access row dragged to a new place: from row, to row.
+    callback pinned-moved(int, int);
+    // A Quick access pin dropped onto a folder: from row, the folder's row.
+    callback pinned-into(int, int);
 
     property <length> gap: 8px;
     // The side menu's width, sliding between its two sizes.
@@ -10215,7 +10438,10 @@ export component AppWindow inherits Window {
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;
-                if root.pinned.length > 0: VerticalLayout {
+                // Kept, hidden, with nothing pinned, so the held row and the
+                // drop line under it can be placed from its list.
+                pins := VerticalLayout {
+                    visible: root.pinned.length > 0;
                     spacing: 4px;
                     SideHeading {
                         text: "Quick access";
@@ -10223,13 +10449,29 @@ export component AppWindow inherits Window {
                     }
                     pinned-view := Flickable {
                         content-height: root.pinned.length * 46px - 4px;
+                        content-y <=> pin-drag.scroll;
+                        init => {
+                            pin-drag.view = self.height;
+                            pin-drag.content = self.content-height;
+                        }
+                        changed height => { pin-drag.view = self.height; }
+                        changed content-height => { pin-drag.content = self.content-height; }
                         for entry[i] in root.pinned: PinnedItem {
                             y: i * 46px;
                             width: pinned-view.width;
                             item: entry;
+                            kind: root.pinned-kinds[i];
                             collapsed: root.menu-collapsed;
+                            lifted: i == pin-drag.from;
+                            target: i == pin-drag.into;
+                            begin => { pin-drag.begin(); }
+                            drag(offset, pressed-at) => { pin-drag.grab(i, i * 46px, offset, pressed-at); }
+                            drop => { pin-drag.drop(); }
+                            loose => { pin-drag.let-go(); }
                             clicked => {
-                                root.np-expanded = false;
+                                if !self.kind.folder {
+                                    root.np-expanded = false;
+                                }
                                 root.pinned-clicked(i);
                             }
                             // Source 4: Quick access, by place in the list.
@@ -10245,6 +10487,14 @@ export component AppWindow inherits Window {
                             inset: 4px;
                         }
                     }
+                }
+                // Where the held row would drop, in the 4px between rows.
+                // Over the list rather than in it, so it isn't cut off above
+                // the first row or under the last.
+                if pin-drag.gap >= 0: DropLine {
+                    x: pinned-view.x;
+                    y: pins.y + pinned-view.y + pin-drag.scroll + pin-drag.line-y - 2px - self.height / 2;
+                    width: pinned-view.width;
                 }
             }
         }
@@ -10463,27 +10713,22 @@ export component AppWindow inherits Window {
                                     x: Edge.page - Edge.row;
                                     // Edit order: songs step aside to open the
                                     // dragged one's gap, which rides above.
-                                    y: self.editing ? root.ro-shift(row.number - 1) : 0px;
-                                    animate y { duration: root.ro-from < 0 ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                                    visible: !(self.editing && row.number - 1 == root.ro-from);
+                                    held: self.editing && row.number - 1 == ro-drag.from;
                                     // Only the playlist's own songs: not the recommended ones under it.
                                     editing: root.ro-open && row.style == 2;
                                     was: row.was;
                                     drag(offset, pressed-at) => {
-                                        if root.ro-from < 0 {
+                                        if ro-drag.from < 0 {
                                             root.ro-row = row;
                                             root.ro-h = parent.height;
                                         }
-                                        // Each time: the list measures its rows
-                                        // again as it scrolls, and they move.
-                                        root.ro-row-y = parent.y;
-                                        root.ro-anchor = pressed-at - page-list.content-y;
-                                        root.ro-drag-row(row.number - 1, offset);
-                                        root.ro-loose = true;
+                                        // Its place each time: the list measures
+                                        // its rows again as it scrolls, and they move.
+                                        ro-drag.grab(row.number - 1, parent.y, offset, pressed-at);
                                     }
-                                    begin => { root.ro-cancelled = false; }
-                                    drop => { root.ro-drop-row(); }
-                                    loose => { root.ro-loose = true; }
+                                    begin => { ro-drag.begin(); }
+                                    drop => { ro-drag.drop(); }
+                                    loose => { ro-drag.let-go(); }
                                     width: parent.width - 2 * (Edge.page - Edge.row);
                                     item: row.item;
                                     wide-number: root.chart;
@@ -10983,25 +11228,11 @@ export component AppWindow inherits Window {
                             root.new-open = true;
                         }
                     }
-                    // Edit order: the song being dragged, riding on the
-                    // pointer above the others.
-                    if root.ro-open && root.ro-from >= 0: SongRow {
+                    // Edit order: where the song held would drop.
+                    if root.ro-open && ro-drag.gap >= 0: DropLine {
                         x: 16px;
-                        y: page-list.content-y + root.ro-row-y + root.ro-offset;
+                        y: page-list.content-y + ro-drag.line-y - self.height / 2;
                         width: page-list.width - 32px;
-                        item: root.ro-row.item;
-                        number: root.ro-to + 1;
-                        show-art: root.ro-row.style != 1;
-                        show-album: root.ro-row.style >= 2 && root.show-album && (root.ro-row.item.album != "" || root.header.mixing);
-                        mixing: root.header.mixing;
-                        bpm: root.ro-row.bpm;
-                        camelot: root.ro-row.camelot;
-                        key-color: root.ro-row.key-color;
-                        added-by-column: root.header.collaborative || root.header.people;
-                        vote-column: root.header.voting;
-                        editing: true;
-                        raised: true;
-                        was: root.ro-row.was;
                     }
                     // Edit order's bar, floating over the playlist: that it is
                     // being edited, what has changed, Undo, Discard and Save.
@@ -11741,6 +11972,13 @@ export component AppWindow inherits Window {
                         color: Theme.dim;
                         font-size: 14px;
                         wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        PillButton {
+                            text: "Share saved mixes";
+                            clicked => { root.share-picker(); }
+                        }
                     }
                     // The cards' place held while the list comes in.
                     if root.fix-loading && root.fix-mixes.length == 0: VerticalLayout {
@@ -13750,7 +13988,7 @@ export component AppWindow inherits Window {
                 x: 8px + (parent.width - 12px) - self.width;
                 y: 128px;
                 height: parent.height - 136px;
-                content-y <=> root.drag-scroll;
+                content-y <=> queue-drag.scroll;
                 content-height: next-list.content-height;
                 view-height: next-list.visible-height;
             }
@@ -13760,50 +13998,35 @@ export component AppWindow inherits Window {
                 width: parent.width - 12px;
                 height: parent.height - 136px;
                 vertical-scrollbar-policy: always-off;
-                content-y <=> root.drag-scroll;
+                content-y <=> queue-drag.scroll;
                 init => {
-                    root.drag-view = self.height;
-                    root.drag-content = self.content-height;
+                    queue-drag.view = self.height;
+                    queue-drag.content = self.content-height;
                 }
-                changed height => { root.drag-view = self.height; }
-                changed content-height => { root.drag-content = self.content-height; }
+                changed height => { queue-drag.view = self.height; }
+                changed content-height => { queue-drag.content = self.content-height; }
                 for entry[index] in root.up-next: QueueRow {
                     item: entry;
                     adder: root.up-next-adders[index];
                     still: root.party-locked;
-                    lifted: index == root.drag-from;
-                    // Rows between where the dragged one was and where it is
-                    // going step up or down by a row to open its gap.
-                    shift: root.drag-from < 0 || index == root.drag-from ? 0px
-                        : root.drag-to > root.drag-from && index > root.drag-from && index <= root.drag-to ? -60px
-                        : root.drag-to < root.drag-from && index >= root.drag-to && index < root.drag-from ? 60px
-                        : 0px;
+                    lifted: index == queue-drag.from;
                     activated => {
                         if !root.party-locked {
                             root.queue-activated(root.queue-index + 1 + index);
                         }
                     }
                     menu(x, y) => { root.show-menu(1, root.queue-index + 1 + index, x, y); }
-                    drag(offset, pressed-at) => {
-                        root.drag-anchor = pressed-at - root.drag-scroll;
-                        root.drag-row(index, offset);
-                        // Ready to take over. While the row keeps the mouse
-                        // the window hears nothing, so this changes nothing.
-                        root.drag-loose = true;
-                    }
-                    drop => { root.drop-row(); }
-                    loose => { root.drag-loose = true; }
+                    begin => { queue-drag.begin(); }
+                    drag(offset, pressed-at) => { queue-drag.grab(index, index * 60px, offset, pressed-at); }
+                    drop => { queue-drag.drop(); }
+                    loose => { queue-drag.let-go(); }
                 }
             }
-            // The dragged row, drawn after the list so it passes over the
-            // other rows. It only shows; the row in the list keeps the mouse.
-            if root.drag-from >= 0 && root.drag-from < root.up-next.length: QueueRow {
+            // Where the row held would drop, over the list.
+            if queue-drag.gap >= 0: DropLine {
                 x: next-list.x;
-                y: next-list.y + root.drag-scroll + root.drag-from * 60px + root.drag-offset;
+                y: next-list.y + queue-drag.scroll + queue-drag.line-y - self.height / 2;
                 width: next-list.width - 4px;
-                item: root.up-next[root.drag-from];
-                adder: root.up-next-adders[root.drag-from];
-                raised: true;
             }
         }
 
@@ -15385,6 +15608,16 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                        // Developers: the saved mix plays for everyone who
+                        // hasn't saved their own. Off for taste experiments.
+                        if root.developer: SettingRow {
+                            title: "Share this fix";
+                            subtitle: "Saved, it plays for everyone who hasn't saved their own mix of these songs";
+                            Switch {
+                                on: root.mix-share-fix;
+                                toggled(on) => { root.mix-share-fix = on; }
+                            }
+                        }
                     }
                 }
                 ScrollThumb {
@@ -16826,6 +17059,63 @@ export component AppWindow inherits Window {
 
     // Report last mix: the two songs of the mix just heard, so it is never
     // mistaken for the one coming up, then what was off. Send is always on.
+    // Share saved mixes: each mix saved so far, in or out of the correction
+    // library by its switch.
+    if root.share-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Share saved mixes";
+        about: "Shared mixes play for everyone who hasn't saved their own mix of the same songs.";
+        card-width: 560px;
+        inset: 24px;
+        spacing: 12px;
+        closed => { root.share-open = false; }
+        if root.share-loading: VerticalLayout {
+            spacing: 8px;
+            for i in 4: Bone {
+                height: 56px;
+                corner: 10px;
+            }
+        }
+        if root.share-note != "": Text {
+            text: root.share-note;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        for mix[i] in root.share-mixes: HorizontalLayout {
+            height: 56px;
+            spacing: 16px;
+            MixPair {
+                from: mix.from;
+                from-artist: mix.from-artist;
+                to: mix.to;
+                to-artist: mix.to-artist;
+            }
+            VerticalLayout {
+                alignment: center;
+                Switch {
+                    on: mix.shared;
+                    toggled(on) => { root.share-toggle(i, on); }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            alignment: end;
+            spacing: 10px;
+            if root.share-mixes.length > 0: PillButton {
+                text: "Share all";
+                clicked => { root.share-all(); }
+            }
+            PillButton {
+                text: "Done";
+                primary: true;
+                clicked => { root.share-open = false; }
+            }
+        }
+    }
+
     if root.report-open: Overlay {
         width: root.width;
         height: root.height;
@@ -18556,39 +18846,40 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Carries a queue drag on once the dragged row loses the mouse. The
-    // list can take the mouse from it, and a drag above "Next up" scrolls
-    // the list up until the row drops out of view, and the list removes
-    // it. Either way the row cannot follow the pointer or hear the release.
-    // This covers the window and does, back over the list too, until the
-    // button is let go.
-    // The same for a drag in Edit order.
-    ro-catcher := TouchArea {
-        visible: root.ro-loose;
-        mouse-cursor: grabbing;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                root.ro-drag-row(root.ro-from, self.mouse-y - root.ro-anchor - root.ro-scroll);
-            }
-            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.down {
-                root.ro-drop-row();
-            }
-        }
+    // The drags of the lists whose rows can be put in a new order. Here,
+    // among the window's last children, so each can cover the window.
+    // The queue's "Next up", counted within up-next.
+    queue-drag := DragList {
+        step: 60px;
+        label: self.from >= 0 && self.from < root.up-next.length ? root.up-next[self.from].title : "";
+        count: root.up-next.length;
+        reordered(from, to) => { root.queue-moved(root.queue-index + 1 + from, root.queue-index + 1 + to); }
     }
-
-    drag-catcher := TouchArea {
-        visible: root.drag-loose;
-        mouse-cursor: grabbing;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                root.drag-row(root.drag-from, self.mouse-y - root.drag-anchor - root.drag-scroll);
-            }
-            // A release outside the window may never arrive, so the next
-            // press puts the song down too.
-            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.down {
-                root.drop-row();
-            }
+    // Edit order: the playlist's own songs only, never out over the
+    // recommended ones under them, and clear of the bar floating at the
+    // list's foot.
+    ro-drag := DragList {
+        step: root.ro-h;
+        label: root.ro-row.item.title;
+        count: root.ro-count;
+        scroll <=> root.ro-scroll;
+        view <=> root.ro-list-h;
+        content <=> root.ro-list-content;
+        edge-top: 40px;
+        edge-bottom: 110px;
+        reordered(from, to) => { root.ro-dragged(from, to); }
+    }
+    // Quick access: a pin can also go into a folder; a folder never goes
+    // into another.
+    pin-drag := DragList {
+        step: 46px;
+        label: self.from >= 0 && self.from < root.pinned.length ? root.pinned[self.from].title : "";
+        count: root.pinned.length;
+        takes(i) => {
+            return root.pinned-kinds[i].folder && !root.pinned-kinds[self.from].folder;
         }
+        reordered(from, to) => { root.pinned-moved(from, to); }
+        dropped-into(from, onto) => { root.pinned-into(from, onto); }
     }
 
     // The music video over the whole screen, letterboxed in black. Moving

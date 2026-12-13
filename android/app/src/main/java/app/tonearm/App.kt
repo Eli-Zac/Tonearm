@@ -259,6 +259,8 @@ fun App(core: Core, controller: MediaController?) {
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
                 Stealth.refresh(core)
                 runCatching { core.takeStealthNote() }.getOrNull()?.let { toast = it }
+                // Another device changed Quick access or other synced settings.
+                if (runCatching { core.takeSyncWanted() }.getOrDefault(false)) Prefs.syncSoon(core, 0)
                 runCatching { core.sleepTimer() }.getOrNull()?.let { now ->
                     val before = sleep
                     if (before != null && now.stops > before.stops) toast = "Sleep timer stopped the music"
@@ -290,6 +292,7 @@ fun App(core: Core, controller: MediaController?) {
                 withContext(Dispatchers.Main) {
                     Prefs.changed()
                     MixSaves.afterSync(keys)
+                    if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
             }
             if (runCatching { core.refreshQuickAccess() }.getOrDefault(false)) {

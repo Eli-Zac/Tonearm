@@ -4,19 +4,37 @@
 //! They are kept as plain items in a JSON file in the data folder, oldest
 //! first, so the list reads in the order it was built up. Nothing in it is
 //! secret, unlike the sign in and the listening history.
+//!
+//! A pin can sit in a folder, named by the user. The folder's name is kept
+//! on each of its pins (a "folder" field beside the item's own), so it
+//! syncs with the pin and a folder is simply every pin with that name. A
+//! folder stands in the list where its first pin is.
 
 use crate::innertube::model::{Header, Item, Kind, PageKind};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 const FILE: &str = "quick-access.json";
 /// What the file was called while Quick access was "favorites". Read once,
 /// when the new file is not there yet, so nothing pinned is lost.
 const OLD_FILE: &str = "favorites.json";
+/// The field on a pin's JSON naming its folder.
+const FOLDER: &str = "folder";
 
 #[derive(Default)]
 pub struct QuickAccess {
     items: Vec<Item>,
+    /// The folder each pin is in, by its key. Pins in none are not here.
+    folders: HashMap<String, String>,
+}
+
+/// A line of Quick access as shown: a pin on its own, by its place in
+/// `items`, or a folder, by name, where its first pin is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Pin(usize),
+    Folder(String),
 }
 
 fn path() -> Option<PathBuf> {
@@ -25,7 +43,7 @@ fn path() -> Option<PathBuf> {
 
 /// What names a pin: a song's video, or the page an album, artist or
 /// playlist opens. The two never clash: a page id is never a video id.
-fn key(item: &Item) -> Option<&str> {
+pub fn key(item: &Item) -> Option<&str> {
     match item.video_id.as_deref() {
         Some(video) => Some(video),
         None => item.browse_id.as_deref(),
@@ -252,19 +270,34 @@ fn parse(text: &str) -> Vec<Item> {
         .collect()
 }
 
+/// The folder named on a pin's JSON, if any.
+fn folder_in(json: &Value) -> Option<String> {
+    json.get(FOLDER).and_then(Value::as_str).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string)
+}
+
 impl QuickAccess {
+    /// The pins written as `serialize` writes them, folders and all.
+    pub fn parse(text: &str) -> Self {
+        let mut list = QuickAccess::default();
+        let values = serde_json::from_str::<Value>(text).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        for json in &values {
+            list.put_json(json);
+        }
+        list
+    }
+
     pub fn load() -> Self {
         let Some(path) = path() else {
             return QuickAccess::default();
         };
         if let Ok(text) = std::fs::read_to_string(&path) {
-            return QuickAccess { items: parse(&text) };
+            return QuickAccess::parse(&text);
         }
         // Pins saved under the old name move to the new one.
         let old = path.with_file_name(OLD_FILE);
         match std::fs::read_to_string(&old) {
             Ok(text) => {
-                let list = QuickAccess { items: parse(&text) };
+                let list = QuickAccess::parse(&text);
                 QuickAccess::save(list.serialize());
                 let _ = std::fs::remove_file(old);
                 list
@@ -287,6 +320,7 @@ impl QuickAccess {
         let Some(k) = key(item) else { return false };
         if let Some(at) = self.items.iter().position(|i| key(i) == Some(k)) {
             self.items.remove(at);
+            self.folders.remove(k);
             false
         } else {
             self.items.push(item.clone());
@@ -302,14 +336,191 @@ impl QuickAccess {
         }
     }
 
+    /// Adds or replaces a pin synced from another device, leaving its
+    /// folder as it is here: folders and order sync on their own
+    /// (`layout`), as versions before folders send pins without them.
+    pub fn put_synced(&mut self, json: &Value) {
+        let item = Item::from_json(json);
+        if can_pin(&item) {
+            self.put(item);
+        }
+    }
+
+    /// The order of the pins and the folder of each, by key: what syncs
+    /// between devices besides the pins themselves.
+    pub fn layout(&self) -> Value {
+        let order: Vec<&str> = self.items.iter().filter_map(key).collect();
+        let folders: serde_json::Map<String, Value> = self
+            .items
+            .iter()
+            .filter_map(key)
+            .filter_map(|k| Some((k.to_string(), Value::String(self.folders.get(k)?.clone()))))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        serde_json::json!({ "order": order, "folders": folders })
+    }
+
+    /// Puts the pins in a synced `layout`'s order and folders. Pins it
+    /// doesn't name (pinned since, or by an older version) stay after the
+    /// ones it does, in the order they were.
+    pub fn apply_layout(&mut self, layout: &Value) {
+        let order: Vec<&str> = layout["order"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let place = |item: &Item| key(item).and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(usize::MAX);
+        self.items.sort_by_key(|i| place(i));
+        if let Some(folders) = layout["folders"].as_object() {
+            self.folders = folders
+                .iter()
+                .filter_map(|(k, f)| Some((k.clone(), f.as_str()?.trim().to_string())))
+                .filter(|(_, f)| !f.is_empty())
+                .collect();
+        }
+    }
+
+    /// Adds or replaces a pin as `pin_json` wrote it, taking its folder
+    /// (or its lack of one) too: a pin synced from another device.
+    pub fn put_json(&mut self, json: &Value) {
+        let item = Item::from_json(json);
+        if !can_pin(&item) {
+            return;
+        }
+        let Some(k) = key(&item).map(str::to_string) else { return };
+        match folder_in(json) {
+            Some(folder) => self.folders.insert(k, folder),
+            None => self.folders.remove(&k),
+        };
+        self.put(item);
+    }
+
     /// Removes the pin for a page.
     pub fn remove(&mut self, id: &str) {
         self.items.retain(|i| key(i) != Some(id));
+        self.folders.remove(id);
+    }
+
+    /// A pin as JSON, with its folder: what `serialize` and the sync write.
+    pub fn pin_json(&self, item: &Item) -> Value {
+        let mut json = item.to_json();
+        if let (Some(folder), Value::Object(map)) = (self.folder_of(item), &mut json) {
+            map.insert(FOLDER.into(), Value::String(folder.to_string()));
+        }
+        json
     }
 
     /// The list as text for `save`.
     pub fn serialize(&self) -> String {
-        Value::Array(self.items.iter().map(Item::to_json).collect()).to_string()
+        Value::Array(self.items.iter().map(|i| self.pin_json(i)).collect()).to_string()
+    }
+
+    /// The folder a pin is in, if it is pinned and in one.
+    pub fn folder_of(&self, item: &Item) -> Option<&str> {
+        let k = key(item)?;
+        if !self.items.iter().any(|i| key(i) == Some(k)) {
+            return None;
+        }
+        self.folders.get(k).map(String::as_str)
+    }
+
+    /// Pins the item if it isn't, and puts it in `folder`, or in none.
+    pub fn place(&mut self, item: &Item, folder: Option<&str>) {
+        let Some(k) = key(item).map(str::to_string) else { return };
+        if !self.contains(item) {
+            self.items.push(item.clone());
+        }
+        match folder.map(str::trim).filter(|f| !f.is_empty()) {
+            Some(folder) => {
+                // After the folder's last pin, so the folder stays where it
+                // stands rather than jumping to where this pin was.
+                let last = self.in_folder(folder).into_iter().filter(|&i| key(&self.items[i]) != Some(k.as_str())).last();
+                if let (Some(last), Some(at)) = (last, self.items.iter().position(|i| key(i) == Some(k.as_str()))) {
+                    let pin = self.items.remove(at);
+                    self.items.insert(if at < last { last } else { last + 1 }, pin);
+                }
+                self.folders.insert(k, folder.to_string())
+            }
+            None => self.folders.remove(&k),
+        };
+    }
+
+    /// The folders, in the order they stand in the list.
+    pub fn folder_names(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Folder(name) => Some(name),
+                Row::Pin(_) => None,
+            })
+            .collect()
+    }
+
+    /// The places of the pins in a folder, in list order.
+    pub fn in_folder(&self, folder: &str) -> Vec<usize> {
+        (0..self.items.len())
+            .filter(|&i| key(&self.items[i]).and_then(|k| self.folders.get(k)).is_some_and(|f| f == folder))
+            .collect()
+    }
+
+    /// Quick access as shown: pins in no folder, and each folder once,
+    /// where its first pin is.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            match key(item).and_then(|k| self.folders.get(k)) {
+                Some(folder) => {
+                    if !rows.iter().any(|r| matches!(r, Row::Folder(f) if f == folder)) {
+                        rows.push(Row::Folder(folder.clone()));
+                    }
+                }
+                None => rows.push(Row::Pin(i)),
+            }
+        }
+        rows
+    }
+
+    /// Renames a folder. A name already in use joins the two.
+    pub fn rename_folder(&mut self, from: &str, to: &str) {
+        let to = to.trim();
+        if to.is_empty() {
+            return;
+        }
+        for folder in self.folders.values_mut().filter(|f| *f == from) {
+            *folder = to.to_string();
+        }
+    }
+
+    /// Moves a pin, by its key, to stand before the pin keyed `before` (at
+    /// the end when None or not found), in `folder` or in none.
+    pub fn move_pin(&mut self, pin: &str, before: Option<&str>, folder: Option<&str>) {
+        let Some(at) = self.items.iter().position(|i| key(i) == Some(pin)) else { return };
+        let item = self.items.remove(at);
+        let to = before
+            .and_then(|b| self.items.iter().position(|i| key(i) == Some(b)))
+            .unwrap_or(self.items.len());
+        self.items.insert(to, item);
+        match folder {
+            Some(f) => self.folders.insert(pin.to_string(), f.to_string()),
+            None => self.folders.remove(pin),
+        };
+    }
+
+    /// Moves a folder, all its pins together, to stand before the pin
+    /// keyed `before` (at the end when None, not found or in the folder).
+    pub fn move_folder(&mut self, name: &str, before: Option<&str>) {
+        let inside = |q: &QuickAccess, i: &Item| key(i).and_then(|k| q.folders.get(k)).is_some_and(|f| f == name);
+        let moving: Vec<Item> = self.items.iter().filter(|i| inside(self, i)).cloned().collect();
+        if moving.is_empty() {
+            return;
+        }
+        let kept: Vec<Item> = self.items.iter().filter(|i| !inside(self, i)).cloned().collect();
+        let to = before.and_then(|b| kept.iter().position(|i| key(i) == Some(b))).unwrap_or(kept.len());
+        let mut items = kept;
+        items.splice(to..to, moving);
+        self.items = items;
+    }
+
+    /// Takes a folder away; its pins stay, in no folder.
+    pub fn remove_folder(&mut self, name: &str) {
+        self.folders.retain(|_, f| f != name);
     }
 
     /// Writes the file by way of a temporary one, so a crash mid-write
@@ -366,6 +577,74 @@ mod tests {
     }
 
     #[test]
+    fn pins_and_folders_move_where_they_are_dropped() {
+        let mut pins = QuickAccess::default();
+        for id in ["a", "b", "c", "d", "e"] {
+            pins.place(&album(id, id), None);
+        }
+        // Folder pins apart, as a list synced from older versions can be.
+        pins.folders.insert("b".into(), "F".into());
+        pins.folders.insert("d".into(), "F".into());
+        let order = |q: &QuickAccess| q.items().iter().map(|i| i.title.clone()).collect::<Vec<_>>().join("");
+        // A pin moved before another, out of its folder.
+        pins.move_pin("d", Some("a"), None);
+        assert_eq!(order(&pins), "dabce");
+        assert_eq!(pins.in_folder("F"), vec![2]);
+        // Into the folder, at the end of the list.
+        pins.move_pin("e", None, Some("F"));
+        assert_eq!(order(&pins), "dabce");
+        assert_eq!(pins.in_folder("F"), vec![2, 4]);
+        // The folder, both its pins together, to the top.
+        pins.move_folder("F", Some("d"));
+        assert_eq!(order(&pins), "bedac");
+        assert_eq!(pins.rows()[0], Row::Folder("F".into()));
+    }
+
+    #[test]
+    fn order_and_folders_sync_and_outlast_pins_from_older_versions() {
+        let mut here = QuickAccess::default();
+        for id in ["a", "b", "c"] {
+            here.place(&album(id, id), None);
+        }
+        here.place(&album("c", "c"), Some("F"));
+        here.move_pin("c", Some("a"), Some("F"));
+        let order = |q: &QuickAccess| q.items().iter().map(|i| i.title.clone()).collect::<Vec<_>>().join("");
+        assert_eq!(order(&here), "cab");
+
+        let mut there = QuickAccess::default();
+        for id in ["a", "b", "c", "d"] {
+            there.place(&album(id, id), None);
+        }
+        there.apply_layout(&serde_json::from_str(&here.layout().to_string()).unwrap());
+        // Its own pin, not in the layout, stays after the rest.
+        assert_eq!(order(&there), "cabd");
+        assert_eq!(there.folder_of(&album("c", "c")), Some("F"));
+        // An older version sends the pin back without its folder.
+        there.put_synced(&album("c", "c renamed").to_json());
+        assert_eq!(there.folder_of(&album("c", "c")), Some("F"));
+        assert_eq!(there.layout(), {
+            let mut q = QuickAccess::parse(&there.serialize());
+            q.apply_layout(&there.layout());
+            q.layout()
+        });
+    }
+
+    #[test]
+    fn a_pin_put_in_a_folder_leaves_the_folder_where_it_stands() {
+        let mut pins = QuickAccess::default();
+        for id in ["a", "b", "c", "d"] {
+            pins.place(&album(id, id), None);
+        }
+        pins.place(&album("c", "c"), Some("F"));
+        pins.place(&album("d", "d"), Some("F"));
+        // From above the folder: joins its end, the folder keeps its place.
+        pins.place(&album("a", "a"), Some("F"));
+        let order = |q: &QuickAccess| q.items().iter().map(|i| i.title.clone()).collect::<Vec<_>>().join("");
+        assert_eq!(order(&pins), "bcda");
+        assert_eq!(pins.rows()[1], Row::Folder("F".into()));
+    }
+
+    #[test]
     fn toggling_pins_then_unpins_and_keeps_order() {
         let mut pinned = QuickAccess::default();
         assert!(pinned.toggle(&album("a", "One")));
@@ -400,6 +679,36 @@ mod tests {
         assert_eq!(back[1].video_id.as_deref(), Some("v"));
         assert!(!pinned.toggle(&song));
         assert_eq!(pinned.items().len(), 1);
+    }
+
+    #[test]
+    fn folders_stand_where_their_first_pin_is_and_survive_saving() {
+        let mut pins = QuickAccess::default();
+        pins.place(&album("a", "One"), None);
+        pins.place(&album("b", "Two"), Some("Events"));
+        pins.place(&album("c", "Three"), None);
+        pins.place(&album("d", "Four"), Some("Events"));
+        assert_eq!(pins.rows(), vec![Row::Pin(0), Row::Folder("Events".into()), Row::Pin(3)]);
+        assert_eq!(pins.in_folder("Events"), vec![1, 2]);
+
+        let mut back = QuickAccess::parse(&pins.serialize());
+        assert_eq!(back.folder_of(&album("d", "Four")), Some("Events"));
+        back.rename_folder("Events", "Awards");
+        assert_eq!(back.folder_names(), vec!["Awards".to_string()]);
+
+        // Unpinned and pinned again, it comes back in no folder.
+        back.toggle(&album("b", "Two"));
+        back.toggle(&album("b", "Two"));
+        assert_eq!(back.folder_of(&album("b", "Two")), None);
+
+        // Taking the folder away keeps its pins.
+        back.remove_folder("Awards");
+        assert_eq!(back.items().len(), 4);
+        assert!(back.folder_names().is_empty());
+
+        // A pin synced without a folder leaves the one it was in.
+        pins.put_json(&album("d", "Four").to_json());
+        assert_eq!(pins.in_folder("Events"), vec![1]);
     }
 
     #[test]

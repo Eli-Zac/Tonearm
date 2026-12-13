@@ -910,11 +910,12 @@ impl Tonearm {
             last_mix: playing && tonearm_core::mix_report::last().is_some(),
         };
         let mut lines = menu::lines(&item, &context);
-        // Pin or unpin, as the desktop's menu offers.
+        // Pin, move or unpin, as the desktop's menu offers: the app turns
+        // the menu into Quick access and its folders.
         if self.can_pin(item.clone()) {
             let pinned = self.is_pinned(item);
             lines.push(menu::MenuLine {
-                label: if pinned { "Unpin from Quick access" } else { "Pin to Quick access" }.into(),
+                label: if pinned { "Move in Quick access" } else { "Pin to Quick access" }.into(),
                 icon: menu::MenuIcon::Pin,
                 action: menu::MenuAction::TogglePin,
             });

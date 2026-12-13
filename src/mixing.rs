@@ -411,7 +411,8 @@ impl App {
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return;
         };
-        let saved = library::transition(a, b).unwrap_or_else(|| self.auto_settings(a, b));
+        let saved = library::played_mix(a, b).unwrap_or_else(|| self.auto_settings(a, b));
+        self.show_share_fix(a, b);
         // A song with no analysis yet gets one now, so its waveform fills in
         // where the editor shows a skeleton.
         for id in [a, b] {
@@ -1074,6 +1075,7 @@ impl App {
         };
         let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
         library::keep_transition(&from, &to, keep);
+        self.share_saved_fix(&from, &to, keep.is_some());
         self.settle_saved_mix(&from, &to, keep);
         self.sync_settings_soon();
         self.previewing.borrow_mut().take();

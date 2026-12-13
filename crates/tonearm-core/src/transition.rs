@@ -2120,7 +2120,8 @@ fn unmatched_out_at(out: Option<&Analysis>, out_length: f64, length: f64) -> Opt
     (at > room * 0.25 && at < latest - 1.0).then_some(at)
 }
 
-/// Chooses the saved setting, or Auto's pick when none was saved.
+/// Chooses the saved setting (the listener's, else the correction
+/// library's), or Auto's pick when none was saved.
 pub fn settings_between(
     from: &str,
     to: &str,
@@ -2130,7 +2131,7 @@ pub fn settings_between(
     override_settings: Option<Settings>,
 ) -> Settings {
     override_settings
-        .or_else(|| crate::library::transition(from, to))
+        .or_else(|| crate::library::played_mix(from, to))
         .unwrap_or_else(|| Settings::auto(out, inn, mix_mode))
 }
 

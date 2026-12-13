@@ -134,6 +134,9 @@ impl App {
 
     fn set_developer(self: &Rc<Self>, developer: bool) {
         self.ui.set_developer(developer);
+        if developer {
+            self.fetch_shared_mixes();
+        }
         // Signed out on the page: it goes, back to the page under it.
         if !developer && self.ui.get_nav() == 7 {
             self.back();

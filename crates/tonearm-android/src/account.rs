@@ -5,6 +5,9 @@
 //! app calls them off the main thread.
 
 use crate::{Tonearm, TonearmError};
+
+/// Another device changed synced settings: the app syncs now.
+pub(crate) static SYNC_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use tonearm_core::account;
 
 /// The Tonearm account this phone is signed in to.
@@ -162,6 +165,12 @@ impl Tonearm {
 
     /// Brings the shared settings in step with the account's. Gives the keys
     /// that changed here (empty signed out, offline, or when nothing did).
+    /// True once after another device changed synced settings, so the app
+    /// syncs now (`Prefs.syncSoon`).
+    pub fn take_sync_wanted(&self) -> bool {
+        SYNC_WANTED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The ones the engine holds are taken up at once. Blocks.
     pub fn sync_settings(&self) -> Vec<String> {
         // Discord linked or unlinked on another device: show the status the

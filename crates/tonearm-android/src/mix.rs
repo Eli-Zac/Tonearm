@@ -211,7 +211,7 @@ fn settings_for(from: &pages::Item, to: &pages::Item, out: Option<&Analysis>, in
     from.video_id
         .as_deref()
         .zip(to.video_id.as_deref())
-        .and_then(|(from, to)| tonearm_core::library::transition(from, to))
+        .and_then(|(from, to)| tonearm_core::library::played_mix(from, to))
         .unwrap_or_else(|| Settings::auto(out, inn, true))
 }
 
@@ -598,6 +598,35 @@ impl Tonearm {
         self.preview_mix.lock().unwrap().take();
         self.forget_fade();
         Ok(())
+    }
+
+    /// Whether the account is a developer's, who gets Edit transition's
+    /// Share this fix (docs/automix-plan.md, step 2). Fetches which pairs
+    /// are shared too. Waits for the server.
+    pub fn mix_developer(&self) -> bool {
+        let developer = tonearm_core::mix_report::is_developer();
+        if developer {
+            let _ = tonearm_core::mix_library::fetch_shared();
+        }
+        developer
+    }
+
+    /// Share this fix as the editor opens on a pair: on, unless the pair
+    /// has a saved mix kept out of the library.
+    pub fn share_fix_default(&self, from: pages::Item, to: pages::Item) -> bool {
+        let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else { return true };
+        !(tonearm_core::library::transition(a, b).is_some() && tonearm_core::mix_library::is_shared(a, b) == Some(false))
+    }
+
+    /// After a save: the pair's saved mix into the correction library, or
+    /// out of it when `share` is off or the pair went back to Auto.
+    pub fn share_fix(&self, from: pages::Item, to: pages::Item, share: bool) -> Result<(), TonearmError> {
+        let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else { return Ok(()) };
+        let share = share && tonearm_core::library::transition(a, b).is_some();
+        if !share && tonearm_core::mix_library::is_shared(a, b) == Some(false) {
+            return Ok(());
+        }
+        tonearm_core::mix_library::share(a, b, share).map_err(Into::into)
     }
 
     /// Whether both songs are analysed, so a preview of their mix starts at

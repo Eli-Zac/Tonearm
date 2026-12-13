@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -62,121 +63,37 @@ private const val KEY = "order-"
 class OrderEdit(val songs: List<Item>) {
     val drags = mutableStateListOf<ReorderDrag>()
     val state by derivedStateOf { reorderState(songs.size.toUInt(), drags.toList()) }
-    /** The song picked up and where it would drop, by place; -1 none. */
-    var from by mutableIntStateOf(-1)
-    var to by mutableIntStateOf(-1)
-    /** Where the finger is down the list's view, and where on the row it
-     *  took hold. */
-    var fingerY by mutableFloatStateOf(0f)
-    var grab by mutableFloatStateOf(0f)
-    var viewHeight by mutableFloatStateOf(0f)
+    val drag = RowDrag()
     var saving by mutableStateOf(false)
-    /** Where the first song row would sit in the view, scrolled or not;
-     *  kept from the last time one was in sight. */
-    var rowsTop = 0f
     val moved get() = state.moved.toInt()
     fun shown(): List<Item> = state.order.map { songs[it.toInt()] }
 
-    /** Where the dragged song would drop. */
-    fun target(list: LazyListState, rowPx: Float): Int {
-        list.layoutInfo.visibleItemsInfo.firstOrNull { (it.key as? String)?.startsWith(KEY) == true }?.let { first ->
-            val place = state.order.indexOfFirst { "$KEY$it" == first.key }
-            if (place >= 0) rowsTop = first.offset - place * rowPx
-        }
-        return ((fingerY - grab - rowsTop) / rowPx).roundToInt().coerceIn(0, songs.size - 1)
+    /** A visible item's place among the songs, or -1 for anything else. */
+    fun place(info: LazyListItemInfo): Int {
+        val key = info.key as? String ?: return -1
+        if (!key.startsWith(KEY)) return -1
+        return state.order.indexOfFirst { "$KEY$it" == key }
     }
 }
 
-/** The page list's drag: a press on a song row's handle picks it up, and
- *  near the list's top or bottom edge the list scrolls on. */
+/** The page list's drag: a press on a song row's handle picks it up. */
 @Composable
 fun Modifier.orderDrag(edit: OrderEdit?, list: LazyListState): Modifier {
     if (edit == null) return this
-    val density = LocalDensity.current
-    val rowPx = with(density) { ORDER_ROW.toPx() }
-    val handlePx = with(density) { 56.dp.toPx() }
-    val edgePx = with(density) { 72.dp.toPx() }
-    val dragging = edit.from >= 0
-    LaunchedEffect(edit, dragging) {
-        if (!dragging) return@LaunchedEffect
-        while (true) {
-            withFrameNanos { }
-            val y = edit.fingerY
-            val h = edit.viewHeight
-            val speed = when {
-                y < edgePx -> -(edgePx - y) / edgePx * 22f
-                y > h - edgePx -> (y - (h - edgePx)) / edgePx * 22f
-                else -> 0f
-            }
-            if (speed != 0f) {
-                list.scrollBy(speed)
-                edit.to = edit.target(list, rowPx)
-            }
-        }
+    val rowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
+    return rowDrag(edit.drag, list, rowPx, edit.songs.size, enabled = !edit.saving, place = edit::place) { a, b ->
+        edit.drags.add(ReorderDrag(a.toUInt(), b.toUInt()))
     }
-    return this
-        .onSizeChanged { edit.viewHeight = it.height.toFloat() }
-        .pointerInput(edit, edit.saving) {
-            if (edit.saving) return@pointerInput
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (down.position.x < size.width - handlePx) return@awaitEachGesture
-                val row = list.layoutInfo.visibleItemsInfo.firstOrNull {
-                    down.position.y >= it.offset && down.position.y < it.offset + it.size
-                } ?: return@awaitEachGesture
-                val key = row.key as? String ?: return@awaitEachGesture
-                if (!key.startsWith(KEY)) return@awaitEachGesture
-                val place = edit.state.order.indexOfFirst { "$KEY$it" == key }
-                if (place < 0) return@awaitEachGesture
-                down.consume()
-                edit.grab = down.position.y - row.offset
-                edit.fingerY = down.position.y
-                edit.from = place
-                edit.to = place
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        change.consume()
-                        if (!change.pressed) break
-                        edit.fingerY = change.position.y.coerceIn(0f, edit.viewHeight)
-                        edit.to = edit.target(list, rowPx)
-                    }
-                    val a = edit.from
-                    val b = edit.target(list, rowPx)
-                    if (a >= 0 && a != b) edit.drags.add(ReorderDrag(a.toUInt(), b.toUInt()))
-                } finally {
-                    edit.from = -1
-                    edit.to = -1
-                }
-            }
-        }
 }
 
 /** The song rows in their new order, each with its handle. */
 fun LazyListScope.orderRows(edit: OrderEdit, rowPx: Float) {
     val order = edit.state.order
     itemsIndexed(edit.shown(), key = { i, _ -> "$KEY${order[i]}" }, contentType = { _, _ -> "order" }) { i, item ->
-        val from = edit.from
-        val to = edit.to
-        val lifted = i == from
-        val shift by animateFloatAsState(
-            when {
-                from < 0 || lifted -> 0f
-                to > from && i in (from + 1)..to -> -rowPx
-                to < from && i in to until from -> rowPx
-                else -> 0f
-            },
-            if (from < 0) snap() else tween(180, easing = slideEasing),
-            label = "order",
-        )
         OrderRow(
             item,
             was = edit.state.was.getOrElse(i) { -1 },
-            modifier = Modifier.graphicsLayer {
-                translationY = if (from < 0) 0f else shift
-                alpha = if (lifted) 0f else 1f
-            },
+            modifier = Modifier.rowShift(edit.drag, i, rowPx),
         )
     }
 }
@@ -184,16 +101,9 @@ fun LazyListScope.orderRows(edit: OrderEdit, rowPx: Float) {
 /** The song being dragged, riding on the finger, over the list. */
 @Composable
 fun OrderLifted(edit: OrderEdit) {
-    val item = edit.shown().getOrNull(edit.from) ?: return
+    val item = edit.shown().getOrNull(edit.drag.from) ?: return
     val rowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
-    OrderRow(
-        item,
-        was = -1,
-        lifted = true,
-        modifier = Modifier.offset {
-            IntOffset(0, (edit.fingerY - edit.grab).coerceIn(0f, (edit.viewHeight - rowPx).coerceAtLeast(0f)).roundToInt())
-        },
-    )
+    OrderRow(item, was = -1, lifted = true, modifier = Modifier.liftedAt(edit.drag, rowPx))
 }
 
 /** The bar over the list: that the order is being edited, how many songs
@@ -249,21 +159,12 @@ fun OrderBar(edit: OrderEdit, bottom: Dp, modifier: Modifier = Modifier, onDisca
  *  dragged from there, and the handle. */
 @Composable
 private fun OrderRow(item: Item, was: Int, lifted: Boolean = false, modifier: Modifier = Modifier) {
-    val shape = Tonearm.panelShape
     Row(
         modifier
             .fillMaxWidth()
             .height(ORDER_ROW)
             .padding(horizontal = 8.dp)
-            .graphicsLayer {
-                if (lifted) {
-                    shadowElevation = 18.dp.toPx()
-                    this.shape = shape
-                    clip = true
-                }
-            }
-            .clip(shape)
-            .background(if (lifted) Tonearm.raised else Color.Transparent)
+            .raisedRow(lifted)
             .padding(start = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

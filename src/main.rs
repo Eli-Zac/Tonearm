@@ -26,6 +26,7 @@ mod reorder;
 mod save_file;
 mod share_transition;
 mod mix_report;
+mod mix_share;
 #[cfg(windows)]
 mod shell;
 mod stealth;
@@ -255,6 +256,21 @@ struct PinnedRows {
     /// dropped.
     generation: u64,
     model: Rc<VecModel<ItemData>>,
+    /// Beside `model`, row for row: which rows are folders, and which pins
+    /// sit inside an open one.
+    kinds: Rc<VecModel<PinRow>>,
+    /// What each row shown is.
+    shown: Vec<Shown>,
+    /// The folders opened in the side menu.
+    open: std::collections::HashSet<String>,
+}
+
+/// A row of Quick access in the side menu.
+#[derive(Clone)]
+pub(crate) enum Shown {
+    /// A pin, by its place in the list.
+    Pin(usize),
+    Folder(String),
 }
 
 /// What the profile page shows, kept to act on clicks.
@@ -3224,46 +3240,207 @@ impl App {
         }
     }
 
-    /// Fills Quick access in the side menu, in the order things were pinned.
+    /// Fills Quick access in the side menu, in the order things were
+    /// pinned: each folder where its first pin is, its pins under it while
+    /// it is open.
     fn show_quick_access(self: &Rc<Self>) {
-        let (items, generation) = {
-            let mut rows = self.pinned_rows.borrow_mut();
-            rows.generation += 1;
-            (self.quick_access.borrow().items().to_vec(), rows.generation)
+        let (items, rows, folders, generation, open) = {
+            let mut shown = self.pinned_rows.borrow_mut();
+            shown.generation += 1;
+            let pins = self.quick_access.borrow();
+            let folders: std::collections::HashMap<String, Vec<usize>> =
+                pins.folder_names().into_iter().map(|f| (pins.in_folder(&f), f)).map(|(inside, f)| (f, inside)).collect();
+            // A folder gone (renamed, emptied) is no longer open.
+            shown.open.retain(|f| folders.contains_key(f));
+            (pins.items().to_vec(), pins.rows(), folders, shown.generation, shown.open.clone())
         };
-        let model = self.pinned_rows.borrow().model.clone();
-        let rows: Vec<ItemData> = items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| self.item_data(item, i, 64, Target::Pinned { generation, index: i }))
-            .collect();
-        model.set_vec(rows);
+        let mut shown = Vec::new();
+        let mut data = Vec::new();
+        let mut kinds = Vec::new();
+        let mut pin = |i: usize, depth: i32, shown: &mut Vec<Shown>, data: &mut Vec<ItemData>, kinds: &mut Vec<PinRow>| {
+            let target = Target::Pinned { generation, index: data.len() };
+            data.push(self.item_data(&items[i], i, 64, target));
+            kinds.push(PinRow { folder: false, open: false, depth, count: 0 });
+            shown.push(Shown::Pin(i));
+        };
+        for row in rows {
+            match row {
+                quick_access::Row::Pin(i) => pin(i, 0, &mut shown, &mut data, &mut kinds),
+                quick_access::Row::Folder(name) => {
+                    let inside = folders.get(&name).cloned().unwrap_or_default();
+                    let is_open = open.contains(&name);
+                    data.push(ItemData { title: name.clone().into(), ..ItemData::default() });
+                    kinds.push(PinRow { folder: true, open: is_open, depth: 0, count: inside.len() as i32 });
+                    shown.push(Shown::Folder(name));
+                    if is_open {
+                        for i in inside {
+                            pin(i, 1, &mut shown, &mut data, &mut kinds);
+                        }
+                    }
+                }
+            }
+        }
+        let (model, kinds_model) = {
+            let mut rows = self.pinned_rows.borrow_mut();
+            rows.shown = shown;
+            (rows.model.clone(), rows.kinds.clone())
+        };
+        // Kinds first, so no row is drawn with another row's kind.
+        kinds_model.set_vec(kinds);
+        model.set_vec(data);
     }
 
-    /// Opens a Quick access entry, as clicking its card would.
+    /// What the side menu's Quick access row `index` is.
+    pub(crate) fn pinned_row(&self, index: usize) -> Option<Shown> {
+        self.pinned_rows.borrow().shown.get(index).cloned()
+    }
+
+    /// Opens a Quick access entry, as clicking its card would, or opens or
+    /// closes a folder.
     fn open_pinned(self: &Rc<Self>, index: usize) {
-        let item = self.quick_access.borrow().items().get(index).cloned();
-        if let Some(item) = item {
-            self.open_item(item);
+        match self.pinned_row(index) {
+            Some(Shown::Pin(i)) => {
+                let item = self.quick_access.borrow().items().get(i).cloned();
+                if let Some(item) = item {
+                    self.open_item(item);
+                }
+            }
+            Some(Shown::Folder(name)) => {
+                {
+                    let mut rows = self.pinned_rows.borrow_mut();
+                    if !rows.open.remove(&name) {
+                        rows.open.insert(name);
+                    }
+                }
+                self.show_quick_access();
+            }
+            None => {}
         }
+    }
+
+    /// A Quick access row was dragged from row `from` to row `to` of the
+    /// side menu. A pin dropped among an open folder's pins goes into that
+    /// folder, anywhere else into none; a folder moves with all its pins.
+    fn move_pinned(self: &Rc<Self>, from: usize, to: usize) {
+        let (shown, keys, folder_of) = {
+            let rows = self.pinned_rows.borrow();
+            let pins = self.quick_access.borrow();
+            let keys: Vec<Option<String>> =
+                pins.items().iter().map(|i| quick_access::key(i).map(str::to_string)).collect();
+            let folder_of: Vec<Option<String>> = pins.items().iter().map(|i| pins.folder_of(i).map(str::to_string)).collect();
+            (rows.shown.clone(), keys, folder_of)
+        };
+        let Some(moving) = shown.get(from).cloned() else { return };
+        // The rows that move: a folder takes its open pins under it along.
+        let along = match &moving {
+            Shown::Folder(name) => shown[from + 1..]
+                .iter()
+                .take_while(|s| matches!(s, Shown::Pin(i) if folder_of[*i].as_deref() == Some(name.as_str())))
+                .count(),
+            Shown::Pin(_) => 0,
+        };
+        let mut rest = shown.clone();
+        rest.drain(from..=from + along);
+        let place = if to > from { to.saturating_sub(along) } else { to }.min(rest.len());
+        // Inside an open folder: the row it lands before is one of that
+        // folder's pins.
+        let next = rest.get(place);
+        let inside = match next {
+            Some(Shown::Pin(i)) => folder_of[*i].clone(),
+            _ => None,
+        };
+        // What it stands before: a pin's key, or a folder's first pin's.
+        let first_of = |name: &str| (0..keys.len()).find(|&i| folder_of[i].as_deref() == Some(name));
+        let before_index = |s: &Shown| match s {
+            Shown::Pin(i) => Some(*i),
+            Shown::Folder(name) => first_of(name),
+        };
+        let before = match (&moving, next, &inside) {
+            // A folder never goes inside another: before that folder.
+            (Shown::Folder(_), Some(_), Some(folder)) => first_of(folder),
+            (_, Some(next), _) => before_index(next),
+            (_, None, _) => None,
+        }
+        .and_then(|i| keys[i].clone());
+        match moving {
+            Shown::Pin(i) => {
+                let Some(key) = keys[i].clone() else { return };
+                self.quick_access.borrow_mut().move_pin(&key, before.as_deref(), inside.as_deref());
+            }
+            Shown::Folder(name) => self.quick_access.borrow_mut().move_folder(&name, before.as_deref()),
+        }
+        self.pins_changed();
+    }
+
+    /// Saves Quick access as it is now, syncs it and shows it again.
+    fn pins_changed(self: &Rc<Self>) {
+        let text = self.quick_access.borrow().serialize();
+        self.disk.run(move || quick_access::QuickAccess::save(text));
+        self.sync_settings_soon();
+        self.show_quick_access();
     }
 
     /// Pins an album, artist or playlist to Quick access, or unpins it,
     /// and saves the list in the background.
     pub(crate) fn toggle_pin(self: &Rc<Self>, item: &Item) {
-        let (added, text) = {
-            let mut pinned = self.quick_access.borrow_mut();
-            let added = pinned.toggle(item);
-            (added, pinned.serialize())
-        };
-        self.disk.run(move || quick_access::QuickAccess::save(text));
-        self.sync_settings_soon();
-        self.show_quick_access();
+        let added = self.quick_access.borrow_mut().toggle(item);
+        self.pins_changed();
         self.toast(if added {
             format!("Pinned {} to Quick access", item.title)
         } else {
             format!("Unpinned {} from Quick access", item.title)
         });
+    }
+
+    /// Pins `item` into `folder` (None: Quick access, in no folder), or
+    /// moves it there when it is pinned already.
+    /// A Quick access pin dropped onto a folder's row goes into it.
+    fn drop_pinned_into(self: &Rc<Self>, from: usize, onto: usize) {
+        let (Some(Shown::Pin(i)), Some(Shown::Folder(name))) = (self.pinned_row(from), self.pinned_row(onto)) else {
+            return;
+        };
+        let Some(item) = self.quick_access.borrow().items().get(i).cloned() else { return };
+        if self.quick_access.borrow().folder_of(&item) == Some(name.as_str()) {
+            return;
+        }
+        self.pin_to(&item, Some(&name));
+    }
+
+    pub(crate) fn pin_to(self: &Rc<Self>, item: &Item, folder: Option<&str>) {
+        let moved = self.quick_access.borrow().contains(item);
+        self.quick_access.borrow_mut().place(item, folder);
+        if let Some(folder) = folder {
+            self.pinned_rows.borrow_mut().open.insert(folder.trim().to_string());
+        }
+        self.pins_changed();
+        let place = folder.unwrap_or("Quick access");
+        self.toast(if moved {
+            format!("Moved {} to {place}", item.title)
+        } else {
+            format!("Pinned {} to {place}", item.title)
+        });
+    }
+
+    pub(crate) fn rename_pin_folder(self: &Rc<Self>, from: &str, to: &str) {
+        let to = to.trim().to_string();
+        if to.is_empty() || to == from {
+            return;
+        }
+        self.quick_access.borrow_mut().rename_folder(from, &to);
+        {
+            let mut rows = self.pinned_rows.borrow_mut();
+            if rows.open.remove(from) {
+                rows.open.insert(to);
+            }
+        }
+        self.pins_changed();
+    }
+
+    /// Takes a folder away, keeping its pins in Quick access.
+    pub(crate) fn remove_pin_folder(self: &Rc<Self>, name: &str) {
+        self.quick_access.borrow_mut().remove_folder(name);
+        self.pins_changed();
+        self.toast(format!("Removed the {name} folder; its pins stay in Quick access"));
     }
 
     /// An album, artist or playlist page came in: what the history and Quick
@@ -4958,7 +5135,7 @@ impl App {
                 .filter(|(from, to, _)| from == &playing && to == next_id)
                 .map(|(_, _, settings)| *settings);
             // Mixes edited by hand play in a playlist with mix mode on.
-            let saved = if preview.is_none() && mixed_playlist && m.is_mix() { library::transition(&playing, next_id) } else { None };
+            let saved = if preview.is_none() && mixed_playlist && m.is_mix() { library::played_mix(&playing, next_id) } else { None };
             // A mix keeps two voices apart once the songs' synced lyrics are
             // in; asked for now, they plan the mix again as they come.
             if m.is_mix() {
@@ -8908,6 +9085,9 @@ translate: Cell::new(load_translate()),
     on!(on_report_toggle, |app, i| app.toggle_report_reason(i));
     on!(on_report_send, |app| app.send_mix_report());
     on!(on_fix_play, |app, i| app.fix_play(i));
+    on!(on_share_picker, |app| app.open_share_picker());
+    on!(on_share_toggle, |app, i, on| app.share_toggle(i as usize, on));
+    on!(on_share_all, |app| app.share_all());
     on!(on_fix_edit, |app, i| app.fix_edit(i));
     on!(on_fix_settle, |app, i, beats_wrong| app.fix_settle(i, beats_wrong));
     on!(on_new_playlist, |app| app.ask_new_playlist(None));
@@ -9079,8 +9259,12 @@ translate: Cell::new(load_translate()),
     on!(on_item_menu, |app, source, id| app.item_menu(source, id));
     on!(on_menu_picked, |app, index| app.menu_picked(index as usize));
     on!(on_pinned_clicked, |app, index| app.open_pinned(index.max(0) as usize));
+    on!(on_pinned_moved, |app, from, to| app.move_pinned(from.max(0) as usize, to.max(0) as usize));
+    on!(on_pinned_into, |app, from, onto| app.drop_pinned_into(from.max(0) as usize, onto.max(0) as usize));
     app.ui
         .set_pinned(ModelRc::from(app.pinned_rows.borrow().model.clone()));
+    app.ui
+        .set_pinned_kinds(ModelRc::from(app.pinned_rows.borrow().kinds.clone()));
     app.show_quick_access();
     app.show_services();
     app.start_settings_sync();

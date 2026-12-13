@@ -328,6 +328,7 @@ impl App {
             Todo::Friends(update) => self.friends_update(update),
             Todo::Party(ticket) => self.party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
+            Todo::SyncSettings => self.sync_settings_soon(),
             Todo::DjMaking => self.dj_making_elsewhere(),
             Todo::AssistantCall { id, tool, arguments } => self.assistant_call_from_cloud(id, tool, arguments),
         }

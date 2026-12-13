@@ -8,10 +8,9 @@
 //! joining an account takes its settings instead of overwriting them.
 
 use crate::account;
-use crate::innertube::model::Item;
 use crate::library;
 use crate::transition::Settings;
-use crate::quick_access::{self, QuickAccess};
+use crate::quick_access::QuickAccess;
 use crate::store;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -56,6 +55,10 @@ fn service_field<'a>(settings: &'a mut crate::services::Settings, field: &str) -
 
 /// A pin is the key `pin/<page id>` holding the item as JSON.
 const PIN: &str = "pin/";
+/// Quick access's order and folders (`QuickAccess::layout`), one key of
+/// their own: versions before folders rewrite pins without them, and never
+/// touch a key they don't know.
+const LAYOUT: &str = "quick-access-layout";
 /// A transition chosen by hand is `transition/<from video id>/<to video id>`
 /// holding its settings as JSON. Back to Auto deletes it.
 const TRANSITION: &str = "transition/";
@@ -115,11 +118,13 @@ fn read_local() -> BTreeMap<String, String> {
             all.insert(key.to_string(), value.clone());
         }
     }
-    for item in QuickAccess::load().items() {
+    let pins = QuickAccess::load();
+    for item in pins.items() {
         if let Some(id) = &item.browse_id {
-            all.insert(format!("{PIN}{id}"), item.to_json().to_string());
+            all.insert(format!("{PIN}{id}"), pins.pin_json(item).to_string());
         }
     }
+    all.insert(LAYOUT.to_string(), pins.layout().to_string());
     for (from, to, settings) in library::transitions() {
         all.insert(format!("{TRANSITION}{from}/{to}"), settings);
     }
@@ -134,15 +139,17 @@ fn write_local(key: &str, value: Option<&str>) {
     if let Some(id) = key.strip_prefix(PIN) {
         let mut list = QuickAccess::load();
         match value.and_then(|v| serde_json::from_str::<Value>(v).ok()) {
-            Some(json) => {
-                let item = Item::from_json(&json);
-                if quick_access::can_pin(&item) {
-                    list.put(item);
-                }
-            }
+            // Its folder comes with the layout.
+            Some(json) => list.put_synced(&json),
             None => list.remove(id),
         }
         QuickAccess::save(list.serialize());
+    } else if key == LAYOUT {
+        if let Some(layout) = value.and_then(|v| serde_json::from_str::<Value>(v).ok()) {
+            let mut list = QuickAccess::load();
+            list.apply_layout(&layout);
+            QuickAccess::save(list.serialize());
+        }
     } else if let Some((from, to)) = key.strip_prefix(TRANSITION).and_then(|pair| pair.split_once('/')) {
         // Settings this version can't read (from a newer one) are left alone.
         match value.map(Settings::from_json) {
@@ -214,7 +221,11 @@ fn remotes(answer: &Value) -> Vec<Remote> {
 /// that changed here, so the app can reload what it shows ("pin/..." for pins).
 /// Safe to call from any thread; calls run one after another.
 pub fn sync() -> Result<Vec<String>, String> {
+    let had_layout = load_state().is_some_and(|s| s.base.contains_key(LAYOUT));
     let mut changed = sync_once()?;
+    if !had_layout {
+        changed.extend(sync_once()?);
+    }
     // Only once the account's switch is known to be missing, so another
     // device turning it off isn't overruled. Sent at once.
     if crate::settings::adopt_assistants_switch() {
@@ -240,8 +251,10 @@ fn sync_once() -> Result<Vec<String>, String> {
     let mut state = first.unwrap_or_default();
     let first = state.since == 0 && state.base.is_empty();
 
-    // Apply server entries here, remembering each as agreed.
-    let mut apply = |state: &mut State, entries: Vec<Remote>| {
+    // Apply server entries here, remembering each as agreed. The layout
+    // last, so it finds the pins it orders.
+    let mut apply = |state: &mut State, mut entries: Vec<Remote>| {
+        entries.sort_by_key(|r| r.key == LAYOUT);
         for remote in entries {
             if state.base.get(&remote.key) == remote.value.as_ref() && !first {
                 continue;
@@ -280,6 +293,11 @@ fn sync_once() -> Result<Vec<String>, String> {
     let now = now_ms();
     let mut sent: BTreeMap<String, Option<String>> = BTreeMap::new();
     for key in local.keys().chain(state.base.keys()) {
+        // Never agreed: the account's layout is pulled first, so a device
+        // new to it can't overwrite another's folders with none.
+        if key == LAYOUT && !state.base.contains_key(LAYOUT) {
+            continue;
+        }
         let here = local.get(key);
         if here != state.base.get(key) {
             sent.insert(key.clone(), here.cloned());
@@ -328,6 +346,8 @@ fn sync_once() -> Result<Vec<String>, String> {
     let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
     apply(&mut state, remotes(&answer).into_iter().filter(|r| !unsent.contains(&r.key)).collect());
     state.since = answer["now"].as_i64().unwrap_or(state.since);
+    // The account had no layout: this device's goes up next time.
+    state.base.entry(LAYOUT.to_string()).or_default();
 
     save_state(&state);
     changed.sort();
