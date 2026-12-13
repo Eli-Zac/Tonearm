@@ -3,7 +3,10 @@ package app.tonearm
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -649,6 +652,13 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.skeletonWaveform(to
     }
 }
 
+/** How far a held arrow moves its song each step, in seconds of the mix. */
+private const val FINE_NUDGE_SECONDS = 0.01f
+
+/** How long an arrow is held before it moves 10 ms at a time, then how often. */
+private const val FINE_HOLD_MS = 400L
+private const val FINE_REPEAT_MS = 90L
+
 @Composable
 private fun MixPictureView(
     picture: uniffi.tonearm_android.MixPicture,
@@ -729,10 +739,28 @@ private fun MixPictureView(
             if (units != 0f) onDrag(side, (-units / 340f * picture.span).toDouble(), false)
         }
     }
+    // An arrow held moves its song 10 ms at a time instead, for a mix a
+    // hair off the beat: added up and sent the same way, as exact moves.
+    var fine by remember { mutableStateOf(listOf(0f, 0f)) }
+    LaunchedEffect(fine) {
+        if (fine.all { it == 0f }) return@LaunchedEffect
+        delay(280)
+        val moves = fine
+        fine = listOf(0f, 0f)
+        moves.forEachIndexed { side, units ->
+            if (units != 0f) onDrag(side, (-units / 340f * picture.span).toDouble(), true)
+        }
+    }
     fun nudge(side: Int, beats: Int) {
         arrowsAt = System.nanoTime()
         nudged = nudged.toMutableList().also { it[side] += beats * step }
-        glide(side, nudged[side])
+        glide(side, nudged[side] + fine[side])
+    }
+    fun nudgeFine(side: Int, right: Boolean) {
+        arrowsAt = System.nanoTime()
+        val units = FINE_NUDGE_SECONDS / picture.span * 340f
+        fine = fine.toMutableList().also { it[side] += if (right) units else -units }
+        glide(side, nudged[side] + fine[side])
     }
     val paths = remember(picture) {
         listOf(
@@ -867,7 +895,22 @@ private fun MixPictureView(
                     .size(28.dp, 32.dp)
                     .clip(Tonearm.iconShape)
                     .background(Color(0xFF48484D))
-                    .clickable { nudge(side, if (right) 1 else -1) },
+                    // A tap moves a beat; held, 10 ms at a time until let go.
+                    .pointerInput(side, right, picture.span, step) {
+                        awaitEachGesture {
+                            awaitFirstDown()
+                            var ended = false
+                            val up = withTimeoutOrNull(FINE_HOLD_MS) { waitForUpOrCancellation().also { ended = true } }
+                            if (ended) {
+                                if (up != null) nudge(side, if (right) 1 else -1)
+                                return@awaitEachGesture
+                            }
+                            while (!ended) {
+                                nudgeFine(side, right)
+                                withTimeoutOrNull(FINE_REPEAT_MS) { waitForUpOrCancellation(); ended = true }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.size(12.dp)) {

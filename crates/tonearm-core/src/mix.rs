@@ -1199,6 +1199,14 @@ impl Mix {
         }
     }
 
+    /// Tells the monitor where the newest song is.
+    fn report_position(&mut self) {
+        let Some(deck) = self.newest() else { return };
+        let ms = (deck.position * 1000.0) as u64;
+        self.monitor.position_at_ms.store(crate::audio::clock_ms(), Ordering::Relaxed);
+        self.monitor.position_ms.store(ms, Ordering::Relaxed);
+    }
+
     fn newest(&mut self) -> Option<&mut Deck> {
         match &mut self.queued {
             Some((deck, _, _)) => Some(deck),
@@ -1298,11 +1306,7 @@ impl Mix {
         if self.until_block == 0 {
             self.until_block = BLOCK;
             self.take_commands();
-            if let Some(deck) = self.newest() {
-                let ms = (deck.position * 1000.0) as u64;
-                self.monitor.position_at_ms.store(crate::audio::clock_ms(), Ordering::Relaxed);
-                self.monitor.position_ms.store(ms, Ordering::Relaxed);
-            }
+            self.report_position();
             let (length, elapsed) = match &self.active {
                 Some((plan, frames)) => ((plan.length * 1000.0) as u64, *frames * 1000 / self.rate as u64),
                 None => (0, 0),
@@ -1413,7 +1417,11 @@ impl rodio::Source for Mix {
             return Ok(());
         };
         deck.seek(position.as_secs_f64())
-            .map_err(|e| rodio::source::SeekError::Other(Box::new(std::io::Error::other(e))))
+            .map_err(|e| rodio::source::SeekError::Other(Box::new(std::io::Error::other(e))))?;
+        // Paused, no frame is mixed to report it, and the timeline went
+        // back to the old place.
+        self.report_position();
+        Ok(())
     }
 }
 

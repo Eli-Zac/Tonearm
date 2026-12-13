@@ -450,9 +450,12 @@ pub fn is_video(item: &Item) -> bool {
 
 /// A video for drawing: `is_video`, or its picture is a YouTube video frame,
 /// as a video in a playlist whose line names only the artist. A song's
-/// cover comes from googleusercontent instead.
+/// cover comes from googleusercontent instead, except a song YouTube's own
+/// search found: its frame holds the cover in the middle, and its line
+/// counts plays as only a song's does, so it is drawn square.
 pub fn wide_art(item: &Item) -> bool {
-    is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi"))
+    let song_line = item.subtitle.split(" • ").any(|p| p.ends_with(" plays"));
+    is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi") && !song_line)
 }
 
 /// The kinds YouTube Music names at the start of a subtitle.

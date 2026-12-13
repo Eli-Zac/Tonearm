@@ -273,10 +273,13 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
     }
     let present: HashSet<String> =
         page.shelves.iter().flat_map(|s| &s.items).filter_map(|i| i.video_id.clone()).collect();
+    // Listed already from another upload, as the song on its album.
+    let song = |i: &Item| (i.title.trim().to_lowercase(), i.artists.first().map(|a| a.0.trim().to_lowercase()));
+    let listed: HashSet<_> = page.shelves.iter().flat_map(|s| &s.items).filter(|i| i.video_id.is_some()).map(song).collect();
     let mut seen = HashSet::new();
     let missing: Vec<Item> = found
         .into_iter()
-        .filter(|i| names(query, i))
+        .filter(|i| names(query, i) && !listed.contains(&song(i)))
         .filter(|i| i.video_id.as_ref().is_some_and(|id| !present.contains(id) && seen.insert(id.clone())))
         .take(3)
         .collect();
@@ -308,13 +311,15 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
         _ => match page.shelves.iter_mut().find(|s| !s.carousel) {
             Some(list) => {
                 let mut items = missing;
+                items.iter_mut().for_each(as_listed);
                 items.append(&mut list.items);
                 list.items = items;
             }
-            None => page.shelves.insert(
-                0,
-                Shelf { title: String::new(), carousel: false, layout: Layout::default(), items: missing, more: None },
-            ),
+            None => {
+                let mut items = missing;
+                items.iter_mut().for_each(as_listed);
+                page.shelves.insert(0, Shelf { title: String::new(), carousel: false, layout: Layout::default(), items, more: None });
+            }
         },
     }
 }
@@ -327,19 +332,139 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
     if tab > 1 {
         return client.search_in(query, tab);
     }
-    let (page, found) = std::thread::scope(|scope| {
+    let (page, found, all) = std::thread::scope(|scope| {
         let found = scope.spawn(|| search(client, query));
+        let all = (tab == 1).then(|| scope.spawn(|| client.search_in(query, 0)));
         let page = client.search_in(query, tab);
-        (page, found.join().ok().and_then(Result::ok))
+        let all = all.and_then(|a| a.join().ok()).and_then(Result::ok);
+        (page, found.join().ok().and_then(Result::ok), all)
     });
     let mut page = page?;
     if let Some(found) = found {
         join(&mut page, found, query, tab);
     }
+    match &all {
+        Some(all) => own_details(&mut page, all),
+        None => {
+            let listed = page.clone();
+            own_details(&mut page, &listed);
+        }
+    }
+    let id = searched_artist(query, [Some(&page), all.as_ref()].into_iter().flatten());
+    if let Some(song) = id.and_then(|id| artist_song(client, query, &id)) {
+        lead_with(&mut page, song, tab);
+    }
     if tab == 0 {
         full_copies(client, &mut page);
     }
     Ok(page)
+}
+
+/// The page of the artist a search names in full, with words left over for
+/// a song ("shooting stars bag raiders"), from the artists the results link.
+fn searched_artist<'a>(query: &str, pages: impl Iterator<Item = &'a Page>) -> Option<String> {
+    let asked: HashSet<String> = words(query).into_iter().collect();
+    let mut best: Option<(usize, String)> = None;
+    for item in pages.flat_map(|p| &p.shelves).flat_map(|s| &s.items) {
+        let linked = item.artists.iter().filter_map(|(name, id)| Some((name.as_str(), id.clone()?)));
+        let page = (item.kind == Kind::Artist).then(|| item.browse_id.clone()).flatten().map(|id| (item.title.as_str(), id));
+        for (name, id) in linked.chain(page) {
+            let name = words(name);
+            let named = !name.is_empty() && name.iter().all(|w| asked.contains(w)) && name.len() < asked.len();
+            if named && best.as_ref().is_none_or(|b| name.len() > b.0) {
+                best = Some((name.len(), id));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The song the search names among the artist's top songs, as the artist's
+/// page lists it: the copy with the most plays, its links and cover, which
+/// search can leave out for a video or a lesser upload.
+fn artist_song(client: &Client, query: &str, artist: &str) -> Option<Item> {
+    let page = client.browse(artist, None).ok()?;
+    let asked: HashSet<String> = words(query).into_iter().collect();
+    page.shelves
+        .iter()
+        .filter(|s| !s.carousel)
+        .flat_map(|s| &s.items)
+        .filter(|i| i.video_id.is_some() && !crate::innertube::is_video(i) && names(query, i))
+        .filter(|i| {
+            // Every word searched is in its title or its artists.
+            let own: HashSet<String> = words(&i.title).into_iter().chain(i.artists.iter().flat_map(|a| words(&a.0))).collect();
+            asked.iter().all(|w| own.contains(w))
+        })
+        .max_by_key(|i| popularity(i))
+        .cloned()
+}
+
+/// Puts the artist's own copy of the song first: the top result on All (what
+/// was there joins its group), the first row on Songs; other songs of the
+/// same title by the same artist go, a video of it stays.
+fn lead_with(page: &mut Page, song: Item, tab: usize) {
+    let key = |i: &Item| (i.title.trim().to_lowercase(), i.artists.first().map(|a| a.0.trim().to_lowercase()));
+    let same = key(&song);
+    for shelf in page.shelves.iter_mut().filter(|s| tab != 0 || s.title != TOP) {
+        shelf.items.retain(|i| i.video_id.is_none() || crate::innertube::is_video(i) || key(i) != same);
+    }
+    match tab {
+        0 => match page.shelves.iter_mut().find(|s| s.title == TOP) {
+            Some(top) => {
+                top.items.retain(|i| crate::innertube::is_video(i) || key(i) != same);
+                top.items.insert(0, song);
+            }
+            None => page.shelves.insert(0, Shelf { title: TOP.into(), items: vec![song], ..Shelf::default() }),
+        },
+        _ => {
+            let mut song = song;
+            as_listed(&mut song);
+            match page.shelves.iter_mut().find(|s| !s.carousel) {
+                Some(list) => list.items.insert(0, song),
+                None => page.shelves.insert(0, Shelf { items: vec![song], ..Shelf::default() }),
+            }
+        }
+    }
+}
+
+/// Songs found on YouTube, which link no artist, given YouTube Music's own
+/// links and cover where `all` (its All results, which sometimes list a
+/// song its Songs tab leaves out) has the same song: the same upload, or
+/// the same title by the same artist. Else their artists' links, from
+/// another song there by the same artist.
+fn own_details(page: &mut Page, all: &Page) {
+    let key = |i: &Item| (i.title.trim().to_lowercase(), i.artists.first().map(|a| a.0.trim().to_lowercase()));
+    let own: Vec<&Item> = all.shelves.iter().flat_map(|s| &s.items).filter(|i| i.artists.iter().any(|a| a.1.is_some())).collect();
+    for item in page.shelves.iter_mut().flat_map(|s| &mut s.items) {
+        if item.video_id.is_none() || item.artists.iter().any(|a| a.1.is_some()) {
+            continue;
+        }
+        let same = own.iter().find(|o| o.video_id == item.video_id).or_else(|| own.iter().find(|o| key(o) == key(item)));
+        if let Some(own) = same {
+            item.artists = own.artists.clone();
+            if own.album.is_some() {
+                item.album = own.album.clone();
+            }
+            if !own.thumb.is_empty() && !own.thumb.contains("i.ytimg.com/vi") {
+                item.thumb = own.thumb.clone();
+            }
+            continue;
+        }
+        // Another song by the artist links them: "A Milli (Album Version
+        // (Edited))" takes Lil Wayne's page from A Milli.
+        for (name, id) in item.artists.iter_mut().filter(|a| a.1.is_none()) {
+            let named = |a: &&(String, Option<String>)| a.1.is_some() && a.0.trim().eq_ignore_ascii_case(name.trim());
+            *id = own.iter().flat_map(|o| &o.artists).find(named).and_then(|a| a.1.clone());
+        }
+    }
+}
+
+/// A found song's line as YouTube Music's Songs tab writes its own:
+/// "Artist • Album • 41M plays", the length left to the row.
+fn as_listed(item: &mut Item) {
+    let parts: Vec<&str> = item.subtitle.split(" • ").filter(|p| !p.is_empty() && *p != item.duration).collect();
+    let (plays, rest): (Vec<&str>, Vec<&str>) = parts.into_iter().partition(|p| p.ends_with(" plays"));
+    item.subtitle = rest.into_iter().chain(plays).collect::<Vec<_>>().join(" • ");
 }
 
 /// Songs YouTube Music sent without their plays ("VOGUE" for the
@@ -503,5 +628,85 @@ mod tests {
         assert_eq!(page.shelves[0].items[0].title, "Blinding Lights");
         // Listed after YouTube Music's songs instead.
         assert_eq!(page.shelves.last().unwrap().items[0].title, "Blinding");
+    }
+
+    #[test]
+    fn a_found_song_links_its_artist_from_another_of_their_songs() {
+        let mut found = item("A Milli (Album Version (Edited))");
+        found.artists = vec![("Lil Wayne".into(), None), ("Someone".into(), None)];
+        let mut own = item("A Milli");
+        own.artists = vec![("Lil Wayne".into(), Some("UCwayne".into()))];
+        let mut page = Page { shelves: vec![Shelf { items: vec![found], ..Shelf::default() }], ..Page::default() };
+        let all = Page { shelves: vec![Shelf { items: vec![own], ..Shelf::default() }], ..Page::default() };
+        own_details(&mut page, &all);
+        let artists = &page.shelves[0].items[0].artists;
+        assert_eq!(artists[0].1.as_deref(), Some("UCwayne"));
+        assert_eq!(artists[1].1, None);
+        // Not the same song: its own cover and title stay.
+        assert_eq!(page.shelves[0].items[0].title, "A Milli (Album Version (Edited))");
+    }
+
+    #[test]
+    fn a_search_naming_the_artist_leads_with_their_own_copy() {
+        let by = |title: &str, artist: &str, id: Option<&str>| Item {
+            artists: vec![(artist.into(), id.map(str::to_string))],
+            subtitle: format!("{artist} • 41M plays"),
+            ..item(title)
+        };
+        let mut video = by("Shooting Stars", "Bag Raiders", Some("UCbag"));
+        video.subtitle = "Video • Bag Raiders • 1M views".into();
+        let found = by("Shooting Stars", "Bag Raiders", None);
+        let mut page = Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![video], ..Shelf::default() },
+                Shelf { title: "Songs".into(), items: vec![found, by("Shooting Stars", "Jack Ingram", None)], ..Shelf::default() },
+            ],
+            ..Page::default()
+        };
+        assert_eq!(searched_artist("shooting stars bag raiders", [&page].into_iter()).as_deref(), Some("UCbag"));
+        // The artist's name alone leaves no song to look for.
+        assert_eq!(searched_artist("bag raiders", [&page].into_iter()), None);
+        let mut own = by("Shooting Stars", "Bag Raiders", Some("UCbag"));
+        own.subtitle = "Bag Raiders • 288M plays".into();
+        lead_with(&mut page, own, 0);
+        let top: Vec<&str> = page.shelves[0].items.iter().map(|i| i.subtitle.as_str()).collect();
+        assert_eq!(top, ["Bag Raiders • 288M plays", "Video • Bag Raiders • 1M views"]);
+        // The lesser copy goes; another artist's song of that name stays.
+        let songs: Vec<&str> = page.shelves[1].items.iter().map(|i| i.artists[0].0.as_str()).collect();
+        assert_eq!(songs, ["Jack Ingram"]);
+    }
+
+    #[test]
+    fn a_found_song_on_the_songs_tab_reads_and_looks_as_the_rest() {
+        let mut page = Page {
+            shelves: vec![Shelf { items: vec![item("Tonight")], ..Shelf::default() }],
+            ..Page::default()
+        };
+        let mut found = item("Shooting Stars");
+        found.artists = vec![("Bag Raiders".into(), None)];
+        found.subtitle = "Bag Raiders • 41M plays • Shooting Stars • 3:48".into();
+        found.duration = "3:48".into();
+        found.thumb = "https://i.ytimg.com/vi/feA64wXhbjo/hq720.jpg".into();
+        join(&mut page, vec![found], "shooting stars bag raiders", 1);
+        let first = &page.shelves[0].items[0];
+        assert_eq!(first.subtitle, "Bag Raiders • Shooting Stars • 41M plays");
+        assert_eq!(first.duration, "3:48");
+        // A square cover, as the songs around it.
+        assert!(!crate::innertube::wide_art(first));
+        // A video's frame stays wide.
+        let video = Item { subtitle: "Bag Raiders".into(), ..first.clone() };
+        assert!(crate::innertube::wide_art(&video));
+        // All lists the same upload with its links and cover: taken.
+        let mut own = first.clone();
+        own.artists = vec![("Bag Raiders".into(), Some("UCbag".into()))];
+        own.album = Some(("Shooting Stars".into(), "MPREb".into()));
+        own.thumb = "https://lh3.googleusercontent.com/cover".into();
+        let all = Page { shelves: vec![Shelf { items: vec![own], ..Shelf::default() }], ..Page::default() };
+        own_details(&mut page, &all);
+        let first = &page.shelves[0].items[0];
+        assert_eq!(first.artists[0].1.as_deref(), Some("UCbag"));
+        assert_eq!(first.album.as_ref().map(|a| a.1.as_str()), Some("MPREb"));
+        assert_eq!(first.thumb, "https://lh3.googleusercontent.com/cover");
+        assert_eq!(first.subtitle, "Bag Raiders • Shooting Stars • 41M plays");
     }
 }

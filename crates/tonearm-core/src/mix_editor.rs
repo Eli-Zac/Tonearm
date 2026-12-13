@@ -5,7 +5,7 @@
 
 use crate::analysis::Analysis;
 use crate::mix::{Param, Side, Transition};
-use crate::transition::{self, Preset, Settings};
+use crate::transition::{self, Fixed, Preset, Settings};
 
 pub const PICTURE_WIDTH: f64 = 340.0;
 pub const PICTURE_HEIGHT: f64 = 230.0;
@@ -251,6 +251,9 @@ pub fn pick_choice(mut settings: Settings, part: usize, index: usize) -> Result<
         CHOICE_LENGTH => {
             settings.bars = at(&LENGTH_CHOICES, index)?;
             settings.preset = Preset::Custom;
+            // A fix holds the old length: the new one places itself by the
+            // shifts, to the beat.
+            settings.fixed = None;
         }
         CHOICE_VOLUME => {
             settings.volume = at(&VOLUME_CHOICES, index)?;
@@ -304,8 +307,14 @@ pub fn place(
     Ok(settings)
 }
 
+/// Moves one song of the mix, the old one with `side` 0, by `delta`
+/// seconds of the mix: to the nearest beat line, or by exactly that with
+/// `exact` (Shift held, or the phone's fine arrows) for a mix a hair off.
+/// A beat matched mix is then fixed at the song times it plays at
+/// (`Settings::fixed`), any fine offset it had kept through beat drags;
+/// its shifts, for older versions, only ever move by whole beats.
 pub fn drag(
-    mut settings: Settings,
+    settings: Settings,
     side: usize,
     delta: f64,
     exact: bool,
@@ -318,6 +327,60 @@ pub fn drag(
     if side > 1 {
         return Err("Unknown transition side".into());
     }
+    let by_beats = Settings { fixed: None, ..settings };
+    let Some(heard) = transition::fixed_with(&settings, out, out_length, inn, seconds, voices) else {
+        // Not beat matched: by its shifts, which have no beat to snap to.
+        return drag_by_beats(by_beats, side, delta, out, out_length, inn, seconds, voices);
+    };
+    // Fine moves leave the shifts on the beat they were.
+    let beats = if exact { 0.0 } else { delta };
+    let mut moved = drag_by_beats(by_beats, side, beats, out, out_length, inn, seconds, voices)?;
+    let before = transition::fixed_with(&by_beats, out, out_length, inn, seconds, voices);
+    let after = transition::fixed_with(&moved, out, out_length, inn, seconds, voices);
+    let fixed = match (before, after) {
+        // Where the beat drag put it, with the fine offset it had there.
+        (Some(before), Some(after)) => Fixed {
+            out_at: after.out_at + heard.out_at - before.out_at,
+            in_from: after.in_from + heard.in_from - before.in_from,
+            ..after
+        },
+        // The songs' analyses no longer find the mix the shifts count
+        // from: the fix moves by whole beats of its own.
+        _ => {
+            let step = if side == 0 { heard.beat } else { heard.beat * heard.speed };
+            nudged(heard, side, transition::snap(beats, step), out_length)
+        }
+    };
+    let fine = if exact { delta } else { 0.0 };
+    moved.fixed = Some(nudged(fixed, side, fine, out_length));
+    Ok(moved)
+}
+
+/// `fixed` with one song moved by `delta` seconds of the mix, kept within
+/// where the songs can go, as a drag of the shifts is.
+fn nudged(mut fixed: Fixed, side: usize, delta: f64, out_length: f64) -> Fixed {
+    if side == 0 {
+        fixed.out_at += delta;
+    } else {
+        fixed.in_from += delta * fixed.speed;
+    }
+    fixed.out_at = fixed.out_at.clamp(0.0, transition::latest_out(out_length, fixed.length));
+    fixed.in_from = fixed.in_from.max(transition::earliest_in(fixed.length, fixed.speed));
+    fixed
+}
+
+/// `drag` by the shifts alone, to the nearest beat line where the songs
+/// beat match.
+fn drag_by_beats(
+    mut settings: Settings,
+    side: usize,
+    delta: f64,
+    out: Option<&Analysis>,
+    out_length: f64,
+    inn: Option<&Analysis>,
+    seconds: f64,
+    voices: Option<&transition::Voices>,
+) -> Result<Settings, String> {
     let plan = transition::plan_with(settings, out, out_length, inn, seconds, voices);
     // Dragged from where it was shown: counted from that way of timing.
     settings.timing = settings.anchor();
@@ -356,7 +419,7 @@ pub fn drag(
         .find(|lane| lane.side == Side::In && lane.param == Param::Speed)
         .and_then(|lane| lane.value(0.0))
         .unwrap_or(1.0) as f64;
-    let step = if exact { 0.0 } else { drag_step(&settings, out, out_length, inn, seconds, side == 1) };
+    let step = drag_step(&settings, out, out_length, inn, seconds, side == 1);
     // By whole beats from where it was, as the editor shows it snapping to
     // the beat lines while dragged, so it stays where it was let go.
     if side == 0 {
@@ -972,5 +1035,83 @@ mod tests {
         assert!((top + last.length / 2.0).abs() < beat, "it starts half way: {top}");
         let on = drag(early, 1, beat, false, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
         assert!((plan(on).in_from - (top + beat)).abs() < 1e-3, "{} after {top}", plan(on).in_from);
+    }
+
+    #[test]
+    fn a_fine_drag_moves_a_mix_off_the_beat_and_a_beat_drag_keeps_it_there() {
+        let (out, inn) = (steady(128.0), steady(126.0));
+        let blend = Settings::preset(Preset::Blend);
+        let beat = 60.0 / 128.0;
+        let drag = |s: Settings, side: usize, by: f64, exact: bool| {
+            drag(s, side, by, exact, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap()
+        };
+        let plan = |s: Settings| transition::plan(s, Some(&out), 200.0, Some(&inn), 8.0);
+        let before = plan(blend);
+        let speed = in_speed(&before);
+        // 30 ms later in the new song, 20 ms earlier in the old: no beat
+        // line between, so it plays exactly there.
+        let fine = drag(drag(blend, 1, 0.03, true), 0, -0.02, true);
+        let p = plan(fine);
+        // The plan's speed lane is single precision.
+        assert!((p.in_from - (before.in_from + 0.03 * speed)).abs() < 1e-6, "{} after {}", p.in_from, before.in_from);
+        assert!((p.out_at.unwrap() - (before.out_at.unwrap() - 0.02)).abs() < 1e-9);
+        // Older versions, which play the shifts, hear it on the beat.
+        assert_eq!((fine.out_shift, fine.in_shift), (0.0, 0.0));
+        // A beat later after that: still 20 ms off the old song's beat.
+        let on = plan(drag(fine, 0, beat, false));
+        assert!((on.out_at.unwrap() - (p.out_at.unwrap() + beat)).abs() < 1e-6, "{:?} after {:?}", on.out_at, p.out_at);
+        assert!((on.in_from - p.in_from).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_mix_saved_with_its_times_plays_there_whatever_the_analysis_says_later() {
+        let (out, inn) = (steady(128.0), steady(128.0));
+        let blend = Settings::preset(Preset::Blend);
+        let dragged = drag(blend, 0, -0.013, true, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        let saved = Settings::from_json(&dragged.to_json()).unwrap();
+        assert_eq!(saved, dragged);
+        let heard = transition::plan(saved, Some(&out), 200.0, Some(&inn), 8.0);
+        // Analysed again, its beats a little off from before.
+        let (mut out2, mut inn2) = (steady(127.0), steady(129.0));
+        out2.grid_start = 0.2;
+        inn2.grid_start = 0.1;
+        let later = transition::plan(saved, Some(&out2), 200.0, Some(&inn2), 8.0);
+        assert_eq!((later.out_at, later.in_from, later.length), (heard.out_at, heard.in_from, heard.length));
+        // Saved by a version without exact times, or damaged: by the shifts.
+        let older = Settings::from_json(&blend.to_json()).unwrap();
+        assert_eq!(older.fixed, None);
+        let broken = saved.to_json().replace("\"speed\":", "\"speed\":\"x\",\"was\":");
+        assert_eq!(Settings::from_json(&broken).unwrap().fixed, None);
+    }
+
+    #[test]
+    fn a_mix_dragged_before_exact_times_freezes_where_it_plays() {
+        let (out, inn) = (steady(128.0), steady(126.0));
+        let blend = Settings::preset(Preset::Blend);
+        let beat = 60.0 / 128.0;
+        let mut old = drag(blend, 0, -3.0 * beat, false, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        old = drag(old, 1, beat, false, Some(&out), 200.0, Some(&inn), 8.0, None).unwrap();
+        old.fixed = None;
+        let heard = transition::plan(old, Some(&out), 200.0, Some(&inn), 8.0);
+        let frozen = transition::freeze(old, &out, 200.0, &inn, 8.0);
+        assert!(frozen.fixed.is_some());
+        let now = transition::plan(frozen, Some(&out), 200.0, Some(&inn), 8.0);
+        assert_eq!((now.out_at, now.in_from, now.length), (heard.out_at, heard.in_from, heard.length));
+        // A mix not beat matched has no times to keep.
+        let unmatched = Settings { beatmatch: false, ..blend };
+        assert_eq!(transition::freeze(unmatched, &out, 200.0, &inn, 8.0), unmatched);
+    }
+
+    #[test]
+    fn a_mix_saved_keeps_the_times_the_editor_showed() {
+        let (out, inn) = (steady(128.0), steady(126.0));
+        let blend = Settings::preset(Preset::Blend);
+        let shown = transition::plan(blend, Some(&out), 200.0, Some(&inn), 8.0);
+        let saved = transition::kept(blend, &out, 200.0, &inn, 8.0, None);
+        assert!(saved.fixed.is_some());
+        let played = transition::plan(saved, Some(&out), 200.0, Some(&inn), 8.0);
+        assert_eq!((played.out_at, played.in_from, played.length), (shown.out_at, shown.in_from, shown.length));
+        // Already exact, it stays as it is.
+        assert_eq!(transition::kept(saved, &out, 200.0, &inn, 8.0, None), saved);
     }
 }

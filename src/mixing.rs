@@ -1073,7 +1073,7 @@ impl App {
             return;
         };
         let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
-        library::set_transition(&from, &to, keep);
+        library::keep_transition(&from, &to, keep);
         self.settle_saved_mix(&from, &to, keep);
         self.sync_settings_soon();
         self.previewing.borrow_mut().take();
@@ -1089,7 +1089,7 @@ impl App {
         if self.editing.borrow().as_ref().is_some_and(|e| same(e.from.video_id.as_deref(), e.to.video_id.as_deref())) {
             return Err("The user has this transition open in the editor. Ask them to close it first.".into());
         }
-        library::set_transition(from, to, settings);
+        library::keep_transition(from, to, settings);
         self.sync_settings_soon();
         let heard = self.previewing.borrow().as_ref().is_some_and(|(a, b, _)| same(Some(a.as_str()), Some(b.as_str())));
         if heard {

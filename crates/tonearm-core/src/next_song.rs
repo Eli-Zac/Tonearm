@@ -168,6 +168,7 @@ pub fn fit(m: Mixing, pair: &Pair, duration: f32, position: f32, planned: (Setti
             // The same style, over fewer bars, where it lands of itself.
             let mut fewer = settings;
             fewer.bars = bars;
+            fewer.fixed = None;
             let p = transition::plan_with(fewer, Some(a), duration as f64, Some(b), seconds, pair.voices);
             if p.out_at.is_some_and(|at| at as f32 >= soonest) && ends_in_song(&p) {
                 return (fewer, p);

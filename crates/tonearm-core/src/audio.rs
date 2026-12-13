@@ -1138,6 +1138,8 @@ impl HttpSource {
         std::thread::Builder::new()
             .name("download".into())
             .spawn(move || {
+                // Held until the whole song has gone to the analyzer below.
+                let _streaming = cache_as.as_deref().map(crate::offline::streaming);
                 let result = download(&url, &headers, &worker);
                 let mut buffer = worker.buffer.lock().unwrap();
                 buffer.done = true;

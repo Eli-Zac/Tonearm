@@ -235,6 +235,76 @@ pub struct Settings {
     /// Made by an AI assistant, which may then change it again. Any change
     /// in the editor makes it the user's own.
     pub assistant: bool,
+    /// A mix dragged by hand, at the song times it was heard at. It plays
+    /// there however Auto or the songs' analyses change; the shifts above
+    /// are still kept for older versions, which play them instead.
+    pub fixed: Option<Fixed>,
+}
+
+/// A beat matched mix at exact song times, to the millisecond rather than
+/// the nearest beat: a fix made by ear, which no later way of timing or
+/// analysis moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fixed {
+    /// Where the song going out is as the mix starts, in its seconds.
+    pub out_at: f64,
+    /// Where the song coming in starts, in its own seconds.
+    pub in_from: f64,
+    /// How long the mix runs, in the old song's seconds.
+    pub length: f64,
+    /// The speed the new song plays at to match, and the old song's beat.
+    pub speed: f64,
+    pub beat: f64,
+    /// The old song's first beats looped through the mix, if they were.
+    pub out_loop: Option<f64>,
+    /// The analyzer versions the two songs' analyses had when it was
+    /// fixed, 0 when not known: a later analysis can then be checked
+    /// against the fix.
+    pub versions: (u32, u32),
+}
+
+impl Fixed {
+    fn of(t: Timing) -> Fixed {
+        let Timing { out_at, in_from, length, speed, beat, out_loop } = t;
+        Fixed { out_at, in_from, length, speed, beat, out_loop, versions: (0, 0) }
+    }
+
+    fn timing(&self) -> Timing {
+        let Fixed { out_at, in_from, length, speed, beat, out_loop, .. } = *self;
+        Timing { out_at, in_from, length, speed, beat, out_loop }
+    }
+
+    pub fn to_json(self) -> serde_json::Value {
+        let mut at = serde_json::json!({
+            "out": self.out_at,
+            "in": self.in_from,
+            "length": self.length,
+            "speed": self.speed,
+            "beat": self.beat,
+            "versions": [self.versions.0, self.versions.1],
+        });
+        if let Some(seconds) = self.out_loop {
+            at["loop"] = seconds.into();
+        }
+        at
+    }
+
+    /// None for anything but a whole, sensible fix, so a damaged one plays
+    /// by its shifts instead.
+    pub fn from_json(v: &serde_json::Value) -> Option<Fixed> {
+        let number = |key: &str| v[key].as_f64().filter(|n| n.is_finite());
+        let version = |i: usize| v["versions"][i].as_u64().map_or(0, |n| n as u32);
+        let fixed = Fixed {
+            out_at: number("out")?,
+            in_from: number("in")?,
+            length: number("length")?,
+            speed: number("speed")?,
+            beat: number("beat")?,
+            out_loop: number("loop"),
+            versions: (version(0), version(1)),
+        };
+        (fixed.out_at >= 0.0 && fixed.length > 0.0 && fixed.speed > 0.0 && fixed.beat > 0.0).then_some(fixed)
+    }
 }
 
 /// The newest way of finding mix points: as 9, with the new song brought
@@ -432,6 +502,7 @@ impl Settings {
             timing: TIMING,
             ride: false,
             assistant: false,
+            fixed: None,
         }
     }
 
@@ -489,6 +560,12 @@ impl Settings {
         if self.out_shift == 0.0 && self.in_shift == 0.0 { TIMING } else { self.timing }
     }
 
+    /// Whether this is a beat matched mix without its exact times yet, for
+    /// `kept` and `freeze`.
+    pub fn to_freeze(&self) -> bool {
+        self.beatmatch && self.fixed.is_none()
+    }
+
     /// The label on the chip between two songs.
     pub fn label(&self) -> &'static str {
         self.preset.name()
@@ -512,6 +589,9 @@ impl Settings {
         });
         if self.assistant {
             out["assistant"] = true.into();
+        }
+        if let Some(fixed) = self.fixed {
+            out["at"] = fixed.to_json();
         }
         out.to_string()
     }
@@ -557,6 +637,8 @@ impl Settings {
             // Saved before tempo rides: none.
             ride: v["ride"].as_bool().unwrap_or(false),
             assistant: v["assistant"].as_bool().unwrap_or(false),
+            // Saved before mixes kept exact times: by its shifts.
+            fixed: Fixed::from_json(&v["at"]),
         })
     }
 }
@@ -1675,11 +1757,28 @@ fn matched(
     if !settings.beatmatch {
         return None;
     }
+    if let Some(fixed) = settings.fixed {
+        return Some(fixed.timing());
+    }
+    matched_by(settings, settings.anchor(), out, out_length, inn, seconds, voices)
+}
+
+/// `matched` without exact times, by way of timing `way`.
+#[allow(clippy::too_many_arguments)]
+fn matched_by(
+    settings: &Settings,
+    way: u8,
+    out: &Analysis,
+    out_length: f64,
+    inn: &Analysis,
+    seconds: f64,
+    voices: Option<&Voices>,
+) -> Option<Timing> {
     let moved = settings.out_shift != 0.0 || settings.in_shift != 0.0;
     let voices = voices.filter(|_| !moved);
-    let (out, inn) = (read_as(settings.anchor(), out), read_as(settings.anchor(), inn));
+    let (out, inn) = (read_as(way, out), read_as(way, inn));
     let (out, inn) = (out.as_ref(), inn.as_ref());
-    let mut t = timing_as(settings.anchor(), out, out_length, inn, seconds, settings.bars, voices, most_stretch(settings.ride)).ok()?;
+    let mut t = timing_as(way, out, out_length, inn, seconds, settings.bars, voices, most_stretch(settings.ride)).ok()?;
     let beats = (t.length / t.beat).round();
     if settings.out_shift != 0.0 {
         // Moved by hand, the old song plays on rather than looping.
@@ -1719,6 +1818,57 @@ fn matched(
     }
     t.in_from = from.max(earliest);
     Some(t)
+}
+
+/// The mix `settings` play, at the exact song times it plays at, keeping
+/// the songs' `voices` apart as `plan_with` does. None when not beat matched.
+pub fn fixed_with(
+    settings: &Settings,
+    out: Option<&Analysis>,
+    out_length: f64,
+    inn: Option<&Analysis>,
+    seconds: f64,
+    voices: Option<&Voices>,
+) -> Option<Fixed> {
+    matched(settings, out?, out_length, inn?, seconds, voices).map(Fixed::of)
+}
+
+/// A mix as saved: beat matched, at the exact song times it plays at now,
+/// so no later way of timing or analysis moves it. Any other setting, and a
+/// mix not beat matched, comes back as it was.
+pub fn kept(
+    settings: Settings,
+    out: &Analysis,
+    out_length: f64,
+    inn: &Analysis,
+    seconds: f64,
+    voices: Option<&Voices>,
+) -> Settings {
+    if !settings.to_freeze() {
+        return settings;
+    }
+    let fixed = fixed_with(&settings, Some(out), out_length, Some(inn), seconds, voices);
+    Settings { fixed, ..settings }
+}
+
+/// The way of timing a saved mix not dragged by hand played by before mixes
+/// kept exact times: the newest in the last releases without them (0.26).
+const LAST_RELEASED_TIMING: u8 = 8;
+
+/// `kept` for a mix saved before mixes kept exact times, at the times the
+/// releases then played it at: a dragged one by the way it was dragged in,
+/// any other by `LAST_RELEASED_TIMING`, not the newest way, which can have
+/// come since. Without voices: those releases knew a song's lyrics only
+/// once fetched in that run, the next song's seldom, so a mix mostly
+/// played as found without them, and a dragged one always did.
+pub fn freeze(settings: Settings, out: &Analysis, out_length: f64, inn: &Analysis, seconds: f64) -> Settings {
+    if !settings.to_freeze() {
+        return settings;
+    }
+    let moved = settings.out_shift != 0.0 || settings.in_shift != 0.0;
+    let way = if moved { settings.anchor() } else { LAST_RELEASED_TIMING };
+    let fixed = matched_by(&settings, way, out, out_length, inn, seconds, None).map(Fixed::of);
+    Settings { fixed, ..settings }
 }
 
 /// The latest a hand-dragged mix can start in the song going out: its
@@ -3288,6 +3438,25 @@ mod tests {
             };
             let p = plan(Settings::auto(Some(&a), Some(&b), true), Some(&a), a.length as f64, Some(&b), 8.0);
             println!("{from} -> {to}: out_at {:?} in_from {:.2} length {:.2} ({:.1} bars)", p.out_at, p.in_from, p.length, p.length / a.beat() / 4.0);
+        }
+    }
+
+    /// Every saved mix's plan at a mix length of `PROBE_SECONDS` (8): one
+    /// line each, to diff between two builds on the same profile. With
+    /// `PROBE_FREEZE` the profile's mixes are frozen first: a copy only.
+    #[test]
+    #[ignore]
+    fn probe_plans() {
+        if std::env::var("PROBE_FREEZE").is_ok() {
+            crate::library::freeze_saved_mixes();
+        }
+        let seconds = std::env::var("PROBE_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(8.0);
+        for (from, to, json) in crate::library::transitions() {
+            let Some(saved) = Settings::from_json(&json) else { continue };
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else { continue };
+            let voices = std::env::var("PROBE_VOICES").is_ok().then(|| Voices::of(&from, &to));
+            let p = plan_with(saved, Some(&a), a.length as f64, Some(&b), seconds, voices.as_ref());
+            println!("PLAN {from} -> {to}: out_at {:?} in_from {:.3} length {:.3}", p.out_at.map(|t| (t * 1000.0).round() / 1000.0), p.in_from, p.length);
         }
     }
 

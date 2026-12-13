@@ -41,6 +41,10 @@ pub struct MixSettings {
     /// came.
     #[uniffi(default = false)]
     pub ride: bool,
+    /// The mix's exact song times when dragged by hand, as JSON, or empty;
+    /// passed back as it came.
+    #[uniffi(default = "")]
+    pub fixed: String,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -140,6 +144,7 @@ impl From<Settings> for MixSettings {
             bars: settings.bars,
             timing: settings.timing,
             ride: settings.ride,
+            fixed: settings.fixed.map_or_else(String::new, |f| f.to_json().to_string()),
         }
     }
 }
@@ -176,6 +181,7 @@ impl TryFrom<&MixSettings> for Settings {
             timing: settings.timing,
             ride: settings.ride,
             assistant: false,
+            fixed: serde_json::from_str(&settings.fixed).ok().and_then(|v| Fixed::from_json(&v)),
         })
     }
 }
@@ -588,7 +594,7 @@ impl Tonearm {
             return Err("Both songs need a video id".to_string().into());
         };
         let settings = Settings::try_from(&settings)?;
-        tonearm_core::library::set_transition(from_id, to_id, (settings.preset != Preset::Auto).then_some(settings));
+        tonearm_core::library::keep_transition(from_id, to_id, (settings.preset != Preset::Auto).then_some(settings));
         self.preview_mix.lock().unwrap().take();
         self.forget_fade();
         Ok(())

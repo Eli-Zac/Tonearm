@@ -223,6 +223,10 @@ pub fn sync() -> Result<Vec<String>, String> {
         changed.sort();
         changed.dedup();
     }
+    // A mix dragged on an older version comes without its exact times.
+    if changed.iter().any(|k| k.starts_with(TRANSITION)) {
+        library::freeze_saved_mixes();
+    }
     Ok(changed)
 }
 

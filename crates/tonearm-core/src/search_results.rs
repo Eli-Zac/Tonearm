@@ -141,6 +141,32 @@ pub fn group(page: &mut Page, query: &str) {
             None => pick,
         });
     }
+    // A song or video on top that leaves some of what was typed out makes
+    // way for the most played song, about as known, that has it all: signed
+    // in, YouTube Music can top "industry baby" with the same artist's
+    // MONTERO. An artist on top stays, as the steps above leave it.
+    if let Some(pick) = top.take() {
+        let typed = plain_words(query).len();
+        let played = matches!(kind_label(&pick), "Song" | "Video");
+        let song = (typed > 0 && played && matched(query, &pick) < typed)
+            .then(|| {
+                rest.iter()
+                    .enumerate()
+                    .filter(|(_, i)| kind_label(i) == "Song" && matched(query, i) == typed && !is_variant(&i.title, query))
+                    .filter(|(_, i)| popularity(i) > 0 && reach(i) + 1 >= reach(&pick))
+                    .max_by_key(|(_, i)| popularity(i))
+                    .map(|(n, _)| n)
+            })
+            .flatten();
+        top = Some(match song {
+            Some(n) => {
+                let song = rest.remove(n);
+                rest.insert(0, pick);
+                song
+            }
+            None => pick,
+        });
+    }
     let mut groups: Vec<(Group, Vec<Item>)> = Vec::new();
     for item in rest {
         // The same thing listed twice, as the top result and in the list.
@@ -575,7 +601,17 @@ mod tests {
             if std::env::var_os("TONEARM_RAW").is_some() {
                 for shelf in &page.shelves {
                     for item in shelf.items.iter().take(8) {
-                        println!("  raw [{}] {} | {} | artists {:?} | dur {:?}", shelf.title, item.title, item.subtitle, item.artists.iter().map(|a| &a.0).collect::<Vec<_>>(), item.duration);
+                        println!("  raw [{}] {} | {} | artists {:?} | album {:?} | {}", shelf.title, item.title, item.subtitle, item.artists, item.album, item.thumb);
+                    }
+                }
+            }
+            // With `TONEARM_HISTORY`, tailored to the profile's history first,
+            // as the app does.
+            if std::env::var_os("TONEARM_HISTORY").is_some() {
+                crate::history::tailor_results(&crate::history::History::load(), query, &mut page, true);
+                for shelf in &page.shelves {
+                    for item in shelf.items.iter().take(8) {
+                        println!("  tailored [{}] {} | {}", shelf.title, item.title, item.subtitle);
                     }
                 }
             }
@@ -587,6 +623,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_top_result_not_typed_makes_way_for_the_song_that_was() {
+        let by = |title: &str, line: &str, id: &str, artist: &str| {
+            let mut i = item(Kind::Song, title, line, id);
+            i.artists = vec![(artist.into(), None)];
+            i
+        };
+        let montero = by("MONTERO: Call Me By Your Name (SATAN'S EXTENDED VERSION)", "Song • Lil Nas X • 1.6B plays", "m", "Lil Nas X");
+        let baby = by("INDUSTRY BABY", "Song • Lil Nas X & Jack Harlow • 1.8B plays", "i", "Lil Nas X");
+        let cover = by("Industry Baby", "Song • Bombs Away & Dixie • 11K plays", "c", "Bombs Away");
+        let mut page = Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![montero.clone()], ..Default::default() },
+                Shelf { items: vec![cover.clone(), baby.clone()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        group(&mut page, "industry baby");
+        assert_eq!(page.shelves[0].items[0].title, "INDUSTRY BABY");
+        // What was typed in full stays on top: "montero" is MONTERO.
+        let mut page = Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![montero], ..Default::default() },
+                Shelf { items: vec![baby], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        group(&mut page, "montero");
+        assert!(page.shelves[0].items[0].title.starts_with("MONTERO"));
     }
 
     #[test]

@@ -6281,6 +6281,7 @@ impl App {
         // The Canvas only shows in Now playing. It holds its frame while the
         // music is paused or no one can see it, and decodes nothing meanwhile.
         let seen = !self.minimized.get() && !self.hidden.get();
+        self.ui.global::<Now>().set_seen(seen);
         let cover_seen = seen && self.ui.get_panel() == 3;
         // The panel's cover is out of sight while the view is expanded.
         let expanded = self.ui.get_np_expanded();
@@ -9112,6 +9113,7 @@ translate: Cell::new(load_translate()),
     // Lossless files: the card at once, a scan for new files once started up.
     app.ui.set_local_history(tonearm_core::local_library::counts_in_history());
     app.show_local(&tonearm_core::local_library::status());
+    std::thread::spawn(library::freeze_saved_mixes);
     {
         let weak = Rc::downgrade(&app);
         slint::Timer::single_shot(Duration::from_secs(8), move || {

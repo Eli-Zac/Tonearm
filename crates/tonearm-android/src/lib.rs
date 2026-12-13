@@ -409,6 +409,7 @@ impl Tonearm {
         stealth::begin();
         watch(Arc::downgrade(&tonearm));
         downloads::listen();
+        std::thread::spawn(tonearm_core::library::freeze_saved_mixes);
         Ok(tonearm)
     }
 

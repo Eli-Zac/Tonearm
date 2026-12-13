@@ -781,15 +781,18 @@ impl Worker {
 /// The status line while a mix waits on a song's analysis, the playing
 /// song's first: "Analysing this song" once it is in the analyzer (asked of
 /// the community, in line or worked on), "Downloading next song" while its
-/// audio is still coming in. None when neither song holds the mix up.
+/// audio is coming in. None when neither song holds the mix up, or nothing
+/// is under way for it yet (the next song while paused, say), so a busy
+/// line never stays up for a wait nothing is working on.
 /// `playing` and `next` are songs only, never videos.
 pub fn mix_wait(playing: Option<&str>, next: Option<&str>) -> Option<String> {
     [(playing, "this song"), (next, "next song")].into_iter().find_map(|(id, which)| {
         let id = id.filter(|id| outstanding(id))?;
-        Some(match progress(id) {
-            Progress::Idle => format!("Downloading {which}"),
-            _ => format!("Analysing {which}"),
-        })
+        match progress(id) {
+            Progress::Idle if crate::offline::coming_in(id) => Some(format!("Downloading {which}")),
+            Progress::Idle => None,
+            _ => Some(format!("Analysing {which}")),
+        }
     })
 }
 

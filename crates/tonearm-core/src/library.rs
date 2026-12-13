@@ -511,8 +511,75 @@ pub fn mix_judgements() -> Vec<(String, String, String)> {
         .unwrap_or_default()
 }
 
+/// `settings` with the analyzer versions of the two songs' analyses noted
+/// on its fix, if it has one that doesn't say yet.
+fn with_versions(from: &str, to: &str, mut settings: Settings) -> Settings {
+    if let Some(fixed) = settings.fixed.as_mut().filter(|f| f.versions == (0, 0)) {
+        fixed.versions = (analysis_version(from).unwrap_or(0), analysis_version(to).unwrap_or(0));
+    }
+    settings
+}
+
+/// How long mixes run with the crossfade setting as it is, as the mix
+/// editor plans them.
+fn mix_seconds() -> f64 {
+    crate::next_song::mix_length(crate::settings::crossfade())
+}
+
+/// Fixes each beat matched mix saved before mixes kept exact times at the
+/// song times it played at then (`transition::freeze`), once both its songs
+/// are analysed here; until then it plays as before. When it was saved and
+/// what it was judged stay as they were. The account gets the fix with the
+/// next settings sync.
+pub fn freeze_saved_mixes() {
+    let mut froze = false;
+    for (from, to, text) in transitions() {
+        let Some(settings) = Settings::from_json(&text).filter(Settings::to_freeze) else {
+            continue;
+        };
+        let (Some(out), Some(inn)) = (analysis(&from), analysis(&to)) else {
+            continue;
+        };
+        let frozen = crate::transition::freeze(settings, &out, out.length as f64, &inn, mix_seconds());
+        if frozen.fixed.is_none() {
+            continue;
+        }
+        let frozen = with_versions(&from, &to, frozen);
+        let guard = db();
+        let Some(db) = guard.as_ref() else {
+            return;
+        };
+        // Only over the mix it was worked out from, not one saved since.
+        match db.execute(
+            "UPDATE transitions SET settings = ?3 WHERE from_id = ?1 AND to_id = ?2 AND settings = ?4",
+            params![from, to, frozen.to_json(), text],
+        ) {
+            Ok(n) => froze |= n > 0,
+            Err(e) => eprintln!("library: {e}"),
+        }
+    }
+    if froze {
+        crate::next_song::replan();
+    }
+}
+
+/// Saves a transition picked in the mix editor or by an assistant as it was
+/// heard: at the exact song times it plays at now (`transition::kept`), as
+/// the editor plans it. None goes back to Auto.
+pub fn keep_transition(from: &str, to: &str, settings: Option<Settings>) {
+    let settings = settings.map(|s| match (analysis(from), analysis(to)) {
+        (Some(out), Some(inn)) => {
+            let voices = crate::transition::Voices::of(from, to);
+            crate::transition::kept(s, &out, out.length as f64, &inn, mix_seconds(), Some(&voices))
+        }
+        _ => s,
+    });
+    set_transition(from, to, settings);
+}
+
 /// Saves a transition chosen by hand, or with None goes back to Auto.
 pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
+    let settings = settings.map(|s| with_versions(from, to, s));
     let guard = db();
     let Some(db) = guard.as_ref() else {
         return;

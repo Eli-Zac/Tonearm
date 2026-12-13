@@ -72,6 +72,9 @@ struct State {
     cache_mb: Option<u64>,
     /// Songs being fetched ahead, each with what stops it.
     ahead: HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Songs the player is streaming whole, to keep (`streaming`), each
+    /// with how many streams of it are running.
+    streaming: HashMap<String, usize>,
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -198,6 +201,34 @@ pub fn progress(video_id: &str) -> f32 {
 
 pub fn is_downloading(video_id: &str) -> bool {
     state().busy.contains(video_id)
+}
+
+/// Whether a song's audio is on its way here: downloading, fetched ahead,
+/// or streaming whole for the player.
+pub fn coming_in(video_id: &str) -> bool {
+    let state = state();
+    state.busy.contains(video_id) || state.streaming.contains_key(video_id)
+}
+
+/// Marks `video_id` as streaming whole for the player until the guard
+/// goes, for `coming_in`.
+pub fn streaming(video_id: &str) -> Streaming {
+    *state().streaming.entry(video_id.to_string()).or_default() += 1;
+    Streaming(video_id.to_string())
+}
+
+pub struct Streaming(String);
+
+impl Drop for Streaming {
+    fn drop(&mut self) {
+        let mut state = state();
+        if let Some(count) = state.streaming.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                state.streaming.remove(&self.0);
+            }
+        }
+    }
 }
 
 /// The video ids of every downloaded song, in no order. Reads no files.
