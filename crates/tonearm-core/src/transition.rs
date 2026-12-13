@@ -307,6 +307,28 @@ const LONG_CLASH_SECONDS: f64 = 5.0;
 /// An Auto mix shorter than this, four bars of a fast song, is too quick
 /// to hear as a mix, and by way 10 doubles.
 const SHORTEST_MIX: f64 = 7.0;
+/// The longest an Auto mix plays by way 10 where the old song's beat is
+/// in doubt (`off_the_kick`): if its grid is wrong, a few seconds of it.
+const QUICK_MIX: f64 = 8.0;
+
+/// Whether the old song's kick falls well off its tracked beat around mix
+/// `t`, a quarter beat or more: the grid there sits between the hits, as
+/// on a syncopated trap beat, and the two songs may meet a beat apart
+/// however well it is matched. The new song's start is left out, as an
+/// intro without a steady kick reads the same.
+fn off_the_kick(out: &Analysis, t: &Timing) -> bool {
+    out.kick_eighth(t.out_at - 8.0, t.out_at + t.length.max(8.0)).is_some_and(|k| (2..=6).contains(&k))
+}
+
+/// Mix `t` halved, down to two bars, until it plays at most `QUICK_MIX`,
+/// ending where it did with both songs where they were then.
+fn quick(mut t: Timing) -> Timing {
+    while t.length > QUICK_MIX && t.length / (4.0 * t.beat) > 2.5 && t.out_loop.is_none() {
+        let half = t.length / 2.0;
+        t = Timing { out_at: t.out_at + half, in_from: t.in_from + half * t.speed, length: half, ..t };
+    }
+    t
+}
 
 /// Whether the two songs sing over each other too much in mix `t` for a
 /// shorter mix not to be tried, by way `version`.
@@ -729,7 +751,12 @@ fn timing_as(
     }
     // Only Auto's own mixes move to a phrase: a length asked for keeps
     // where it was put.
-    let t = if bars == 0 { grown(voices, on_phrase_lines(out, out_length, inn, t)) } else { t };
+    let t = if bars == 0 {
+        let t = on_phrase_lines(out, out_length, inn, t);
+        if off_the_kick(out, &t) { quick(t) } else { grown(voices, t) }
+    } else {
+        t
+    };
     Ok(on_the_kicks(out, inn, t))
 }
 
@@ -2237,6 +2264,17 @@ mod tests {
     }
 
     #[test]
+    fn a_mix_over_a_beat_tracked_between_the_kicks_is_quick() {
+        // A kick a quarter beat after each tracked beat, then on it.
+        let t = Timing { out_at: 90.0, in_from: 13.0, length: 16.0, speed: 2.0, beat: 0.5, out_loop: None };
+        assert!(off_the_kick(&kick_late(0.0, 0.125, 200.0), &t));
+        assert!(!off_the_kick(&kick_from(0.0, 200.0), &t));
+        // Halved to 8 seconds, ending where it did.
+        let q = quick(t);
+        assert_eq!((q.out_at, q.in_from, q.length), (98.0, 29.0, 8.0));
+    }
+
+    #[test]
     fn a_mix_of_a_few_seconds_doubles_ending_where_it_did() {
         let t = Timing { out_at: 190.0, in_from: 0.0, length: 6.3, speed: 1.0, beat: 0.39, out_loop: None };
         let g = grown(None, t);
@@ -3523,6 +3561,11 @@ mod tests {
                 }
             }
             println!("      known {}{line}", voices.known());
+            println!(
+                "      kick eighth: old {:?} new {:?}",
+                ra.kick_eighth(out_at - 8.0, out_at + q.length.max(8.0)),
+                rb.kick_eighth(q.in_from, q.in_from + q.length.max(20.0))
+            );
             if let Ok(c) = chosen(TIMING, &ra, a.length as f64, &rb, 8.0, 0, Some(&voices), most_stretch(auto.ride)) {
                 let p = on_phrase_lines(&ra, a.length as f64, &rb, c);
                 println!(

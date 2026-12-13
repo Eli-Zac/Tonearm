@@ -126,6 +126,25 @@ impl Analysis {
     /// beat tracked on the off-beat keeps a clear pulse too. None without
     /// a waveform or with too few beats there.
     pub fn pulse(&self, from: f64, to: f64) -> Option<f64> {
+        let eighths = self.eighths(from, to)?;
+        let mean = eighths.iter().sum::<f64>() / 8.0;
+        (mean > 0.0).then(|| eighths.iter().cloned().fold(0.0, f64::max) / mean)
+    }
+
+    /// The eighth of the tracked beat, 0 to 7, the kick falls on from
+    /// `from` to `to` seconds, where the bass pulses at all (`pulse` of 2
+    /// or more). A kick a quarter beat or more from the beat means the
+    /// grid there sits between the hits, as on a syncopated trap beat.
+    pub fn kick_eighth(&self, from: f64, to: f64) -> Option<usize> {
+        let eighths = self.eighths(from, to)?;
+        let mean = eighths.iter().sum::<f64>() / 8.0;
+        let (k, top) = eighths.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+        (mean > 0.0 && top / mean >= 2.0).then_some(k)
+    }
+
+    /// The bass's rises from `from` to `to` seconds summed into eighths of
+    /// each tracked beat there.
+    fn eighths(&self, from: f64, to: f64) -> Option<[f64; 8]> {
         let frames = self.waveform.len() / 3;
         let beats: Vec<f64> = self.beats.iter().map(|&t| t as f64).filter(|t| (from..to).contains(t)).collect();
         if frames < 64 || beats.len() < 8 {
@@ -145,8 +164,7 @@ impl Analysis {
                 }
             }
         }
-        let mean = eighths.iter().sum::<f64>() / 8.0;
-        (mean > 0.0).then(|| eighths.iter().cloned().fold(0.0, f64::max) / mean)
+        Some(eighths)
     }
 
     /// Whether the beat grid can be trusted for mixing.
