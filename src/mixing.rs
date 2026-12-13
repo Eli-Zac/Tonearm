@@ -445,11 +445,13 @@ impl App {
     }
 
     /// The seek bar band's Edit transition: the editor on the mix from the
-    /// song playing into the one after it, here or, as a remote, on the
-    /// device it controls.
+    /// song playing into the one after it, or on the mix playing now while
+    /// one does, here or, as a remote, on the device it controls.
     pub(crate) fn edit_next_mix(self: &Rc<Self>) {
         let pair = if self.connect_showing() {
             self.connect_remote_pair()
+        } else if let Some(pair) = self.mix_playing_pair() {
+            Some(pair)
         } else {
             let next = self.crossfade_target().map(|(at, _)| at);
             let player = self.player.borrow();
@@ -459,6 +461,23 @@ impl App {
             Some((from, to)) => self.open_editor(usize::MAX, &from, usize::MAX, &to),
             None => self.toast("Nothing plays after this song"),
         }
+    }
+
+    /// The song going out and the one coming in while a mix plays: the
+    /// queue has already moved on to the new song by then.
+    fn mix_playing_pair(&self) -> Option<(Item, Item)> {
+        let id = self
+            .outgoing
+            .borrow()
+            .as_ref()
+            .filter(|o| o.mix && Instant::now() < o.until)
+            .map(|o| o.video_id.clone())?;
+        let player = self.player.borrow();
+        let to = player.queue.current().cloned()?;
+        // The nearest song before the new one, as the queue can hold a song twice.
+        let at = player.queue.index().min(player.queue.items().len());
+        let from = player.queue.items()[..at].iter().rev().find(|i| i.video_id.as_deref() == Some(id.as_str())).cloned()?;
+        Some((from, to))
     }
 
     /// Analyses a song ahead of everything else waiting. One saved here is

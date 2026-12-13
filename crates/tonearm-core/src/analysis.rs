@@ -118,6 +118,37 @@ impl Analysis {
         60.0 / self.bpm as f64
     }
 
+    /// How strongly the bass pulses on the beat from `from` to `to`
+    /// seconds: the bass's rises summed into eighths of each tracked beat
+    /// there, the fullest eighth against the average. About 1 where nothing
+    /// in the bass keeps the beat (an intro of voice and piano, a build),
+    /// 3 or more under a kick. On whichever eighth the kick falls, as a
+    /// beat tracked on the off-beat keeps a clear pulse too. None without
+    /// a waveform or with too few beats there.
+    pub fn pulse(&self, from: f64, to: f64) -> Option<f64> {
+        let frames = self.waveform.len() / 3;
+        let beats: Vec<f64> = self.beats.iter().map(|&t| t as f64).filter(|t| (from..to).contains(t)).collect();
+        if frames < 64 || beats.len() < 8 {
+            return None;
+        }
+        // A point of the waveform is two analysis frames, timed by their
+        // centres as beats are.
+        let frame = |t: f64| ((t - ONSET_LEAD as f64) * TARGET_RATE as f64 - FRAME as f64 / 2.0) / HOP as f64 / 2.0;
+        let rise = |f: usize| (self.waveform[f * 3] as f64 - self.waveform[(f - 1) * 3] as f64).max(0.0);
+        let beat = self.beat();
+        let mut eighths = [0.0f64; 8];
+        for &t in &beats {
+            for (k, sum) in eighths.iter_mut().enumerate() {
+                let f = frame(t + beat * k as f64 / 8.0).round();
+                if f >= 1.0 && (f as usize) < frames {
+                    *sum += rise(f as usize);
+                }
+            }
+        }
+        let mean = eighths.iter().sum::<f64>() / 8.0;
+        (mean > 0.0).then(|| eighths.iter().cloned().fold(0.0, f64::max) / mean)
+    }
+
     /// Whether the beat grid can be trusted for mixing.
     pub fn steady(&self) -> bool {
         self.bpm > 0.0 && self.bpm_confidence >= 0.6 && self.beats.len() >= 32
@@ -172,6 +203,17 @@ impl Analysis {
     /// of a song's beats takes a kick that is clear nearly all the way
     /// through, and more than three quarters are never moved.
     pub fn straightened(&self) -> Option<Analysis> {
+        self.straightened_by(true)
+    }
+
+    /// `straightened`, reading the bass at each place by the analysis's
+    /// own frame timing when `exact`. Without it a place is read by the
+    /// waveform's points per second, which sits some 70 ms late, more by
+    /// the song's end. `exact` also takes a kick 1.5 times the bass
+    /// between, not 2, to move over half of a song's beats: the waveform's
+    /// bass blurs a kick with the bass line, and a song slipped for most of
+    /// it was left on its off-beats. Mix timing ways before 10 keep the old.
+    pub fn straightened_by(&self, exact: bool) -> Option<Analysis> {
         /// How far off its place a beat may be, as a share of a beat.
         const NEAR: f64 = 0.15;
         /// The share of beats that must be on the half beat grid.
@@ -213,7 +255,12 @@ impl Analysis {
         // How much the bass jumps about a place.
         let fps = frames as f64 / self.length as f64;
         let jump = |place: i64| -> f64 {
-            let at = ((start + place as f64 * half) * fps) as i64;
+            let t = start + place as f64 * half;
+            let at = if exact {
+                (((t - ONSET_LEAD as f64) * TARGET_RATE as f64 - FRAME as f64 / 2.0) / HOP as f64 / 2.0).round() as i64
+            } else {
+                (t * fps) as i64
+            };
             (at - 2..=at + 2)
                 .filter(|&f| f >= 1 && f < frames as i64)
                 .map(|f| (self.waveform[f as usize * 3] as f64 - self.waveform[(f as usize - 1) * 3] as f64).max(0.0))
@@ -234,7 +281,7 @@ impl Analysis {
         let staying = if real == 0 { even } else { odd } / placed.len() as f64;
         let (clear, most) = match staying {
             s if s >= 0.5 => (1.4, 0.6),
-            s if s >= 0.25 => (2.0, 0.8),
+            s if s >= 0.25 => (if exact { 1.5 } else { 2.0 }, 0.8),
             _ => return None,
         };
         if total[real] < total[other] * clear {
@@ -1807,11 +1854,13 @@ mod tests {
     /// from `from` to `to`; `kick(t)` is whether a kick lands at `t`.
     fn slipped(from: f32, to: f32, kick: impl Fn(f32) -> bool) -> Analysis {
         let beats = (0..240).map(|n| n as f32 * 0.5).map(|t| if (from..to).contains(&t) { t + 0.25 } else { t }).collect();
-        let mut waveform = vec![0u8; 120 * 40 * 3];
+        // Points timed as the analysis times them, two frames each.
+        let points = (120.0 * TARGET_RATE / 256.0) as usize;
+        let mut waveform = vec![0u8; points * 3];
         for n in 0..480 {
             let t = n as f32 * 0.25;
             if kick(t) {
-                let f = (t * 40.0) as usize;
+                let f = (((t - ONSET_LEAD) * TARGET_RATE - FRAME as f32 / 2.0) / 256.0).round().max(0.0) as usize;
                 waveform[f.max(1) * 3] = 200;
                 waveform[(f.max(1) + 1) * 3] = 100;
             }
@@ -1827,6 +1876,22 @@ mod tests {
             key_confidence: 0.0,
             waveform,
         }
+    }
+
+    #[test]
+    fn a_song_slipped_for_most_of_it_goes_back_to_a_kick_blurred_by_its_bass() {
+        // Over half its beats on the off-beat, with a bass line there
+        // that the waveform's bass shows at 0.6 of the kick.
+        let mut a = slipped(0.0, 70.0, |t: f32| (t / 0.5).fract() == 0.0);
+        for n in 0..240 {
+            let t = n as f32 * 0.5 + 0.25;
+            let f = (((t - ONSET_LEAD) * TARGET_RATE - FRAME as f32 / 2.0) / 256.0).round() as usize;
+            a.waveform[f * 3] = 120;
+        }
+        let b = a.straightened().expect("a slip");
+        assert!(b.beats.iter().take(100).all(|t| (t / 0.5).fract().abs() < 0.02), "{:?}", &b.beats[..8]);
+        // Older mix timing ways leave it.
+        assert!(a.straightened_by(false).is_none());
     }
 
     #[test]
