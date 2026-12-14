@@ -2153,6 +2153,52 @@ pub fn plan_between(
     (settings, plan)
 }
 
+/// What Auto offers for a pair, kept with a fix or a rating as a lesson
+/// (docs/automix-plan.md, step 3): each length it weighed, with the measures
+/// it chose by, and the mix it plays. Null without both analyses.
+pub fn offer(from: &str, to: &str, seconds: f64) -> serde_json::Value {
+    use serde_json::json;
+    let (Some(a), Some(b)) = (crate::library::analysis(from), crate::library::analysis(to)) else {
+        return serde_json::Value::Null;
+    };
+    let voices = Voices::of(from, to);
+    let auto = Settings::auto(Some(&a), Some(&b), true);
+    let plan = plan_with(auto, Some(&a), a.length as f64, Some(&b), seconds, Some(&voices));
+    let (ra, rb) = (read_as(TIMING, &a), read_as(TIMING, &b));
+    let stretch = most_stretch(auto.ride);
+    let weighed: Vec<_> = AUTO_LENGTHS
+        .into_iter()
+        .chain([AUTO_BARS])
+        .filter_map(|n| {
+            let t = timing_at(TIMING, &ra, a.length as f64, &rb, seconds, n, Some(&voices), stretch).ok()?;
+            Some(json!({
+                "bars": n,
+                "out_at": t.out_at,
+                "in_from": t.in_from,
+                "length": t.length,
+                "speed": t.speed,
+                "loop": t.out_loop.is_some(),
+                "sung_seconds": voices.clash(&t) * t.length,
+                "sung_over": sung_over(&voices, &t, TIMING),
+            }))
+        })
+        .collect();
+    json!({
+        "timing": TIMING,
+        "versions": [crate::library::analysis_version(from), crate::library::analysis_version(to)],
+        "out_length": a.length,
+        "beats": [a.beat(), b.beat()],
+        "voices_known": voices.known(),
+        "bass_entry": bass_entry(&rb),
+        "weighed": weighed,
+        "played": {
+            "out_at": plan.out_at.unwrap_or(a.length as f64 - plan.length),
+            "in_from": plan.in_from,
+            "length": plan.length,
+        },
+    })
+}
+
 /// A lane for one song, from (seconds, value, curve) keys.
 fn lane(side: Side, param: Param, keys: &[(f64, f32, Curve)]) -> Lane {
     Lane::new(side, param, keys)
@@ -3754,6 +3800,71 @@ mod tests {
             }
         }
         println!("SCORE total {hits} of {}", truth.len());
+    }
+
+    /// The scoreboard of step 3 (docs/automix-plan.md): every lesson the
+    /// developer accounts sent, scored against Auto as it plans now, the
+    /// held-back third apart from the rest. A fix counts as a hit when Auto
+    /// matches its exact times as `probe_score` judges; a "good" rating
+    /// when Auto still plays the mix that was rated. The newest lesson per
+    /// pair and kind wins. Needs the account signed in on this computer,
+    /// and both songs analysed here.
+    #[test]
+    #[ignore]
+    fn probe_lessons() {
+        use std::collections::HashMap;
+        let lessons = crate::mix_lessons::fetch_all().expect("lessons");
+        let mut newest: HashMap<(String, String, String), &serde_json::Value> = HashMap::new();
+        for l in &lessons {
+            let key = |k: &str| l[k].as_str().unwrap_or_default().to_string();
+            newest.insert((key("kind"), key("from"), key("to")), l);
+        }
+        // (hits, scored) for the trained part and the held-back one.
+        let mut board = [[0usize; 2]; 2];
+        let mut ratings: HashMap<String, usize> = HashMap::new();
+        for ((kind, from, to), l) in &newest {
+            let held = l["held_back"].as_bool().unwrap_or(false);
+            if kind == "rating" {
+                *ratings.entry(l["rating"].as_str().unwrap_or("?").to_string()).or_default() += 1;
+            }
+            // What the lesson says is right: a fix's exact times, or the
+            // mix heard when it was rated good.
+            let truth = match (kind.as_str(), l["rating"].as_str()) {
+                ("fix", _) => {
+                    let at = &l["picked"]["at"];
+                    at["out"].as_f64().zip(at["in"].as_f64()).zip(at["length"].as_f64()).map(|((o, i), n)| (o, i, n))
+                }
+                ("rating", Some("good")) => {
+                    let p = &l["played"];
+                    p["out_at"].as_f64().zip(p["in_from"].as_f64()).zip(p["length"].as_f64()).map(|((o, i), n)| (o, i, n))
+                }
+                _ => None,
+            };
+            let Some((out_at, in_from, length)) = truth else { continue };
+            let (Some(a), Some(b)) = (crate::library::analysis(from), crate::library::analysis(to)) else {
+                println!("LESSON {kind:<6} {from} -> {to}: no analysis here");
+                continue;
+            };
+            let voices = Voices::of(from, to);
+            let auto = Settings::auto(Some(&a), Some(&b), true);
+            let q = plan_with(auto, Some(&a), a.length as f64, Some(&b), 8.0, Some(&voices));
+            let auto_out = q.out_at.unwrap_or(a.length as f64 - q.length);
+            let (ob, nb) = (a.beat(), b.beat());
+            let hit = (auto_out - out_at).abs() < ob / 4.0 && (q.in_from - in_from).abs() < nb / 4.0 && (q.length - length).abs() < ob;
+            let side = usize::from(held);
+            board[side][0] += usize::from(hit);
+            board[side][1] += 1;
+            println!(
+                "LESSON {kind:<6} {} {from} -> {to}{} auto {auto_out:7.2}/{:6.2}/{:5.2} truth {out_at:7.2}/{in_from:6.2}/{length:5.2}",
+                if hit { "HIT " } else { "miss" },
+                if held { " (held back)" } else { "" },
+                q.in_from,
+                q.length,
+            );
+        }
+        println!("LESSONS {} sent, ratings {ratings:?}", lessons.len());
+        println!("SCORE trained {} of {}", board[0][0], board[0][1]);
+        println!("SCORE held back {} of {}", board[1][0], board[1][1]);
     }
 
     /// `Analysis::pulse` in 8 s steps: PROBE_PULSE=id@from-to;id@from-to.

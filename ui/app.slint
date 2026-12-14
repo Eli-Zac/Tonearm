@@ -2108,9 +2108,11 @@ component PillButton inherits Rectangle {
     in property <bool> bars-running;
     // Spotify's toolbar size: 32 px tall, a little smaller text.
     in property <bool> small;
+    // 20 px tall, for a row of choices under the player bar's song.
+    in property <bool> tiny;
     callback clicked;
-    height: small ? 32px : 36px;
-    width: label.preferred-width + (small ? 28px : 36px) + (bars ? 20px : 0px);
+    height: tiny ? 20px : small ? 32px : 36px;
+    width: label.preferred-width + (tiny ? 16px : small ? 28px : 36px) + (bars ? 20px : 0px);
     border-radius: self.height / 4;
     background: primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
         : danger ? ((touch.has-hover && !Scroll.active) ? #ff4f6d33 : #ff4f6d1a)
@@ -2124,11 +2126,11 @@ component PillButton inherits Rectangle {
         tint: root.primary ? #08080a : Theme.text;
     }
     label := Text {
-        x: root.bars ? 36px : root.small ? 14px : 18px;
+        x: root.bars ? 36px : root.tiny ? 8px : root.small ? 14px : 18px;
         width: self.preferred-width;
         text: root.text;
         color: primary ? #08080a : danger ? #ff8095 : Theme.text;
-        font-size: root.small ? 13px : 14px;
+        font-size: root.tiny ? 11px : root.small ? 13px : 14px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -9842,6 +9844,10 @@ export component AppWindow inherits Window {
     // "In Eli's Party" under the song while a guest: the player bar is a
     // remote for the host. Empty otherwise.
     in property <string> party-line;
+    // Developer accounts: the Auto mix just heard, to rate in one tap
+    // (docs/automix-plan.md, step 3). Empty when not asking.
+    in property <string> rate-mix;
+    callback rate(string);
     in-out property <bool> party-invite-open;
     in-out property <bool> party-members-open;
     in-out property <bool> party-joining;
@@ -16327,7 +16333,7 @@ export component AppWindow inherits Window {
         property <string> bar-line: root.party-line != "" ? root.party-line : root.connect-line;
         property <length> info-width: min(info-room, max(song-title.preferred-width, artist-line.line-width, bar-line != "" ? party-measure.preferred-width : 0px));
         // The top of the lines: title 20px, artist 17px, the third 16px.
-        property <length> lines-top: bar-line != "" ? (self.height - 53px) / 2 : (self.height - 37px) / 2;
+        property <length> lines-top: root.rate-mix != "" ? (self.height - 61px) / 2 : bar-line != "" ? (self.height - 53px) / 2 : (self.height - 37px) / 2;
         animate lines-top { duration: 220ms; easing: ease-out; }
         // Measures the Party line, which sits inside an `if` out of reach.
         party-measure := Text {
@@ -16388,7 +16394,19 @@ export component AppWindow inherits Window {
             open(b) => { root.open-browse(b); }
             menu(x, y) => { root.show-menu(2, 0, x, y); }
         }
-        if bar-line != "": Text {
+        // How the mix just heard was, in one tap; gone after 20 seconds.
+        if root.rate-mix != "": HorizontalLayout {
+            x: 78px;
+            y: lines-top + 41px;
+            height: 20px;
+            spacing: 4px;
+            for r in [{ key: "good", label: "Good mix" }, { key: "early", label: "Early" }, { key: "late", label: "Late" }, { key: "beats", label: "Beats off" }]: PillButton {
+                tiny: true;
+                text: r.label;
+                clicked => { root.rate(r.key); }
+            }
+        }
+        if bar-line != "" && root.rate-mix == "": Text {
             x: 78px;
             y: lines-top + 37px;
             width: info-width;

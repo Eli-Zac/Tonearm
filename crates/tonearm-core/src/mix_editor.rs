@@ -708,9 +708,11 @@ fn wave(
 /// One song's own beats where the picture shows them, for the marks drawn
 /// on it while it is dragged: across the three pictures its waveform is
 /// drawn over (x in picture units, so from -340 to 680), each with its
-/// number counted from a bar's first beat near where the transition starts,
-/// so a bar falls every 4. They move with the song, so they stay on its
-/// beats however it is dragged.
+/// number counted from the first beat of its music, so a bar falls every 4.
+/// They are the song's alone, never worked out from where the mix is, so
+/// they stay on the same beats however it is dragged: worked out from the
+/// beats near the mix, bars jumped two beats with each move of a song whose
+/// tracker marks a downbeat every two beats.
 fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, analysis: Option<&Analysis>, side: Side, w: f64) -> Vec<(f32, i32)> {
     let Some(a) = analysis.filter(|a| !a.beats.is_empty()) else { return Vec::new() };
     // The beats as a mix goes by them.
@@ -726,36 +728,19 @@ fn marks(plan: &Transition, out_length: f64, from: f64, to: f64, speed: f64, ana
         };
         (t - from) / (to - from) * w
     };
-    let zero = match side {
-        Side::Out => start,
-        Side::In => plan.in_from,
-    };
     let shown = |x: &f32| (-w as f32..=2.0 * w as f32).contains(x);
-    // Where the song keeps a steady beat through the transition, that beat,
-    // which is what the mix goes by: through a breakdown the tracked beats
-    // wander off it, and every bar counted after them is out.
-    let length = plan.length * if side == Side::In { speed } else { 1.0 };
-    if let Some(part) = a.local(zero, zero + length).filter(|g| g.steady()) {
-        let anchor = part.nearest_downbeat(zero);
-        let number = |t: f32| ((t as f64 - anchor) / part.beat).round() as i32;
-        return (number(a.beats[0])..=number(a.beats[a.beats.len() - 1]))
-            .map(|n| (x(anchor + n as f64 * part.beat) as f32, n))
-            .filter(|(x, _)| shown(x))
-            .collect();
-    }
-    // The bar's first beat nearest where the transition starts, or the
-    // nearest beat when the bars aren't known.
-    let nearest = |list: &[f32]| list.iter().copied().min_by(|p, q| (*p as f64 - zero).abs().total_cmp(&(*q as f64 - zero).abs()));
-    let anchor = nearest(&a.downbeats).or_else(|| nearest(&a.beats)).unwrap_or(0.0);
-    let first = a.beats.iter().position(|&b| (b - anchor).abs() < 0.02).unwrap_or_else(|| {
-        a.beats.iter().enumerate().min_by(|p, q| (p.1 - anchor).abs().total_cmp(&(q.1 - anchor).abs())).map_or(0, |(i, _)| i)
-    });
-    a.beats
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| (x(b as f64) as f32, i as i32 - first as i32))
-        .filter(|(x, _)| shown(x))
-        .collect()
+    // The first beat of the song's music, which starts a bar.
+    let music = (a.grid_start as f64).max(crate::structure::edges(a).start);
+    let first = a.beats.iter().position(|&b| b as f64 >= music - 0.1).unwrap_or(0);
+    // Numbered by time at a steady song's tempo, so a stretch the tracker
+    // ran fast through doesn't put every bar after it a beat out; else
+    // counted beat by beat.
+    let numbers = a.beat_numbers();
+    let number = |i: usize| match a.steady() {
+        true => ((a.beats[i] - a.beats[first]) as f64 / a.beat()).round() as i32,
+        false => (numbers[i] - numbers[first]) as i32,
+    };
+    (0..a.beats.len()).map(|i| (x(a.beats[i] as f64) as f32, number(i))).filter(|(x, _)| shown(x)).collect()
 }
 
 fn nonempty(path: String) -> String {
@@ -788,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn the_marks_keep_to_the_beat_through_a_breakdown() {
+    fn bars_count_right_after_a_stretch_the_tracker_ran_fast() {
         // 120 bpm; from 100 to 106 seconds the tracker runs fast and a
         // quarter second off, with a bar found there.
         let mut a = Analysis {
@@ -809,10 +794,41 @@ mod tests {
         // A 16 bar mix starting in it, on the song's own bar at 102.
         let plan = Transition { out_at: Some(102.0), ..Transition::fade(32.0) };
         let found = marks(&plan, 200.0, 0.0, 32.0, 1.0, Some(&a), Side::Out, 320.0);
-        for (x, n) in found.iter().filter(|(x, _)| (0.0..=320.0).contains(x)) {
-            assert!((x - *n as f32 * 5.0).abs() < 0.5, "beat {n} at {x}");
+        // Counted from the music's first beat at 0 s, so 102 s is beat 204;
+        // after the fast stretch (106 s on), each still on its beat.
+        for (x, n) in found.iter().filter(|(x, _)| (40.5..=320.0).contains(x)) {
+            assert!((x - (*n - 204) as f32 * 5.0).abs() < 0.5, "beat {n} at {x}");
         }
-        assert!(found.iter().any(|(_, n)| *n == 64));
+        assert!(found.iter().any(|(_, n)| *n == 204 + 64));
+    }
+
+    #[test]
+    fn bars_stay_on_the_song_wherever_the_mix_moves() {
+        // 120 bpm from 4 s, after a quiet intro; the tracker found a
+        // downbeat every two beats, half of them on beat 3.
+        let mut a = steady(120.0);
+        a.grid_start = 4.0;
+        a.beats.retain(|&t| t >= 4.0);
+        a.downbeats = (0..90).map(|n| 4.0 + n as f32).collect();
+        // Bars (every 4th mark) in song seconds, for the new song brought
+        // in from `from`.
+        let bars = |from: f64| -> Vec<i64> {
+            let plan = Transition { in_from: from, ..Transition::fade(16.0) };
+            let mut found: Vec<i64> = marks(&plan, 200.0, 0.0, 16.0, 1.0, Some(&a), Side::In, 320.0)
+                .into_iter()
+                .filter(|(_, n)| n.rem_euclid(4) == 0)
+                .map(|(x, _)| (from + x as f64 / 320.0 * 16.0).round() as i64 * 10)
+                .collect();
+            found.sort();
+            found
+        };
+        // Moved a beat, two beats, then a bar: the bars stay where the
+        // music's first beat puts them, at 4 s and every 2 s on.
+        for from in [20.0, 20.5, 21.0, 22.0] {
+            let found = bars(from);
+            assert!(!found.is_empty());
+            assert!(found.iter().all(|t| (t / 10 - 4).rem_euclid(2) == 0), "{from}: {found:?}");
+        }
     }
 
     #[test]

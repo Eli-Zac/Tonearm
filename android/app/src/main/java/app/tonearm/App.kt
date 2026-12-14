@@ -249,6 +249,12 @@ fun App(core: Core, controller: MediaController?) {
             toast = e.message ?: "Couldn't open that link"
         } }
     }
+    // The Auto mix just heard, for a developer account's one-tap rating.
+    var rateMix by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        // Whether the account is a developer's, which ratings need.
+        withContext(Dispatchers.IO) { runCatching { core.mixDeveloper() } }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             withContext(Dispatchers.IO) {
@@ -259,6 +265,7 @@ fun App(core: Core, controller: MediaController?) {
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
                 Stealth.refresh(core)
                 runCatching { core.takeStealthNote() }.getOrNull()?.let { toast = it }
+                rateMix = runCatching { core.mixAsking() }.getOrNull()
                 // Another device changed Quick access or other synced settings.
                 if (runCatching { core.takeSyncWanted() }.getOrDefault(false)) Prefs.syncSoon(core, 0)
                 runCatching { core.sleepTimer() }.getOrNull()?.let { now ->
@@ -707,7 +714,10 @@ fun App(core: Core, controller: MediaController?) {
                 }
                 }
                 if (now != null && controller != null) {
-                    Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { playerHeight = it.height }) {
+                    Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { playerHeight = it.height }) {
+                        AnimatedVisibility(visible = rateMix != null) {
+                            RateMixStrip(core) { rateMix = null }
+                        }
                         MiniPlayer(now, controller, cast, connect, onDevices = { castOpen = true }) { nowPlayingOpen = true }
                     }
                 } else if (playerHeight != 0) {

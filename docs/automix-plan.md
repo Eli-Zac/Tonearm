@@ -83,6 +83,25 @@ smaller than a beat.
 - Other people's "Report last mix" reports land in Mixes to fix
   (`mix-reports.md`) as now, and count as weak hints (early, late, beats off).
 
+Built (2026-12-14): each lesson goes to the server's `mix_lessons` table
+(`POST /v1/mix-lessons`, developers only; batches page through
+`GET /v1/mix-lessons?after=<id>`) with `transition::offer`: every length
+Auto weighed (its timing, seconds of singing over singing, loop) and the
+mix it plays, with the timing way and analysis versions. A fix is sent as
+the editor saves (`library::keep_transition`), never for an assistant's
+mix. The rating strip shows for 20 seconds after an Auto mix ends (not a
+saved or library mix): under the song in the Windows player bar, above the
+mini player on the phone. Held back is a third of pairs by a fixed hash of
+the two songs (`mix_lessons::held_back`), not a stored random flag, so it
+never changes and needs no syncing. A remote doesn't show the strip; the
+device playing does.
+
+The scoreboard is `probe_lessons` in transition.rs (`cargo test -p
+tonearm-core --lib probe_lessons -- --ignored --nocapture`, signed in as a
+developer): the newest lesson per pair and kind, a fix scored by its exact
+times and a "good" rating by the mix rated, against Auto as it plans now,
+trained and held back counted apart.
+
 ## 4. Better beat lines
 
 A fix is a judgement by ear that two songs' beats meet at those times, which

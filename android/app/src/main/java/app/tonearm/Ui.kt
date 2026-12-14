@@ -2320,6 +2320,7 @@ fun PillButton(
     primary: Boolean = false,
     danger: Boolean = false,
     modifier: Modifier = Modifier,
+    small: Boolean = false,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
@@ -2330,9 +2331,9 @@ fun PillButton(
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
     Box(
-        modifier.height(36.dp).clip(Tonearm.iconShape).background(background)
+        modifier.height(if (small) 30.dp else 36.dp).clip(Tonearm.iconShape).background(background)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = if (small) 12.dp else 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -2342,8 +2343,31 @@ fun PillButton(
                 danger -> Color(0xFFFF8095)
                 else -> Tonearm.text
             },
-            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1,
+            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = if (small) 13.sp else 14.sp, maxLines = 1,
         )
+    }
+}
+
+/** Developer accounts: how the Auto mix just heard was, in one tap
+ *  (docs/automix-plan.md, step 3). Shown above the mini player for 20
+ *  seconds after the mix ends. */
+@Composable
+fun RateMixStrip(core: uniffi.tonearm_android.Tonearm, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    fun rate(key: String?) {
+        onDone()
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.rateMix(key) } }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf("good" to "Good mix", "early" to "Early", "late" to "Late", "beats" to "Beats off").forEach { (key, label) ->
+            PillButton(label, small = true) { rate(key) }
+        }
+        Spacer(Modifier.weight(1f))
+        CloseButton({ rate(null) }, color = Tonearm.dim)
     }
 }
 

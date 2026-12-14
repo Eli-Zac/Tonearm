@@ -6449,6 +6449,10 @@ impl App {
         self.stealth_tick();
         self.tick_play_status();
         self.show_editor_loading();
+        let rate = tonearm_core::mix_lessons::asking().map(|(a, b)| format!("{a} into {b}")).unwrap_or_default();
+        if self.ui.get_rate_mix() != rate.as_str() {
+            self.ui.set_rate_mix(rate.into());
+        }
         let followed = self.audio.status.followed.swap(0, Ordering::SeqCst);
         if followed != 0 {
             self.followed(followed);
@@ -9088,6 +9092,10 @@ translate: Cell::new(load_translate()),
     on!(on_share_picker, |app| app.open_share_picker());
     on!(on_share_toggle, |app, i, on| app.share_toggle(i as usize, on));
     on!(on_share_all, |app| app.share_all());
+    on!(on_rate, |app, rating| {
+        tonearm_core::mix_lessons::rate(Some(rating.as_str()));
+        app.ui.set_rate_mix("".into());
+    });
     on!(on_fix_edit, |app, i| app.fix_edit(i));
     on!(on_fix_settle, |app, i, beats_wrong| app.fix_settle(i, beats_wrong));
     on!(on_new_playlist, |app| app.ask_new_playlist(None));

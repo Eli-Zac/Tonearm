@@ -109,10 +109,6 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
         val b = drag.to
         val into = drag.into
         drag.reset()
-        scope.launch {
-            kotlinx.coroutines.delay(300)
-            drag.quiet = false
-        }
         if (a !in tiles.indices) return
         val folder = tiles.getOrNull(into)?.folder
         if (folder != null) {
@@ -305,8 +301,11 @@ private class TileDrag {
     var moved by mutableStateOf(Offset.Zero)
     /** Each tile's place in the window, by tile number. */
     val cells = mutableStateMapOf<Int, Rect>()
-    /** The tap that can come with letting go of a hold opens nothing. */
-    var quiet = false
+    /** Until when taps open nothing: through a hold, and the tap that can
+     *  come with letting it go, however it ended. */
+    var quietUntil = 0L
+    val quiet get() = android.os.SystemClock.uptimeMillis() < quietUntil
+    fun hush() { quietUntil = android.os.SystemClock.uptimeMillis() + 300 }
 
     val active get() = from >= 0
 
@@ -352,8 +351,12 @@ private class TileDrag {
 }
 
 /** A pinned tile's side of a [TileDrag]: a long press holds it, and
- *  [onDrop] is told where it went once let go (or [onStill] when it was
- *  let go where it was held). */
+ *  [onDrop] is told where it went once let go, or [onStill] when it was let
+ *  go where it was held (a finger wandering off and back included).
+ *  The callbacks are read as they are now at each step: caught when the
+ *  gesture started listening, a tile moved by an earlier drop kept the
+ *  menu of the tile that was there before. */
+@Composable
 private fun Modifier.tileDrag(
     drag: TileDrag,
     tile: Int,
@@ -361,27 +364,44 @@ private fun Modifier.tileDrag(
     onMove: () -> Unit,
     onStill: () -> Unit,
     onDrop: () -> Unit,
-): Modifier = pointerInput(drag, tile) {
-    val slop = 12.dp.toPx()
-    var far = false
-    detectDragGesturesAfterLongPress(
-        onDragStart = {
-            drag.reset()
-            drag.from = tile
-            drag.to = tile
-            drag.quiet = true
-            far = false
-            onHold()
-        },
-        onDrag = { change, amount ->
-            change.consume()
-            drag.moved += amount
-            if (drag.moved.getDistance() > slop) far = true
-            onMove()
-        },
-        onDragEnd = { if (far) onDrop() else { drag.reset(); onStill() } },
-        onDragCancel = { drag.reset() },
-    )
+): Modifier {
+    val hold by rememberUpdatedState(onHold)
+    val move by rememberUpdatedState(onMove)
+    val still by rememberUpdatedState(onStill)
+    val dropped by rememberUpdatedState(onDrop)
+    return pointerInput(drag, tile) {
+        val slop = 12.dp.toPx()
+        var far = false
+        detectDragGesturesAfterLongPress(
+            onDragStart = {
+                drag.reset()
+                drag.from = tile
+                drag.to = tile
+                drag.quietUntil = Long.MAX_VALUE
+                far = false
+                hold()
+            },
+            onDrag = { change, amount ->
+                change.consume()
+                drag.moved += amount
+                if (drag.moved.getDistance() > slop) far = true
+                move()
+            },
+            onDragEnd = {
+                drag.hush()
+                if (far && (drag.to != drag.from || drag.into >= 0)) {
+                    dropped()
+                } else {
+                    drag.reset()
+                    still()
+                }
+            },
+            onDragCancel = {
+                drag.hush()
+                drag.reset()
+            },
+        )
+    }
 }
 
 /** A folder held down: Rename (in its panel) or Delete folder, whose pins

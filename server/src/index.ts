@@ -10,6 +10,7 @@ import * as transitions from "./transitions";
 import * as admin from "./admin";
 import * as mixReports from "./mix-reports";
 import * as mixLibrary from "./mix-library";
+import * as mixLessons from "./mix-lessons";
 import * as assistants from "./assistants";
 
 export { PartyRoom, ConnectHub };
@@ -834,6 +835,8 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path === "/v1/mix-library" && method === "DELETE") return mixLibrary.unshare(s, env, await body(req));
     if (path === "/v1/mix-library" && method === "GET") return mixLibrary.list(s, env);
     if (path === "/v1/mix-library/for" && method === "GET") return mixLibrary.forRequest(env, url);
+    if (path === "/v1/mix-lessons" && method === "POST") return mixLessons.keep(s, env, await body(req), clientOf(req));
+    if (path === "/v1/mix-lessons" && method === "GET") return mixLessons.list(s, env, url);
     if (path === "/v1/mix-counts" && method === "POST") return mixReports.count(s, env, await body(req), clientOf(req));
     if (path === "/v1/auth/logout" && method === "POST") return removeDevice(s, env, s.device_id);
     if (path === "/v1/pair/start" && method === "POST") return startPairing(s, env);

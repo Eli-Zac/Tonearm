@@ -628,6 +628,9 @@ pub fn keep_transition(from: &str, to: &str, settings: Option<Settings>) {
         }
         _ => s,
     });
+    if let Some(s) = settings.as_ref() {
+        crate::mix_lessons::fixed(from, to, s);
+    }
     set_transition(from, to, settings);
 }
 

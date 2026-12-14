@@ -191,7 +191,7 @@ impl Analysis {
     /// Each tracked beat's number, counting from the first. A gap of two
     /// beats counts two, as the tracker can skip one, and the count follows
     /// the tempo as it changes, so bars stay bars through a tempo change.
-    fn beat_numbers(&self) -> Vec<i64> {
+    pub(crate) fn beat_numbers(&self) -> Vec<i64> {
         let gaps: Vec<f32> = self.beats.windows(2).map(|w| w[1] - w[0]).collect();
         let mut numbers = Vec::with_capacity(self.beats.len());
         let mut n = 0i64;
