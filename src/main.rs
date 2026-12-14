@@ -202,6 +202,8 @@ enum Target {
     Page { generation: u64, id: usize },
     Queue { generation: u64, index: usize },
     Track { generation: u64 },
+    /// Nowhere yet: the next song's cover, loaded ahead into the cache.
+    Warm,
     Suggest { generation: u64, row: usize },
     /// The art at the top of a detail page.
     Hero { generation: u64 },
@@ -1157,6 +1159,7 @@ impl App {
                     self.ui.set_track_has_art(true);
                 }
             }
+            Target::Warm => {}
             Target::Hero { generation } => {
                 if self.page.borrow().generation == generation {
                     self.set_hero_art(image);
@@ -4391,7 +4394,7 @@ impl App {
         // screen: 1200, the largest size Google's image server keeps made
         // (`ready_size`), so it is never stretched. The player scales it
         // down. Until the big cover comes, a smaller copy fetched for a list
-        // stands in for it.
+        // stands in for it; the next song's big one is loaded ahead.
         let art = self.thumb(&item.thumb, 1200, Target::Track { generation }).or_else(|| {
             let held = self.cache.borrow().largest(&item.thumb)?;
             Some(Image::from_rgba8(held))
@@ -4406,6 +4409,7 @@ impl App {
             self.backdrop_of(image);
         }
         ui.set_track_art(art.unwrap_or_default());
+        self.warm_next_cover();
         self.load_cover(&item.title, &artist, generation);
         ui.set_video_held(ui.get_track_video() || (ui.get_video_held() && ui.get_video_coming()));
         self.stop_canvas();
@@ -5289,8 +5293,22 @@ impl App {
         }
     }
 
+    /// Loads the next song's big cover into the cache ahead, so it is sharp
+    /// from the moment that song starts. Fetched once, so cheap to repeat.
+    fn warm_next_cover(self: &Rc<Self>) {
+        let thumb = {
+            let player = self.player.borrow();
+            let Step::Play(index) = player.queue.next() else { return };
+            player.queue.items().get(index).map(|item| item.thumb.clone())
+        };
+        if let Some(thumb) = thumb {
+            self.thumb(&thumb, 1200, Target::Warm);
+        }
+    }
+
     /// Opens the song at `index` in the audio engine, ready to fade in.
     fn prepare_next(self: &Rc<Self>, generation: u64, index: usize, video_id: String) {
+        self.warm_next_cover();
         let token = self.fade_token.get() + 1;
         self.fade_token.set(token);
         *self.fade_next.borrow_mut() = Some(FadeNext {

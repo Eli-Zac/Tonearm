@@ -57,13 +57,13 @@ pub fn sized(url: &str, px: u32) -> String {
 /// hasn't made (1125, a 900 cover at 125%) can take 20 seconds or fail,
 /// leaving the player without its cover. The large sizes YouTube's own apps
 /// use are always made, so a large picture asks for the next one up and is
-/// scaled down here.
+/// scaled down here; anything bigger gets the largest, 1200, stretched.
 fn ready_size(px: u32) -> u32 {
     const READY: [u32; 2] = [720, 1200];
     if px <= 544 {
         return px;
     }
-    READY.into_iter().find(|&ready| ready >= px).unwrap_or(px)
+    READY.into_iter().find(|&ready| ready >= px).unwrap_or(1200)
 }
 
 /// A mix's art, as the Discover Mix's: `music.youtube.com/image/mixart?r=…`,
@@ -133,7 +133,8 @@ mod sized_tests {
         assert_eq!(sized(cover, 544), cover);
         assert_eq!(sized(cover, 600), "https://yt3.googleusercontent.com/abc=w720-h720-l90-rj");
         assert_eq!(sized(cover, 1125), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
-        assert_eq!(sized(cover, 1600), "https://yt3.googleusercontent.com/abc=w1600-h1600-l90-rj");
+        assert_eq!(sized(cover, 1500), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
+        assert_eq!(sized(cover, 1600), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
     }
 }
 
