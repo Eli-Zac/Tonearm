@@ -2108,11 +2108,9 @@ component PillButton inherits Rectangle {
     in property <bool> bars-running;
     // Spotify's toolbar size: 32 px tall, a little smaller text.
     in property <bool> small;
-    // 20 px tall, for a row of choices under the player bar's song.
-    in property <bool> tiny;
     callback clicked;
-    height: tiny ? 20px : small ? 32px : 36px;
-    width: label.preferred-width + (tiny ? 16px : small ? 28px : 36px) + (bars ? 20px : 0px);
+    height: small ? 32px : 36px;
+    width: label.preferred-width + (small ? 28px : 36px) + (bars ? 20px : 0px);
     border-radius: self.height / 4;
     background: primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
         : danger ? ((touch.has-hover && !Scroll.active) ? #ff4f6d33 : #ff4f6d1a)
@@ -2126,11 +2124,11 @@ component PillButton inherits Rectangle {
         tint: root.primary ? #08080a : Theme.text;
     }
     label := Text {
-        x: root.bars ? 36px : root.tiny ? 8px : root.small ? 14px : 18px;
+        x: root.bars ? 36px : root.small ? 14px : 18px;
         width: self.preferred-width;
         text: root.text;
         color: primary ? #08080a : danger ? #ff8095 : Theme.text;
-        font-size: root.tiny ? 11px : root.small ? 13px : 14px;
+        font-size: root.small ? 13px : 14px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -5346,6 +5344,232 @@ component SideHeading inherits Rectangle {
     }
 }
 
+// The mix animation: the two covers side by side, as a mid-mix Now
+// playing has it, with light sweeping beneath them like stage lights and
+// light running round their borders. The side panel and the full
+// screen view each draw one, filling their cover's place.
+component MixCovers inherits Rectangle {
+    // Behind the pair: the panel's colour, or nothing over the full
+    // screen view's backdrop.
+    in property <brush> back;
+    // 0 for square covers, 1 for two videos' 16:9.
+    in property <float> video-t;
+    // The song going out and the one coming in, still and moving.
+    in property <image> fade-art;
+    in property <bool> fade-has-art;
+    in property <image> fade-motion;
+    in property <bool> fade-motion-on;
+    in property <image> track-art;
+    in property <bool> track-has-art;
+    in property <image> track-motion;
+    in property <float> motion-t;
+    // Corners at full size (the cover's place) and as the small pair.
+    in property <length> corner-full;
+    in property <length> corner: 8px;
+    background: root.back;
+    // The small covers' size, the gap between them,
+    // and where the pair sits: in the middle.
+    // Between two videos they are 16:9, and sit between
+    // the heading and the title.
+    property <length> c: self.width * (0.45 - 0.04 * root.video-t);
+    property <length> ch: self.c * (1 - 7 / 16 * root.video-t);
+    property <length> g: self.width * 0.05;
+    property <length> cy: (self.height - self.ch) / 2 - 11px * root.video-t;
+    property <length> lx: self.width / 2 - self.c - self.g / 2;
+    property <length> rx: self.width / 2 + self.g / 2;
+    in property <float> oe;
+    in property <float> ol;
+    in property <float> ie;
+    in property <float> il;
+    // How settled the pair is side by side: 0 while
+    // they move apart or together, 1 in between.
+    property <float> hold: clamp(min(self.oe, self.ie), 0, 1) * (1 - clamp(max(self.ol, self.il), 0, 1));
+    // Seconds into the mix, for the light's motion.
+    in property <float> t;
+    // Where each cover is now, for the light round it.
+    property <length> ox: self.lx * self.oe + (-self.c - 24px - self.lx) * self.ol;
+    property <length> oy: self.cy * min(1, self.oe);
+    property <length> ix: (self.width + 24px) + (self.rx - self.width - 24px) * self.ie - self.rx * self.il;
+    // Each cover's size and top as drawn below, which
+    // the light round its border follows while they
+    // scale.
+    property <length> ow: self.width + (self.c - self.width) * self.oe;
+    property <length> oh: self.height + (self.ch - self.height) * self.oe;
+    property <length> iy: self.cy - self.cy * min(1, self.il);
+    property <length> iw: self.c + (self.width - self.c) * min(1, self.il);
+    property <length> ih: self.ch + (self.height - self.ch) * min(1, self.il);
+    // Rays of light falling from beneath the covers, as
+    // stage lights: two from each, one leaning out and
+    // one more upright, each sweeping slowly from side
+    // to side at its own pace and shimmering.
+    for ray in [
+        { side: -1, r: 0 }, { side: -1, r: 1 },
+        { side: 1, r: 0 }, { side: 1, r: 1 },
+    ]: Path {
+        property <length> x0: ray.side < 0 ? root.lx : root.rx;
+        property <length> tc: self.x0 + root.c * (0.5 + ray.side * (ray.r == 0 ? 0.2 : -0.18));
+        property <length> th: root.c * 0.16;
+        property <length> top: root.cy + root.ch - 2px;
+        property <length> len: root.c * 1.9;
+        property <float> phase: ray.r * 0.37 + (ray.side > 0 ? 0.5 : 0);
+        property <length> lean: ray.side * root.c * (ray.r == 0 ? 0.55 : 0.05) + root.c * 0.35 * sin((root.t / (ray.r == 0 ? 4.2 : 5.6) + self.phase) * 360deg);
+        property <length> bh: root.c * 0.42;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        clip: true;
+        opacity: root.hold * (0.75 + 0.25 * sin((root.t * 0.9 + ray.r * 0.4 + ray.side * 0.2) * 360deg));
+        fill: @linear-gradient(180deg, #ffffff26 0%, #ffffff10 40%, #ffffff00 100%);
+        MoveTo {
+            x: (parent.tc - parent.th) / 1px;
+            y: parent.top / 1px;
+        }
+        LineTo {
+            x: (parent.tc + parent.th) / 1px;
+            y: parent.top / 1px;
+        }
+        LineTo {
+            x: (parent.tc + parent.lean + parent.bh) / 1px;
+            y: (parent.top + parent.len) / 1px;
+        }
+        LineTo {
+            x: (parent.tc + parent.lean - parent.bh) / 1px;
+            y: (parent.top + parent.len) / 1px;
+        }
+        Close { }
+    }
+    // Going out: full size to the left slot, then off.
+    Rectangle {
+        drop-shadow-blur: 26px * root.hold;
+        drop-shadow-offset-y: 8px * root.hold;
+        drop-shadow-color: #000000.with-alpha(0.35 * root.hold);
+        x: parent.lx * parent.oe + (-parent.c - 24px - parent.lx) * parent.ol;
+        y: parent.cy * min(1, parent.oe);
+        width: parent.width + (parent.c - parent.width) * parent.oe;
+        height: parent.height + (parent.ch - parent.height) * parent.oe;
+        border-radius: root.corner-full + (root.corner - root.corner-full) * min(1, parent.oe);
+        clip: true;
+        opacity: 1 - clamp(parent.ol, 0, 1);
+        if root.fade-has-art: Image {
+            width: 100%;
+            height: 100%;
+            source: root.fade-art;
+            image-fit: cover;
+        }
+        // Its moving cover keeps going right through the
+        // mix, as on the phone.
+        if root.fade-motion-on: Image {
+            width: 100%;
+            height: 100%;
+            source: root.fade-motion;
+            image-fit: cover;
+        }
+        // A thin rim of light.
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 1px;
+            border-color: #ffffff.with-alpha(0.14 * root.hold);
+        }
+    }
+    // Coming in: from the right to the right slot, then
+    // to the middle and full size.
+    Rectangle {
+        x: (parent.width + 24px) + (parent.rx - parent.width - 24px) * parent.ie - parent.rx * parent.il;
+        y: parent.cy - parent.cy * min(1, parent.il);
+        // Never past full size, which would spill out
+        // of the cover's place.
+        width: parent.c + (parent.width - parent.c) * min(1, parent.il);
+        height: parent.ch + (parent.height - parent.ch) * min(1, parent.il);
+        border-radius: root.corner + (root.corner-full - root.corner) * min(1, parent.il);
+        clip: true;
+        drop-shadow-blur: 26px * root.hold;
+        drop-shadow-offset-y: 8px * root.hold;
+        drop-shadow-color: #000000.with-alpha(0.35 * root.hold);
+        if root.track-has-art: Image {
+            width: 100%;
+            height: 100%;
+            source: root.track-art;
+            image-fit: cover;
+        }
+        // Its moving cover, fading in over the still
+        // one once its frames arrive, and playing on.
+        if root.motion-t > 0: Image {
+            width: 100%;
+            height: 100%;
+            source: root.track-motion;
+            image-fit: cover;
+            opacity: root.motion-t;
+        }
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 1px;
+            border-color: #ffffff.with-alpha(0.14 * root.hold);
+        }
+    }
+    // Light running round each cover's border, a lap
+    // every 2.6 s, half a lap apart: a bright head with
+    // a glow and a tail of light fading behind it.
+    if root.hold > 0.01: Rectangle {
+        opacity: root.hold;
+        for i in 40: Rectangle {
+            property <int> k: i >= 20 ? 1 : 0;
+            property <int> j: mod(i, 20);
+            property <float> fade: 1 - self.j / 20;
+            property <length> x0: self.k == 0 ? root.ox : root.ix;
+            property <length> y0: self.k == 0 ? root.oy : root.iy;
+            property <length> bw: self.k == 0 ? root.ow : root.iw;
+            property <length> bh: self.k == 0 ? root.oh : root.ih;
+            property <float> u: mod(root.t / 2.6 + self.k * 0.5 - self.j * 0.006 + 10, 1.0);
+            // Round the cover's corners as drawn, so the
+            // light follows the rounding: four sides and
+            // four quarter circles, clockwise from the
+            // top left side's start.
+            property <length> r: self.k == 0 ? root.corner-full + (root.corner - root.corner-full) * min(1, root.oe) : root.corner + (root.corner-full - root.corner) * min(1, root.il);
+            property <length> sa: max(0px, self.bw - 2 * self.r);
+            property <length> sb: max(0px, self.bh - 2 * self.r);
+            property <length> q: self.r * 1.5708;
+            property <length> l: self.u * (2 * self.sa + 2 * self.sb + 4 * self.q);
+            property <length> e1: self.sa;
+            property <length> e2: self.e1 + self.q;
+            property <length> e3: self.e2 + self.sb;
+            property <length> e4: self.e3 + self.q;
+            property <length> e5: self.e4 + self.sa;
+            property <length> e6: self.e5 + self.q;
+            property <length> e7: self.e6 + self.sb;
+            // How far round the corner it is in, when in one.
+            property <angle> th: (self.l < self.e2 ? self.l - self.e1 : self.l < self.e4 ? self.l - self.e3 : self.l < self.e6 ? self.l - self.e5 : self.l - self.e7) / max(self.r, 0.01px) * 1rad;
+            property <length> px: self.l < self.e1 ? self.x0 + self.r + self.l
+                : self.l < self.e2 ? self.x0 + self.bw - self.r + self.r * sin(self.th)
+                : self.l < self.e3 ? self.x0 + self.bw
+                : self.l < self.e4 ? self.x0 + self.bw - self.r + self.r * cos(self.th)
+                : self.l < self.e5 ? self.x0 + self.bw - self.r - (self.l - self.e4)
+                : self.l < self.e6 ? self.x0 + self.r - self.r * sin(self.th)
+                : self.l < self.e7 ? self.x0
+                : self.x0 + self.r - self.r * cos(self.th);
+            property <length> py: self.l < self.e1 ? self.y0
+                : self.l < self.e2 ? self.y0 + self.r - self.r * cos(self.th)
+                : self.l < self.e3 ? self.y0 + self.r + (self.l - self.e2)
+                : self.l < self.e4 ? self.y0 + self.bh - self.r + self.r * sin(self.th)
+                : self.l < self.e5 ? self.y0 + self.bh
+                : self.l < self.e6 ? self.y0 + self.bh - self.r + self.r * cos(self.th)
+                : self.l < self.e7 ? self.y0 + self.bh - self.r - (self.l - self.e6)
+                : self.y0 + self.r - self.r * sin(self.th);
+            property <length> size: self.j == 0 ? root.c * 0.16 : 1.5px + 2.5px * self.fade;
+            width: self.size;
+            height: self.size;
+            x: self.px - self.size / 2;
+            y: self.py - self.size / 2;
+            border-radius: self.size / 2;
+            background: self.j == 0
+                ? @radial-gradient(circle, #ffffffd0 0%, #ffffff40 30%, #ffffff00 70%)
+                : #ffffff.with-alpha(0.9 * self.fade * self.fade);
+        }
+    }
+}
+
 // A mix's two songs side by side, cover, name and artist, the old one
 // first: Report last mix and the Mixes to fix list.
 component MixPair inherits HorizontalLayout {
@@ -8112,8 +8336,8 @@ component PinnedItem inherits Rectangle {
         text: Icons.right;
         font-size: 14px;
         color: Theme.dim;
-        rotation-angle: root.kind.open ? 90deg : 0deg;
-        animate rotation-angle { duration: 180ms; easing: ease-out; }
+        transform-rotation: root.kind.open ? 90deg : 0deg;
+        animate transform-rotation { duration: 180ms; easing: ease-out; }
     }
 }
 
@@ -9414,6 +9638,10 @@ export component AppWindow inherits Window {
     property <float> xfade: root.xfade-length > 0ms ? clamp((animation-tick() - root.xfade-start) / root.xfade-length, 0, 1) : 1;
     // Eased at both ends, for the covers' fade.
     property <float> xfade-eased: root.xfade * root.xfade * (3 - 2 * root.xfade);
+    // The player bar's cover swaps in a set 2.5 s as the mix starts (or
+    // the whole mix when shorter), not across the whole mix.
+    property <float> cover-fade: root.xfade-length > 0ms ? clamp((animation-tick() - root.xfade-start) / min(2500ms, root.xfade-length), 0, 1) : 1;
+    property <float> cover-fade-eased: root.cover-fade * root.cover-fade * (3 - 2 * root.cover-fade);
     // The names swap as the crossfade starts, when the seek bar moves on to
     // the new song: the old one slides up and out, then the new one slides
     // up into place. Quick, and never both at once.
@@ -13210,216 +13438,23 @@ export component AppWindow inherits Window {
                         image-fit: cover;
                         opacity: root.motion-t;
                     }
-                    // The mix animation: the two covers side by side, as
-                    // Spotify's Now playing has it mid-mix, with light
-                    // sweeping beneath them like stage lights and light
-                    // running round their borders.
-                    if root.mix-anim: mixbox := Rectangle {
-                        background: root.panel-color;
-                        // The small covers' size, the gap between them,
-                        // and where the pair sits: in the middle.
-                        // Between two videos they are 16:9, and sit between
-                        // the heading and the title.
-                        property <length> c: self.width * (0.45 - 0.04 * root.video-t);
-                        property <length> ch: self.c * (1 - 7 / 16 * root.video-t);
-                        property <length> g: self.width * 0.05;
-                        property <length> cy: (self.height - self.ch) / 2 - 11px * root.video-t;
-                        property <length> lx: self.width / 2 - self.c - self.g / 2;
-                        property <length> rx: self.width / 2 + self.g / 2;
-                        property <float> oe: root.mix-out-e;
-                        property <float> ol: root.mix-out-l;
-                        property <float> ie: root.mix-in-e;
-                        property <float> il: root.mix-in-l;
-                        // How settled the pair is side by side: 0 while
-                        // they move apart or together, 1 in between.
-                        property <float> hold: clamp(min(self.oe, self.ie), 0, 1) * (1 - clamp(max(self.ol, self.il), 0, 1));
-                        // Seconds into the mix, for the light's motion.
-                        property <float> t: root.xfade-elapsed / 1s;
-                        // Where each cover is now, for the light round it.
-                        property <length> ox: self.lx * self.oe + (-self.c - 24px - self.lx) * self.ol;
-                        property <length> oy: self.cy * min(1, self.oe);
-                        property <length> ix: (self.width + 24px) + (self.rx - self.width - 24px) * self.ie - self.rx * self.il;
-                        // Each cover's size and top as drawn below, which
-                        // the light round its border follows while they
-                        // scale.
-                        property <length> ow: self.width + (self.c - self.width) * self.oe;
-                        property <length> oh: self.height + (self.ch - self.height) * self.oe;
-                        property <length> iy: self.cy - self.cy * min(1, self.il);
-                        property <length> iw: self.c + (self.width - self.c) * min(1, self.il);
-                        property <length> ih: self.ch + (self.height - self.ch) * min(1, self.il);
-                        // Rays of light falling from beneath the covers, as
-                        // stage lights: two from each, one leaning out and
-                        // one more upright, each sweeping slowly from side
-                        // to side at its own pace and shimmering. Two soft
-                        // layers each, the inner narrower, so edges blur.
-                        for ray in [
-                            { side: -1, r: 0, layer: 0 }, { side: -1, r: 0, layer: 1 },
-                            { side: -1, r: 1, layer: 0 }, { side: -1, r: 1, layer: 1 },
-                            { side: 1, r: 0, layer: 0 }, { side: 1, r: 0, layer: 1 },
-                            { side: 1, r: 1, layer: 0 }, { side: 1, r: 1, layer: 1 },
-                        ]: Path {
-                            property <length> x0: ray.side < 0 ? mixbox.lx : mixbox.rx;
-                            property <length> tc: self.x0 + mixbox.c * (0.5 + ray.side * (ray.r == 0 ? 0.2 : -0.18));
-                            property <length> th: mixbox.c * (0.16 - 0.06 * ray.layer);
-                            property <length> top: mixbox.cy + mixbox.ch - 2px;
-                            property <length> len: mixbox.c * (1.9 - 0.2 * ray.layer);
-                            property <float> phase: ray.r * 0.37 + (ray.side > 0 ? 0.5 : 0);
-                            property <length> lean: ray.side * mixbox.c * (ray.r == 0 ? 0.55 : 0.05) + mixbox.c * 0.35 * sin((mixbox.t / (ray.r == 0 ? 4.2 : 5.6) + self.phase) * 360deg);
-                            property <length> bh: mixbox.c * (0.42 - 0.12 * ray.layer);
-                            x: 0;
-                            y: 0;
-                            width: mixbox.width;
-                            height: mixbox.height;
-                            viewbox-width: mixbox.width / 1px;
-                            viewbox-height: mixbox.height / 1px;
-                            clip: true;
-                            opacity: mixbox.hold * (0.75 + 0.25 * sin((mixbox.t * 0.9 + ray.r * 0.4 + ray.side * 0.2) * 360deg));
-                            fill: @linear-gradient(180deg, #ffffff1a 0%, #ffffff0a 40%, #ffffff00 100%);
-                            MoveTo {
-                                x: (parent.tc - parent.th) / 1px;
-                                y: parent.top / 1px;
-                            }
-                            LineTo {
-                                x: (parent.tc + parent.th) / 1px;
-                                y: parent.top / 1px;
-                            }
-                            LineTo {
-                                x: (parent.tc + parent.lean + parent.bh) / 1px;
-                                y: (parent.top + parent.len) / 1px;
-                            }
-                            LineTo {
-                                x: (parent.tc + parent.lean - parent.bh) / 1px;
-                                y: (parent.top + parent.len) / 1px;
-                            }
-                            Close { }
-                        }
-                        // Going out: full size to the left slot, then off.
-                        Rectangle {
-                            drop-shadow-blur: 26px * mixbox.hold;
-                            drop-shadow-offset-y: 8px * mixbox.hold;
-                            drop-shadow-color: #000000.with-alpha(0.35 * mixbox.hold);
-                            x: parent.lx * parent.oe + (-parent.c - 24px - parent.lx) * parent.ol;
-                            y: parent.cy * min(1, parent.oe);
-                            width: parent.width + (parent.c - parent.width) * parent.oe;
-                            height: parent.height + (parent.ch - parent.height) * parent.oe;
-                            border-radius: 8px * min(1, parent.oe);
-                            clip: true;
-                            opacity: 1 - clamp(parent.ol, 0, 1);
-                            if root.fade-has-art: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.fade-art;
-                                image-fit: cover;
-                            }
-                            // Its moving cover keeps going right through the
-                            // mix, as on the phone.
-                            if root.fade-motion-on: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.fade-motion;
-                                image-fit: cover;
-                            }
-                            // A thin rim of light.
-                            Rectangle {
-                                border-radius: parent.border-radius;
-                                border-width: 1px;
-                                border-color: #ffffff.with-alpha(0.14 * mixbox.hold);
-                            }
-                        }
-                        // Coming in: from the right to the right slot, then
-                        // to the middle and full size.
-                        Rectangle {
-                            x: (parent.width + 24px) + (parent.rx - parent.width - 24px) * parent.ie - parent.rx * parent.il;
-                            y: parent.cy - parent.cy * min(1, parent.il);
-                            // Never past full size, which would spill out
-                            // of the cover's place.
-                            width: parent.c + (parent.width - parent.c) * min(1, parent.il);
-                            height: parent.ch + (parent.height - parent.ch) * min(1, parent.il);
-                            border-radius: 8px * (1 - min(1, parent.il));
-                            clip: true;
-                            drop-shadow-blur: 26px * mixbox.hold;
-                            drop-shadow-offset-y: 8px * mixbox.hold;
-                            drop-shadow-color: #000000.with-alpha(0.35 * mixbox.hold);
-                            if root.track-has-art: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.track-art;
-                                image-fit: cover;
-                            }
-                            // Its moving cover, fading in over the still
-                            // one once its frames arrive, and playing on.
-                            if root.motion-t > 0: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.track-motion;
-                                image-fit: cover;
-                                opacity: root.motion-t;
-                            }
-                            Rectangle {
-                                border-radius: parent.border-radius;
-                                border-width: 1px;
-                                border-color: #ffffff.with-alpha(0.14 * mixbox.hold);
-                            }
-                        }
-                        // Light running round each cover's border, a lap
-                        // every 2.6 s, half a lap apart: a bright head with
-                        // a glow and a tail of light fading behind it.
-                        if mixbox.hold > 0.01: Rectangle {
-                            opacity: mixbox.hold;
-                            for i in 80: Rectangle {
-                                property <int> k: i >= 40 ? 1 : 0;
-                                property <int> j: mod(i, 40);
-                                property <float> fade: 1 - self.j / 40;
-                                property <length> x0: self.k == 0 ? mixbox.ox : mixbox.ix;
-                                property <length> y0: self.k == 0 ? mixbox.oy : mixbox.iy;
-                                property <length> bw: self.k == 0 ? mixbox.ow : mixbox.iw;
-                                property <length> bh: self.k == 0 ? mixbox.oh : mixbox.ih;
-                                property <float> u: mod(mixbox.t / 2.6 + self.k * 0.5 - self.j * 0.003 + 10, 1.0);
-                                // Round the cover's corners as drawn, so the
-                                // light follows the rounding: four sides and
-                                // four quarter circles, clockwise from the
-                                // top left side's start.
-                                property <length> r: self.k == 0 ? 8px * min(1, mixbox.oe) : 8px * (1 - min(1, mixbox.il));
-                                property <length> sa: max(0px, self.bw - 2 * self.r);
-                                property <length> sb: max(0px, self.bh - 2 * self.r);
-                                property <length> q: self.r * 1.5708;
-                                property <length> l: self.u * (2 * self.sa + 2 * self.sb + 4 * self.q);
-                                property <length> e1: self.sa;
-                                property <length> e2: self.e1 + self.q;
-                                property <length> e3: self.e2 + self.sb;
-                                property <length> e4: self.e3 + self.q;
-                                property <length> e5: self.e4 + self.sa;
-                                property <length> e6: self.e5 + self.q;
-                                property <length> e7: self.e6 + self.sb;
-                                // How far round the corner it is in, when in one.
-                                property <angle> th: (self.l < self.e2 ? self.l - self.e1 : self.l < self.e4 ? self.l - self.e3 : self.l < self.e6 ? self.l - self.e5 : self.l - self.e7) / max(self.r, 0.01px) * 1rad;
-                                property <length> px: self.l < self.e1 ? self.x0 + self.r + self.l
-                                    : self.l < self.e2 ? self.x0 + self.bw - self.r + self.r * sin(self.th)
-                                    : self.l < self.e3 ? self.x0 + self.bw
-                                    : self.l < self.e4 ? self.x0 + self.bw - self.r + self.r * cos(self.th)
-                                    : self.l < self.e5 ? self.x0 + self.bw - self.r - (self.l - self.e4)
-                                    : self.l < self.e6 ? self.x0 + self.r - self.r * sin(self.th)
-                                    : self.l < self.e7 ? self.x0
-                                    : self.x0 + self.r - self.r * cos(self.th);
-                                property <length> py: self.l < self.e1 ? self.y0
-                                    : self.l < self.e2 ? self.y0 + self.r - self.r * cos(self.th)
-                                    : self.l < self.e3 ? self.y0 + self.r + (self.l - self.e2)
-                                    : self.l < self.e4 ? self.y0 + self.bh - self.r + self.r * sin(self.th)
-                                    : self.l < self.e5 ? self.y0 + self.bh
-                                    : self.l < self.e6 ? self.y0 + self.bh - self.r + self.r * cos(self.th)
-                                    : self.l < self.e7 ? self.y0 + self.bh - self.r - (self.l - self.e6)
-                                    : self.y0 + self.r - self.r * sin(self.th);
-                                property <length> size: self.j == 0 ? mixbox.c * 0.16 : 1.5px + 2.5px * self.fade;
-                                width: self.size;
-                                height: self.size;
-                                x: self.px - self.size / 2;
-                                y: self.py - self.size / 2;
-                                border-radius: self.size / 2;
-                                background: self.j == 0
-                                    ? @radial-gradient(circle, #ffffffd0 0%, #ffffff40 30%, #ffffff00 70%)
-                                    : #ffffff.with-alpha(0.9 * self.fade * self.fade);
-                            }
-                        }
+                    if root.mix-anim: MixCovers {
+                        back: root.panel-color;
+                        corner-full: Theme.radius;
+                        video-t: root.video-t;
+                        fade-art: root.fade-art;
+                        fade-has-art: root.fade-has-art;
+                        fade-motion: root.fade-motion;
+                        fade-motion-on: root.fade-motion-on;
+                        track-art: root.track-art;
+                        track-has-art: root.track-has-art;
+                        track-motion: root.track-motion;
+                        motion-t: root.motion-t;
+                        oe: root.mix-out-e;
+                        ol: root.mix-out-l;
+                        ie: root.mix-in-e;
+                        il: root.mix-in-l;
+                        t: root.xfade-elapsed / 1s;
                     }
                     // The song going out, fading off the new one's cover.
                     // Its Canvas keeps playing until it has gone.
@@ -15748,21 +15783,22 @@ export component AppWindow inherits Window {
             ArtPending {
                 waiting: !root.track-has-art && root.motion-t <= 0;
             }
-            // The last cover and the new one, crossfading.
-            Image {
+            // The last cover and the new one, crossfading; through a mix,
+            // the pair below instead.
+            if !root.mix-anim: Image {
                 width: 100%;
                 height: 100%;
                 source: root.art-a;
                 image-fit: cover;
             }
-            Image {
+            if !root.mix-anim: Image {
                 width: 100%;
                 height: 100%;
                 source: root.art-b;
                 image-fit: cover;
                 opacity: root.art-b-t;
             }
-            if root.motion-t > 0: Image {
+            if root.motion-t > 0 && !root.mix-anim: Image {
                 width: 100%;
                 height: 100%;
                 source: root.track-motion;
@@ -15770,12 +15806,33 @@ export component AppWindow inherits Window {
                 opacity: root.motion-t * (1 - root.expand-t);
             }
             // The expanded view's own, which takes over as the view grows.
-            if root.wide-motion-t > 0: Image {
+            if root.wide-motion-t > 0 && !root.mix-anim: Image {
                 width: 100%;
                 height: 100%;
                 source: root.wide-motion;
                 image-fit: cover;
                 opacity: root.wide-motion-t * root.expand-t;
+            }
+            // The mix animation, as the side panel has it, over the view's
+            // backdrop.
+            if root.mix-anim: MixCovers {
+                back: root.panel-color.transparentize(root.expand-t);
+                corner-full: 12px;
+                corner: 12px;
+                video-t: root.video-t;
+                fade-art: root.fade-art;
+                fade-has-art: root.fade-has-art;
+                fade-motion: root.fade-motion;
+                fade-motion-on: root.fade-motion-on;
+                track-art: root.track-art;
+                track-has-art: root.track-has-art;
+                track-motion: root.track-motion;
+                motion-t: root.motion-t;
+                oe: root.mix-out-e;
+                ol: root.mix-out-l;
+                ie: root.mix-in-e;
+                il: root.mix-in-l;
+                t: root.xfade-elapsed / 1s;
             }
             // The panel's shading, which the expanded cover does without.
             Rectangle {
@@ -16305,12 +16362,12 @@ export component AppWindow inherits Window {
             source: root.track-art;
             has: root.track-has-art;
             // The song going out, fading off the new one's cover.
-            if root.xfade < 1 && root.fade-has-art: Image {
+            if root.cover-fade < 1 && root.fade-has-art: Image {
                 width: 100%;
                 height: 100%;
                 source: root.fade-art;
                 image-fit: cover;
-                opacity: 1 - root.xfade-eased;
+                opacity: 1 - root.cover-fade-eased;
             }
             // The cover opens Now playing, as in other players.
             TouchArea {
@@ -16325,15 +16382,18 @@ export component AppWindow inherits Window {
             }
         }
         // The heart sits right after the longest of the lines, as far as
-        // the side has room.
-        property <length> info-room: max(60px, side - 78px - 52px);
+        // the side has room; while a mix is rated, less, for its buttons,
+        // making room as they fade in and giving it back as they go.
+        property <float> rating: root.rate-mix != "" ? 1 : 0;
+        animate rating { duration: 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+        property <length> info-room: max(60px, side - 78px - 52px - rating * (rate-strip.preferred-width + 8px));
         // The Party's line, or Tonearm Connect's "Playing on <device>": a
         // third line under the artist, as Spotify has it. Without one, the
         // title and artist sit centred beside the cover.
         property <string> bar-line: root.party-line != "" ? root.party-line : root.connect-line;
         property <length> info-width: min(info-room, max(song-title.preferred-width, artist-line.line-width, bar-line != "" ? party-measure.preferred-width : 0px));
         // The top of the lines: title 20px, artist 17px, the third 16px.
-        property <length> lines-top: root.rate-mix != "" ? (self.height - 61px) / 2 : bar-line != "" ? (self.height - 53px) / 2 : (self.height - 37px) / 2;
+        property <length> lines-top: bar-line != "" ? (self.height - 53px) / 2 : (self.height - 37px) / 2;
         animate lines-top { duration: 220ms; easing: ease-out; }
         // Measures the Party line, which sits inside an `if` out of reach.
         party-measure := Text {
@@ -16394,19 +16454,23 @@ export component AppWindow inherits Window {
             open(b) => { root.open-browse(b); }
             menu(x, y) => { root.show-menu(2, 0, x, y); }
         }
-        // How the mix just heard was, in one tap; gone after 20 seconds.
-        if root.rate-mix != "": HorizontalLayout {
-            x: 78px;
-            y: lines-top + 41px;
-            height: 20px;
-            spacing: 4px;
+        // How the mix just heard was, in one tap, after the heart and
+        // centred on it; gone after 20 seconds.
+        rate-strip := HorizontalLayout {
+            // Fades in sliding a little from the heart, and back out.
+            x: 78px + info-width + 48px - 8px * (1 - rating);
+            y: (parent.height - self.height) / 2;
+            height: 32px;
+            spacing: 6px;
+            opacity: rating;
+            visible: rating > 0;
             for r in [{ key: "good", label: "Good mix" }, { key: "early", label: "Early" }, { key: "late", label: "Late" }, { key: "beats", label: "Beats off" }]: PillButton {
-                tiny: true;
+                small: true;
                 text: r.label;
                 clicked => { root.rate(r.key); }
             }
         }
-        if bar-line != "" && root.rate-mix == "": Text {
+        if bar-line != "": Text {
             x: 78px;
             y: lines-top + 37px;
             width: info-width;

@@ -3257,7 +3257,7 @@ impl App {
         let mut shown = Vec::new();
         let mut data = Vec::new();
         let mut kinds = Vec::new();
-        let mut pin = |i: usize, depth: i32, shown: &mut Vec<Shown>, data: &mut Vec<ItemData>, kinds: &mut Vec<PinRow>| {
+        let pin = |i: usize, depth: i32, shown: &mut Vec<Shown>, data: &mut Vec<ItemData>, kinds: &mut Vec<PinRow>| {
             let target = Target::Pinned { generation, index: data.len() };
             data.push(self.item_data(&items[i], i, 64, target));
             kinds.push(PinRow { folder: false, open: false, depth, count: 0 });
