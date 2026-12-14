@@ -103,9 +103,9 @@ struct Loaded {
 /// How often the gap to the host is written to the log while playing along.
 const GAP_LOG_EVERY: Duration = Duration::from_secs(3);
 
-/// How much later this computer's sound is heard than its own speakers'
-/// would be. rodio can't tell an output's delay, so this is the speakers'.
-const OUT_MS: u64 = 0;
+/// How much later this computer's sound is heard than the engine's place:
+/// the sound card's buffer. A Bluetooth output's own delay can't be told.
+const OUT_MS: u64 = audio::OUTPUT_BUFFER.as_millis() as u64;
 
 /// Engine generations for the host's songs start here, far from the
 /// player's own count, so the two are never taken for each other.

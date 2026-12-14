@@ -4387,9 +4387,12 @@ impl App {
         *self.cover.borrow_mut() = None;
         // Large enough for the Now playing panel, which fills its card with
         // the cover (taller than wide, so cropped from a bigger square), and
-        // for the expanded view. The player scales it down. Until the big
-        // cover comes, a smaller copy fetched for a list stands in for it.
-        let art = self.thumb(&item.thumb, 900, Target::Track { generation }).or_else(|| {
+        // for the expanded view, over a thousand pixels across on a 1440p
+        // screen: 1200, the largest size Google's image server keeps made
+        // (`ready_size`), so it is never stretched. The player scales it
+        // down. Until the big cover comes, a smaller copy fetched for a list
+        // stands in for it.
+        let art = self.thumb(&item.thumb, 1200, Target::Track { generation }).or_else(|| {
             let held = self.cache.borrow().largest(&item.thumb)?;
             Some(Image::from_rgba8(held))
         });

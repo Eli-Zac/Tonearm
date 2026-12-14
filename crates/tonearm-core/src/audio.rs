@@ -7,7 +7,8 @@
 
 use crate::cast::Pipe;
 use crate::mix::{self, Transition};
-use rodio::{OutputStream, OutputStreamHandle, Sink};
+use rodio::dynamic_mixer::DynamicMixerController;
+use rodio::Sink;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -317,7 +318,7 @@ enum Out {
 
 /// Where to move the mixer to.
 enum Target<'a> {
-    Device(&'a OutputStreamHandle),
+    Device(&'a Arc<DynamicMixerController<f32>>),
     Cast(&'a Arc<Pipe>),
 }
 
@@ -329,8 +330,9 @@ impl Out {
             Handoff::new(mixer.clone(), id, rate)
         };
         match to {
-            Target::Device(handle) => {
-                let sink = Sink::try_new(handle).map_err(|e| format!("No audio output: {e}"))?;
+            Target::Device(device) => {
+                let (sink, queue) = Sink::new_idle();
+                device.add(queue);
                 sink.set_volume(volume);
                 if paused {
                     sink.pause();
@@ -404,7 +406,7 @@ impl Out {
     /// How long what is heard trails what the mixer has made.
     fn lag(&self) -> Duration {
         match self {
-            Out::Device(_) => Duration::ZERO,
+            Out::Device(_) => OUTPUT_BUFFER,
             Out::Cast { pipe, .. } => pipe.lead(),
         }
     }
@@ -483,6 +485,10 @@ struct Handoff {
     chunk: Vec<f32>,
     at: usize,
     ended: bool,
+    /// For `timing`: when the last chunk was taken, and the last minute's
+    /// worst wait, fill and gap.
+    pulled: Option<Instant>,
+    worst: timing::Worst,
 }
 
 impl Handoff {
@@ -494,6 +500,8 @@ impl Handoff {
             chunk: Vec::with_capacity(HANDOFF),
             at: 0,
             ended: false,
+            pulled: None,
+            worst: timing::Worst::default(),
         }
     }
 
@@ -513,7 +521,18 @@ impl Iterator for Handoff {
             self.mixer.pulling.store(true, Ordering::Relaxed);
             let mut chunk = std::mem::take(&mut self.chunk);
             chunk.clear();
-            chunk.extend((&mut *self.lock()).take(HANDOFF));
+            let asked = timing::on().then(Instant::now);
+            {
+                let mut mix = self.lock();
+                let got = asked.map(|_| Instant::now());
+                chunk.extend((&mut *mix).take(HANDOFF));
+                drop(mix);
+                if let (Some(asked), Some(got)) = (asked, got) {
+                    let done = Instant::now();
+                    self.worst.note(self.pulled, asked, got, done);
+                    self.pulled = Some(done);
+                }
+            }
             self.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
             self.mixer.pulling.store(false, Ordering::Relaxed);
             self.ended = chunk.len() < HANDOFF;
@@ -618,7 +637,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 }
                 let (target, rate) = match (&cast, &output) {
                     (Some(pipe), _) => (Target::Cast(pipe), pipe.rate()),
-                    (None, Some(o)) => (Target::Device(&o.handle), o.rate),
+                    (None, Some(o)) => (Target::Device(&o.mixer), o.rate),
                     (None, None) => unreachable!("opened above"),
                 };
                 let opened = open_track(input, rate).and_then(|track| {
@@ -687,7 +706,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     match open_output() {
                         Ok(opened) => {
                             if let Some(p) = &mut playing {
-                                if let Err(e) = p.move_to(Target::Device(&opened.handle), volume) {
+                                if let Err(e) = p.move_to(Target::Device(&opened.mixer), volume) {
                                     eprintln!("audio output: {e}");
                                 }
                             }
@@ -768,7 +787,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     }
                     if let Some(p) = &mut playing {
                         let moved = match &output {
-                            Some(o) => p.move_to(Target::Device(&o.handle), volume),
+                            Some(o) => p.move_to(Target::Device(&o.mixer), volume),
                             None => Err("no output device".into()),
                         };
                         if let Err(e) = moved {
@@ -809,7 +828,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             Ok(Command::Reopen) if output.is_some() && cast.is_none() => match open_output() {
                 Ok(moved) => {
                     if let Some(p) = &mut playing {
-                        if let Err(e) = p.move_to(Target::Device(&moved.handle), volume) {
+                        if let Err(e) = p.move_to(Target::Device(&moved.mixer), volume) {
                             eprintln!("audio output: {e}");
                         }
                     }
@@ -854,7 +873,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 match open_output() {
                     Ok(moved) => {
                         if let Some(p) = &mut playing {
-                            if let Err(e) = p.move_to(Target::Device(&moved.handle), volume) {
+                            if let Err(e) = p.move_to(Target::Device(&moved.mixer), volume) {
                                 eprintln!("audio output: {e}");
                             }
                         }
@@ -882,7 +901,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             revived = Instant::now();
             match open_output() {
                 Ok(moved) => {
-                    match p.move_to(Target::Device(&moved.handle), volume) {
+                    match p.move_to(Target::Device(&moved.mixer), volume) {
                         Ok(()) => eprintln!("audio output: stalled, opened again on {}", moved.name),
                         Err(e) => eprintln!("audio output: {e}"),
                     }
@@ -998,24 +1017,85 @@ fn start(
     })
 }
 
-// Opens the default output device at its own rate and remembers that
-/// rate, so the decoder can resample to it and rodio never has to.
+/// How much sound the sound card holds ahead on Windows. Asked for
+/// nothing, Windows gives about 10 ms, and any longer hold-up on the thread
+/// that fills it is heard as a stutter: a game loading moves memory around
+/// for tens of milliseconds at a time (43 ms seen as Fortnite opened).
+/// What is heard trails the mixer by this much (`Out::lag`), so lyrics and
+/// a Party allow for it.
+pub const OUTPUT_BUFFER: Duration = Duration::from_millis(if cfg!(windows) { 120 } else { 0 });
+
+/// Opens the default output device at its own rate and remembers that
+/// rate, so the decoder can resample to it and rodio never has to. The
+/// stream is opened here rather than by rodio, which always asks for the
+/// smallest buffer, so it can hold `OUTPUT_BUFFER`.
 fn open_output() -> Result<Output, String> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use rodio::cpal::{BufferSize, SampleFormat};
     let device = rodio::cpal::default_host()
         .default_output_device()
         .ok_or("no output device")?;
     let name = device.name().unwrap_or_default();
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
-    let rate = config.sample_rate().0;
-    let (stream, handle) =
-        OutputStream::try_from_device_config(&device, config).map_err(|e| e.to_string())?;
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let rate = supported.sample_rate().0;
+    let format = supported.sample_format();
+    let mut config = supported.config();
+    let (mixer, source) = rodio::dynamic_mixer::mixer::<f32>(config.channels, rate);
+    // The mixer's output, handed to whichever stream opens.
+    let source = Arc::new(Mutex::new(source));
+    let open = |config: &rodio::cpal::StreamConfig| -> Result<rodio::cpal::Stream, String> {
+        let stream = match format {
+            SampleFormat::F32 => play_into::<f32>(&device, config, source.clone()),
+            SampleFormat::I16 => play_into::<i16>(&device, config, source.clone()),
+            SampleFormat::I32 => play_into::<i32>(&device, config, source.clone()),
+            SampleFormat::U16 => play_into::<u16>(&device, config, source.clone()),
+            other => return Err(format!("sample format {other} not supported")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(stream)
+    };
+    let stream = if OUTPUT_BUFFER.is_zero() {
+        open(&config)?
+    } else {
+        config.buffer_size = BufferSize::Fixed((rate as u64 * OUTPUT_BUFFER.as_millis() as u64 / 1000) as u32);
+        // A device that won't hold that much plays with what it offers.
+        open(&config).or_else(|_| {
+            config.buffer_size = BufferSize::Default;
+            open(&config)
+        })?
+    };
     Ok(Output {
         _stream: stream,
-        handle,
+        mixer,
         rate,
         name,
     })
+}
+
+/// A stream on `device` filled from the mixer, in the device's sample type.
+fn play_into<T>(
+    device: &rodio::cpal::Device,
+    config: &rodio::cpal::StreamConfig,
+    source: Arc<Mutex<rodio::dynamic_mixer::DynamicMixer<f32>>>,
+) -> Result<rodio::cpal::Stream, String>
+where
+    T: rodio::cpal::SizedSample + rodio::cpal::FromSample<f32>,
+{
+    use rodio::cpal::traits::DeviceTrait;
+    // Only this stream's callback ever takes the lock.
+    device
+        .build_output_stream::<T, _, _>(
+            config,
+            move |data: &mut [T], _| {
+                let mut source = source.lock().unwrap_or_else(|e| e.into_inner());
+                for d in data.iter_mut() {
+                    *d = T::from_sample(source.next().unwrap_or(0.0));
+                }
+            },
+            |e| eprintln!("audio output: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())
 }
 
 /// Whether the output device closes while paused (see `Command::Pause`):
@@ -1024,8 +1104,8 @@ const CLOSE_WHEN_PAUSED: bool = cfg!(target_os = "android");
 
 /// An open output device.
 struct Output {
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    _stream: rodio::cpal::Stream,
+    mixer: Arc<DynamicMixerController<f32>>,
     /// The device's own sample rate.
     rate: u32,
     /// Its name, to notice when the system default changes.
@@ -1274,8 +1354,26 @@ fn wait_to_retry(shared: &Shared) {
 
 impl Read for HttpSource {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let asked = timing::on().then(Instant::now);
         let mut buffer = self.shared.buffer.lock().unwrap();
+        if let Some(asked) = asked {
+            let wait = asked.elapsed();
+            if wait > Duration::from_millis(2) {
+                timing::note(format!("stream lock waited {:.1} ms", wait.as_secs_f64() * 1000.0));
+            }
+        }
+        let started = asked;
+        let mut waited = false;
         loop {
+            // Woken by the download: how long the sound waited for it.
+            if waited {
+                if let Some(started) = started {
+                    timing::note(format!(
+                        "stream ran dry, waited {:.1} ms for the download",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ));
+                }
+            }
             let available = buffer.data.len() as u64;
             if self.position < available {
                 let start = self.position as usize;
@@ -1291,6 +1389,91 @@ impl Read for HttpSource {
                 return Ok(0);
             }
             buffer = self.shared.ready.wait(buffer).unwrap();
+            waited = true;
+        }
+    }
+}
+
+/// A log of how the sound card's thread keeps up, to track down stutter:
+/// every slow or late chunk as it happens, and once a minute the worst
+/// seen. Off, and nearly free, unless TONEARM_AUDIO_LOG names a file.
+mod timing {
+    use std::io::Write;
+    use std::sync::mpsc::{self, Sender};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    static LOG: OnceLock<Option<Sender<String>>> = OnceLock::new();
+
+    fn log() -> Option<&'static Sender<String>> {
+        LOG.get_or_init(|| {
+            let path = std::env::var_os("TONEARM_AUDIO_LOG")?;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+            let (tx, rx) = mpsc::channel::<String>();
+            // Written on a thread of its own: the sound card's never waits on a disk.
+            std::thread::Builder::new()
+                .name("audio-log".into())
+                .spawn(move || {
+                    for line in rx {
+                        let _ = writeln!(file, "{line}");
+                        let _ = file.flush();
+                    }
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+    }
+
+    pub fn on() -> bool {
+        log().is_some()
+    }
+
+    pub fn note(line: String) {
+        if let Some(tx) = log() {
+            let _ = tx.send(format!("{} {line}", chrono::Local::now().format("%H:%M:%S%.3f")));
+        }
+    }
+
+    fn ms(d: Duration) -> f64 {
+        d.as_secs_f64() * 1000.0
+    }
+
+    /// The worst of the last minute, for the minute's summary line.
+    #[derive(Default)]
+    pub struct Worst {
+        since: Option<Instant>,
+        chunks: u32,
+        wait: Duration,
+        fill: Duration,
+        gap: Duration,
+    }
+
+    impl Worst {
+        /// One chunk: asked for after the last ended at `last`, the mixer's
+        /// lock got at `got`, filled by `done`. A wait is the lock held
+        /// elsewhere; a fill is decoding and mixing; a gap is the sound
+        /// card asking late (a chunk is about 5 ms of sound).
+        pub fn note(&mut self, last: Option<Instant>, asked: Instant, got: Instant, done: Instant) {
+            let wait = got - asked;
+            let fill = done - got;
+            // Longer than a second is a pause, not a stall.
+            let gap = last.map(|l| asked - l).filter(|g| *g < Duration::from_secs(1)).unwrap_or_default();
+            if wait > Duration::from_millis(2) || fill > Duration::from_millis(4) || gap > Duration::from_millis(30) {
+                note(format!("slow chunk: lock {:.1} ms, fill {:.1} ms, asked {:.1} ms after the last", ms(wait), ms(fill), ms(gap)));
+            }
+            self.chunks += 1;
+            self.wait = self.wait.max(wait);
+            self.fill = self.fill.max(fill);
+            self.gap = self.gap.max(gap);
+            let since = *self.since.get_or_insert(done);
+            if done - since >= Duration::from_secs(60) {
+                note(format!(
+                    "minute: {} chunks, worst lock {:.1} ms, fill {:.1} ms, gap {:.1} ms",
+                    self.chunks, ms(self.wait), ms(self.fill), ms(self.gap)
+                ));
+                *self = Worst { since: Some(done), ..Worst::default() };
+            }
         }
     }
 }
@@ -1412,7 +1595,7 @@ fn engine_casts_and_comes_back() {
     std::thread::sleep(Duration::from_millis(200));
     let back = pos();
     wait("plays here again", &|| pos() > back + 300);
-    assert_eq!(s.lag_ms.load(Ordering::SeqCst), 0);
+    assert_eq!(s.lag_ms.load(Ordering::SeqCst), OUTPUT_BUFFER.as_millis() as u64);
     assert_eq!(s.state.load(Ordering::SeqCst), PLAYING);
     pipe.close();
     audio.stop();
