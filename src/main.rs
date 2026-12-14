@@ -6372,14 +6372,15 @@ impl App {
         if !found.synced {
             return;
         }
-        let lines: Vec<(usize, String)> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.kind == 0)
-            .map(|(index, row)| (index, row.text.to_string()))
-            .collect();
+        // The lines under lines (kind 4) blur too, at their smaller size.
         let scale = self.ui.window().scale_factor();
         let px = self.ui.get_lyrics_font() * scale;
+        let lines: Vec<(usize, String, f32)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.kind == 0 || row.kind == 4)
+            .map(|(index, row)| (index, row.text.to_string(), if row.kind == 4 { px * 0.6 } else { px }))
+            .collect();
         std::thread::spawn(move || {
             // Light and heavy blur, as standard deviations in pixels.
             let (light, heavy) = (1.2 * scale, 3.2 * scale);
@@ -6387,9 +6388,9 @@ impl App {
             for chunk in lines.chunks(6) {
                 let drawn: Vec<_> = chunk
                     .iter()
-                    .filter_map(|(index, text)| {
-                        let soft = blur::render(text, px, light, margin)?;
-                        let softer = blur::render(text, px, heavy, margin)?;
+                    .filter_map(|(index, text, px)| {
+                        let soft = blur::render(text, *px, light, margin)?;
+                        let softer = blur::render(text, *px, heavy, margin)?;
                         Some((*index, soft, softer))
                     })
                     .collect();
@@ -8759,6 +8760,8 @@ fn main() -> Result<(), slint::PlatformError> {
                             ui.get_nav() != 3
                                 && ui.get_nav() != 5
                                 && !ui.get_overlay_open()
+                                // Full screen Now playing covers it.
+                                && !ui.get_np_expanded()
                                 && at.x >= p.x
                                 && at.x < p.x + ui.get_page_w()
                                 && at.y >= p.y

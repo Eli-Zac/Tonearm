@@ -5344,6 +5344,12 @@ component SideHeading inherits Rectangle {
     }
 }
 
+// A point on a cover's border, for the light running round it.
+struct EdgeAt {
+    x: length,
+    y: length,
+}
+
 // The mix animation: the two covers side by side, as a mid-mix Now
 // playing has it, with light sweeping beneath them like stage lights and
 // light running round their borders. The side panel and the full
@@ -5452,7 +5458,8 @@ component MixCovers inherits Rectangle {
         height: parent.height + (parent.ch - parent.height) * parent.oe;
         border-radius: root.corner-full + (root.corner - root.corner-full) * min(1, parent.oe);
         clip: true;
-        opacity: 1 - clamp(parent.ol, 0, 1);
+        // Fading as it slides off the left edge, rather than cut there.
+        opacity: (1 - clamp(parent.ol, 0, 1)) * clamp(1 + self.x / max(self.width, 1px), 0, 1);
         if root.fade-has-art: Image {
             width: 100%;
             height: 100%;
@@ -5479,6 +5486,8 @@ component MixCovers inherits Rectangle {
     Rectangle {
         x: (parent.width + 24px) + (parent.rx - parent.width - 24px) * parent.ie - parent.rx * parent.il;
         y: parent.cy - parent.cy * min(1, parent.il);
+        // Fading in as it slides in over the right edge, rather than cut there.
+        opacity: clamp((parent.width - self.x) / max(self.width, 1px), 0, 1);
         // Never past full size, which would spill out
         // of the cover's place.
         width: parent.c + (parent.width - parent.c) * min(1, parent.il);
@@ -5509,63 +5518,102 @@ component MixCovers inherits Rectangle {
             border-color: #ffffff.with-alpha(0.14 * root.hold);
         }
     }
-    // Light running round each cover's border, a lap
-    // every 2.6 s, half a lap apart: a bright head with
-    // a glow and a tail of light fading behind it.
+    // Light running round each cover's border, a lap every 2.6 s, half a
+    // lap apart: a bright head with a glow, and a tail of light fading
+    // behind it, drawn as short strokes along the border, each a little
+    // thinner and fainter, so it is one smooth line at any size.
+    property <length> o-r: root.corner-full + (root.corner - root.corner-full) * min(1, root.oe);
+    property <length> i-r: root.corner + (root.corner-full - root.corner) * min(1, root.il);
+    property <float> lap: root.t / 2.6;
+    // The point a fraction u round cover k's border (0 the one going out,
+    // 1 the one coming in), as drawn now.
+    pure function edge-of(k: int, u: float) -> EdgeAt {
+        if k == 0 {
+            return root.edge-at(root.ox, root.oy, root.ow, root.oh, root.o-r, u);
+        }
+        return root.edge-at(root.ix, root.iy, root.iw, root.ih, root.i-r, u);
+    }
+    // Round a box's border clockwise from its top side's start, following
+    // the rounded corners: four sides and four quarter circles.
+    pure function edge-at(x0: length, y0: length, bw: length, bh: length, r: length, u: float) -> EdgeAt {
+        return root.edge-on(x0, y0, bw, bh, r, max(0px, bw - 2 * r), max(0px, bh - 2 * r), r * 1.5708,
+            mod(u + 10, 1.0) * (2 * max(0px, bw - 2 * r) + 2 * max(0px, bh - 2 * r) + 4 * r * 1.5708));
+    }
+    pure function edge-on(x0: length, y0: length, bw: length, bh: length, r: length, sa: length, sb: length, q: length, l: length) -> EdgeAt {
+        if l < sa {
+            return { x: x0 + r + l, y: y0 };
+        }
+        if l < sa + q {
+            return root.round-at(x0 + bw - r, y0 + r, r, (l - sa) / max(r, 0.01px) * 1rad);
+        }
+        if l < sa + q + sb {
+            return { x: x0 + bw, y: y0 + r + (l - sa - q) };
+        }
+        if l < sa + 2 * q + sb {
+            return root.round-at(x0 + bw - r, y0 + bh - r, r, 90deg + (l - sa - q - sb) / max(r, 0.01px) * 1rad);
+        }
+        if l < 2 * sa + 2 * q + sb {
+            return { x: x0 + bw - r - (l - sa - 2 * q - sb), y: y0 + bh };
+        }
+        if l < 2 * sa + 3 * q + sb {
+            return root.round-at(x0 + r, y0 + bh - r, r, 180deg + (l - 2 * sa - 2 * q - sb) / max(r, 0.01px) * 1rad);
+        }
+        if l < 2 * sa + 3 * q + 2 * sb {
+            return { x: x0, y: y0 + bh - r - (l - 2 * sa - 3 * q - sb) };
+        }
+        return root.round-at(x0 + r, y0 + r, r, 270deg + (l - 2 * sa - 3 * q - 2 * sb) / max(r, 0.01px) * 1rad);
+    }
+    // A point on a corner's quarter circle, at an angle clockwise from up.
+    pure function round-at(cx: length, cy: length, r: length, a: angle) -> EdgeAt {
+        return { x: cx + r * sin(a), y: cy - r * cos(a) };
+    }
     if root.hold > 0.01: Rectangle {
         opacity: root.hold;
-        for i in 40: Rectangle {
-            property <int> k: i >= 20 ? 1 : 0;
-            property <int> j: mod(i, 20);
-            property <float> fade: 1 - self.j / 20;
-            property <length> x0: self.k == 0 ? root.ox : root.ix;
-            property <length> y0: self.k == 0 ? root.oy : root.iy;
-            property <length> bw: self.k == 0 ? root.ow : root.iw;
-            property <length> bh: self.k == 0 ? root.oh : root.ih;
-            property <float> u: mod(root.t / 2.6 + self.k * 0.5 - self.j * 0.006 + 10, 1.0);
-            // Round the cover's corners as drawn, so the
-            // light follows the rounding: four sides and
-            // four quarter circles, clockwise from the
-            // top left side's start.
-            property <length> r: self.k == 0 ? root.corner-full + (root.corner - root.corner-full) * min(1, root.oe) : root.corner + (root.corner-full - root.corner) * min(1, root.il);
-            property <length> sa: max(0px, self.bw - 2 * self.r);
-            property <length> sb: max(0px, self.bh - 2 * self.r);
-            property <length> q: self.r * 1.5708;
-            property <length> l: self.u * (2 * self.sa + 2 * self.sb + 4 * self.q);
-            property <length> e1: self.sa;
-            property <length> e2: self.e1 + self.q;
-            property <length> e3: self.e2 + self.sb;
-            property <length> e4: self.e3 + self.q;
-            property <length> e5: self.e4 + self.sa;
-            property <length> e6: self.e5 + self.q;
-            property <length> e7: self.e6 + self.sb;
-            // How far round the corner it is in, when in one.
-            property <angle> th: (self.l < self.e2 ? self.l - self.e1 : self.l < self.e4 ? self.l - self.e3 : self.l < self.e6 ? self.l - self.e5 : self.l - self.e7) / max(self.r, 0.01px) * 1rad;
-            property <length> px: self.l < self.e1 ? self.x0 + self.r + self.l
-                : self.l < self.e2 ? self.x0 + self.bw - self.r + self.r * sin(self.th)
-                : self.l < self.e3 ? self.x0 + self.bw
-                : self.l < self.e4 ? self.x0 + self.bw - self.r + self.r * cos(self.th)
-                : self.l < self.e5 ? self.x0 + self.bw - self.r - (self.l - self.e4)
-                : self.l < self.e6 ? self.x0 + self.r - self.r * sin(self.th)
-                : self.l < self.e7 ? self.x0
-                : self.x0 + self.r - self.r * cos(self.th);
-            property <length> py: self.l < self.e1 ? self.y0
-                : self.l < self.e2 ? self.y0 + self.r - self.r * cos(self.th)
-                : self.l < self.e3 ? self.y0 + self.r + (self.l - self.e2)
-                : self.l < self.e4 ? self.y0 + self.bh - self.r + self.r * sin(self.th)
-                : self.l < self.e5 ? self.y0 + self.bh
-                : self.l < self.e6 ? self.y0 + self.bh - self.r + self.r * cos(self.th)
-                : self.l < self.e7 ? self.y0 + self.bh - self.r - (self.l - self.e6)
-                : self.y0 + self.r - self.r * sin(self.th);
-            property <length> size: self.j == 0 ? root.c * 0.16 : 1.5px + 2.5px * self.fade;
+        // Ten strokes behind each head, together an eighth of a lap.
+        for s in 20: Path {
+            property <int> k: s >= 10 ? 1 : 0;
+            property <int> j: mod(s, 10);
+            property <float> fade: 1 - self.j / 10;
+            property <float> u: root.lap + self.k * 0.5 - self.j * 0.012;
+            property <EdgeAt> p0: root.edge-of(self.k, self.u);
+            property <EdgeAt> p1: root.edge-of(self.k, self.u - 0.004);
+            property <EdgeAt> p2: root.edge-of(self.k, self.u - 0.008);
+            property <EdgeAt> p3: root.edge-of(self.k, self.u - 0.012);
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            stroke: #ffffff.with-alpha(0.9 * self.fade * self.fade);
+            stroke-width: 1.5px + 2.5px * self.fade;
+            MoveTo {
+                x: parent.p0.x / 1px;
+                y: parent.p0.y / 1px;
+            }
+            LineTo {
+                x: parent.p1.x / 1px;
+                y: parent.p1.y / 1px;
+            }
+            LineTo {
+                x: parent.p2.x / 1px;
+                y: parent.p2.y / 1px;
+            }
+            LineTo {
+                x: parent.p3.x / 1px;
+                y: parent.p3.y / 1px;
+            }
+        }
+        // The heads' glow.
+        for k in 2: Rectangle {
+            property <EdgeAt> p: root.edge-of(k, root.lap + k * 0.5);
+            property <length> size: root.c * 0.16;
             width: self.size;
             height: self.size;
-            x: self.px - self.size / 2;
-            y: self.py - self.size / 2;
+            x: self.p.x - self.size / 2;
+            y: self.p.y - self.size / 2;
             border-radius: self.size / 2;
-            background: self.j == 0
-                ? @radial-gradient(circle, #ffffffd0 0%, #ffffff40 30%, #ffffff00 70%)
-                : #ffffff.with-alpha(0.9 * self.fade * self.fade);
+            background: @radial-gradient(circle, #ffffffd0 0%, #ffffff40 30%, #ffffff00 70%);
         }
     }
 }
@@ -16104,7 +16152,7 @@ export component AppWindow inherits Window {
                     * clamp((lyrics-view.height - self.top - self.height + self.half) / (self.half + 28px), 0, 1);
                 // Synced lines go out of focus with distance from the one
                 // being sung: 0 sharp, 1 a little, 2 a lot.
-                property <float> blur: root.lyrics-synced && !root.lyrics-free && row.kind == 0 && distance > 1 ? min(2, 0.6 * (distance - 1)) : 0;
+                property <float> blur: root.lyrics-synced && !root.lyrics-free && (row.kind == 0 || row.kind == 4) && distance > 1 ? min(2, 0.6 * (distance - 1)) : 0;
                 animate blur { duration: 400ms; easing: ease-out; }
                 // The sung line grows.
                 property <float> grow: active && row.kind == 0 ? root.lyrics-grow : 1;
@@ -16184,19 +16232,24 @@ export component AppWindow inherits Window {
                         soft-height: row.soft-height;
                     }
                 }
-                if row.kind == 4: Text {
-                    font-family: "Figtree";
+                // The line under a line (its translation, or a second
+                // line), out of focus with it.
+                if row.kind == 4: BlurText {
                     x: 20px;
                     y: -lyric-row.shift;
                     width: parent.width - 40px;
                     height: parent.height;
                     text: row.text;
-                    color: Theme.text;
+                    text-color: Theme.text;
                     opacity: lyric-row.fade * lyric-row.edge * 0.7;
                     font-size: root.lyrics-synced ? lyric-row.backing-font : 14px;
-                    font-weight: 600;
-                    horizontal-alignment: lyric-row.side;
-                    vertical-alignment: TextVerticalAlignment.top;
+                    font-weight: 700;
+                    align: lyric-row.side;
+                    level: lyric-row.blur;
+                    soft: row.soft;
+                    softer: row.softer;
+                    soft-pad: row.soft-pad;
+                    soft-height: row.soft-height;
                 }
                 if (row.kind == 0 || row.kind == 4) && root.lyrics-synced: TouchArea {
                     y: -lyric-row.shift;
@@ -16456,18 +16509,22 @@ export component AppWindow inherits Window {
         }
         // How the mix just heard was, in one tap, after the heart and
         // centred on it; gone after 20 seconds.
-        rate-strip := HorizontalLayout {
-            // Fades in sliding a little from the heart, and back out.
-            x: 78px + info-width + 48px - 8px * (1 - rating);
+        // Fades in sliding a little from the heart, and back out: on a box
+        // round the row, as a layout draws nothing and takes no opacity.
+        Rectangle {
+            x: 78px + info-width + 48px - 12px * (1 - rating);
             y: (parent.height - self.height) / 2;
+            width: rate-strip.preferred-width;
             height: 32px;
-            spacing: 6px;
             opacity: rating;
             visible: rating > 0;
-            for r in [{ key: "good", label: "Good mix" }, { key: "early", label: "Early" }, { key: "late", label: "Late" }, { key: "beats", label: "Beats off" }]: PillButton {
-                small: true;
-                text: r.label;
-                clicked => { root.rate(r.key); }
+            rate-strip := HorizontalLayout {
+                spacing: 6px;
+                for r in [{ key: "good", label: "Good mix" }, { key: "early", label: "Early" }, { key: "late", label: "Late" }, { key: "beats", label: "Beats off" }]: PillButton {
+                    small: true;
+                    text: r.label;
+                    clicked => { root.rate(r.key); }
+                }
             }
         }
         if bar-line != "": Text {
