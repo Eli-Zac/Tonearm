@@ -34,7 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -53,6 +53,9 @@ import uniffi.tonearm_android.Tonearm as Core
 object QuickAccess {
     var version by mutableIntStateOf(0)
         private set
+    /** A tile is held: the page under Quick access stands still. */
+    var holding by mutableStateOf(false)
+        internal set
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     /** From any thread: the count moves on the main one. */
     fun changed() { main.post { version++ } }
@@ -99,10 +102,15 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     val tiles = dropped ?: first
     if (tiles.isEmpty()) return
     val drag = remember { TileDrag() }
+    val holding = drag.active
+    SideEffect { QuickAccess.holding = holding }
+    DisposableEffect(Unit) { onDispose { QuickAccess.holding = false } }
     val scope = rememberCoroutineScope()
     val view = androidx.compose.ui.platform.LocalView.current
-    // Where the shelf is in the window, for the held tile's raised copy.
+    // Where the shelf is in the window, for the held tile's raised copy,
+    // and how wide, for a hold at either side to turn the page.
     var origin by remember { mutableStateOf(Offset.Zero) }
+    var shelfWidth by remember { mutableFloatStateOf(0f) }
     val pinnedCount = tiles.indexOfFirst { !it.pinned }.let { if (it < 0) tiles.size else it }
     fun drop() {
         val a = drag.from
@@ -135,25 +143,70 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
     var renaming by remember { mutableStateOf(false) }
     // Rows on the first page: a folder opens over exactly that much room.
     val rows = ((minOf(tiles.size, PER_PAGE) + 2) / 3).coerceAtLeast(1)
-    Box(Modifier.fillMaxWidth().onGloballyPositioned { origin = it.positionInWindow() }) {
+    val pager = rememberPagerState { pages }
+    // The held tile aims among the tiles of the page shown, whichever page
+    // it was picked up on.
+    fun aimNow() {
+        val lo = pager.currentPage * PER_PAGE
+        val hi = minOf(lo + PER_PAGE, tiles.size)
+        drag.aim(
+            lo until minOf(hi, pinnedCount), lo until hi,
+            { tiles.getOrNull(it)?.folder != null }, tiles.getOrNull(drag.from)?.folder != null,
+        )
+    }
+    // Held a moment at either side, the shelf turns to the page that way,
+    // and again after another moment there.
+    val edge = with(LocalDensity.current) { 36.dp.toPx() }
+    LaunchedEffect(drag.active) {
+        var side = 0
+        var since = 0L
+        while (drag.active) {
+            val x = drag.finger.x - origin.x
+            val now = android.os.SystemClock.uptimeMillis()
+            val at = when {
+                x < edge -> -1
+                x > shelfWidth - edge -> 1
+                else -> 0
+            }
+            if (at != side) {
+                side = at
+                since = now
+            }
+            val to = pager.currentPage + side
+            if (side != 0 && to in 0 until pages && now - since > 450) {
+                pager.animateScrollToPage(to)
+                since = android.os.SystemClock.uptimeMillis()
+                aimNow()
+            }
+            kotlinx.coroutines.delay(40)
+        }
+    }
+    Box(
+        Modifier.fillMaxWidth().onGloballyPositioned {
+            origin = it.positionInWindow()
+            shelfWidth = it.size.width.toFloat()
+        },
+    ) {
         Column(Modifier.fillMaxWidth()) {
             // As every shelf's title (`shelf` in Ui.kt).
             Title(
                 "Quick access", size = 20.sp, weight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 10.dp),
             )
-            val pager = rememberPagerState { pages }
             HorizontalPager(
                 pager,
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 pageSpacing = 12.dp,
                 verticalAlignment = Alignment.Top,
-                // A held tile stays on its page.
+                // A held tile turns the pages itself, from either side.
                 userScrollEnabled = !drag.active,
+                // Every page stays while a tile is held: the page it was
+                // picked up on keeps its finger when turned away, and the
+                // others know where their tiles are.
+                beyondViewportPageCount = if (drag.active) pages else 0,
             ) { page ->
                 val lo = page * PER_PAGE
                 val onPage = tiles.drop(lo).take(PER_PAGE)
-                val pageTiles = lo until lo + onPage.size
                 val pinnedHere = lo until minOf(lo + onPage.size, pinnedCount)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     onPage.chunked(3).forEachIndexed { r, row ->
@@ -174,12 +227,16 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
                                 val grow by animateFloatAsState(if (n == drag.into) 1.08f else 1f, label = "folder grow")
                                 // Measured unmoved, the card slides inside.
                                 Box(
-                                    Modifier.weight(1f).onGloballyPositioned { drag.cells[n] = it.boundsInWindow() }
+                                    // Whole, not clipped: a tile half off the
+                                    // shelf while its page turns keeps its place.
+                                    Modifier.weight(1f).onGloballyPositioned {
+                                        drag.cells[n] = Rect(it.positionInWindow(), it.size.toSize())
+                                    }
                                         .then(
                                             if (!held) Modifier else Modifier.tileDrag(
                                                 drag, n,
                                                 onHold = { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) },
-                                                onMove = { drag.aim(pinnedHere, pageTiles, { tiles.getOrNull(it)?.folder != null }, folder != null) },
+                                                onMove = { aimNow() },
                                                 onStill = { menu() },
                                                 onDrop = { drop() },
                                             ),
@@ -236,8 +293,8 @@ fun QuickAccessShelf(core: Core, actions: Actions) {
             val lifted = Modifier
                 .offset {
                     IntOffset(
-                        (heldCell.left - origin.x + drag.moved.x).roundToInt(),
-                        (heldCell.top - origin.y + drag.moved.y).roundToInt(),
+                        (drag.finger.x - drag.grab.x - origin.x).roundToInt(),
+                        (drag.finger.y - drag.grab.y - origin.y).roundToInt(),
                     )
                 }
                 .width(width)
@@ -288,8 +345,8 @@ private class OpenFolder(val folder: QuickFolder, val origin: TransformOrigin)
  * finger, and the tiles between it and where it would land slide along to
  * open its place. Held over the middle of a folder, the folder grows a
  * little and a drop puts the pin in it. Let go without moving, it gives
- * the tile's menu, as a long press did. Only among the pinned tiles of one
- * page.
+ * the tile's menu, as a long press did. Among the pinned tiles of every
+ * page: held at either side, the shelf turns to the next page.
  */
 private class TileDrag {
     /** The tile held, where it would land and the folder it would drop
@@ -297,8 +354,12 @@ private class TileDrag {
     var from by mutableIntStateOf(-1)
     var to by mutableIntStateOf(-1)
     var into by mutableIntStateOf(-1)
-    /** How far the finger has moved since the hold. */
-    var moved by mutableStateOf(Offset.Zero)
+    /** The finger in the window, where it held the tile, and where in the
+     *  tile it took hold: kept in the window, so it stays right while the
+     *  pages slide under a still finger. */
+    var finger by mutableStateOf(Offset.Zero)
+    var start = Offset.Zero
+    var grab = Offset.Zero
     /** Each tile's place in the window, by tile number. */
     val cells = mutableStateMapOf<Int, Rect>()
     /** Until when taps open nothing: through a hold, and the tap that can
@@ -327,8 +388,8 @@ private class TileDrag {
      *  [pinned] (the page's pinned tiles); [folderAt] says which tiles are
      *  folders, [isFolder] whether the held one is. */
     fun aim(pinned: IntRange, page: IntRange, folderAt: (Int) -> Boolean, isFolder: Boolean) {
-        val start = cells[from] ?: return
-        val at = start.center + moved
+        if (from < 0) return
+        val at = finger
         val over = page.firstOrNull { cells[it]?.contains(at) == true }
         val cell = over?.let { cells[it] }
         if (over != null && cell != null && over != from && !isFolder && folderAt(over) &&
@@ -346,13 +407,12 @@ private class TileDrag {
         from = -1
         to = -1
         into = -1
-        moved = Offset.Zero
     }
 }
 
 /** A pinned tile's side of a [TileDrag]: a long press holds it, and
  *  [onDrop] is told where it went once let go, or [onStill] when it was let
- *  go where it was held (a finger wandering off and back included).
+ *  go without ever moving off (one carried away and back is put down).
  *  The callbacks are read as they are now at each step: caught when the
  *  gesture started listening, a tile moved by an earlier drop kept the
  *  menu of the tile that was there before. */
@@ -373,27 +433,34 @@ private fun Modifier.tileDrag(
         val slop = 12.dp.toPx()
         var far = false
         detectDragGesturesAfterLongPress(
-            onDragStart = {
+            onDragStart = { at ->
                 drag.reset()
                 drag.from = tile
                 drag.to = tile
                 drag.quietUntil = Long.MAX_VALUE
+                drag.grab = at
+                drag.finger = (drag.cells[tile]?.topLeft ?: Offset.Zero) + at
+                drag.start = drag.finger
                 far = false
                 hold()
             },
-            onDrag = { change, amount ->
+            onDrag = { change, _ ->
                 change.consume()
-                drag.moved += amount
-                if (drag.moved.getDistance() > slop) far = true
+                // The tile's place now, as its page may have turned.
+                drag.finger = (drag.cells[tile]?.topLeft ?: Offset.Zero) + change.position
+                if ((drag.finger - drag.start).getDistance() > slop) far = true
                 move()
             },
             onDragEnd = {
                 drag.hush()
-                if (far && (drag.to != drag.from || drag.into >= 0)) {
-                    dropped()
-                } else {
-                    drag.reset()
-                    still()
+                when {
+                    !far -> {
+                        drag.reset()
+                        still()
+                    }
+                    // Carried off and back to its own place: put down, no menu.
+                    drag.to == drag.from && drag.into < 0 -> drag.reset()
+                    else -> dropped()
                 }
             },
             onDragCancel = {
