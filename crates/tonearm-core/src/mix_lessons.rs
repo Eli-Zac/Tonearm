@@ -110,12 +110,13 @@ pub(crate) fn started(from: &Side, to: &Side, settings: Option<&Settings>, plan:
 }
 
 /// The pair to ask about now, as (old song, new song) titles: from the end
-/// of the mix for `SHOWN`.
-pub fn asking() -> Option<(String, String)> {
+/// of the mix for `SHOWN`, while `playing` (a video id) is still the song
+/// it went into. A song picked by hand drops the question.
+pub fn asking(playing: &str) -> Option<(String, String)> {
     let mut asking = ASKING.lock().unwrap();
     let now = Instant::now();
     match asking.as_ref() {
-        Some(a) if now > a.from_time + SHOWN => {
+        Some(a) if now > a.from_time + SHOWN || a.to.video_id != playing => {
             *asking = None;
             None
         }

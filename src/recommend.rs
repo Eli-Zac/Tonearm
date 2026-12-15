@@ -202,7 +202,7 @@ impl App {
             let playlist = page.header.as_ref().filter(|h| h.editable).and_then(|h| h.playlist_id.clone());
             (item, playlist)
         };
-        let (Some(video_id), Some(playlist)) = (item.video_id.clone(), playlist) else {
+        let (Some(_), Some(playlist)) = (item.video_id.as_ref(), playlist) else {
             return;
         };
         // Out at once, so it cannot be added twice.
@@ -232,7 +232,7 @@ impl App {
         let client = self.client.clone();
         let generation = self.page.borrow().generation;
         self.api.run(move || {
-            let result = client.add_to_playlist_placed(&playlist, &video_id);
+            let result = client.add_song_placed(&playlist, &item);
             on_ui(move |app| match result {
                 Ok(set_video_id) => {
                     app.list_added(generation, id, set_video_id);

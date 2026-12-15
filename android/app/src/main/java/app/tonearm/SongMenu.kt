@@ -353,9 +353,8 @@ private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -
                 MenuEntry(Icons.library, playlist.name) {
                     onClose()
                     val id = playlist.id ?: return@MenuEntry
-                    val video = item.videoId ?: return@MenuEntry
                     host.run {
-                        val place = core.addToPlaylist(id, video)
+                        val place = core.addToPlaylist(id, item)
                         // Its page shows the song: at once if open, else
                         // when next opened.
                         PlaylistAdds.added(id, item, place)

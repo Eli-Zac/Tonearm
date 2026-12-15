@@ -261,6 +261,9 @@ impl App {
                 "video-lyrics" => {
                     self.ui.set_video_lyrics(settings::video_lyrics());
                 }
+                "cover-pulse" => {
+                    self.ui.set_cover_pulse(settings::cover_pulse());
+                }
                 "music-videos" => {
                     self.ui.set_videos_choice(settings::videos());
                     self.restart_canvas();

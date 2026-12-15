@@ -10,6 +10,7 @@ mod detail;
 mod dj_card;
 mod downloading;
 mod frames;
+mod ui_timing;
 mod cover_fade;
 mod home_fade;
 mod friends;
@@ -636,6 +637,8 @@ struct App {
     hand_fade: RefCell<Option<HandFade>>,
     /// Songs' analyses read from the library, by video id.
     analyses: RefCell<HashMap<String, Rc<analysis::Analysis>>>,
+    /// The playing song's bass hits for the pulsing cover, by video id.
+    bass_hits: RefCell<(String, Vec<(f32, f32)>)>,
     /// Songs looked for in the library and not found, so the next tick does
     /// not look again. Cleared for a song when its analysis comes in.
     unanalyzed: RefCell<HashSet<String>>,
@@ -1402,6 +1405,8 @@ impl App {
         self.ui.set_page_tint(slint::Color::from_rgb_u8(0x2b, 0x24, 0x40));
         self.ui.set_loading(true);
         self.ui.set_chips_held(false);
+        self.ui.set_ro_can_lift(false);
+        self.ui.set_page_empty("".into());
         self.ui.set_can_back(self.history.borrow().len() > 1);
         self.ui.set_can_forward(!self.forward.borrow().is_empty());
         self.show_now();
@@ -1560,21 +1565,18 @@ impl App {
             });
             return;
         }
-        // All search results: your Spotify playlists with the name searched
-        // for join YouTube Music's, asked for at the same time.
+        // All search results: your playlists on YouTube Music and Spotify
+        // with the name searched for lead them, asked for at the same time.
         if let Route::Search(query, 0) = &route {
-            let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
             let query = query.clone();
             self.api.run(move || {
-                let spotify = (!cookie.is_empty())
-                    .then(|| std::thread::spawn(move || spotify::playlists_cached(&http, &cookie)));
-                let result = tonearm_core::youtube_songs::search_in(&client, &query, 0);
-                let lists = spotify.and_then(|s| s.join().ok()).and_then(Result::ok);
-                let result = result.map(|mut page| {
-                    if let Some(lists) = lists {
-                        spotify::add_to_search(&mut page, &lists, &query);
-                    }
-                    page
+                let result = std::thread::scope(|scope| {
+                    let yours = scope.spawn(|| tonearm_core::library_search::cards(&client));
+                    let result = tonearm_core::youtube_songs::search_in(&client, &query, 0);
+                    result.map(|mut page| {
+                        tonearm_core::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), &query);
+                        page
+                    })
                 });
                 on_ui(move |app| app.show(generation, result));
             });
@@ -1587,6 +1589,14 @@ impl App {
                 Route::Library => client.browse("FEmusic_library_landing", None),
                 // With an artist's next release, and its own page.
                 Route::Browse { id, params } => tonearm_core::upcoming::browse(&client, id, params.as_deref()),
+                // Playlists: yours that match lead the list.
+                Route::Search(query, 5) => std::thread::scope(|scope| {
+                    let yours = scope.spawn(|| tonearm_core::library_search::cards(&client));
+                    tonearm_core::youtube_songs::search_in(&client, query, 5).map(|mut page| {
+                        tonearm_core::library_search::add_to_tab(&mut page, &yours.join().unwrap_or_default(), query);
+                        page
+                    })
+                }),
                 // All is grouped, and its mixed rows labelled, in `show`.
                 Route::Search(query, tab) => tonearm_core::youtube_songs::search_in(&client, query, *tab),
                 Route::Downloads => Ok(offline::downloads_page()),
@@ -1933,10 +1943,12 @@ impl App {
     /// title says what Tonearm DJ is up to, each second, and Home is fetched
     /// again once they're made.
     fn tick_dj_card(self: &Rc<Self>) {
-        let (showing, done) = (Rc::downgrade(self), Rc::downgrade(self));
+        let (showing, covered, done) = (Rc::downgrade(self), Rc::downgrade(self), Rc::downgrade(self));
         dj_card::start(
             &self.ui,
             move || showing.upgrade().is_some_and(|app| app.page.borrow().items.iter().any(is_dj_making)),
+            // Under full screen Now playing, or the window hidden.
+            move || covered.upgrade().is_some_and(|app| app.ui.get_np_expanded() || app.hidden.get() || app.minimized.get()),
             move || {
                 if let Some(app) = done.upgrade() {
                     if !tonearm_core::dj::is_new_day() {
@@ -2409,8 +2421,16 @@ impl App {
                 }
                 // The Syncs page draws its own rows, so has no shelves.
                 let syncs = self.ui.get_nav() == 6;
-                if page.shelves.is_empty() && first && !detail && !syncs {
-                    self.toast("Nothing here yet");
+                if page.shelves.iter().all(|s| s.items.is_empty()) && first && !detail && !syncs {
+                    match self.page.borrow().query.clone() {
+                        Some(query) => {
+                            // No heading over nothing: the message has the page.
+                            page.shelves.clear();
+                            self.ui.set_page_empty(format!("No results for \u{201c}{query}\u{201d}").into());
+                        }
+                        None if page.shelves.is_empty() => self.toast("Nothing here yet"),
+                        None => {}
+                    }
                 }
                 self.append(page);
             }
@@ -2480,9 +2500,11 @@ impl App {
         }
         self.ui.set_header(data);
         // The user's own playlist: lists offer Edit playlist for it after.
-        if let Some(id) = header.playlist_id.as_deref().filter(|_| header.editable) {
+        if let Some(id) = header.playlist_id.as_deref().filter(|id| header.editable && !id.starts_with(spotify::PREFIX)) {
             menu::remember_own(&format!("VL{}", id.trim_start_matches("VL")));
         }
+        // Its songs can be dragged into Edit order, as its menu offers.
+        self.ui.set_ro_can_lift(header.editable && header.playlist_id.as_deref().is_some_and(|id| id != "LM"));
         self.page.borrow_mut().header = Some(header);
         self.tick_countdown(release_at);
         if let Some(image) = art {
@@ -2626,6 +2648,7 @@ impl App {
                 13 => {
                     t.wrapped += 1;
                     t.wrapped_cards += row.cards.row_count() as i32;
+                    t.wrapped_wide |= row.style == 1;
                 }
                 19 => {}
                 _ => t.others += 1,
@@ -2774,10 +2797,13 @@ impl App {
                 // More of a wrapping grid with no title of its own, straight
                 // after one (Library's later parts): its cards go on in the
                 // same grid, rather than a new one under a half full row.
-                let carry_on = (shelf.layout == Layout::Wrapped && shelf.title.is_empty() && !first)
+                let wide = shelf.layout == Layout::Wide;
+                let carry_on = ((shelf.layout == Layout::Wrapped || wide) && shelf.title.is_empty() && !first)
                     .then(|| {
                         let last = rows.row_count().checked_sub(1)?;
-                        if rows.row_data(last)?.kind != 13 {
+                        let row = rows.row_data(last)?;
+                        // Videos go on only in a grid of videos, cards in one of cards.
+                        if row.kind != 13 || (row.style == 1) != wide {
                             return None;
                         }
                         let page = self.page.borrow();
@@ -2821,12 +2847,14 @@ impl App {
                     kind: match shelf.layout {
                         _ if sign_in => 17,
                         Layout::Grid => 10,
+                        Layout::Wide | Layout::Cards if wrap => 13,
                         Layout::Wide => 11,
-                        Layout::Cards if wrap => 13,
                         Layout::Wrapped => 13,
                         // The phone's big cards; here, cards as any shelf's.
                         Layout::Cards | Layout::Feature => 2,
                     },
+                    // Wrapped videos keep their wide frames.
+                    style: i32::from(wrap && shelf.layout == Layout::Wide),
                     cards: ModelRc::from(cards),
                     ..RowData::default()
                 }); }
@@ -4423,7 +4451,7 @@ impl App {
         }
         self.show_sound();
         // A fullscreen video shows them too, from its captions.
-        if matches!(ui.get_panel(), 2 | 3) || ui.get_video_full() {
+        if matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded() || ui.get_video_full() {
             self.load_lyrics();
         }
         #[cfg(windows)]
@@ -5142,7 +5170,7 @@ impl App {
                 .filter(|(from, to, _)| from == &playing && to == next_id)
                 .map(|(_, _, settings)| *settings);
             // Mixes edited by hand play in a playlist with mix mode on.
-            let saved = if preview.is_none() && mixed_playlist && m.is_mix() { library::played_mix(&playing, next_id) } else { None };
+            let saved = if preview.is_none() && mixed_playlist && m.is_mix() && transition::saved_mixes_play() { library::played_mix(&playing, next_id) } else { None };
             // A mix keeps two voices apart once the songs' synced lyrics are
             // in; asked for now, they plan the mix again as they come.
             if m.is_mix() {
@@ -5946,7 +5974,7 @@ impl App {
             self.ui.set_fade_backdrop(Image::from_rgba8(blur::half(&frame)));
         }
         // The fades over the cover, from this very frame.
-        cover_fade::frame(&self.ui, &frame);
+        ui_timing::time("cover fades", || cover_fade::frame(&self.ui, &frame));
         self.ui.set_track_backdrop(Image::from_rgba8(frame));
     }
 
@@ -6000,7 +6028,7 @@ impl App {
             if since.is_some_and(|at| at.elapsed() < Duration::from_millis(340)) {
                 return;
             }
-            app.show_backdrop();
+            ui_timing::time("backdrop", || app.show_backdrop());
         });
     }
 
@@ -6471,7 +6499,8 @@ impl App {
         self.stealth_tick();
         self.tick_play_status();
         self.show_editor_loading();
-        let rate = tonearm_core::mix_lessons::asking().map(|(a, b)| format!("{a} into {b}")).unwrap_or_default();
+        let playing = self.player.borrow().queue.current().and_then(|item| item.video_id.clone()).unwrap_or_default();
+        let rate = tonearm_core::mix_lessons::asking(&playing).map(|(a, b)| format!("{a} into {b}")).unwrap_or_default();
         if self.ui.get_rate_mix() != rate.as_str() {
             self.ui.set_rate_mix(rate.into());
         }
@@ -6485,9 +6514,10 @@ impl App {
         // music is paused or no one can see it, and decodes nothing meanwhile.
         let seen = !self.minimized.get() && !self.hidden.get();
         self.ui.global::<Now>().set_seen(seen);
-        let cover_seen = seen && self.ui.get_panel() == 3;
-        // The panel's cover is out of sight while the view is expanded.
+        // The panel's cover is out of sight while the view is expanded,
+        // which stays open beside other panels.
         let expanded = self.ui.get_np_expanded();
+        let cover_seen = seen && (self.ui.get_panel() == 3 || expanded);
         // While a Party guest or a Tonearm Connect remote, the song plays on
         // the other device, not this computer's engine (as of the last tick).
         let remote_plays = self.remote_time.lock().unwrap().is_some_and(|(_, playing, _)| playing);
@@ -6624,7 +6654,8 @@ impl App {
         self.mix_row_tick(time as f64 / 1000.0);
 
         self.show_chapter(time as u64);
-        let lyrics_live = (seen && matches!(ui.get_panel(), 2 | 3) || ui.get_video_full()) && self.lyrics.borrow().synced;
+        // Expanded Now playing shows them beside other panels too.
+        let lyrics_live = (seen && (matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded()) || ui.get_video_full()) && self.lyrics.borrow().synced;
         if lyrics_live {
             ui.set_lyrics_time(time as i32);
             let lyrics = self.lyrics.borrow();
@@ -6648,6 +6679,14 @@ impl App {
             } else {
                 ui.set_lyrics_line(-1);
             }
+        }
+
+        // The full screen cover's pulse, half a tick ahead so a hit never
+        // shows late.
+        let pulsing = ui.get_cover_pulse() && seen && expanded && plays;
+        let hit = if pulsing { self.bass_hit(&playing, time + FAST_TICK.as_millis() as u64 / 2) } else { 0.0 };
+        if ui.get_bass_hit() != hit {
+            ui.set_bass_hit(hit);
         }
 
         let mut animating = false;
@@ -6713,6 +6752,7 @@ impl App {
         // A preview's playhead moves smoothly only on the quick tick.
         let fast = animating
             || fading
+            || pulsing
             || (lyrics_live && (state == audio::PLAYING || remote_playing))
             || self.ui.get_mix_previewing()
             || self.ui.get_mix_loading();
@@ -6903,6 +6943,17 @@ impl App {
             }
         }
         self.keep_presence_true(playing);
+    }
+
+    /// How hard the bass of `video_id` hits at `time_ms`, 0 to 1; 0 until
+    /// the song is analysed.
+    fn bass_hit(&self, video_id: &str, time_ms: u64) -> f32 {
+        let mut cached = self.bass_hits.borrow_mut();
+        if cached.0 != video_id {
+            let Some(found) = self.analysis_of(video_id) else { return 0.0 };
+            *cached = (video_id.to_string(), found.bass_hits());
+        }
+        analysis::bass_pulse(&cached.1, time_ms as f32 / 1000.0)
     }
 
     /// Where the player's clock stands, as the playhead shows it, in seconds.
@@ -7716,6 +7767,16 @@ fn probe(args: &[String]) {
         }
         // As the app's All tab: with songs only YouTube's search has.
         "search" => tonearm_core::youtube_songs::search_in(&client, arg(1), 0),
+        // One results tab as the app asks for it: --probe search-tab <tab> <query>
+        // [file], saving YouTube Music's raw answer for the playlists code to file.
+        "search-tab" => {
+            println!("signed in {}", client.signed_in());
+            if !arg(3).is_empty() {
+                let raw = client.raw_search(arg(2), "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU=");
+                let _ = std::fs::write(arg(3), raw.map(|v| v.to_string()).unwrap_or_else(|e| e));
+            }
+            tonearm_core::youtube_songs::search_in(&client, arg(2), arg(1).parse().unwrap_or(5))
+        }
         "suggest" => client.suggest(arg(1)).map(|(queries, items)| {
             for query in &queries {
                 println!("query {query:?}");
@@ -8738,6 +8799,7 @@ fn main() -> Result<(), slint::PlatformError> {
     update::clean_up();
     let ui = AppWindow::new()?;
     frames::install(&ui);
+    ui_timing::install(&ui);
     home_fade::install(&ui);
     cover_fade::install(&ui);
     output_device::watch(&ui);
@@ -8918,6 +8980,7 @@ fn main() -> Result<(), slint::PlatformError> {
         crossfade_automix: Cell::new(tonearm_core::settings::crossfade_automix()),
         hand_fade: RefCell::new(None),
         analyses: RefCell::new(HashMap::new()),
+        bass_hits: RefCell::new((String::new(), Vec::new())),
         unanalyzed: RefCell::new(HashSet::new()),
         planned: RefCell::new(next_song::PlanCache::default()),
         mixed_playlists: RefCell::new(tonearm_core::dj::mixed_playlists()),
@@ -9134,6 +9197,7 @@ translate: Cell::new(load_translate()),
     on!(on_ep_delete, |app| app.edit_playlist_delete());
     on!(on_ro_dragged, |app, from, to| app.reorder_dragged(from as usize, to as usize));
     on!(on_ro_undo, |app| app.reorder_undo());
+    on!(on_ro_lift, |app| app.reorder_open());
     on!(on_ro_discard, |app| app.reorder_discard());
     on!(on_ro_save, |app| app.reorder_save());
     on!(on_new_mix, |app| app.mix_show());
@@ -9275,6 +9339,11 @@ translate: Cell::new(load_translate()),
     on!(on_stealth_off_changed, |app, choice| app.stealth_off_changed(choice));
     on!(on_mix_dragged, |app, side, seconds, exact| app.mix_dragged(side, seconds as f64, exact));
     on!(on_translate_choice_changed, |app, choice| app.set_translate_choice(choice));
+    on!(on_cover_pulse_changed, |app, on| {
+        app.ui.set_cover_pulse(on);
+        app.disk.run(move || tonearm_core::settings::set_cover_pulse(on));
+        app.sync_settings_soon();
+    });
     on!(on_video_lyrics_changed, |app, on| {
         app.ui.set_video_lyrics(on);
         app.disk.run(move || tonearm_core::settings::set_video_lyrics(on));
@@ -9310,6 +9379,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_crossfade_type_choice(tonearm_core::settings::crossfade_type() as i32);
     app.ui.set_translate_choice(app.translate.get() as i32);
     app.ui.set_video_lyrics(tonearm_core::settings::video_lyrics());
+    app.ui.set_cover_pulse(tonearm_core::settings::cover_pulse());
     app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());
     app.ui.set_videos_choice(tonearm_core::settings::videos());
@@ -9355,7 +9425,7 @@ translate: Cell::new(load_translate()),
     let weak = Rc::downgrade(&app);
     app.timer.start(TimerMode::Repeated, SLOW_TICK, move || {
         if let Some(app) = weak.upgrade() {
-            app.tick();
+            ui_timing::time("tick", || app.tick());
         }
     });
 

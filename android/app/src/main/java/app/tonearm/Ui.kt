@@ -2477,6 +2477,9 @@ fun PageView(
     /** The list's scroll, when the page sits under a header of the
      *  screen's own (Search's box and tabs) that fades it. */
     listState: LazyListState? = null,
+    /** Said in the middle of the page when it loads with nothing on it:
+     *  a search that found nothing. */
+    empty: String? = null,
 ) {
     var scrolled by remember(key) { mutableStateOf(false) }
     var shown by remember(key) { mutableStateOf<Page?>(null, referentialEqualityPolicy()) }
@@ -2492,6 +2495,22 @@ fun PageView(
     }
     Box(Modifier.fillMaxSize()) {
         PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, { shown = it }) { scrolled = it }
+        if (empty != null && shown?.shelves?.all { it.items.isEmpty() } == true) {
+            Column(
+                Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    empty, color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Check the spelling, or try another tab.",
+                    color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, textAlign = TextAlign.Center,
+                )
+            }
+        }
         // A page with a bar (`PinnedBar`) fades under it instead: the strip
         // stays clear, never cutting to dark over the art.
         if (underStatusBar) StatusBar(scrolled && shown?.header == null)
@@ -2606,8 +2625,8 @@ private fun PageViewBody(
             val canMix = (header?.canMix == true || spotifyPage != null) && mixId != null
             // Tonearm DJ's mixes always mix.
             val mixLocked = header?.mixLocked == true
-            // The user's own YouTube Music playlist: songs can come out.
-            val canRemove = header?.editable == true && playlistId != null && !(pageId?.startsWith("spotify:") ?: false)
+            // The user's own playlist, on YouTube Music or Spotify: songs can come out.
+            val canRemove = header?.editable == true && playlistId != null
             var removing by remember(key) { mutableStateOf<Item?>(null) }
             // Edit order, from the page's menu: on this page, its song rows
             // with handles and a bar over the list. Null when not editing.
@@ -3208,4 +3227,48 @@ private fun WaveMark(color: Color) {
             drawLine(color, Offset(x, size.height / 2 - half), Offset(x, size.height / 2 + half), bar, StrokeCap.Round)
         }
     }
+}
+
+/**
+ * A seek bar from 0 to 1: shows `value`, tells `onDrag` where the finger
+ * is, and `onDone` when it lets go.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun SeekSlider(
+    value: Float,
+    colors: androidx.compose.material3.SliderColors,
+    modifier: Modifier = Modifier,
+    onDrag: (Float) -> Unit,
+    onDone: () -> Unit,
+) {
+    val state = remember { androidx.compose.material3.SliderState(value) }
+    LaunchedEffect(value) { state.value = value }
+    val done by rememberUpdatedState(onDone)
+    androidx.compose.material3.Slider(
+        state,
+        onValueChange = { state.value = it; onDrag(it) },
+        modifier = modifier,
+        onValueChangeFinished = { done() },
+        colors = colors,
+    )
+}
+
+/**
+ * A text field's own text, kept in step with `value`: what is typed goes
+ * to `onChange`, and a value changed from outside (cleared, filled in)
+ * comes into the field.
+ */
+@Composable
+internal fun rememberFieldText(value: String, onChange: (String) -> Unit): androidx.compose.foundation.text.input.TextFieldState {
+    val state = androidx.compose.foundation.text.input.rememberTextFieldState(value)
+    val changed by rememberUpdatedState(onChange)
+    val latest by rememberUpdatedState(value)
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { if (it != latest) changed(it) }
+    }
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) state.edit { replace(0, length, value) }
+    }
+    return state
 }

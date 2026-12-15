@@ -289,6 +289,8 @@ export struct RowTally {
     // kind 13, and every card in them.
     wrapped: int,
     wrapped-cards: int,
+    // Those cards are music videos' wide ones (kind 13 style 1).
+    wrapped-wide: bool,
     others: int,
 }
 
@@ -747,6 +749,19 @@ component Pulse {
         interval: 16ms;
         running: root.running && Now.seen;
         triggered => { root.phase = mod(root.phase + 16ms / root.period, 1); }
+    }
+}
+
+// Seconds for a slow drift, such as a glow, that can run for minutes.
+// Stepped 30 times a second and held where it is while stopped or out of
+// sight: animation-tick() would redraw the window as fast as it can.
+component DriftClock {
+    in property <bool> running;
+    out property <float> secs;
+    Timer {
+        interval: 33ms;
+        running: root.running && Now.seen;
+        triggered => { root.secs += 0.033; }
     }
 }
 
@@ -1516,7 +1531,7 @@ export global Hero {
     // whose countdown card stands between the meta and the buttons on a
     // narrow page (at the header's right on a wide one, taking no height).
     public pure function height(kind: int, banner: bool, compact: bool, countdown: bool) -> length {
-        return banner ? (compact ? 236px : 300px)
+        return banner ? (compact ? 280px : 400px)
             // Label, title, owner, meta and buttons, with padding.
             : kind == 7 ? (compact ? 200px : 240px)
             // The countdown card's height, with the space above it.
@@ -4406,6 +4421,10 @@ component SongRow inherits Rectangle {
     callback drag(length, length);
     callback drop();
     callback loose();
+    // The user's own playlist outside Edit order: a press that moves up or
+    // down asks for Edit order (`lift`), then carries on as its drag.
+    in property <bool> liftable;
+    callback lift();
     property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
     // The mouse over a button or link inside the row leaves the row's own
     // touch area, so each of those says when it has the mouse too.
@@ -4456,13 +4475,38 @@ component SongRow inherits Rectangle {
     touch := TouchArea {
         y: 0;
         height: root.base;
-        mouse-cursor: root.item.pending ? default : (Scroll.active ? default : pointer);
+        // Picked up by a drag (see `liftable`): its release plays nothing.
+        property <bool> lifting;
+        mouse-cursor: self.lifting ? DragNow.cursor : root.item.pending ? default : (Scroll.active ? default : pointer);
         clicked => {
-            if !root.item.pending { root.activated(); }
+            if !root.item.pending && !self.lifting { root.activated(); }
+            self.lifting = false;
         }
         pointer-event(event) => {
             if !root.item.pending && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.lifting = false;
+            }
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.lifting && root.editing {
+                root.drop();
+            }
+            if event.kind == PointerEventKind.cancel && self.lifting {
+                self.lifting = false;
+                if root.editing { root.loose(); }
+            }
+        }
+        moved => {
+            if self.pressed && root.liftable && !self.lifting && abs(self.mouse-y - self.pressed-y) > 6px {
+                self.lifting = true;
+                root.lift();
+                root.begin();
+            }
+            if self.pressed && self.lifting && root.editing {
+                DragNow.x = self.absolute-position.x + self.mouse-x;
+                DragNow.y = self.absolute-position.y + self.mouse-y;
+                root.drag(self.mouse-y - self.pressed-y, self.absolute-position.y + self.pressed-y);
             }
         }
     }
@@ -6619,8 +6663,92 @@ component SongGrid inherits Rectangle {
     }
 }
 
-// A row of music videos: wide frames with a play sign, as YouTube Music
-// shows "Music videos for you".
+// A music video's card: its wide frame with a play sign, and its title and
+// line under it. As Card, the frame lights up 10 pixels around the art and
+// words, so they line up with the page while the hover reaches past.
+export global VideoCards {
+    out property <length> card-w: 288px;
+    out property <length> art-h: self.card-w * 9 / 16;
+    // A card's whole width with its hover margin, and its line's height.
+    out property <length> step: self.card-w + 2 * Edge.card;
+    out property <length> line: self.art-h + 74px;
+}
+
+component VideoCard inherits Rectangle {
+    in property <ItemData> card;
+    callback activated();
+    callback rested();
+    callback menu(length, length);
+    property <length> pad: Edge.card;
+    property <bool> is-now: Now.is-current(card.key);
+    width: VideoCards.step;
+    height: VideoCards.line - 4px;
+    border-radius: 12px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 150ms; }
+    Timer {
+        interval: 350ms;
+        running: (touch.has-hover && !Scroll.active);
+        triggered => { root.rested(); }
+    }
+    Art {
+        x: root.pad;
+        y: root.pad;
+        width: VideoCards.card-w;
+        height: VideoCards.art-h;
+        corner: 10px;
+        source: card.art;
+        has: card.has-art;
+        tile: card.tile;
+    }
+    Rectangle {
+        x: root.pad;
+        y: root.pad;
+        width: VideoCards.card-w;
+        height: VideoCards.art-h;
+        if root.is-now && Now.playing: Bars {
+            tint: #ffffff;
+            running: true;
+        }
+        if !(root.is-now && Now.playing): Icon {
+            text: Icons.play;
+            fill: true;
+            color: #ffffff;
+            font-size: 36px;
+            opacity: (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
+        }
+    }
+    Text {
+        x: root.pad;
+        y: VideoCards.art-h + 20px;
+        width: VideoCards.card-w;
+        text: card.title;
+        color: root.is-now ? Theme.accent : Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    Text {
+        x: root.pad;
+        y: VideoCards.art-h + 42px;
+        width: VideoCards.card-w;
+        text: card.subtitle;
+        color: Theme.dim;
+        font-size: 13px;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// A row of music videos, as YouTube Music shows "Music videos for you".
 component VideoCarousel inherits Rectangle {
     // Home's glows behind, for the edge fades (see EdgeFades).
     in property <bool> glows;
@@ -6631,85 +6759,18 @@ component VideoCarousel inherits Rectangle {
     callback activated(int);
     callback rested(int);
     callback menu(int, length, length);
-    property <length> card-w: 288px;
-    property <length> art-h: self.card-w * 9 / 16;
-    // As Card: the frame lights up 10 pixels around the art and words, so
-    // they line up with the page while the hover reaches past.
-    property <length> pad: Edge.card;
-    height: self.art-h + 74px;
+    height: VideoCards.line;
     clip: true;
     flick := Flickable {
-        content-width: max(self.width, root.cards.length * (root.card-w + 2 * root.pad));
+        content-width: max(self.width, root.cards.length * VideoCards.step);
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
-        for card[i] in root.cards: frame := Rectangle {
-            x: i * (root.card-w + 2 * root.pad);
-            width: root.card-w + 2 * root.pad;
-            height: root.height - 4px;
-            border-radius: 12px;
-            background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
-            animate background { duration: 150ms; }
-            property <bool> is-now: Now.is-current(card.key);
-            Timer {
-                interval: 350ms;
-                running: (touch.has-hover && !Scroll.active);
-                triggered => { root.rested(card.id); }
-            }
-            Art {
-                x: root.pad;
-                y: root.pad;
-                width: root.card-w;
-                height: root.art-h;
-                corner: 10px;
-                source: card.art;
-                has: card.has-art;
-                tile: card.tile;
-            }
-            Rectangle {
-                x: root.pad;
-                y: root.pad;
-                width: root.card-w;
-                height: root.art-h;
-                if frame.is-now && Now.playing: Bars {
-                    tint: #ffffff;
-                    running: true;
-                }
-                if !(frame.is-now && Now.playing): Icon {
-                    text: Icons.play;
-                    fill: true;
-                    color: #ffffff;
-                    font-size: 36px;
-                    opacity: (touch.has-hover && !Scroll.active) || frame.is-now ? 1 : 0.85;
-                }
-            }
-            Text {
-                x: root.pad;
-                y: root.art-h + 20px;
-                width: root.card-w;
-                text: card.title;
-                color: frame.is-now ? Theme.accent : Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                x: root.pad;
-                y: root.art-h + 42px;
-                width: root.card-w;
-                text: card.subtitle;
-                color: Theme.dim;
-                font-size: 13px;
-                overflow: elide;
-            }
-            touch := TouchArea {
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => { root.activated(card.id); }
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                        root.menu(card.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                    }
-                }
-            }
+        for card[i] in root.cards: VideoCard {
+            x: i * VideoCards.step;
+            card: card;
+            activated => { root.activated(card.id); }
+            rested => { root.rested(card.id); }
+            menu(x, y) => { root.menu(card.id, x, y); }
         }
     }
     // Fades out at an edge with more past it, as Carousel does.
@@ -6723,7 +6784,7 @@ component VideoCarousel inherits Rectangle {
     }
     if flick.content-x < 0: IconButton {
         x: 4px;
-        y: root.pad + (root.art-h - 36px) / 2;
+        y: Edge.card + (VideoCards.art-h - 36px) / 2;
         icon: Icons.left;
         size: 20px;
         filled: true;
@@ -6732,7 +6793,7 @@ component VideoCarousel inherits Rectangle {
     }
     if flick.content-x > flick.width - flick.content-width: IconButton {
         x: root.width - 40px;
-        y: root.pad + (root.art-h - 36px) / 2;
+        y: Edge.card + (VideoCards.art-h - 36px) / 2;
         icon: Icons.right;
         size: 20px;
         filled: true;
@@ -6845,15 +6906,10 @@ component DjMaking inherits Rectangle {
     in property <bool> strip;
     property <float> small: root.strip ? 1 : DjCard.small;
     // The glow drifts only while the card is up: the strip holds it where
-    // it was, as following the clock would redraw the window every frame.
+    // it was.
     property <bool> still: root.small >= 1;
-    property <float> held;
-    changed still => {
-        if self.still {
-            self.held = animation-tick() / 1s;
-        }
-    }
-    property <float> secs: root.still ? root.held : animation-tick() / 1s;
+    clock := DriftClock { running: !root.still; }
+    property <float> secs: clock.secs;
     property <float> drift: 0.5 - 0.5 * cos(secs * 180deg / 9);
     // The deck: as tall as the card, at its right, in 112 units. In the
     // strip it's a little bigger than the strip, the record centred down it.
@@ -7159,34 +7215,48 @@ component Carousel inherits Rectangle {
 // in place of the style's own. Drag it, or click above or below it to jump.
 // A page's only row of cards, wrapped onto as many lines as it needs. Each
 // card keeps the size it has in a carousel.
+// `wide`: music videos' wide cards (see VideoCards), whose lines are as tall.
 export global CardGrid {
     // How many cards fit across `width`.
-    public pure function columns(width: length) -> int {
-        return max(1, floor(width / 176px));
+    public pure function columns(width: length, wide: bool) -> int {
+        return max(1, floor(width / (wide ? VideoCards.step : 176px)));
     }
-    public pure function height(width: length, count: int) -> length {
-        return ceil(count / columns(width)) * 236px;
+    public pure function height(width: length, count: int, wide: bool) -> length {
+        return ceil(count / columns(width, wide)) * 236px;
     }
 }
 
 component CardWrap inherits Rectangle {
     in property <[ItemData]> cards;
+    in property <bool> wide;
     callback activated(int);
     callback play(int);
     callback rested(int);
     callback open(string);
     callback menu(int, length, length);
-    property <int> columns: CardGrid.columns(self.width);
-    height: CardGrid.height(self.width, root.cards.length);
-    for card[i] in root.cards: Card {
-        x: mod(i, root.columns) * 176px;
-        y: floor(i / root.columns) * 236px;
-        item: card;
-        activated => { root.activated(card.id); }
-        play => { root.play(card.id); }
-        rested => { root.rested(card.id); }
-        open(b) => { root.open(b); }
-        menu(x, y) => { root.menu(card.id, x, y); }
+    property <int> columns: CardGrid.columns(self.width, root.wide);
+    height: CardGrid.height(self.width, root.cards.length, root.wide);
+    if !root.wide: Rectangle {
+        for card[i] in root.cards: Card {
+            x: mod(i, root.columns) * 176px;
+            y: floor(i / root.columns) * 236px;
+            item: card;
+            activated => { root.activated(card.id); }
+            play => { root.play(card.id); }
+            rested => { root.rested(card.id); }
+            open(b) => { root.open(b); }
+            menu(x, y) => { root.menu(card.id, x, y); }
+        }
+    }
+    if root.wide: Rectangle {
+        for card[i] in root.cards: VideoCard {
+            x: mod(i, root.columns) * VideoCards.step;
+            y: floor(i / root.columns) * 236px;
+            card: card;
+            activated => { root.activated(card.id); }
+            rested => { root.rested(card.id); }
+            menu(x, y) => { root.menu(card.id, x, y); }
+        }
     }
 }
 
@@ -7610,7 +7680,8 @@ component DetailHeader inherits Rectangle {
             border-radius: 10px;
             clip: true;
             background: root.data.dj-deep;
-            property <float> secs: root.data.dj-moving ? animation-tick() / 1s : 0;
+            clock := DriftClock { running: root.data.dj-moving; }
+            property <float> secs: root.data.dj-moving ? clock.secs : 0;
             property <length> gap: self.width * 6 / 640;
             property <length> strip-w: (self.width - 2 * self.gap) / 3;
             for strip[n] in root.data.dj-strips: Rectangle {
@@ -8397,9 +8468,11 @@ component SyllableView inherits Rectangle {
     // How bright words not yet sung are on the sung line.
     in property <float> unsung: 0.4;
     property <float> progress: !active || time <= syllable.start ? 0 : time >= syllable.end ? 1 : 1.0 * (time - syllable.start) / max(1, syllable.end - syllable.start);
-    // Sung syllables rise a little, the way Apple Music lifts them.
-    property <length> lift: active && time >= syllable.start ? -2px : 0px;
-    animate lift { duration: 350ms; easing: ease-out; }
+    // Sung syllables rise a little, the way Apple Music lifts them, over
+    // 350 ms of `time` rather than an animation each: words overlapping
+    // their animations kept the window redrawing as fast as it could.
+    property <float> rise: !active || time <= syllable.start ? 0 : min(1, (time - syllable.start) / 350);
+    property <length> lift: -2px * (1 - (1 - root.rise) * (1 - root.rise));
     width: base.preferred-width + (syllable.space ? root.font-size * 0.3 : 0px);
     height: root.font-size * 1.5;
     base := Text {
@@ -9185,6 +9258,8 @@ export component AppWindow inherits Window {
     in property <string> page-title;
     // The tab on a search results page, or -1 when not on one.
     in property <int> search-tab: -1;
+    // A search that found nothing: its message, shown in the middle of the page.
+    in property <string> page-empty;
     callback search-tab-picked(int);
     in property <string> page-subtitle;
     in property <bool> page-playable;
@@ -9238,6 +9313,9 @@ export component AppWindow inherits Window {
         root.panel = root.mix-back != 0 && root.mix-back != 4 ? root.mix-back : 3;
         if root.panel != 0 {
             root.shown-panel = root.panel;
+        }
+        if !root.beside-expanded(root.panel) {
+            root.np-expanded = false;
         }
     }
     // Escape in the mix editor: out of full screen first, then out of the
@@ -9477,6 +9555,8 @@ export component AppWindow inherits Window {
     in-out property <int> ep-vote: -1;
     in property <bool> ep-collaborative;
     in property <bool> ep-can-collaborate;
+    // A Spotify playlist: no visibility to choose.
+    in property <bool> ep-spotify;
     callback ep-save(string, string, int, int);
     callback ep-delete();
     // A collaborative playlist's Collaborate panel, filled by Rust.
@@ -9647,6 +9727,11 @@ export component AppWindow inherits Window {
     // Customization, and the lyrics button there).
     in-out property <bool> video-lyrics: true;
     callback video-lyrics-changed(bool);
+    // The full screen cover pulses with the bass (Customization).
+    in-out property <bool> cover-pulse;
+    callback cover-pulse-changed(bool);
+    // How hard the bass hits now, 0 to 1, while the cover pulses.
+    in property <float> bass-hit;
     // The lyrics on hand are timed to the video itself (its song's lyrics
     // moved to fit it, or its captions): only then can the fullscreen video
     // show them.
@@ -9814,13 +9899,19 @@ export component AppWindow inherits Window {
     in property <bool> ro-can-undo;
     in property <bool> ro-saving;
     callback ro-dragged(int, int);
+    // The page is the user's own playlist: dragging one of its songs opens
+    // Edit order with that song already picked up.
+    in property <bool> ro-can-lift;
+    callback ro-lift();
     callback ro-undo();
     callback ro-discard();
     callback ro-save();
     // A drag (see `ro-drag`): the song's row as it was picked up, and how
-    // tall a song's row is.
+    // tall a song's row is now: a drag that opens Edit order starts as the
+    // rows fold their transition chips away, so it follows them as they do.
     property <RowData> ro-row;
-    property <length> ro-h: 56px;
+    // A song row with a transition under it (any, not the last row's none).
+    property <length> ro-h: root.row-height(1, 2, "-");
     // The page list's scroll, height and content height.
     in-out property <length> ro-scroll;
     out property <Point> page-at;
@@ -10471,13 +10562,13 @@ export component AppWindow inherits Window {
             + root.row-tally.grids * 248px
             + root.row-tally.chips * 52px
             + root.row-tally.others * 120px
-            + (root.row-tally.wrapped > 0 ? CardGrid.height(width - 32px, root.row-tally.wrapped-cards) : 0px);
+            + (root.row-tally.wrapped > 0 ? CardGrid.height(width - 32px, root.row-tally.wrapped-cards, root.row-tally.wrapped-wide) : 0px);
     }
     // Where `row` starts down the page list, exactly, as `row-height`
     // gives the rows above it.
     pure function row-top(row: RowData, width: length) -> length {
         return row.top * 1px + row.heroes-before * (hero-height + 12px) + row.mixed-before * 34px * mix-level
-            + (row.wrapped-cards-before > 0 ? CardGrid.height(width - 32px, row.wrapped-cards-before) : 0px);
+            + (row.wrapped-cards-before > 0 ? CardGrid.height(width - 32px, row.wrapped-cards-before, root.row-tally.wrapped-wide) : 0px);
     }
     // How far the page list is scrolled, exactly: the row at the top of
     // the view sets it, from where it starts and how far it is past the
@@ -10540,9 +10631,9 @@ export component AppWindow inherits Window {
         if root.panel != 0 {
             root.shown-panel = root.panel;
         }
-        // Expanded is a way of showing Now playing. Any other panel, or
-        // none, puts it back.
-        if root.panel != 3 {
+        // Expanded is a way of showing Now playing. Other panels open
+        // beside it; Lyrics, or none, puts it back.
+        if !root.beside-expanded(root.panel) {
             root.np-expanded = false;
         }
         root.panel-changed(root.panel);
@@ -10551,16 +10642,30 @@ export component AppWindow inherits Window {
     // Now playing spread over the page as well as its panel: the cover on
     // the left, the lyrics on the right.
     in-out property <bool> np-expanded;
-    property <float> expand-t: np-expanded && panel == 3 ? 1 : 0;
+    // Panels that open beside the expanded view rather than closing it:
+    // every one but Lyrics, which its own lyrics make needless there.
+    pure function beside-expanded(which: int) -> bool {
+        return which != 0 && which != 2;
+    }
+    property <bool> np-shown: np-expanded && beside-expanded(panel);
+    property <float> expand-t: np-shown ? 1 : 0;
     animate expand-t { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    // Where the expanded view sits once open: the page and the panel together.
+    // Another panel open beside it, which the view makes room for.
+    property <bool> np-beside: np-shown && panel != 3;
+    property <float> beside-t: np-beside ? 1 : 0;
+    animate beside-t { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // Where the expanded view sits once open: the page and the panel
+    // together, or the page alone with a panel beside it.
     property <length> wide-x: side + gap * 2;
-    property <length> wide-width: root.width - side - gap * 3;
+    property <length> wide-width: root.width - side - gap * 3 - (panel-width + gap) * beside-t;
+    // The same once the panel has moved in or out, for the lyrics' lines.
+    property <length> wide-width-settled: root.width - side - gap * 3 - (np-beside ? panel-width + gap : 0px);
     // Where the panel sits, for the expanded view to grow from.
     property <length> panel-x: root.width - gap - shown-width;
     // How far the transition editor has grown over the whole window (below
     // the top bar, above the player), from 0 to 1.
-    property <float> full-t: root.mix-full && root.panel == 4 && root.shown-panel == 4 ? 1 : 0;
+    // Not beside the expanded view, which keeps the page.
+    property <float> full-t: root.mix-full && root.panel == 4 && root.shown-panel == 4 && !root.np-shown ? 1 : 0;
     animate full-t { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // The side panel island's place and width with the editor grown.
     property <length> island-x: root.panel-x + (root.gap - root.panel-x) * root.full-t;
@@ -10582,10 +10687,10 @@ export component AppWindow inherits Window {
     property <length> wide-art-h: root.wide-art * (1 - 7 / 16 * root.video-t);
     // How wide the lyrics will be once the view settles. Rust breaks lines
     // to fit it, and again whenever it changes.
-    out property <length> lyrics-width: np-expanded && panel == 3
-        ? root.wide-width * (1 - root.art-share) - 32px : panel-width;
+    out property <length> lyrics-width: np-shown
+        ? root.wide-width-settled * (1 - root.art-share) - 32px : panel-width;
     // Expanded Now playing shows the lyrics larger.
-    property <bool> lyrics-wide: np-expanded && panel == 3;
+    property <bool> lyrics-wide: np-shown;
     out property <length> lyrics-font: lyrics-wide ? 32px : 24px;
     property <length> lyrics-row: lyrics-font * 1.5;
     // The line being sung stands out larger. Rust breaks lines to fit
@@ -10942,6 +11047,26 @@ export component AppWindow inherits Window {
                         round: root.header.kind == 1;
                         numbered: root.header.kind == 2 || root.header.kind == 4;
                     }
+                    // A search that found nothing, said in the middle of the page.
+                    if !root.loading && root.rows.length == 0 && root.page-empty != "": VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        padding-bottom: 80px;
+                        Text {
+                            text: root.page-empty;
+                            horizontal-alignment: center;
+                            color: Theme.text;
+                            font-size: 22px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Check the spelling, or try another tab.";
+                            horizontal-alignment: center;
+                            color: Theme.dim;
+                            font-size: 15px;
+                        }
+                    }
                     // Holds the list in place while it is pulled past its ends.
                     Rectangle {
                         clip: true;
@@ -10968,7 +11093,7 @@ export component AppWindow inherits Window {
                             for row in root.rows: Rectangle {
                                 // The wrapped cards take the lines they need at
                                 // this width, inside the same 16 pixel margins.
-                                height: row.kind == 13 ? CardGrid.height(self.width - 32px, row.cards.length)
+                                height: row.kind == 13 ? CardGrid.height(self.width - 32px, row.cards.length, row.style == 1)
                                     : root.row-height(row.kind, row.style, row.mix);
                                 // Where it sits in the view. The row across the
                                 // top edge tells how far the page is scrolled.
@@ -10998,11 +11123,12 @@ export component AppWindow inherits Window {
                                     held: self.editing && row.number - 1 == ro-drag.from;
                                     // Only the playlist's own songs: not the recommended ones under it.
                                     editing: root.ro-open && row.style == 2;
+                                    liftable: root.ro-can-lift && !root.ro-open && row.style == 2;
+                                    lift => { root.ro-lift(); }
                                     was: row.was;
                                     drag(offset, pressed-at) => {
                                         if ro-drag.from < 0 {
                                             root.ro-row = row;
-                                            root.ro-h = parent.height;
                                         }
                                         // Its place each time: the list measures
                                         // its rows again as it scrolls, and they move.
@@ -11100,6 +11226,8 @@ export component AppWindow inherits Window {
                                     x: Edge.page - Edge.card;
                                     y: 0;
                                     width: parent.width - 2 * (Edge.page - Edge.card);
+                                    // Style 1: music videos, as "Show all" on an artist's videos opens.
+                                    wide: row.style == 1;
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
                                     rested(id) => { root.item-rested(id); }
@@ -12001,6 +12129,21 @@ export component AppWindow inherits Window {
                                 options: ["Off", "Wi-Fi only", "Always"];
                                 selected <=> root.videos-choice;
                                 changed(i) => { root.videos-choice-changed(i); }
+                            }
+                            SettingsDivider { }
+                            HorizontalLayout {
+                                padding: 20px;
+                                SettingRow {
+                                    title: "Pulse with the bass";
+                                    subtitle: "The full screen cover grows a little on each bass hit, in time with the song. Once Tonearm has analysed the song.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Switch {
+                                            on: root.cover-pulse;
+                                            toggled(on) => { root.cover-pulse-changed(on); }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -13847,8 +13990,25 @@ export component AppWindow inherits Window {
             tip: "Expand";
             size: 20px;
             tint: Theme.text;
-            opacity: root.expand-t > 0 ? 0 : self.hovered ? 1 : 0.7;
+            // Hidden, not faded, while the moving copy stands in: the
+            // button's own fade would blink as it took over.
+            visible: root.expand-t <= 0;
+            opacity: self.hovered ? 1 : 0.7;
             clicked => { root.np-expanded = true; }
+        }
+        // The playing song's menu, beside it, as the expanded view has.
+        if root.sheet-t < 1: IconButton {
+            x: parent.width - 2 * self.width - 16px;
+            y: 12px;
+            icon: Icons.dots;
+            // Only the fill weight has the dots.
+            fill: true;
+            tip: "More";
+            size: 20px;
+            tint: Theme.text;
+            visible: root.expand-t <= 0;
+            opacity: self.hovered ? 1 : 0.7;
+            clicked => { root.show-menu(2, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
         // Drawn over the cover, so it comes after it. Moves over for the hide
         // button while the panel is hovered.
@@ -15796,34 +15956,64 @@ export component AppWindow inherits Window {
             tip: "Back";
             clicked => { root.np-expanded = false; }
         }
-        // Back to the panel.
-        IconButton {
-            x: parent.width - self.width - 16px;
-            y: 16px;
+        // Back to the panel. Where the panel's Expand was, so the icons stay
+        // put as the view grows out of it.
+        collapse := IconButton {
+            x: parent.width - self.width - 12px;
+            y: 12px;
             icon: Icons.collapse;
             tip: "Collapse";
             size: 20px;
             tint: Theme.dim;
+            init => { root.corner-hover = self.hovered; }
+            changed hovered => { root.corner-hover = self.hovered; }
             clicked => { root.np-expanded = false; }
+        }
+        // The playing song's menu, as a right click on the player bar gives.
+        IconButton {
+            x: collapse.x - self.width - 4px;
+            y: collapse.y + (collapse.height - self.height) / 2;
+            icon: Icons.dots;
+            // Only the fill weight has the dots.
+            fill: true;
+            tip: "More";
+            size: 20px;
+            tint: Theme.dim;
+            init => { root.more-hover = self.hovered; }
+            changed hovered => { root.more-hover = self.hovered; }
+            clicked => { root.show-menu(2, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
     }
 
+    // How far the cover has flown from the panel to the expanded view: as
+    // the view opens over Now playing, and all the way while another panel
+    // is beside it, where it only fades.
+    property <float> flight-t: root.shown-panel == 3 ? root.expand-t : 1;
+    // The mouse on the expanded view's corner buttons, which sit where the
+    // panel's do: their moving copies light up as those will.
+    property <bool> corner-hover;
+    property <bool> more-hover;
     // The cover and the song's name, between the panel and the expanded view.
     // Both views hide their own while this is out, and it lands exactly on
     // them, so the cover looks like it moves from one spot to the other.
     if root.expand-t > 0: Rectangle {
-        property <float> t: root.expand-t;
+        property <float> t: root.flight-t;
+        opacity: root.shown-panel == 3 ? 1 : root.expand-t;
         // The panel's cover scrolled to the top, as the panel is once the
         // view closes: a scrolled panel would put it over the top bar.
         property <length> from-y: top-bar;
-        // Where the panel puts the title: on the cover, near its bottom.
-        property <length> np-title-y: self.from-y + root.np-art-h - 72px;
+        // Where the panel puts the title: on the cover, near its bottom,
+        // its row laid out as the panel's.
+        property <length> np-title-y: self.from-y + root.np-art-h - 76px + (60px - fly-title.preferred-height - 22px) / 2;
+        property <length> np-artist-y: self.np-title-y + fly-title.preferred-height + 4px;
         property <length> wide-title-y: root.wide-art-y + root.wide-art-h + 24px;
         Rectangle {
             x: root.panel-x + (root.wide-art-x - root.panel-x) * parent.t;
             y: parent.from-y + (root.wide-art-y - parent.from-y) * parent.t;
             width: panel-width + (root.wide-art - panel-width) * parent.t;
             height: root.np-art-h + (root.wide-art-h - root.np-art-h) * parent.t;
+            // A bass hit grows the cover a little, only once it is full screen.
+            transform-scale: 1 + 0.035 * root.bass-hit * parent.t;
             border-radius: 12px;
             clip: true;
             // Only seen while there is no cover. It fades as the cover grows.
@@ -15851,7 +16041,7 @@ export component AppWindow inherits Window {
                 height: 100%;
                 source: root.track-motion;
                 image-fit: cover;
-                opacity: root.motion-t * (1 - root.expand-t);
+                opacity: root.motion-t * (1 - root.flight-t);
             }
             // The expanded view's own, which takes over as the view grows.
             if root.wide-motion-t > 0 && !root.mix-anim: Image {
@@ -15859,12 +16049,12 @@ export component AppWindow inherits Window {
                 height: 100%;
                 source: root.wide-motion;
                 image-fit: cover;
-                opacity: root.wide-motion-t * root.expand-t;
+                opacity: root.wide-motion-t * root.flight-t;
             }
             // The mix animation, as the side panel has it, over the view's
             // backdrop.
             if root.mix-anim: MixCovers {
-                back: root.panel-color.transparentize(root.expand-t);
+                back: root.panel-color.transparentize(root.flight-t);
                 corner-full: 12px;
                 corner: 12px;
                 video-t: root.video-t;
@@ -15884,7 +16074,7 @@ export component AppWindow inherits Window {
             }
             // The panel's shading, which the expanded cover does without.
             Rectangle {
-                opacity: 1 - root.expand-t;
+                opacity: 1 - root.flight-t;
                 Rectangle {
                     height: 90px;
                     y: 0;
@@ -15909,7 +16099,7 @@ export component AppWindow inherits Window {
                 height: parent.height - self.y + 1px;
                 // Counted at the panel cover's size, where it sets out from.
                 rest-height: root.np-art-h * 0.6;
-                strength: 1 - root.expand-t;
+                strength: 1 - root.flight-t;
                 slot: 1;
                 source: root.fade-backdrop;
                 canvas-width: root.width;
@@ -15942,8 +16132,18 @@ export component AppWindow inherits Window {
             y: top-bar + 12px;
             width: 36px;
             height: 36px;
-            opacity: (1 - parent.t) * 0.7;
+            opacity: (1 - parent.t) * (root.corner-hover ? 1 : 0.7);
             text: Icons.expand;
+            font-size: 20px;
+        }
+        Icon {
+            x: root.panel-x + panel-width - 88px;
+            y: top-bar + 12px;
+            width: 36px;
+            height: 36px;
+            opacity: (1 - parent.t) * (root.more-hover ? 1 : 0.7);
+            text: Icons.dots;
+            fill: true;
             font-size: 20px;
         }
         Icon {
@@ -15957,7 +16157,7 @@ export component AppWindow inherits Window {
             color: root.liked ? Theme.accent : Theme.text;
             font-size: 22px;
         }
-        Text {
+        fly-title := Text {
             x: root.panel-x + 20px + (root.wide-art-x - root.panel-x - 20px) * parent.t;
             y: parent.np-title-y + (parent.wide-title-y - parent.np-title-y) * parent.t;
             width: panel-width - 80px + (root.wide-art - panel-width + 80px) * parent.t;
@@ -15969,7 +16169,10 @@ export component AppWindow inherits Window {
         }
         Text {
             x: root.panel-x + 20px + (root.wide-art-x - root.panel-x - 20px) * parent.t;
-            y: parent.np-title-y + 34px + (parent.wide-title-y - parent.np-title-y + 4px) * parent.t;
+            y: parent.np-artist-y + (parent.wide-title-y + 38px - parent.np-artist-y) * parent.t;
+            // The panel's line is 18 px, its words centred in it.
+            height: 18px + (self.preferred-height - 18px) * parent.t;
+            vertical-alignment: center;
             width: panel-width - 80px + (root.wide-art - panel-width + 80px) * parent.t;
             text: root.has-track ? root.track-artist : "Pick something to play";
             color: Theme.text.with-alpha(0.75 - 0.2 * parent.t);
@@ -16439,7 +16642,27 @@ export component AppWindow inherits Window {
         // making room as they fade in and giving it back as they go.
         property <float> rating: root.rate-mix != "" ? 1 : 0;
         animate rating { duration: 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
-        property <length> info-room: max(60px, side - 78px - 52px - rating * (rate-strip.preferred-width + 8px));
+        // Where the side is too narrow for the buttons beside the heart, they
+        // take the song lines' place instead, with short labels if needed.
+        property <[{key: string, label: string, short: string}]> rate-choices: [
+            { key: "good", label: "Good mix", short: "Good" },
+            { key: "early", label: "Early", short: "Early" },
+            { key: "late", label: "Late", short: "Late" },
+            { key: "beats", label: "Beats off", short: "Beats" },
+        ];
+        Rectangle {
+            visible: false;
+            full-rate := HorizontalLayout {
+                spacing: 6px;
+                for r in rate-choices: PillButton { small: true; text: r.label; }
+            }
+        }
+        property <bool> rate-beside: full-rate.preferred-width <= side - 78px - 60px - 52px - 8px;
+        property <length> rate-room: side - 78px - 12px;
+        property <bool> rate-short: !rate-beside && full-rate.preferred-width > rate-room;
+        // The song lines and heart, faded while the buttons stand in for them.
+        property <float> lines-shown: rate-beside ? 1 : 1 - rating;
+        property <length> info-room: max(60px, side - 78px - 52px - (rate-beside ? rating * (rate-strip.preferred-width + 8px) : 0px));
         // The Party's line, or Tonearm Connect's "Playing on <device>": a
         // third line under the artist, as Spotify has it. Without one, the
         // title and artist sit centred beside the cover.
@@ -16466,7 +16689,7 @@ export component AppWindow inherits Window {
             font-weight: 600;
             overflow: elide;
             vertical-alignment: center;
-            opacity: root.name-in;
+            opacity: root.name-in * lines-shown;
         }
         if root.name-out < 1: Text {
             x: 78px;
@@ -16479,7 +16702,7 @@ export component AppWindow inherits Window {
             font-weight: 600;
             overflow: elide;
             vertical-alignment: center;
-            opacity: 1 - root.name-out;
+            opacity: (1 - root.name-out) * lines-shown;
         }
         if root.name-out < 1: Text {
             x: 78px;
@@ -16492,10 +16715,11 @@ export component AppWindow inherits Window {
             font-weight: 500;
             overflow: elide;
             vertical-alignment: center;
-            opacity: 1 - root.name-out;
+            opacity: (1 - root.name-out) * lines-shown;
         }
         artist-line := RunLine {
-            opacity: root.name-in;
+            opacity: root.name-in * lines-shown;
+            visible: lines-shown > 0;
             x: 78px;
             y: lines-top + 20px + 10px * (1 - root.name-in);
             font-size: 13px;
@@ -16512,22 +16736,24 @@ export component AppWindow inherits Window {
         // Fades in sliding a little from the heart, and back out: on a box
         // round the row, as a layout draws nothing and takes no opacity.
         Rectangle {
-            x: 78px + info-width + 48px - 12px * (1 - rating);
+            x: rate-beside ? 78px + info-width + 48px - 12px * (1 - rating) : 78px + 12px * (1 - rating);
             y: (parent.height - self.height) / 2;
-            width: rate-strip.preferred-width;
+            width: rate-beside ? rate-strip.preferred-width : min(rate-strip.preferred-width, rate-room);
             height: 32px;
+            clip: true;
             opacity: rating;
             visible: rating > 0;
             rate-strip := HorizontalLayout {
                 spacing: 6px;
-                for r in [{ key: "good", label: "Good mix" }, { key: "early", label: "Early" }, { key: "late", label: "Late" }, { key: "beats", label: "Beats off" }]: PillButton {
+                for r in rate-choices: PillButton {
                     small: true;
-                    text: r.label;
+                    text: rate-short ? r.short : r.label;
                     clicked => { root.rate(r.key); }
                 }
             }
         }
         if bar-line != "": Text {
+            opacity: lines-shown;
             x: 78px;
             y: lines-top + 37px;
             width: info-width;
@@ -16539,7 +16765,8 @@ export component AppWindow inherits Window {
             overflow: elide;
             vertical-alignment: center;
         }
-        if root.has-track: IconButton {
+        if root.has-track && lines-shown > 0: IconButton {
+            opacity: lines-shown;
             x: 78px + info-width + 8px;
             y: (parent.height - self.height) / 2;
             width: 32px;
@@ -18348,7 +18575,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        ChoiceSetting {
+        if !root.ep-spotify: ChoiceSetting {
             title: "Visibility";
             about: "Who can see this playlist";
             options: ["Public", "Unlisted", "Private"];

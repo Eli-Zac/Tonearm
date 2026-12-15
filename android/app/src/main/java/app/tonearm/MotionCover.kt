@@ -69,7 +69,7 @@ fun MotionCover(path: String, modifier: Modifier = Modifier) {
             override fun onPlayerError(error: PlaybackException) {
                 var cause: Throwable? = error
                 while (cause != null && cause !is MediaCodecDecoderException) cause = cause.cause
-                val name = (cause as? MediaCodecDecoderException)?.codecInfo?.name ?: return
+                val name = cause?.codecInfo?.name ?: return
                 // Only try again while there is another decoder to try.
                 if (WorkingDecoders.broken.add(name)) attempt++
             }
@@ -139,7 +139,7 @@ fun VideoCover(
             override fun onPlayerError(error: PlaybackException) {
                 var cause: Throwable? = error
                 while (cause != null && cause !is MediaCodecDecoderException) cause = cause.cause
-                val name = (cause as? MediaCodecDecoderException)?.codecInfo?.name
+                val name = cause?.codecInfo?.name
                 if (name != null && WorkingDecoders.broken.add(name)) attempt++ else failed()
             }
         }

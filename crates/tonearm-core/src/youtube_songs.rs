@@ -89,9 +89,18 @@ fn song(v: &Value) -> Option<Item> {
         thumb,
         duration: length,
         video_id: Some(video_id.to_string()),
-        artists: vec![(artist, None)],
+        artists: vec![(artist, owner_channel(v))],
         ..Item::default()
     })
+}
+
+/// The channel that uploaded result `v`: an artist's "- Topic" channel is
+/// their page on YouTube Music, so the artist's name links to it.
+fn owner_channel(v: &Value) -> Option<String> {
+    v["ownerText"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"]
+        .as_str()
+        .filter(|id| id.starts_with("UC"))
+        .map(str::to_string)
 }
 
 /// The Videos tab of a channel's YouTube page.
@@ -324,6 +333,17 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
     }
 }
 
+/// The page of the artist YouTube Music lists by exactly `name`, for a name
+/// a song credits without a link: the first such on its Artists tab.
+pub fn artist_named(client: &Client, name: &str) -> Option<String> {
+    let page = client.search_in(name, 4).ok()?;
+    page.shelves
+        .iter()
+        .flat_map(|s| &s.items)
+        .filter(|i| i.kind == Kind::Artist && i.title.trim().eq_ignore_ascii_case(name.trim()))
+        .find_map(|i| i.browse_id.clone())
+}
+
 /// One tab of search results, as `Client::search_in` gives it, with the
 /// songs YouTube's own search finds that YouTube Music's leaves out, on
 /// All and Songs. The two searches run at once; YouTube's failing leaves
@@ -340,7 +360,15 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
         (page, found.join().ok().and_then(Result::ok), all)
     });
     let mut page = page?;
-    if let Some(found) = found {
+    // Each found song's uploader, its artist's link only where YouTube
+    // Music's own copy gives none (`own_details`).
+    let mut uploaders = std::collections::HashMap::new();
+    if let Some(mut found) = found {
+        for item in &mut found {
+            if let (Some(id), Some(channel)) = (item.video_id.clone(), item.artists.first_mut().and_then(|a| a.1.take())) {
+                uploaders.insert(id, channel);
+            }
+        }
         join(&mut page, found, query, tab);
     }
     match &all {
@@ -348,6 +376,12 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
         None => {
             let listed = page.clone();
             own_details(&mut page, &listed);
+        }
+    }
+    for item in page.shelves.iter_mut().flat_map(|s| &mut s.items) {
+        let channel = item.video_id.as_ref().and_then(|id| uploaders.get(id));
+        if let (Some(channel), [(_, link @ None)]) = (channel, item.artists.as_mut_slice()) {
+            *link = Some(channel.clone());
         }
     }
     let id = searched_artist(query, [Some(&page), all.as_ref()].into_iter().flatten());

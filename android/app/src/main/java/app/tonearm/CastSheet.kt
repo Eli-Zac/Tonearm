@@ -73,7 +73,7 @@ object DeviceKind {
     fun playing(cast: CastState?, connect: ConnectView?, output: OutputDevice?): Int {
         val active = cast?.devices?.getOrNull(cast.active)
         return when {
-            !connect?.remote.isNullOrEmpty() -> of(connect?.remoteKind)
+            !connect?.remote.isNullOrEmpty() -> of(connect.remoteKind)
             active != null -> of(active.kind)
             output != null -> HEADPHONES
             else -> HERE

@@ -183,7 +183,9 @@ fn tools() -> Value {
             "new_song_from": { "type": "number", "minimum": 0, "description": "Where in the new song it comes in. Lands on the nearest beat." },
             "replace": { "type": "boolean", "description": "Needed to change a transition the user made by hand. Only with their say so." },
         })), &["from_id", "to_id"]),
-        tool("preview_transition", "Preview a transition", "Plays the transition between two songs, from a few seconds before it. It stops what is playing; the queue goes on after the two songs.", false, pair(json!({})), &["from_id", "to_id"]),
+        tool("preview_transition", "Preview a transition", "Plays the transition between two songs, from a few seconds before it. It stops what is playing; the queue goes on after the two songs.", false, pair(json!({
+            "auto": { "type": "boolean", "description": "Plays the mix Tonearm makes on its own for the two, whatever is saved for them, which stays as it is." },
+        })), &["from_id", "to_id"]),
         tool("card_player", "Player buttons", "Only for the buttons on Tonearm's card in the chat. Assistants use control and seek.", false, json!({
             "action": { "type": "string", "enum": ["toggle", "next", "previous", "seek", "jump"] },
             "seconds": { "type": "number", "minimum": 0 },
@@ -1274,7 +1276,8 @@ impl Tools {
             "preview_transition" => {
                 let pair = self.pair(arguments)?;
                 let told = format!("Playing the transition from {} into {}.", pair.from.title, pair.to.title);
-                ask(move |app| app.hear_mix(pair.from, pair.to))?;
+                let auto = arguments["auto"].as_bool().unwrap_or(false);
+                ask(move |app| app.hear_mix_as(pair.from, pair.to, auto))?;
                 Ok(told)
             }
             _ => Err("This Tonearm doesn't have that tool. Updating it may help.".into()),

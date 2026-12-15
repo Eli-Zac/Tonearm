@@ -449,7 +449,19 @@ impl App {
                     standing: if u.you {
                         4
                     } else {
-                        match u.standing {
+                        // The friends list is newer than the search: a
+                        // request accepted since shows as friends.
+                        let id = &u.profile.account_id;
+                        let standing = if list.friends.iter().any(|f| &f.profile.account_id == id) {
+                            Standing::Friends
+                        } else if list.incoming.iter().any(|p| &p.account_id == id) {
+                            Standing::Received
+                        } else if list.outgoing.iter().any(|p| &p.account_id == id) {
+                            Standing::Sent
+                        } else {
+                            u.standing
+                        };
+                        match standing {
                             Standing::None => 0,
                             Standing::Friends => 1,
                             Standing::Sent => 2,

@@ -588,10 +588,9 @@ impl App {
             Action::PlayPage(shuffle) => self.play_page(shuffle),
             Action::AddToPlaylist(item) => self.playlist_menu(item),
             Action::IntoPlaylist(playlist, title, item) => {
-                let Some(video_id) = item.video_id.clone() else { return };
                 let client = self.client.clone();
                 self.api.run(move || {
-                    let result = client.add_to_playlist_placed(&playlist, &video_id);
+                    let result = client.add_song_placed(&playlist, &item);
                     on_ui(move |app| match result {
                         Ok(set_video_id) => {
                             app.toast_icon(crate::ToastIcon::Playlist, format!("Added {} to {title}", item.title));
@@ -606,9 +605,9 @@ impl App {
             Action::NewPlaylist(item) => self.ask_new_playlist(item),
             Action::OutOfQueue(at, item) => self.remove_from_queue(at, &item),
             Action::OutOfPlaylist(playlist, item) => {
-                let (Some(video_id), Some(set)) = (item.video_id.clone(), item.set_video_id.clone()) else {
-                    return;
-                };
+                // A Spotify song's place is enough; it may not be matched yet.
+                let Some(set) = item.set_video_id.clone() else { return };
+                let video_id = item.video_id.clone().unwrap_or_default();
                 let client = self.client.clone();
                 self.api.run(move || {
                     let result = client.remove_from_playlist(&playlist, &video_id, &set);
@@ -716,7 +715,7 @@ impl App {
     fn playlist_menu(self: &Rc<Self>, item: Item) {
         let client = self.client.clone();
         self.api.run(move || {
-            let result = client.my_playlists();
+            let result = client.my_playlists_everywhere();
             on_ui(move |app| {
                 let playlists = match result {
                     Ok(playlists) => playlists,

@@ -235,10 +235,8 @@ internal fun TextBox(
     var visited by remember { mutableStateOf(false) }
     val wrong = required && visited && !focused && value.isBlank()
     BasicTextField(
-        value = value,
-        onValueChange = onChange,
-        singleLine = singleLine,
-        maxLines = if (singleLine) 1 else 4,
+        rememberFieldText(value, onChange),
+        lineLimits = if (singleLine) androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine else androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(1, 4),
         textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 16.sp),
         cursorBrush = SolidColor(Tonearm.text),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -246,7 +244,7 @@ internal fun TextBox(
             if (it.isFocused) visited = true
             focused = it.isFocused
         },
-        decorationBox = { field ->
+        decorator = androidx.compose.foundation.text.input.TextFieldDecorator { field ->
             Column(
                 Modifier.fillMaxWidth().heightIn(min = 60.dp)
                     .border(

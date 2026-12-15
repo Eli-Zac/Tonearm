@@ -1012,11 +1012,11 @@ impl Tonearm {
     }
 
     /// The user's playlists songs can be added to: each title, and its
-    /// playlist id.
+    /// playlist id. Their own Spotify playlists follow, by browse id.
     pub fn my_playlists(&self) -> Result<Vec<Link>, TonearmError> {
         Ok(self
             .client
-            .my_playlists()?
+            .my_playlists_everywhere()?
             .into_iter()
             .map(|(name, id)| Link { name, id: Some(id) })
             .collect())
@@ -1034,9 +1034,9 @@ impl Tonearm {
 
     /// Adds a song to one of the user's playlists, giving its place there
     /// (`set_video_id`, for taking it out again), or None when it was in
-    /// the playlist already.
-    pub fn add_to_playlist(&self, playlist_id: String, video_id: String) -> Result<Option<String>, TonearmError> {
-        Ok(self.client.add_to_playlist_placed(&playlist_id, &video_id)?)
+    /// the playlist already. A Spotify playlist gets the Spotify song.
+    pub fn add_to_playlist(&self, playlist_id: String, item: Item) -> Result<Option<String>, TonearmError> {
+        Ok(self.client.add_song_placed(&playlist_id, &pages::core_item(&item))?)
     }
 
     /// "Recommended" under a playlist of the user's own, as the desktop's:
@@ -1059,10 +1059,11 @@ impl Tonearm {
     /// desktop's "Remove from playlist": the copy the row is. Gives what to
     /// tell the user.
     pub fn remove_from_playlist(&self, playlist_id: String, item: Item) -> Result<String, TonearmError> {
-        let (Some(video_id), Some(set)) = (item.video_id.as_deref(), item.set_video_id.as_deref()) else {
+        // A Spotify song's place is enough; it may not be matched yet.
+        let Some(set) = item.set_video_id.as_deref() else {
             return Err("That song can't be taken out here".to_string().into());
         };
-        self.client.remove_from_playlist(&playlist_id, video_id, set)?;
+        self.client.remove_from_playlist(&playlist_id, item.video_id.as_deref().unwrap_or_default(), set)?;
         Ok(format!("Removed {} from the playlist", item.title))
     }
 
@@ -1868,6 +1869,15 @@ pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
     } else {
         tonearm_core::backdrop::wave(&base, n, n, t)
     }
+}
+
+/// A song's bass hits for the pulsing cover, as seconds and strength (0 to
+/// 1) one after the other; empty until the song is analysed, which this asks
+/// for.
+#[uniffi::export]
+pub fn bass_hits(video_id: String) -> Vec<f32> {
+    tonearm_core::analysis::request(&video_id);
+    tonearm_core::library::analysis(&video_id).map_or_else(Vec::new, |a| a.bass_hits().into_iter().flat_map(|(t, s)| [t, s]).collect())
 }
 
 /// What Tonearm DJ is up to while it makes today's mixes ("Beatmatching…"),

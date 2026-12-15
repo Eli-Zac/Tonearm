@@ -300,6 +300,16 @@ impl Tonearm {
         core::set_video_lyrics(on);
     }
 
+    /// Whether the full screen cover pulses with the bass. Synced with the
+    /// account, as on the desktop.
+    pub fn cover_pulse(&self) -> bool {
+        core::cover_pulse()
+    }
+
+    pub fn set_cover_pulse(&self, on: bool) {
+        core::set_cover_pulse(on);
+    }
+
     // ------------------------------------------------- storage and history
 
     pub fn cache_choices(&self) -> Choices {

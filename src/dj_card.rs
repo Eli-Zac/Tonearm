@@ -601,10 +601,11 @@ fn shrink(card: &Card, now: f64) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// Starts the card, a frame at a time, while `showing` says Home has it.
+/// Starts the card, a frame at a time, while `showing` says Home has it,
+/// holding still while `covered` says it can't be seen.
 /// When the making is over and "All done" has been seen, the card shrinks
 /// to a strip counting down to the next mixes, and `done` puts today's in.
-pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, done: impl Fn() + 'static) {
+pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, covered: impl Fn() -> bool + 'static, done: impl Fn() + 'static) {
     let global = ui.global::<DjCard>();
     BITS.with(|bits| global.set_bits(bits.clone().into()));
     global.on_poke(|| CARD.with(|c| c.borrow_mut().poke()));
@@ -633,10 +634,16 @@ pub fn start(ui: &AppWindow, showing: impl Fn() -> bool + 'static, done: impl Fn
     let arms = (arm_for(OUTER), arm_for(INNER));
     TIMER.with(|timer| {
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            let _span = crate::ui_timing::span("dj card");
             let stop = || TIMER.with(|t| t.stop());
             let Some(ui) = weak.upgrade() else { return stop() };
             if !showing() {
                 return stop();
+            }
+            // Out of sight: nothing changes, so nothing is drawn, until it
+            // shows again and carries on where its clock has got to.
+            if covered() {
+                return;
             }
             // Made: the card finishes, is seen to, then shrinks as today's
             // mixes are put in under it.

@@ -56,6 +56,8 @@ fun EditPlaylistSheet(
     val collaborative = header.members.isNotEmpty()
     val startVote = header.votePermission.takeIf { collaborative }
     val startPrivacy = header.privacy?.toInt()?.coerceIn(0, 2)
+    // A Spotify playlist has no visibility to choose here.
+    val spotify = playlistId.startsWith("spotify:")
     var title by remember(header) { mutableStateOf(header.title) }
     var description by remember(header) { mutableStateOf(header.about) }
     var visibility by remember(header) { mutableStateOf(VISIBILITIES[startPrivacy ?: 0]) }
@@ -78,7 +80,7 @@ fun EditPlaylistSheet(
                 shown,
                 newTitle = shown.takeIf { it != header.title },
                 description = about.takeIf { it != header.about },
-                privacy = visibility.value.takeIf { privacy != startPrivacy },
+                privacy = visibility.value.takeIf { !spotify && privacy != startPrivacy },
                 vote = vote?.takeIf { it != startVote },
             ),
         )
@@ -97,9 +99,11 @@ fun EditPlaylistSheet(
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             TextBox("Title", "Choose a title", title, required = true) { title = it }
             TextBox("Description", "Description", description, singleLine = false) { description = it }
-            PickerField("Visibility", visibility.title, wrong = refused) {
-                focus.clearFocus()
-                choosingVisibility = true
+            if (!spotify) {
+                PickerField("Visibility", visibility.title, wrong = refused) {
+                    focus.clearFocus()
+                    choosingVisibility = true
+                }
             }
             // Why Save waits, or a gap of the same height, so nothing moves.
             Box(Modifier.fillMaxWidth().height(if (refused) 30.dp else 14.dp).padding(start = 2.dp), contentAlignment = Alignment.CenterStart) {

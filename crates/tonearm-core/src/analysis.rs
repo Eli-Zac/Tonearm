@@ -142,6 +142,41 @@ impl Analysis {
         (mean > 0.0 && top / mean >= 2.0).then_some(k)
     }
 
+    /// The song's bass hits, as (seconds, strength 0 to 1), in time order:
+    /// each sharp rise of the bass that peaks above its neighbours, at least
+    /// 0.15 s after the last. Strength is against the song's loudest rises,
+    /// so a soft verse pulses less than the drop. Empty without a waveform.
+    pub fn bass_hits(&self) -> Vec<(f32, f32)> {
+        let points = self.waveform.len() / 3;
+        if points < 8 {
+            return Vec::new();
+        }
+        let rises: Vec<f32> =
+            (0..points).map(|f| if f == 0 { 0.0 } else { (self.waveform[f * 3] as f32 - self.waveform[(f - 1) * 3] as f32).max(0.0) }).collect();
+        // The rise only the loudest few per cent of hits reach is full strength.
+        let mut sorted: Vec<f32> = rises.iter().copied().filter(|&r| r > 0.0).collect();
+        if sorted.len() < 8 {
+            return Vec::new();
+        }
+        sorted.sort_by(f32::total_cmp);
+        let full = sorted[sorted.len() * 97 / 100].max(1.0);
+        let at = |f: usize| ((f * 2 * HOP) as f32 + FRAME as f32 / 2.0) / TARGET_RATE + ONSET_LEAD;
+        let mut hits: Vec<(f32, f32)> = Vec::new();
+        for f in 1..points {
+            let strength = (rises[f] / full).min(1.0);
+            let near = f.saturating_sub(3)..(f + 4).min(points);
+            if strength < 0.3 || near.clone().any(|g| rises[g] > rises[f] || (g < f && rises[g] == rises[f])) {
+                continue;
+            }
+            let t = at(f);
+            if hits.last().is_some_and(|&(last, _)| t - last < 0.15) {
+                continue;
+            }
+            hits.push((t, strength));
+        }
+        hits
+    }
+
     /// The bass's rises from `from` to `to` seconds summed into eighths of
     /// each tracked beat there.
     fn eighths(&self, from: f64, to: f64) -> Option<[f64; 8]> {
@@ -359,6 +394,70 @@ impl Analysis {
             beats,
             ..self.clone()
         })
+    }
+
+    /// The song with its bars kept four beats long through stretches where
+    /// the downbeats found come every beat or two, as a half bar's snare or
+    /// a busy outro can make them: the count from the last full bar before
+    /// such a stretch carries on through it, to where full bars start again
+    /// (a bar there may come short, as the song's count really moved). A
+    /// stretch is bars of three beats or fewer with two of one or two beats
+    /// in a row among them, so a song in three, or one odd bar, is left alone,
+    /// as is a song with under half its beats in bars of four. None when
+    /// there is no such stretch.
+    pub fn steady_bars(&self) -> Option<Analysis> {
+        if self.downbeats.len() < 4 || self.beats.len() < 16 {
+            return None;
+        }
+        // Each downbeat as the tracked beat it falls on.
+        let beat = self.beat() as f32;
+        let mut at: Vec<usize> = self
+            .downbeats
+            .iter()
+            .filter_map(|&d| {
+                let i = self.beats.partition_point(|&b| b < d);
+                [i.checked_sub(1), Some(i)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&i| i < self.beats.len())
+                    .min_by(|&a, &b| (self.beats[a] - d).abs().total_cmp(&(self.beats[b] - d).abs()))
+                    .filter(|&i| (self.beats[i] - d).abs() < 0.25 * beat)
+            })
+            .collect();
+        at.dedup();
+        // Only a song mostly in bars of four: one whose beats were tracked
+        // at half its speed has bars of two all through, and those are its
+        // real bars.
+        let in_fours: usize = at.windows(2).map(|w| w[1] - w[0]).filter(|&n| n == 4).sum();
+        if in_fours * 2 < at.last()? - at.first()? {
+            return None;
+        }
+        let mut kept: Vec<usize> = Vec::with_capacity(at.len());
+        let mut changed = false;
+        let mut i = 0;
+        while i < at.len() {
+            // The stretch of short bars starting at this downbeat, if any.
+            let (mut j, mut row, mut split) = (i, 0, false);
+            while j + 1 < at.len() && at[j + 1] - at[j] <= 3 {
+                row = if at[j + 1] - at[j] <= 2 { row + 1 } else { 0 };
+                split |= row >= 2;
+                j += 1;
+            }
+            if !split {
+                kept.push(at[i]);
+                i += 1;
+                continue;
+            }
+            // From this downbeat every four beats, up to the full bar that
+            // ends the stretch (`at[j]`, kept), or the song's last beat when
+            // the stretch runs to the end.
+            let to_end = j + 1 == at.len();
+            let until = if to_end { self.beats.len() } else { at[j] };
+            kept.extend((at[i]..until).step_by(4));
+            changed = true;
+            i = if to_end { j + 1 } else { j };
+        }
+        changed.then(|| Analysis { downbeats: kept.iter().map(|&i| self.beats[i]).collect(), ..self.clone() })
     }
 
     /// The found downbeat nearest `t`, if one is within `reach` seconds.
@@ -1701,11 +1800,145 @@ fn waveform(bands: &[[f32; 3]]) -> Vec<u8> {
         .collect()
 }
 
+/// How hard the bass hits at `t` seconds, 0 to 1, from `bass_hits`: full on
+/// a hit, falling away over the next tenth of a second or so.
+pub fn bass_pulse(hits: &[(f32, f32)], t: f32) -> f32 {
+    let after = hits.partition_point(|&(at, _)| at <= t);
+    let Some(&(at, strength)) = after.checked_sub(1).and_then(|i| hits.get(i)) else { return 0.0 };
+    strength * (-(t - at) / 0.09).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RATE: f32 = 11_025.0;
+
+    /// Each analysed song's bars in beats, from its downbeats: how many
+    /// songs have stretches of bars only one or two beats long (three in a
+    /// row or more), and where. `PROBE_ID=<id>` prints one song's bars.
+    /// Read only; point `TONEARM_PROFILE` at a copy.
+    #[test]
+    #[ignore]
+    fn probe_bar_runs() {
+        let ids: Vec<String> = crate::library::analyses_after(0, (0, ""), 100_000).into_iter().map(|(id, _)| id).collect();
+        let one = std::env::var("PROBE_ID").ok();
+        let (mut songs, mut broken, mut beats_broken, mut beats_all) = (0, 0, 0usize, 0usize);
+        for id in ids.iter().filter(|id| one.as_ref().is_none_or(|o| o == *id)) {
+            let Some(a) = crate::library::analysis(id) else { continue };
+            if a.downbeats.len() < 8 || a.beats.len() < 32 {
+                continue;
+            }
+            songs += 1;
+            let sizes = bar_sizes(&a);
+            beats_all += sizes.iter().map(|(_, n)| n).sum::<usize>();
+            let runs = short_runs(&sizes);
+            if one.is_some() {
+                println!("{id} bpm {:.1}: {:?}", a.bpm, sizes.iter().map(|(t, n)| format!("{t:.1}:{n}")).collect::<Vec<_>>());
+            }
+            if !runs.is_empty() {
+                broken += 1;
+                let span: usize = runs.iter().map(|r| r.2).sum();
+                beats_broken += span;
+                println!(
+                    "{id} bpm {:.0}: {} runs, {span} beats of {} ({:.0}%), first at {:.0} s",
+                    a.bpm,
+                    runs.len(),
+                    a.beats.len(),
+                    100.0 * span as f64 / a.beats.len() as f64,
+                    runs[0].0
+                );
+            }
+        }
+        println!("{broken} of {songs} songs have runs of 1-2 beat bars; {beats_broken} of {beats_all} beats in them");
+        let steadied = ids.iter().filter_map(|id| crate::library::analysis(id)).filter(|a| a.steady_bars().is_some()).count();
+        println!("steady_bars changes {steadied} songs");
+    }
+
+    /// A song at 120 bpm whose found bars are `sizes` beats long.
+    fn barred(sizes: &[usize]) -> Analysis {
+        let total: usize = sizes.iter().sum();
+        let beats: Vec<f32> = (0..total + 4).map(|i| i as f32 * 0.5).collect();
+        let mut downbeats = Vec::new();
+        let mut i = 0;
+        for &n in sizes {
+            downbeats.push(beats[i]);
+            i += n;
+        }
+        downbeats.push(beats[i]);
+        Analysis {
+            length: beats[beats.len() - 1] + 0.5,
+            bpm: 120.0,
+            bpm_confidence: 1.0,
+            grid_start: 0.0,
+            beats,
+            downbeats,
+            key: None,
+            key_confidence: 0.0,
+            waveform: Vec::new(),
+        }
+    }
+
+    /// The bars of `a` in beats.
+    fn sizes_of(a: &Analysis) -> Vec<usize> {
+        a.downbeats.windows(2).map(|w| ((w[1] - w[0]) / 0.5).round() as usize).collect()
+    }
+
+    #[test]
+    fn half_bars_found_in_a_stretch_keep_the_count_of_four() {
+        let a = barred(&[4, 4, 2, 2, 2, 2, 4, 4]).steady_bars().unwrap();
+        assert_eq!(sizes_of(&a), vec![4, 4, 4, 4, 4, 4]);
+    }
+
+    #[test]
+    fn bars_of_a_beat_to_the_end_keep_the_count_of_four() {
+        let a = barred(&[4, 4, 4, 4, 4, 1, 1, 1, 1, 1, 1, 2, 1, 1]).steady_bars().unwrap();
+        assert_eq!(sizes_of(&a)[..7], [4, 4, 4, 4, 4, 4, 4]);
+    }
+
+    #[test]
+    fn the_count_moves_where_full_bars_start_again_off_it() {
+        // Half bars, then full bars a beat later than the count would say.
+        let a = barred(&[4, 2, 2, 2, 3, 4, 4]).steady_bars().unwrap();
+        assert_eq!(sizes_of(&a), vec![4, 4, 4, 1, 4, 4]);
+    }
+
+    #[test]
+    fn a_song_in_three_and_one_odd_bar_are_left_alone() {
+        assert!(barred(&[3, 3, 3, 3, 3, 3]).steady_bars().is_none());
+        assert!(barred(&[4, 4, 2, 4, 4, 1, 4]).steady_bars().is_none());
+    }
+
+    #[test]
+    fn a_song_tracked_at_half_speed_keeps_its_bars_of_two() {
+        assert!(barred(&[2, 2, 2, 2, 1, 3, 2, 2, 2, 1, 1, 2, 2, 2]).steady_bars().is_none());
+    }
+
+    /// Each bar as (its start, its beats), from the song's downbeats.
+    fn bar_sizes(a: &Analysis) -> Vec<(f32, usize)> {
+        a.downbeats
+            .windows(2)
+            .map(|w| (w[0], a.beats.iter().filter(|&&b| b >= w[0] - 0.02 && b < w[1] - 0.02).count()))
+            .collect()
+    }
+
+    /// Runs of three or more bars in a row of one or two beats, as (start
+    /// seconds, bars, beats).
+    fn short_runs(sizes: &[(f32, usize)]) -> Vec<(f32, usize, usize)> {
+        let mut runs = Vec::new();
+        let mut i = 0;
+        while i < sizes.len() {
+            let mut j = i;
+            while j < sizes.len() && sizes[j].1 <= 2 {
+                j += 1;
+            }
+            if j - i >= 3 {
+                runs.push((sizes[i].0, j - i, sizes[i..j].iter().map(|s| s.1).sum()));
+            }
+            i = j.max(i + 1);
+        }
+        runs
+    }
 
     /// A kick on every beat, louder on the downbeat, with a chord that
     /// changes each bar, a beat late to start.
@@ -1811,6 +2044,29 @@ mod tests {
             }
             assert!((re[k] - r).abs() < 1e-3 && (im[k] - i).abs() < 1e-3, "bin {k}");
         }
+    }
+
+    #[test]
+    fn finds_each_kick_as_a_bass_hit_louder_on_the_downbeat() {
+        let (bpm, first) = (120.0, 0.5);
+        let a = analyze(&drum_loop(bpm, 30.0, first), RATE);
+        let hits = a.bass_hits();
+        let beat = 60.0 / bpm;
+        let kicks = ((30.0 - first) / beat) as usize;
+        assert!(hits.len() + 2 >= kicks && hits.len() <= kicks + 1, "{} hits for {kicks} kicks", hits.len());
+        for &(t, _) in &hits {
+            let off = ((t - first) / beat).round() * beat + first - t;
+            assert!(off.abs() < 0.04, "hit at {t} is {off} s off a kick");
+        }
+        let strength = |downbeat: bool| {
+            let picked: Vec<f32> =
+                hits.iter().filter(|&&(t, _)| ((((t - first) / beat).round() as i64) % 4 == 0) == downbeat).map(|h| h.1).collect();
+            picked.iter().sum::<f32>() / picked.len() as f32
+        };
+        assert!(strength(true) > strength(false), "downbeats {} others {}", strength(true), strength(false));
+        assert!(bass_pulse(&hits, hits[3].0) > 0.9 * hits[3].1);
+        assert!(bass_pulse(&hits, hits[3].0 + 0.3) < 0.3 * hits[3].1);
+        assert_eq!(bass_pulse(&hits, 0.1), 0.0);
     }
 
     #[test]

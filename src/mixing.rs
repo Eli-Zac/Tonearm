@@ -188,6 +188,23 @@ impl App {
                 }
             }
         }
+        // The playlist's own songs not on this computer are fetched for the
+        // analyzer too, ahead of the suggestions under it, so its mixes are
+        // ready before it plays them. Ten at a time keeps a long playlist
+        // from fetching everything.
+        let ahead: Vec<String> = if mixing && queue {
+            songs
+                .iter()
+                .filter(|(_, item)| !tonearm_core::innertube::is_video(item))
+                .filter_map(|(_, item)| item.video_id.clone())
+                .filter(|id| {
+                    !summaries.contains_key(id) && crate::analysis::progress(id) == crate::analysis::Progress::Idle
+                })
+                .take(10)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let page = self.page.borrow();
         let rows = page.rows.clone();
         for (n, (id, item)) in songs.iter().enumerate() {
@@ -221,6 +238,8 @@ impl App {
                 match crate::analysis::progress(video_id) {
                     crate::analysis::Progress::Working => 1,
                     crate::analysis::Progress::Waiting => 2,
+                    // Its sound is on its way to the analyzer.
+                    crate::analysis::Progress::Idle if ahead.iter().any(|a| a == video_id) || crate::recommend::is_fetching(video_id) => 2,
                     crate::analysis::Progress::Idle => 3,
                     crate::analysis::Progress::Fetching => 4,
                 }
@@ -266,14 +285,15 @@ impl App {
             })
             .collect();
         drop(page);
+        let extra_ids: Vec<String> = extras.iter().map(|(_, v)| v.clone()).collect();
+        let summaries = if mixing && !extras.is_empty() { library::summaries(&extra_ids) } else { Default::default() };
+        if mixing && queue {
+            // One queue, the playlist's own songs first.
+            let missing = extra_ids.iter().filter(|v| !summaries.contains_key(*v)).cloned();
+            self.analyze_recommended(ahead.into_iter().chain(missing).collect());
+        }
         if extras.is_empty() {
             return;
-        }
-        let extra_ids: Vec<String> = extras.iter().map(|(_, v)| v.clone()).collect();
-        let summaries = if mixing { library::summaries(&extra_ids) } else { Default::default() };
-        if mixing && queue {
-            let missing = extra_ids.iter().filter(|v| !summaries.contains_key(*v)).cloned().collect();
-            self.analyze_recommended(missing);
         }
         for (row, video_id) in extras {
             let Some(mut data) = rows.row_data(row) else {
@@ -1105,20 +1125,30 @@ impl App {
     /// Plays `from` into `to` from a little before their mix, for an
     /// assistant. The queue goes on after them.
     pub(crate) fn hear_mix(self: &Rc<Self>, from: Item, to: Item) {
+        self.hear_mix_as(from, to, false);
+    }
+
+    /// `hear_mix`, or with `auto` the mix Auto makes for the two, whatever
+    /// is saved for them, which stays as it is.
+    pub(crate) fn hear_mix_as(self: &Rc<Self>, from: Item, to: Item, auto: bool) {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
-        if self.when_analysed([a, b], move |app| app.hear_mix_now(from, to)) {
+        if self.when_analysed([a, b], move |app| app.hear_mix_now(from, to, auto)) {
             self.toast_icon(crate::ToastIcon::Mix, "Getting the mix ready");
         }
     }
 
-    fn hear_mix_now(self: &Rc<Self>, from: Item, to: Item) {
+    fn hear_mix_now(self: &Rc<Self>, from: Item, to: Item, auto: bool) {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
         self.previewing.borrow_mut().take();
-        let chosen = self.transition_settings(&a, &b);
+        let chosen = if auto {
+            transition::Settings::auto(self.analysis_of(&a).as_deref(), self.analysis_of(&b).as_deref(), true)
+        } else {
+            self.transition_settings(&a, &b)
+        };
         let (out, inn) = (self.analysis_of(&a), self.analysis_of(&b));
         let length = out.as_ref().map_or(credits(&from).1 as f64, |x| x.length as f64);
         let voices = transition::Voices::of(&a, &b);

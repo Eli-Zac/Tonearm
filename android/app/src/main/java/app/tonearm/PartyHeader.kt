@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -26,9 +25,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -261,7 +260,7 @@ private fun PartyFaces(p: PartyView, ring: Color) {
  */
 @Composable
 fun PartySheet(core: Core, ui: PartyUi) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val scope = ui.scope
     val p = ui.party ?: return
     // A new opening starts on the Party, not where the last one was left.
@@ -358,7 +357,7 @@ fun PartySheet(core: Core, ui: PartyUi) {
                     InviteCard(
                         p,
                         qr = remember(p.code) { core.partyQr(p.code) },
-                        onCopy = { clipboard.setText(AnnotatedString(p.link)) },
+                        onCopy = { scope.launch { clipboard.setClipEntry(android.content.ClipData.newPlainText("Party link", p.link).toClipEntry()) } },
                         onClose = { ui.invite = false },
                     )
                     // Friends to invite straight to the Party (docs/friends.md).
@@ -546,14 +545,13 @@ private fun CodeBox(value: String, onChange: (String) -> Unit, modifier: Modifie
     ) {
         if (value.isEmpty()) Dim("Party code or link", 14.sp)
         BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
+            rememberFieldText(value, onChange),
+            Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
             textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp),
             cursorBrush = SolidColor(Tonearm.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { onDone() }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            onKeyboardAction = { onDone() },
         )
     }
 }

@@ -53,7 +53,8 @@ impl Tonearm {
     /// Developer accounts: the Auto mix just heard, as "old into new",
     /// for the one-tap rating strip; None when not asking.
     pub fn mix_asking(&self) -> Option<String> {
-        tonearm_core::mix_lessons::asking().map(|(a, b)| format!("{a} into {b}"))
+        let playing = self.queue.lock().unwrap().current().map(|q| q.video_id.clone()).unwrap_or_default();
+        tonearm_core::mix_lessons::asking(&playing).map(|(a, b)| format!("{a} into {b}"))
     }
 
     /// Rates the mix asked about (good, early, late or beats), or with None

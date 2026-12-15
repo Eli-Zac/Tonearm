@@ -553,8 +553,7 @@ fun App(core: Core, controller: MediaController?) {
         // A playlist changed here: shows on its page at once if open, and
         // its kept page loads again when next opened.
         override fun addToPlaylistNow(playlistId: String, item: Item) {
-            val video = item.videoId ?: return
-            PlaylistAdds.added(playlistId, item, core.addToPlaylist(playlistId, video))
+            PlaylistAdds.added(playlistId, item, core.addToPlaylist(playlistId, item))
         }
         override fun addToQueue(item: Item) {
             scope.launch {
@@ -1663,6 +1662,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
                 more = { token -> withContext(Dispatchers.IO) { core.searchMore(token) } },
                 actions = tapped,
                 skeleton = PageSkeleton.Rows,
+                empty = "No results for “${words.orEmpty()}”",
             )
         }
     }

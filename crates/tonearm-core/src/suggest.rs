@@ -44,8 +44,14 @@ pub struct Suggested {
 pub fn fetch(client: &Client, query: &str) -> Result<Suggested, String> {
     let (queries, page) = std::thread::scope(|scope| {
         let queries = scope.spawn(|| client.suggest(query));
+        // Your playlists with the name typed lead the results.
+        let yours = scope.spawn(|| crate::library_search::cards(client));
         let page = crate::youtube_songs::search_in(client, query, 0);
         let queries = queries.join().unwrap_or_else(|_| Err(String::new()));
+        let page = page.map(|mut page| {
+            crate::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), query);
+            page
+        });
         (queries, page)
     });
     match (queries, page) {
@@ -110,7 +116,13 @@ pub fn queries(found: &Suggested) -> Vec<String> {
 /// preview of that page.
 pub fn items(page: &Page) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
-    for item in page.shelves.iter().flat_map(|s| &s.items) {
+    // The top result, then your playlists that match (two at most, which
+    // leaves room for songs), then the rest in the page's order.
+    let all = || page.shelves.iter().flat_map(|s| &s.items);
+    let top = page.shelves.iter().filter(|s| s.title == crate::search_results::TOP).flat_map(|s| s.items.first());
+    let yours = all().filter(|i| crate::library_search::is_yours(i)).take(2);
+    let rest = all().filter(|i| !crate::library_search::is_yours(i));
+    for item in top.chain(yours).chain(rest) {
         let key = history::key_of(item);
         // Two versions of one song (explicit and clean) read the same.
         let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && subtitle(i) == subtitle(item);

@@ -50,6 +50,11 @@ pub struct Playlist {
     /// Whether this account may add songs to it and take them out: its
     /// own playlists and ones it collaborates on, not Spotify's mixes.
     pub editable: bool,
+    /// This account made it, so may also rename it. Only a playlist's own
+    /// page says.
+    pub own: bool,
+    /// Its owner, as "spotify:user:…".
+    pub owner_uri: String,
 }
 
 /// A song in a playlist or in Liked Songs.
@@ -338,6 +343,8 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
             about: html_text(&text(data, "/description")),
             // Only a playlist's own page says; see `playlist`.
             editable: false,
+            own: false,
+            owner_uri: text(data, "/ownerV2/data/uri"),
         });
     })?;
     Ok(lists)
@@ -379,6 +386,11 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
                 .pointer("/currentUserCapabilities/canEditItems")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            own: p
+                .pointer("/currentUserCapabilities/canAdministratePermissions")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            owner_uri: text(p, "/ownerV2/data/uri"),
         });
     };
     paged(http, &token, PLAYLIST, 100, vars, "/data/playlistV2/content", first, |_, entry| {
@@ -630,6 +642,180 @@ pub fn create_playlist(http: &ureq::Agent, cookie: &str, name: &str) -> Result<S
     Ok(id)
 }
 
+// ------------------------------------------------- editing your playlists
+//
+// Your own Spotify playlists take the edits a YouTube Music one does: Add
+// to playlist, Remove from playlist, Edit order, and Edit playlist's name,
+// description and Delete. `Client`'s playlist edits pass a Spotify browse
+// id ("spotify:playlist:…") on to these, so both apps edit either kind the
+// same way. The cookie is read from the settings saved on this device.
+
+const MOVE_IN_PLAYLIST: (&str, &str) =
+    ("moveItemsInPlaylist", "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a");
+
+/// The Spotify playlist id in a browse id, when it is one.
+pub fn playlist_id_of(id: &str) -> Option<&str> {
+    id.strip_prefix(PREFIX)?.strip_prefix("playlist:")
+}
+
+fn session() -> Result<(ureq::Agent, String), String> {
+    let cookie = crate::services::Settings::load().spotify_cookie;
+    if cookie.is_empty() {
+        return Err("Connect Spotify in Settings to change your Spotify playlists.".into());
+    }
+    Ok((crate::innertube::agent(Duration::from_secs(15)), cookie))
+}
+
+/// Your account's "spotify:user:…", kept once asked.
+static ME: Mutex<Option<String>> = Mutex::new(None);
+
+fn my_uri(http: &ureq::Agent, token: &str) -> Result<String, String> {
+    if let Some(me) = ME.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(me);
+    }
+    let me = format!("spotify:user:{}", username(http, token)?);
+    *ME.lock().unwrap_or_else(|e| e.into_inner()) = Some(me.clone());
+    Ok(me)
+}
+
+/// The playlists you made, for Add to playlist: name and browse id.
+pub fn own_playlists() -> Result<Vec<(String, String)>, String> {
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let me = my_uri(&http, &token)?;
+    Ok(playlists_cached(&http, &cookie)?
+        .into_iter()
+        .filter(|l| l.owner_uri == me)
+        .map(|l| (l.name, format!("{PREFIX}playlist:{}", l.id)))
+        .collect())
+}
+
+/// Adds a YouTube Music song to a Spotify playlist, as the Spotify song
+/// it is. Gives its place (`Track::uid`), or None when it was in there
+/// already, so not added again.
+pub fn add_song(playlist: &str, item: &Item) -> Result<Option<String>, String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item)?
+        .ok_or_else(|| format!("Spotify doesn\u{2019}t have {}", item.title))?;
+    let (head, tracks) = self::playlist(&http, &cookie, id)?;
+    if tracks.iter().any(|t| t.id == track.id) {
+        return Ok(None);
+    }
+    add_tracks(&http, &cookie, id, std::slice::from_ref(&track.id))?;
+    // Added at the end: its place is the last one.
+    let vars = json!({
+        "uri": format!("spotify:playlist:{id}"),
+        "offset": head.count,
+        "limit": 1,
+        "enableWatchFeedEntrypoint": false,
+    });
+    let root = query(&http, &token, PLAYLIST, vars)?;
+    let uid = text(&root, "/data/playlistV2/content/items/0/uid");
+    Ok(Some(uid).filter(|u| !u.is_empty()))
+}
+
+/// Takes the song at `uid` out of a Spotify playlist.
+pub fn remove_song(playlist: &str, uid: &str) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (http, cookie) = session()?;
+    remove_tracks(&http, &cookie, id, &[uid.to_string()])
+}
+
+/// Edit order's Save on a Spotify playlist: the songs' places as the
+/// playlist has them and as they should be. Moves only the songs that
+/// have to, one at a time; says how many moved.
+pub fn reorder(playlist: &str, before: &[String], after: &[String]) -> Result<usize, String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let moves = crate::reorder::moves(before, after);
+    if moves.is_empty() {
+        return Ok(0);
+    }
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    for (song, next) in &moves {
+        let position = match next {
+            Some(next) => json!({ "moveType": "BEFORE_UID", "fromUid": next }),
+            None => json!({ "moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null }),
+        };
+        mutate(
+            &http,
+            &token,
+            MOVE_IN_PLAYLIST,
+            json!({ "playlistUri": format!("spotify:playlist:{id}"), "uids": [song], "newPosition": position }),
+        )?;
+    }
+    Ok(moves.len())
+}
+
+/// Edit playlist's Save on a Spotify playlist: a new name, description or
+/// both. An empty description takes it away.
+pub fn edit_details(playlist: &str, name: Option<&str>, description: Option<&str>) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let mut values = serde_json::Map::new();
+    let mut gone = Vec::new();
+    if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+        values.insert("name".into(), json!(name));
+    }
+    match description {
+        Some("") => gone.push("LIST_DESCRIPTION"),
+        Some(text) => {
+            values.insert("description".into(), json!(text));
+        }
+        None => {}
+    }
+    if values.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    let mut attributes = json!({ "values": values });
+    if !gone.is_empty() {
+        attributes["noValue"] = json!(gone);
+    }
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    playlist_service(
+        &http,
+        &token,
+        "change the playlist",
+        &format!("/playlist/{id}/changes"),
+        json!({
+            "deltas": [{
+                "ops": [{ "kind": "UPDATE_LIST_ATTRIBUTES", "updateListAttributes": { "newAttributes": attributes } }],
+                "info": { "source": { "client": "WEBPLAYER" } },
+            }],
+        }),
+    )?;
+    forget_playlists();
+    Ok(())
+}
+
+/// Edit playlist's Delete on a Spotify playlist: out of your library, as
+/// Spotify's own Delete does.
+pub fn delete(playlist: &str) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let user = username(&http, &token)?;
+    playlist_service(
+        &http,
+        &token,
+        "delete the playlist",
+        &format!("/user/{user}/rootlist/changes"),
+        json!({
+            "deltas": [{
+                "ops": [{
+                    "kind": "REM",
+                    "rem": { "items": [{ "uri": format!("spotify:playlist:{id}") }], "itemsAsKey": true }
+                }],
+                "info": { "source": { "client": "WEBPLAYER" } },
+            }],
+        }),
+    )?;
+    forget_playlists();
+    Ok(())
+}
+
 // --------------------------------------------------------- the other way
 //
 // Two-way sync also needs a YouTube Music song's Spotify song. It is found
@@ -822,7 +1008,7 @@ fn card(id: &str, title: &str, subtitle: String, thumb: &str) -> Item {
 }
 
 /// Liked Songs, then your playlists, as cards.
-fn cards(lists: &[Playlist]) -> Vec<Item> {
+pub(crate) fn cards(lists: &[Playlist]) -> Vec<Item> {
     let mut cards = vec![card(LIKED, "Liked Songs", "Playlist • Spotify".into(), LIKED_COVER)];
     for list in lists {
         let subtitle = match list.owner.as_str() {
@@ -832,39 +1018,6 @@ fn cards(lists: &[Playlist]) -> Vec<Item> {
         cards.push(card(&format!("{PREFIX}playlist:{}", list.id), &list.name, subtitle, &list.thumb));
     }
     cards
-}
-
-/// Your Spotify playlists whose names have every word searched for, put
-/// first among the All results so `search_results::group` lists them in
-/// Playlists, as YouTube Music lists your own playlists there.
-pub fn add_to_search(page: &mut Page, lists: &[Playlist], query: &str) {
-    let words: Vec<String> = query.split_whitespace().map(plain).filter(|w| !w.is_empty()).collect();
-    if words.is_empty() {
-        return;
-    }
-    let found: Vec<Item> = cards(lists)
-        .into_iter()
-        .filter(|card| {
-            let name = plain(&card.title);
-            words.iter().all(|w| name.contains(w.as_str()))
-        })
-        .map(|mut card| {
-            card.subtitle = "Playlist • Spotify".into();
-            card
-        })
-        .take(6)
-        .collect();
-    if found.is_empty() {
-        return;
-    }
-    let at = page.shelves.iter().position(|s| s.title != crate::search_results::TOP);
-    match at {
-        Some(n) => {
-            let shelf = &mut page.shelves[n];
-            shelf.items.splice(0..0, found);
-        }
-        None => page.shelves.push(Shelf { items: found, ..Shelf::default() }),
-    }
 }
 
 /// The row of your Spotify playlists over Library, with "Show all".
@@ -1008,8 +1161,20 @@ pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Tra
         return Ok((page, Vec::new()));
     }
     let (list, tracks) = load(http, cookie, id)?;
-    let items: Vec<Item> = tracks.iter().map(|t| song_item(t, known(t).flatten().as_ref())).collect();
+    // Your own playlist takes the same edits as one on YouTube Music, which
+    // `Client` passes on here: each song's place is its Spotify uid.
+    let own = list.own && id != LIKED;
+    let items: Vec<Item> = tracks
+        .iter()
+        .map(|t| {
+            let mut item = song_item(t, known(t).flatten().as_ref());
+            item.set_video_id = (own && !t.uid.is_empty()).then(|| t.uid.clone());
+            item
+        })
+        .collect();
     let header = Header {
+        playlist_id: own.then(|| id.to_string()),
+        editable: own,
         kind: PageKind::Playlist,
         label: "Spotify playlist".into(),
         title: list.name.clone(),
@@ -1561,6 +1726,70 @@ pub fn forget_copy(id: &str) {
 mod tests {
     use super::*;
 
+    /// Changes a real playlist and puts it back: renames it, adds a song,
+    /// moves it to the top, takes it out, then restores the name,
+    /// description and order, whatever failed on the way. Writes to the
+    /// signed in Spotify account, so only by hand:
+    /// `SPOTIFY_EDIT_TEST=<playlist id> cargo test -p tonearm-core --lib
+    /// live_playlist_edits -- --ignored --nocapture`. `SPOTIFY_EDIT_NAME`
+    /// gives the name to restore when an earlier run left it renamed.
+    #[test]
+    #[ignore]
+    fn live_playlist_edits() {
+        let id = std::env::var("SPOTIFY_EDIT_TEST").expect("SPOTIFY_EDIT_TEST names the playlist");
+        let browse = format!("{PREFIX}playlist:{id}");
+        let (http, cookie) = session().expect("Spotify connected");
+        let read = || self::playlist(&http, &cookie, &id);
+        let (before, songs) = read().expect("playlist reads");
+        assert!(before.own, "only a playlist of your own");
+        let name = std::env::var("SPOTIFY_EDIT_NAME").unwrap_or(before.name.clone());
+        let about = if before.about == "checking edits" { String::new() } else { before.about.clone() };
+        let order: Vec<String> = songs.iter().map(|t| t.uid.clone()).collect();
+        println!("before: {:?} {:?}, {} songs", before.name, before.about, songs.len());
+        let mut added = None;
+        let mut run = || -> Result<(), String> {
+            edit_details(&browse, Some("tonearm edit test"), Some("checking edits"))?;
+            let (renamed, _) = read()?;
+            println!("renamed: {:?} {:?}", renamed.name, renamed.about);
+            assert_eq!((renamed.name.as_str(), renamed.about.as_str()), ("tonearm edit test", "checking edits"));
+
+            // A YouTube Music song as it would come, made from Spotify's own.
+            let token = crate::spotify_token::web_token(&http, &cookie)?;
+            let found = search_tracks(&http, &token, "Guide Light Wisp", 5)?;
+            let mut song = as_result(found.first().ok_or("no Guide Light on Spotify")?);
+            song.video_id = Some("tonearm-edit-test".into());
+            let uid = add_song(&browse, &song)?.ok_or("not added")?;
+            added = Some(uid.clone());
+            let (_, songs) = read()?;
+            println!("added: {:?} at {uid}", songs.last().map(|t| &t.title));
+            assert_eq!(songs.last().map(|t| t.uid.as_str()), Some(uid.as_str()));
+            assert_eq!(add_song(&browse, &song)?, None, "not added twice");
+
+            let now: Vec<String> = songs.iter().map(|t| t.uid.clone()).collect();
+            let mut top = vec![uid.clone()];
+            top.extend(now.iter().filter(|u| **u != uid).cloned());
+            println!("moves: {}", reorder(&browse, &now, &top)?);
+            let (_, songs) = read()?;
+            println!("moved: first {:?}", songs.first().map(|t| &t.title));
+            assert_eq!(songs.first().map(|t| t.uid.as_str()), Some(uid.as_str()));
+            Ok(())
+        };
+        let result = run();
+        // Back as it was, whatever happened.
+        if let Some(uid) = &added {
+            remove_song(&browse, uid).expect("remove");
+        }
+        let (_, songs) = read().expect("playlist reads");
+        let left: Vec<String> = songs.iter().map(|t| t.uid.clone()).collect();
+        reorder(&browse, &left, &order).expect("order back");
+        edit_details(&browse, Some(&name), Some(&about)).expect("name back");
+        let (after, songs) = read().expect("playlist reads");
+        println!("after: {:?} {:?}, {} songs", after.name, after.about, songs.len());
+        assert_eq!((after.name.as_str(), after.about.as_str()), (name.as_str(), about.as_str()));
+        assert_eq!(songs.iter().map(|t| t.uid.clone()).collect::<Vec<_>>(), order);
+        result.expect("edits");
+    }
+
     #[test]
     fn a_blend_says_who_each_song_is_for() {
         let users = r#"{"attributed_users":[{"username":"a","display_name":"Eli","image_url":"https://i.scdn.co/image/eli","description":"Listened to this song"},{"username":"b","display_name":"seidey!","image_url":"https://i.scdn.co/image/seidey","description":"Listened to this artist"}]}"#;
@@ -1593,7 +1822,7 @@ mod tests {
             ],
             ..Page::default()
         };
-        add_to_search(&mut page, &lists, "wisp BEABADOOBEE");
+        crate::library_search::add_to_search(&mut page, &cards(&lists), "wisp BEABADOOBEE");
         assert_eq!(page.shelves[0].items.len(), 1);
         let found = &page.shelves[1].items[0];
         assert_eq!(found.title, "Beabadoobee + Wisp setlist");

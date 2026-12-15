@@ -49,8 +49,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -638,6 +636,19 @@ private fun CustomizationPage(core: Core) {
                 Modifier.padding(20.dp),
             ) {
                 core.setMusicVideos(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            var coverPulse by remember(Prefs.version) { mutableStateOf(core.coverPulse()) }
+            SwitchSetting(
+                "Pulse with the bass",
+                coverPulse,
+                Modifier.padding(20.dp),
+                subtitle = "The Now playing cover grows a little on each bass hit, in time with the song. Once Tonearm has analysed the song.",
+            ) {
+                coverPulse = it
+                core.setCoverPulse(it)
                 Prefs.changed()
                 Prefs.syncSoon(core)
             }
@@ -1275,15 +1286,21 @@ internal fun Field(value: String, onChange: (String) -> Unit, placeholder: Strin
         contentAlignment = Alignment.CenterStart,
     ) {
         if (value.isEmpty()) Dim(placeholder, 14.sp)
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
-            textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp),
-            cursorBrush = SolidColor(Tonearm.accent),
-            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
-        )
+        val state = rememberFieldText(value, onChange)
+        val style = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp)
+        val field = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+        if (secret) {
+            androidx.compose.foundation.text.BasicSecureTextField(
+                state, field, textStyle = style, cursorBrush = SolidColor(Tonearm.accent),
+            )
+        } else {
+            BasicTextField(
+                state, field,
+                textStyle = style,
+                cursorBrush = SolidColor(Tonearm.accent),
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+            )
+        }
     }
 }
 

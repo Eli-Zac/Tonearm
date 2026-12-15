@@ -853,6 +853,9 @@ impl Client {
     /// YouTube Music's order: 1 songs, 2 videos, 3 albums, 4 artists,
     /// 5 playlists, 6 podcasts. 0 is all.
     pub fn search_in(&self, query: &str, tab: usize) -> Result<Page, String> {
+        if tab == 5 {
+            return self.search_playlists(query);
+        }
         // YouTube Music's filter codes, as its own search page sends them.
         let filter = match tab {
             1 => "II",
@@ -867,6 +870,50 @@ impl Client {
         let mut page = parse::page(&self.post("search", json!({"query": query, "params": params}))?);
         page.title = format!("Results for \u{201c}{query}\u{201d}");
         Ok(page)
+    }
+
+    /// The Playlists tab: people's playlists and YouTube Music's own in one
+    /// list, as its search page now offers them as two chips. The general
+    /// playlists code it no longer offers is the fallback when both are empty.
+    fn search_playlists(&self, query: &str) -> Result<Page, String> {
+        let community = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU=";
+        let featured = "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU=";
+        let ask = |params: &str| self.post("search", json!({"query": query, "params": params})).map(|r| parse::page(&r));
+        let (people, own) = std::thread::scope(|scope| {
+            let own = scope.spawn(|| ask(featured));
+            (ask(community), own.join().unwrap_or_else(|_| Err("search failed".into())))
+        });
+        let mut page = match (people, own) {
+            (Err(e), Err(_)) => return Err(e),
+            (people, own) => {
+                let mut page = people.unwrap_or_default();
+                let mut items: Vec<Item> = page.shelves.drain(..).flat_map(|s| s.items).collect();
+                for item in own.map(|p| p.shelves).unwrap_or_default().into_iter().flat_map(|s| s.items) {
+                    if !items.iter().any(|i| i.browse_id.is_some() && i.browse_id == item.browse_id) {
+                        items.push(item);
+                    }
+                }
+                if !items.is_empty() {
+                    page.shelves = vec![Shelf { title: "Playlists".into(), items, ..Shelf::default() }];
+                }
+                page
+            }
+        };
+        if page.shelves.is_empty() {
+            page = parse::page(&self.post("search", json!({"query": query, "params": "EgWKAQIoAWoMEA4QChADEAQQCRAF"}))?);
+        }
+        // Some accounts get "No results" for every playlist search while
+        // signed out finds them; public playlists are the same for all.
+        if page.shelves.is_empty() && self.signed_in() {
+            page = Client::new().search_playlists(query)?;
+        }
+        page.title = format!("Results for \u{201c}{query}\u{201d}");
+        Ok(page)
+    }
+
+    /// A search's answer as it came, for `--probe search-tab`.
+    pub fn raw_search(&self, query: &str, params: &str) -> Result<Value, String> {
+        self.post("search", json!({"query": query, "params": params}))
     }
 
     /// Playlists made by YouTube Music itself, such as its charts.
@@ -1241,19 +1288,72 @@ impl Client {
         privacy: &str,
         video_ids: &[String],
     ) -> Result<String, String> {
-        let mut body = json!({"title": title, "description": description, "privacyStatus": privacy});
-        if !video_ids.is_empty() {
-            body["videoIds"] = json!(video_ids);
+        // YouTube Music refuses a name with angle brackets, and the whole
+        // playlist over one id that isn't a YouTube video (a saved file, a
+        // Spotify song).
+        let title: String = title.chars().filter(|c| !matches!(c, '<' | '>')).collect();
+        let title = title.trim();
+        let videos: Vec<&String> = video_ids.iter().filter(|id| is_video_id(id)).collect();
+        let made = |videos: &[&String]| -> Result<Result<String, Value>, String> {
+            let mut body = json!({"title": title, "description": description, "privacyStatus": privacy});
+            if !videos.is_empty() {
+                body["videoIds"] = json!(videos);
+            }
+            let response = self.post("playlist/create", body)?;
+            Ok(match response.get("playlistId").and_then(Value::as_str) {
+                Some(id) => Ok(id.to_string()),
+                None => Err(response),
+            })
+        };
+        let result = match made(&videos)? {
+            Ok(id) => Ok(id),
+            // Refused with songs: made empty, then each song added on its
+            // own, so one it won't take doesn't sink the rest.
+            Err(_) if !videos.is_empty() => match made(&[])? {
+                Ok(id) => {
+                    for video in &videos {
+                        let _ = self.add_to_playlist(&id, video);
+                    }
+                    Ok(id)
+                }
+                Err(response) => Err(response),
+            },
+            Err(response) => Err(response),
+        };
+        crate::library_search::forget();
+        result.map_err(|response| match refusal(&response) {
+            Some(reason) => format!("YouTube Music did not make the playlist: {reason}"),
+            None => "YouTube Music did not make the playlist".into(),
+        })
+    }
+
+    /// Add to playlist's list with your own Spotify playlists after these,
+    /// when Spotify is connected: name and id, a Spotify one by its browse
+    /// id, which the edits below take as well.
+    pub fn my_playlists_everywhere(&self) -> Result<Vec<(String, String)>, String> {
+        let spotify = std::thread::spawn(crate::spotify::own_playlists);
+        let mut lists = self.my_playlists()?;
+        if let Ok(Ok(more)) = spotify.join() {
+            lists.extend(more);
         }
-        let response = self.post("playlist/create", body)?;
-        response
-            .get("playlistId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| "YouTube Music did not make the playlist".into())
+        Ok(lists)
+    }
+
+    /// Adds a song to a playlist of either service, giving its place as
+    /// `add_to_playlist_placed` does.
+    pub fn add_song_placed(&self, playlist_id: &str, item: &Item) -> Result<Option<String>, String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::add_song(playlist_id, item);
+        }
+        let video_id = item.video_id.as_deref().ok_or("That has no song to add")?;
+        self.add_to_playlist_placed(playlist_id, video_id)
     }
 
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<(), String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::delete(playlist_id);
+        }
+        crate::library_search::forget();
         self.post("playlist/delete", json!({"playlistId": playlist_id}))
             .map(|_| ())
     }
@@ -1275,6 +1375,13 @@ impl Client {
         description: Option<&str>,
         privacy: Option<&str>,
     ) -> Result<(), String> {
+        // A Spotify playlist has no visibility to set here.
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::edit_details(playlist_id, title, description);
+        }
+        if title.is_some() {
+            crate::library_search::forget();
+        }
         let mut actions = Vec::new();
         if let Some(title) = title {
             actions.push(json!({"action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title}));
@@ -1336,6 +1443,9 @@ impl Client {
         video_id: &str,
         set_video_id: &str,
     ) -> Result<(), String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::remove_song(playlist_id, set_video_id);
+        }
         self.edit_playlist(
             playlist_id,
             json!([{
@@ -1351,6 +1461,9 @@ impl Client {
     /// Sends only the songs that have to move, all in one change; says how
     /// many moved.
     pub fn reorder_playlist(&self, playlist_id: &str, before: &[String], after: &[String]) -> Result<usize, String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::reorder(playlist_id, before, after);
+        }
         let moves = crate::reorder::moves(before, after);
         if moves.is_empty() {
             return Ok(0);
@@ -1502,5 +1615,36 @@ mod tests {
         };
         assert!(is_video(&video));
         assert!(!is_video(&song));
+    }
+}
+
+/// A YouTube video's id: 11 letters, digits, - or _.
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The words of the first message YouTube Music put in a reply, as when it
+/// turns a request down.
+fn refusal(response: &Value) -> Option<String> {
+    match response {
+        Value::Object(map) => {
+            for key in ["responseText", "text", "message"] {
+                if let Some(text) = map.get(key) {
+                    let words = match text {
+                        Value::String(s) => s.clone(),
+                        _ => text["runs"]
+                            .as_array()
+                            .map(|runs| runs.iter().filter_map(|r| r["text"].as_str()).collect())
+                            .unwrap_or_default(),
+                    };
+                    if !words.trim().is_empty() {
+                        return Some(words.trim().to_string());
+                    }
+                }
+            }
+            map.values().find_map(refusal)
+        }
+        Value::Array(items) => items.iter().find_map(refusal),
+        _ => None,
     }
 }

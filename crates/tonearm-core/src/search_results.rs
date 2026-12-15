@@ -181,10 +181,15 @@ pub fn group(page: &mut Page, query: &str) {
     }
     // Songs first; the rest keep the order of their first result, and
     // what fits nowhere goes last.
-    groups.sort_by_key(|(g, _)| match g {
+    // Your own playlists that match lead their group, right after Songs.
+    for (_, items) in &mut groups {
+        items.sort_by_key(|i| !crate::library_search::is_yours(i));
+    }
+    groups.sort_by_key(|(g, items)| match g {
         Group::Songs => 0,
-        Group::Other => 2,
-        _ => 1,
+        _ if items.first().is_some_and(crate::library_search::is_yours) => 1,
+        Group::Other => 3,
+        _ => 2,
     });
     if let Some(mut top) = top {
         // A song on top reads as the rest do, after what it is:

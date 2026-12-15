@@ -72,6 +72,34 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
     }
 }
 
+/// A link that names an artist YouTube Music gave no page for, looked up
+/// by name when clicked (`App::open_browse`).
+const BY_NAME: &str = "artist-named:";
+
+/// The artists a subtitle links, in the order it names them: the item's
+/// own links, and any other name beside them in the artist part of the
+/// line ("beabadoobee & Brendan Yates", where only the first links),
+/// linked by name.
+fn artist_links(text: &str, item: &Item) -> Vec<(String, String)> {
+    let mut links: Vec<(String, String)> =
+        item.artists.iter().filter_map(|(name, id)| Some((name.trim().to_string(), id.clone()?))).collect();
+    let Some(first) = links.first() else { return links };
+    // The part of the line the linked artists are in.
+    let Some(part) = text.split(" \u{2022} ").find(|p| p.contains(first.0.as_str())) else { return links };
+    let mut names = vec![part.to_string()];
+    for joint in [" & ", ", ", " x ", " X ", " and ", " feat. ", " ft. "] {
+        names = names.iter().flat_map(|n| n.split(joint).map(str::to_string).collect::<Vec<_>>()).collect();
+    }
+    for name in names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        if !links.iter().any(|(linked, _)| linked.eq_ignore_ascii_case(&name) || linked.contains(name.as_str())) {
+            let id = format!("{BY_NAME}{name}");
+            links.push((name, id));
+        }
+    }
+    links.sort_by_key(|(name, _)| part.find(name.as_str()).unwrap_or(usize::MAX));
+    links
+}
+
 /// Cuts a subtitle into runs, so the artist and album names in it can be
 /// clicked. Gives the runs, and the runs without the album, for rows that
 /// show the album in a column of its own. Both are empty when nothing in
@@ -85,8 +113,7 @@ pub fn link_runs(text: &str, item: &Item) -> (Vec<Run>, Vec<Run>) {
             runs.push((s.to_string(), String::new(), false));
         }
     };
-    for (name, id) in &item.artists {
-        let Some(id) = id else { continue };
+    for (name, id) in artist_links(text, item) {
         // Names can carry stray spaces, which would widen the link and its
         // underline past the letters.
         let name = name.trim();
@@ -191,6 +218,17 @@ impl App {
     /// Opens the page an artist or album name links to.
     pub fn open_browse(self: &Rc<Self>, id: &str) {
         if id.is_empty() {
+            return;
+        }
+        if let Some(name) = id.strip_prefix(BY_NAME) {
+            let (client, name) = (self.client.clone(), name.to_string());
+            self.api.run(move || {
+                let found = tonearm_core::youtube_songs::artist_named(&client, &name);
+                on_ui(move |app| match found {
+                    Some(id) => app.open_browse(&id),
+                    None => app.toast_problem(format!("Couldn't find {name} on YouTube Music")),
+                });
+            });
             return;
         }
         self.open(
@@ -432,6 +470,28 @@ mod tests {
             album: Some(("Random Access Memories".into(), "MPREb_1".into())),
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn a_credited_artist_without_a_link_links_by_name() {
+        let item = Item {
+            artists: vec![("beabadoobee".into(), Some("UCbea".into()))],
+            album: Some(("Pylon".into(), "MPREb_p".into())),
+            ..Item::default()
+        };
+        let (runs, _) = link_runs("beabadoobee & Brendan Yates \u{2022} 785K plays \u{2022} Pylon", &item);
+        let links: Vec<(String, String)> =
+            runs.iter().filter(|r| !r.browse.is_empty()).map(|r| (r.text.to_string(), r.browse.to_string())).collect();
+        assert_eq!(
+            links,
+            [
+                ("beabadoobee".to_string(), "UCbea".to_string()),
+                ("Brendan Yates".to_string(), format!("{BY_NAME}Brendan Yates")),
+                ("Pylon".to_string(), "MPREb_p".to_string()),
+            ]
+        );
+        // Both linked already: nothing more.
+        assert_eq!(artist_links("Daft Punk & Pharrell Williams \u{2022} 2:00", &song("")).len(), 2);
     }
 
     #[test]

@@ -297,6 +297,16 @@ pub fn set_video_lyrics(on: bool) {
     let _ = store::save("video-lyrics", if on { "1" } else { "0" });
 }
 
+/// Whether the full screen cover pulses with the bass. Off unless turned on.
+pub fn cover_pulse() -> bool {
+    store::load("cover-pulse").is_some_and(|text| text.trim() == "1")
+}
+
+/// Saves whether the full screen cover pulses with the bass.
+pub fn set_cover_pulse(on: bool) {
+    let _ = store::save("cover-pulse", if on { "1" } else { "0" });
+}
+
 /// Whether to show a music video now, under `choice`, on a connection that
 /// is (`metered`) or isn't paid by the amount.
 pub fn videos_now(choice: i32, metered: bool) -> bool {

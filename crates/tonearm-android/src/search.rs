@@ -106,21 +106,22 @@ impl Tonearm {
     /// playlists, in YouTube Music's shelves. What the list fetched while
     /// typing is used when it is fresh.
     pub fn search_page(&self, query: String) -> Result<pages::Page, TonearmError> {
-        // Your Spotify playlists with the name searched for join in, as
-        // YouTube Music's own do; asked for while the search runs.
-        let spotify = self.spotify_lists_later();
+        // Your playlists on YouTube Music and Spotify with the name searched
+        // for lead the results; asked for while the search runs.
         let cached = self.suggest.lock().unwrap().get(&query);
-        let mut page = match cached.filter(|f| !f.page.shelves.is_empty()) {
-            Some(found) => found.page.clone(),
-            None => {
-                let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, 0)?;
-                self.tailor(&query, &mut page, true);
-                page
-            }
-        };
-        if let Some(lists) = spotify.and_then(|s| s.join().ok()) {
-            tonearm_core::spotify::add_to_search(&mut page, &lists, &query);
-        }
+        let mut page = std::thread::scope(|scope| {
+            let yours = scope.spawn(|| tonearm_core::library_search::cards(&self.client));
+            let mut page = match cached.filter(|f| !f.page.shelves.is_empty()) {
+                Some(found) => found.page.clone(),
+                None => {
+                    let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, 0)?;
+                    self.tailor(&query, &mut page, true);
+                    page
+                }
+            };
+            tonearm_core::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), &query);
+            Ok::<_, TonearmError>(page)
+        })?;
         tonearm_core::search_results::group(&mut page, &query);
         Ok(labelled(&page))
     }
@@ -131,7 +132,15 @@ impl Tonearm {
         if tab == 0 {
             return self.search_page(query);
         }
-        let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, tab as usize)?;
+        let mut page = std::thread::scope(|scope| {
+            // Playlists: yours on YouTube Music and Spotify that match lead the list.
+            let yours = (tab == 5).then(|| scope.spawn(|| tonearm_core::library_search::cards(&self.client)));
+            let mut page = tonearm_core::youtube_songs::search_in(&self.client, &query, tab as usize)?;
+            if let Some(yours) = yours {
+                tonearm_core::library_search::add_to_tab(&mut page, &yours.join().unwrap_or_default(), &query);
+            }
+            Ok::<_, TonearmError>(page)
+        })?;
         // A song from your history goes on top of All only: on Videos,
         // say, it would be the song where the videos are wanted.
         self.tailor(&query, &mut page, false);

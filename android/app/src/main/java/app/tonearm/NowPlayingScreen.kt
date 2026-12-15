@@ -125,6 +125,21 @@ fun NowPlayingScreen(
     }
     // The time into the song, every frame, for the lyrics.
     val time = rememberSongTime(controller, now.playing, now.id ?: "")
+    // The song's bass hits, for the cover's pulse (Settings > Customization),
+    // looked for again until the song is analysed.
+    val pulseOn = remember(Prefs.version) { core.coverPulse() }
+    val bassHits by produceState(FloatArray(0), now.id, pulseOn) {
+        value = FloatArray(0)
+        val id = now.id ?: return@produceState
+        while (pulseOn) {
+            val found = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.bassHits(id) }.getOrNull() }
+            if (!found.isNullOrEmpty()) {
+                value = found.toFloatArray()
+                break
+            }
+            delay(3000)
+        }
+    }
     // Handed to the fullscreen video, which shows the sung line.
     SideEffect {
         VideoScreen.lyrics = (lyrics as? LyricsState.Found)?.lyrics
@@ -295,7 +310,12 @@ fun NowPlayingScreen(
                             now.queueVersion,
                             core,
                             controller,
-                            Modifier.width(side).height(coverHeight),
+                            Modifier.width(side).height(coverHeight).graphicsLayer {
+                                // Read each frame here alone, so only the layer redraws.
+                                val grow = 1f + 0.035f * bassPulse(bassHits, time.longValue / 1000f)
+                                scaleX = grow
+                                scaleY = grow
+                            },
                             video = showVideo,
                             onVideoFailed = { videoFailed = true },
                             onVideoShown = { videoShown = true },
@@ -456,6 +476,21 @@ fun NowPlayingScreen(
  *  skipped to usually has its details and lyrics at once, from the cache;
  *  a bone that came up for those few frames would only flicker. */
 internal const val SONG_SKELETON_WAIT = 300
+
+/** How hard the bass hits at `t` seconds, 0 to 1, from `bassHits`' pairs of
+ *  time and strength: full on a hit, falling away over a tenth of a second
+ *  or so, as the desktop's (core `analysis::bass_pulse`). */
+private fun bassPulse(hits: FloatArray, t: Float): Float {
+    var lo = 0
+    var hi = hits.size / 2
+    while (lo < hi) {
+        val mid = (lo + hi) / 2
+        if (hits[mid * 2] <= t) lo = mid + 1 else hi = mid
+    }
+    if (lo == 0) return 0f
+    val at = hits[(lo - 1) * 2]
+    return hits[(lo - 1) * 2 + 1] * kotlin.math.exp(-(t - at) / 0.09f)
+}
 
 /** Two faint lines, gently pulsing, where the lyrics preview will be. */
 @Composable

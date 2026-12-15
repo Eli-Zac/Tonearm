@@ -527,6 +527,7 @@ impl App {
         self.ui.set_ep_title(header.title.as_str().into());
         self.ui.set_ep_description(header.about.as_str().into());
         self.ui.set_ep_privacy(header.privacy.unwrap_or(0) as i32);
+        self.ui.set_ep_spotify(tonearm_core::spotify::playlist_id_of(&playlist_id).is_some());
         // A collaborative playlist shows its members in place of the
         // owner's name. YouTube sends a voting choice for any playlist of
         // the user's, but voting means something only on a collaborative
@@ -558,7 +559,8 @@ impl App {
         let new_title = (title != start.title).then_some(title.clone());
         let new_description = (description != start.description).then_some(description);
         let privacy = privacy.clamp(0, 2) as u8;
-        let new_privacy = (Some(privacy) != start.privacy).then(|| PRIVACY_STATUS[privacy as usize]);
+        let spotify = tonearm_core::spotify::playlist_id_of(&start.playlist_id).is_some();
+        let new_privacy = (!spotify && Some(privacy) != start.privacy).then(|| PRIVACY_STATUS[privacy as usize]);
         let vote = (vote >= 0).then(|| vote as u8 + 1);
         let new_vote = vote.filter(|v| Some(*v) != start.vote);
         if new_title.is_none() && new_description.is_none() && new_privacy.is_none() && new_vote.is_none() {
