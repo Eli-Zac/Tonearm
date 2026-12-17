@@ -63,7 +63,16 @@ jobs:
           TONEARM_DISCORD_APP: ${{ secrets.TONEARM_DISCORD_APP }}
           TONEARM_LASTFM_KEY: ${{ secrets.TONEARM_LASTFM_KEY }}
           TONEARM_LASTFM_SECRET: ${{ secrets.TONEARM_LASTFM_SECRET }}
-        run: cargo build --release --locked
+        # Skia's ready-made library is downloaded during the build, and its
+        # server sometimes answers 504: try again, keeping what compiled.
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            cargo build --release --locked && exit 0
+            echo "::warning::Build attempt $attempt failed; trying again in a minute"
+            sleep 60
+          done
+          exit 1
 
       # Retained so a failed run can be retried via reuse_run without
       # recompiling.
