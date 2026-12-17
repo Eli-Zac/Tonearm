@@ -406,6 +406,10 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Title("Tonearm $version", size = 16.sp)
+            if (!BuildConfig.SELF_UPDATES) {
+                Dim("Updates come from Google Play.", 14.sp)
+                return@Column
+            }
             val state = Updater.state
             val found = Updater.available
             val busy = state.busy

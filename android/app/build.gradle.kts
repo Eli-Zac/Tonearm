@@ -24,6 +24,8 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
+        // Whether the app updates itself from GitHub (Updater.kt).
+        buildConfigField("boolean", "SELF_UPDATES", "true")
     }
 
     // The release key lives in the environment, never in the repository:
@@ -42,6 +44,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Lint's check before a release build trips on the activity-result
@@ -57,6 +60,14 @@ android {
         getByName("release") {
             isMinifyEnabled = false
             if (releaseKey != null) signingConfig = signingConfigs.getByName("release")
+        }
+        // The release for Google Play: `gradlew bundlePlay`. Play updates it
+        // and forbids apps updating themselves, so the updater is off and
+        // src/play/AndroidManifest.xml drops its permission.
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "SELF_UPDATES", "false")
         }
         // As fast as a release (not debuggable, so ART compiles Compose
         // fully), but signed with the debug key so it installs over the
@@ -77,6 +88,14 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// Releases carry the core for arm64 only, so Play must not offer the app
+// to x86_64 devices because of the other libraries.
+androidComponents {
+    onVariants(selector().withBuildType("play")) {
+        it.packaging.jniLibs.excludes.add("**/x86_64/**")
     }
 }
 
@@ -115,7 +134,7 @@ dependencies {
 // Every corner shape lives in Theme.kt (Tonearm.iconShape, panelShape and
 // the rest), so buttons can't drift apart: a shape written anywhere else
 // stops the build, naming where.
-val checkShapes by tasks.registering {
+val checkShapes = tasks.register("checkShapes") {
     val sources = fileTree("src/main/java") { include("**/*.kt") }
     inputs.files(sources)
     doLast {
@@ -136,7 +155,7 @@ tasks.named("preBuild") { dependsOn(checkShapes) }
 // Settings' first page (RootPage in SettingsScreen.kt) shows each page's
 // name alone: its rows are SettingsPageRow, which has no subtitle, and a
 // subtitle or any other row there stops the build.
-val checkSettingsRows by tasks.registering {
+val checkSettingsRows = tasks.register("checkSettingsRows") {
     val source = file("src/main/java/app/tonearm/SettingsScreen.kt")
     inputs.file(source)
     doLast {

@@ -2,7 +2,8 @@ name: Android release
 
 # Builds the phone app and attaches Tonearm-<version>.apk to the release the
 # desktop workflow (release.yml) creates for the same tag. The phone's
-# in-app updater looks for that file.
+# in-app updater looks for that file. The same release then goes to Google
+# Play's internal testing track.
 #
 # It needs these repository secrets (see the release notes in the repository
 # for how they are made):
@@ -12,6 +13,11 @@ name: Android release
 #   ANDROID_KEY_PASSWORD       the key's password
 #   PRIVATE_ASSETS_KEY         a read-only deploy key for Eli-Zac/tonearm-private,
 #                              which holds Discord's Social SDK
+#   PLAY_SERVICE_ACCOUNT_JSON  the Google service account that uploads to Play;
+#                              without it the Play upload is skipped
+#
+# The repository variable PLAY_RELEASE_STATUS is `draft` while the app is
+# still a draft in the Play Console, which takes nothing else; unset after.
 #
 # A manual run with publish off builds and keeps the APK as a workflow
 # artifact only, to try the build without touching a release.
@@ -38,6 +44,8 @@ jobs:
   apk:
     name: Build the APK
     runs-on: windows-latest
+    env:
+      HAS_PLAY_KEY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -100,7 +108,7 @@ jobs:
           .\android\build-rust.ps1 -Release -Arm64
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Build the signed APK
+      - name: Build the signed APK and Play bundle
         shell: bash
         env:
           TONEARM_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -115,16 +123,19 @@ jobs:
           echo "$TONEARM_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tonearm.keystore"
           export TONEARM_KEYSTORE="$RUNNER_TEMP/tonearm.keystore"
           cd android
-          ./gradlew.bat assembleRelease --console=plain \
+          ./gradlew.bat assembleRelease bundlePlay --console=plain \
             -PversionName="${{ steps.version.outputs.name }}" \
             -PversionCode="${{ steps.version.outputs.code }}"
           cp app/build/outputs/apk/release/app-release.apk "../Tonearm-${{ steps.version.outputs.name }}.apk"
+          cp app/build/outputs/bundle/play/app-play.aab "../Tonearm-${{ steps.version.outputs.name }}.aab"
 
-      - name: Keep the APK as a workflow artifact
+      - name: Keep the APK and bundle as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: tonearm-apk
-          path: Tonearm-${{ steps.version.outputs.name }}.apk
+          path: |
+            Tonearm-${{ steps.version.outputs.name }}.apk
+            Tonearm-${{ steps.version.outputs.name }}.aab
           retention-days: 14
 
       # The desktop workflow makes the release itself; wait for it to exist.
@@ -144,3 +155,14 @@ jobs:
           done
           echo "::error::No release for $VERSION appeared in 30 minutes."
           exit 1
+
+      # Last, so trouble at Google never holds up the GitHub release.
+      - name: Send the bundle to Google Play's internal test
+        if: ${{ (github.event_name == 'push' || inputs.publish) && env.HAS_PLAY_KEY == 'true' }}
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: app.tonearm
+          releaseFiles: Tonearm-${{ steps.version.outputs.name }}.aab
+          track: internal
+          status: ${{ vars.PLAY_RELEASE_STATUS || 'completed' }}
