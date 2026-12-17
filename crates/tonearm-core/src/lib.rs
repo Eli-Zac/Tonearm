@@ -73,6 +73,7 @@ pub mod settings;
 pub mod settings_sync;
 pub mod sleep;
 pub mod stealth;
+pub mod song_sort;
 pub mod song_version;
 pub mod spotify;
 pub mod spotify_jam;

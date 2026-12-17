@@ -235,6 +235,23 @@ pub fn art_at(url: String, px: u32) -> String {
     art(&url, px)
 }
 
+/// A list page's sorts by name, in their menu's order (the shared core's,
+/// as the desktop's): the list's own order first.
+#[uniffi::export]
+pub fn song_sorts(album: bool) -> Vec<String> {
+    tonearm_core::song_sort::SORTS.iter().map(|(column, _)| tonearm_core::song_sort::name(*column, album).to_string()).collect()
+}
+
+/// A list's songs in the sort picked from `song_sorts`, as their places in
+/// the list's own order.
+#[uniffi::export]
+pub fn song_sort_order(songs: Vec<Item>, pick: u32) -> Vec<u32> {
+    use tonearm_core::song_sort;
+    let column = song_sort::SORTS.get(pick as usize).map_or(0, |(column, _)| *column);
+    let keys: Vec<String> = songs.iter().map(|s| song_sort::key(column, &s.title, &s.artist, &s.album, &s.duration)).collect();
+    song_sort::order(&keys, column, false).into_iter().map(|place| place as u32).collect()
+}
+
 /// A link with its scheme, at about `px` pixels.
 fn art(url: &str, px: u32) -> String {
     if url.is_empty() {

@@ -3424,31 +3424,21 @@ impl App {
             let (Some(id), Some(data)) = (id, rows.row_data(start + offset)) else {
                 return;
             };
-            let key = match column {
-                1 => data.item.title.to_lowercase(),
-                6 => data.item.subtitle.to_lowercase(),
-                2 => data.item.album.to_lowercase(),
-                // "3:08" or "1:02:10" as seconds, padded so they sort as
-                // numbers.
-                5 => tonearm_core::words::clock_parse(&data.item.duration)
-                    .map(|n| format!("{n:010}"))
-                    .unwrap_or_default(),
-                _ => String::new(),
-            };
-            list.push((id, key, data));
+            list.push((id, data));
         }
-        list.sort_by(|a, b| {
-            let order = if column == 0 { a.0.cmp(&b.0) } else { a.1.cmp(&b.1) };
-            let order = if descending { order.reverse() } else { order };
-            // Songs with no album (or title) go last either way.
-            let blank = if column == 0 {
-                std::cmp::Ordering::Equal
-            } else {
-                a.1.is_empty().cmp(&b.1.is_empty())
-            };
-            blank.then(order).then(a.0.cmp(&b.0))
-        });
-        for (offset, (id, _, data)) in list.into_iter().enumerate() {
+        // In the list's own order, which the shared sort counts from.
+        list.sort_by_key(|(id, _)| *id);
+        let keys: Vec<String> = list
+            .iter()
+            .map(|(_, data)| {
+                let item = &data.item;
+                tonearm_core::song_sort::key(column, &item.title, &item.subtitle, &item.album, &item.duration)
+            })
+            .collect();
+        let order = tonearm_core::song_sort::order(&keys, column, descending);
+        let mut list: Vec<_> = list.into_iter().map(Some).collect();
+        for (offset, place) in order.into_iter().enumerate() {
+            let Some((id, data)) = list[place].take() else { return };
             let row = start + offset;
             if !matches!(page.places[id], Place::Row(r) if r == row) {
                 page.places[id] = Place::Row(row);

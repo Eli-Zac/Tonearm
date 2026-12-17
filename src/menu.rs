@@ -524,10 +524,10 @@ impl App {
     fn sort_lines(&self, lines: &mut Lines) {
         let (column, _) = self.page.borrow().sort;
         let locked = self.sort_locked();
-        let own = self.own_order_name();
+        let album = self.on_album();
         lines.heading("Sort by");
-        for (sort, name) in crate::list_page::SORTS {
-            let name = if sort == 0 { own } else { name };
+        for (sort, _) in tonearm_core::song_sort::SORTS {
+            let name = tonearm_core::song_sort::name(sort, album);
             lines.choice(name, "".into(), sort == column, locked && sort != column, Action::Sort(sort));
         }
         lines.heading("View as");

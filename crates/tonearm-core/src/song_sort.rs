@@ -1,0 +1,85 @@
+//! A song list's sorts, both apps': a playlist or album's songs put in
+//! order by a column, or left in the list's own order.
+
+/// The sorts, in their menu's order: the column number both apps keep and
+/// its name. 0 is the list's own order, named by `own_order_name`.
+pub const SORTS: [(i32, &str); 5] = [(0, ""), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration")];
+
+/// The list's own order by name: an album's, or a playlist's own.
+pub fn own_order_name(album: bool) -> &'static str {
+    if album {
+        "Album order"
+    } else {
+        "Custom order"
+    }
+}
+
+/// A sort's name, as its menu has it.
+pub fn name(column: i32, album: bool) -> &'static str {
+    SORTS.iter().find(|(sort, _)| *sort == column && *sort != 0).map_or(own_order_name(album), |(_, name)| name)
+}
+
+/// What a song sorts by in a column: its words in lowercase, or its length
+/// ("3:08", "1:02:10") as seconds padded to sort as numbers. Empty when it
+/// has none.
+pub fn key(column: i32, title: &str, artist: &str, album: &str, duration: &str) -> String {
+    match column {
+        1 => title.to_lowercase(),
+        6 => artist.to_lowercase(),
+        2 => album.to_lowercase(),
+        5 => crate::words::clock_parse(duration).map(|n| format!("{n:010}")).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The list's songs in a sort, as their places in its own order, given
+/// each one's `key`. Songs with nothing to sort by (no album) go last
+/// either way, and songs alike keep their own order.
+pub fn order(keys: &[String], column: i32, descending: bool) -> Vec<usize> {
+    let mut places: Vec<usize> = (0..keys.len()).collect();
+    places.sort_by(|&a, &b| {
+        let (ka, kb) = (&keys[a], &keys[b]);
+        let order = if column == 0 { a.cmp(&b) } else { ka.cmp(kb) };
+        let order = if descending { order.reverse() } else { order };
+        let blank = if column == 0 { std::cmp::Ordering::Equal } else { ka.is_empty().cmp(&kb.is_empty()) };
+        blank.then(order).then(a.cmp(&b))
+    });
+    places
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(column: i32, songs: &[(&str, &str, &str, &str)]) -> Vec<String> {
+        songs.iter().map(|(t, a, al, d)| key(column, t, a, al, d)).collect()
+    }
+
+    #[test]
+    fn durations_sort_as_numbers() {
+        let songs = [("a", "", "", "10:00"), ("b", "", "", "9:59"), ("c", "", "", "1:00:00")];
+        assert_eq!(order(&keys(5, &songs), 5, false), vec![1, 0, 2]);
+        assert_eq!(order(&keys(5, &songs), 5, true), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn songs_without_an_album_go_last_either_way() {
+        let songs = [("a", "", "", ""), ("b", "", "Zed", ""), ("c", "", "alpha", "")];
+        assert_eq!(order(&keys(2, &songs), 2, false), vec![2, 1, 0]);
+        assert_eq!(order(&keys(2, &songs), 2, true), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn alike_songs_keep_their_own_order() {
+        let songs = [("x", "B", "", ""), ("y", "a", "", ""), ("z", "b", "", "")];
+        assert_eq!(order(&keys(6, &songs), 6, false), vec![1, 0, 2]);
+        assert_eq!(order(&keys(0, &songs), 0, false), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(name(0, true), "Album order");
+        assert_eq!(name(0, false), "Custom order");
+        assert_eq!(name(6, false), "Artist");
+    }
+}

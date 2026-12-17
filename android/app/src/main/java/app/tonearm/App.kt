@@ -65,7 +65,6 @@ import uniffi.tonearm_android.CastState
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.CollabInvite
 import uniffi.tonearm_android.InviteOpened
-import uniffi.tonearm_android.SongVote
 import uniffi.tonearm_android.SleepTimer
 import uniffi.tonearm_android.Suggestions
 import uniffi.tonearm_android.isLibraryPage
@@ -614,8 +613,6 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
-        override fun vote(vote: SongVote, up: Boolean): SongVote = core.vote(vote, up)
-        override fun votePressed(vote: SongVote, up: Boolean): SongVote = core.votePressed(vote, up)
         override fun collaborate(playlistId: String, title: String) { collabOpen = CollabRequest(playlistId, title) }
         override fun editPlaylist(header: uniffi.tonearm_android.Header) { editOpen = header }
         override fun download(items: List<Item>) = downloadCall { core.download(items) }
@@ -1478,15 +1475,11 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
         )
     }
     // Anything tapped in the results puts the keyboard away first.
-    val tapped = object : Actions by actions {
-        override fun open(id: String, params: String?, title: String) { putAway(); actions.open(id, params, title) }
+    val away = actions.puttingAway(::putAway)
+    val tapped = object : Actions by away {
         // A song in search results plays with the queue YouTube Music makes
         // for it, its radio, not the rest of the results.
-        override fun playList(items: List<Item>, index: Int) { putAway(); actions.playRadio(items[index]) }
-        override fun menu(item: Item) { putAway(); actions.menu(item) }
-        override fun playRadio(item: Item) { putAway(); actions.playRadio(item) }
-        override fun playItem(item: Item) { putAway(); actions.playItem(item) }
-        override fun playWatch(item: Item) { putAway(); actions.playWatch(item) }
+        override fun playList(items: List<Item>, index: Int) = away.playRadio(items[index])
     }
     val scope = rememberCoroutineScope()
     var focused by remember { mutableStateOf(false) }
@@ -1681,6 +1674,10 @@ fun SearchBox(
     onChange: (String) -> Unit,
     onFocus: (Boolean) -> Unit,
     onListen: (() -> Unit)? = null,
+    /** What the empty box says. */
+    hint: String = "Search",
+    /** Takes the cursor (and the keyboard) as it opens. */
+    focus: Boolean = false,
     onSearch: () -> Unit,
 ) {
     // The field keeps its own text. A query set from outside, such as a
@@ -1688,6 +1685,7 @@ fun SearchBox(
     // goes out.
     val field = rememberTextFieldState(query)
     val focusing = remember { FocusRequester() }
+    if (focus) LaunchedEffect(Unit) { focusing.requestFocus() }
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1705,7 +1703,7 @@ fun SearchBox(
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
-                Text("Search", color = Tonearm.faint, fontFamily = Tonearm.font, fontSize = 16.sp)
+                Text(hint, color = Tonearm.faint, fontFamily = Tonearm.font, fontSize = 16.sp)
             }
             LaunchedEffect(query) {
                 if (field.text.toString() != query) field.setTextAndPlaceCursorAtEnd(query)
@@ -1784,7 +1782,6 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
     // the Popular songs they came from do.
     val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.popularLine() }) else null
     CompositionLocalProvider(LocalSongLine provides songLine) {
-    Box(Modifier.fillMaxSize()) {
         PageView(
             // A library page loads again when something is saved or followed.
             // A playlist loads again when its collaboration or voting changed.
@@ -1830,8 +1827,7 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
                     }
                 }
             },
+            onBack = onBack,
         )
-        CornerButton(Icons.left, onBack)
-    }
     }
 }

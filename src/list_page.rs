@@ -10,11 +10,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// The sorts a list offers, in its menu's order: the column, as
-/// `PageState.sort` numbers them, and its name. The list's own order (0)
-/// is named for the page, by `own_order_name`.
-pub(crate) const SORTS: [(i32, &str); 5] = [(0, ""), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration")];
-
 /// How long the liked songs read for an artist's column are trusted.
 const LIKED_FRESH: Duration = Duration::from_secs(30 * 60);
 
@@ -43,21 +38,15 @@ impl App {
         self.ui.get_header().mixing
     }
 
-    /// The list's own order by name: an album's, or a playlist's own.
-    pub(crate) fn own_order_name(&self) -> &'static str {
-        match self.page.borrow().header.as_ref().map(|h| h.kind) {
-            Some(PageKind::Album | PageKind::Single) => "Album order",
-            _ => "Custom order",
-        }
+    /// Whether the page is an album's, whose own order is the album's.
+    pub(crate) fn on_album(&self) -> bool {
+        matches!(self.page.borrow().header.as_ref().map(|h| h.kind), Some(PageKind::Album | PageKind::Single))
     }
 
     /// Tells the window the list's sort: its column, which way, and its name.
     pub(crate) fn show_sort(&self) {
         let (column, descending) = self.page.borrow().sort;
-        let name = SORTS
-            .iter()
-            .find(|(sort, _)| *sort == column && *sort != 0)
-            .map_or(self.own_order_name(), |(_, name)| *name);
+        let name = tonearm_core::song_sort::name(column, self.on_album());
         self.ui.set_sort_column(column);
         self.ui.set_sort_descending(descending);
         self.ui.set_sort_name(name.into());

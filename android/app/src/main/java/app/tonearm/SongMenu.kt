@@ -28,6 +28,8 @@ import uniffi.tonearm_android.MenuLine
 import uniffi.tonearm_android.Song
 import uniffi.tonearm_android.Trend
 import uniffi.tonearm_android.Tonearm as Core
+import uniffi.tonearm_android.SongVote
+import uniffi.tonearm_android.VoteMine
 
 /** What an item's menu needs from the app. */
 interface MenuHost {
@@ -141,7 +143,9 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             Art(item.thumb, 48.dp, if (item.round()) CircleShape else Tonearm.artShape(48.dp))
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 Title(item.title, size = 16.sp)
-                val under = item.artist.ifEmpty { item.subtitle }
+                // On a playlist that votes: how many votes the song has.
+                val votes = Votes.of(item)?.votes?.let { if (it == 1L) "1 vote" else "$it votes" }
+                val under = listOfNotNull(item.artist.ifEmpty { item.subtitle }.ifEmpty { null }, votes).joinToString(" • ")
                 if (under.isNotEmpty()) Dim(under, 14.sp)
             }
         }
@@ -158,6 +162,8 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                     }
                 }
             }
+            // A collaborative playlist's song: its vote, first.
+            VoteEntries(item, core, host, onClose)
             // Add to playlist closes the menu for its own sheet.
             Entries(item, lines, core, host, onClose, onPlace = { placing = true }) {
                 onClose()
@@ -186,6 +192,53 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Collaborative playlist songs' votes as cast on this phone, by the song's
+ * place in its playlist: the rows' own are as the playlist was loaded.
+ */
+object Votes {
+    private val cast = androidx.compose.runtime.mutableStateMapOf<String, SongVote>()
+
+    private fun key(item: Item) = item.setVideoId ?: item.videoId ?: item.title
+
+    /** The song's vote as it stands now, or null off a playlist that votes. */
+    fun of(item: Item): SongVote? = cast[key(item)] ?: item.vote
+
+    /** Up (`up` true) or down: shown at once, then cast, and put back with
+     *  a word if YouTube Music doesn't take it. */
+    fun press(item: Item, up: Boolean, core: Core, host: MenuHost) {
+        val before = of(item) ?: return
+        val key = key(item)
+        cast[key] = core.votePressed(before, up)
+        host.run {
+            try {
+                core.vote(before, up)
+                null
+            } catch (e: Exception) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { cast[key] = before }
+                e.message ?: "Couldn't vote"
+            }
+        }
+    }
+}
+
+/** Vote up and Vote down on a collaborative playlist's song, each taking
+ *  its vote back once cast. Nothing off a playlist that votes. */
+@Composable
+private fun VoteEntries(item: Item, core: Core, host: MenuHost, onClose: () -> Unit) {
+    val vote = Votes.of(item) ?: return
+    Column(Modifier.padding(top = 6.dp)) {
+        MenuEntry(Icons.arrowUp, if (vote.mine == VoteMine.UP) "Take back vote up" else "Vote up") {
+            onClose()
+            Votes.press(item, true, core, host)
+        }
+        MenuEntry(Icons.arrowDown, if (vote.mine == VoteMine.DOWN) "Take back vote down" else "Vote down") {
+            onClose()
+            Votes.press(item, false, core, host)
         }
     }
 }
