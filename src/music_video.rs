@@ -59,6 +59,44 @@ pub fn play(
     })
 }
 
+/// What a frame shows: `Some(true)` for a still cover, a square picture in
+/// the middle with black down both sides; `Some(false)` for anything else;
+/// `None` for a dark frame that can't tell yet, as many videos fade in.
+pub fn square_cover(frame: &Pixels) -> Option<bool> {
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
+    let side = w.saturating_sub(h) / 2;
+    if h == 0 || side < w / 10 {
+        return Some(false);
+    }
+    let bytes = frame.as_bytes();
+    let light = |x: usize, y: usize| {
+        let p = &bytes[(y * w + x) * 4..(y * w + x) * 4 + 3];
+        p[0].max(p[1]).max(p[2])
+    };
+    // Every 4th pixel, keeping clear of the square's edge, where scaling
+    // blurs the two together.
+    let edge = (side / 20).max(2);
+    let mut band = (0usize, 0usize);
+    let mut middle = 0u64;
+    let mut middle_count = 0u64;
+    for y in (0..h).step_by(4) {
+        for x in (0..side.saturating_sub(edge)).step_by(4).chain((w - side + edge..w).step_by(4)) {
+            band.0 += 1;
+            if light(x, y) > 24 {
+                band.1 += 1;
+            }
+        }
+        for x in (side + edge..w - side - edge).step_by(8) {
+            middle += light(x, y) as u64;
+            middle_count += 1;
+        }
+    }
+    if middle_count == 0 || middle / middle_count < 24 {
+        return None;
+    }
+    Some(band.0 > 0 && band.1 * 100 <= band.0)
+}
+
 fn fetch(http: &ureq::Agent, url: &str, headers: &[(String, String)], from: u64, to: u64) -> Result<Vec<u8>, String> {
     let mut request = http.get(url).set("Range", &format!("bytes={from}-{to}"));
     for (key, value) in headers {
@@ -170,6 +208,9 @@ fn run(
             (None, None) => true,
         };
         if far {
+            if let Some(at) = last {
+                eprintln!("music video: {} ms from the song, starting again there", now as i64 - at as i64);
+            }
             round += 1;
             waiting.clear();
             decoder.flush()?;

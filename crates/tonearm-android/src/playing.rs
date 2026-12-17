@@ -510,6 +510,12 @@ impl Tonearm {
     /// Moves the queue on to `index`, which the engine is starting, under a
     /// new generation.
     fn move_on(&self, index: usize) -> u64 {
+        let status = &self.audio.status;
+        log(&format!(
+            "song change: mixed or followed on at {:.1} of {:.1} s",
+            status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0,
+            status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0
+        ));
         {
             let mut queue = self.queue.lock().unwrap();
             queue.go(index);

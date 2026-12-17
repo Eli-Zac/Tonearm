@@ -161,13 +161,6 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
 /// The source of lyrics from a video's own captions.
 pub const CAPTIONS: &str = "YouTube captions";
 
-/// Whether lyrics from `source` are timed to the music video itself, not
-/// to its song: its captions, or its song's lyrics moved to fit it.
-pub fn timed_to_video(source: &str) -> bool {
-    source == CAPTIONS || source.ends_with(TO_VIDEO)
-}
-
-const TO_VIDEO: &str = ", timed to the video";
 
 /// A music video's lyrics: its song's synced lyrics, moved to where the
 /// video has each moment (`video_sync`). None when the video has no song,

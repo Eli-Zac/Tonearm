@@ -16,6 +16,33 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const CHUNK: u64 = 512 * 1024;
+/// Answers in a row that come short of the song with no error before the
+/// download gives up on the link.
+const SHORT_TRIES: u32 = 5;
+/// How far short of its length a song may stop and still have ended.
+const EARLY_MS: u64 = 10_000;
+
+/// Whether a song that ended at `position_ms` of `duration_ms` ran out of
+/// sound early: its stream stopped short, so it isn't over. A few seconds
+/// of leeway, as a file's length and where its sound stops differ a little.
+pub fn ended_early(position_ms: u64, duration_ms: u64) -> bool {
+    duration_ms > 0 && position_ms + EARLY_MS < duration_ms
+}
+
+/// Where the downloads' notes go: stderr, or the phone's log once it hands
+/// one over.
+static NOTE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+pub fn set_note(write: fn(&str)) {
+    let _ = NOTE.set(write);
+}
+
+fn note(text: &str) {
+    match NOTE.get() {
+        Some(write) => write(text),
+        None => eprintln!("{text}"),
+    }
+}
 
 /// How every download error starts, so the player can tell them from
 /// broken files and try a fresh link.
@@ -463,6 +490,74 @@ struct Mixer {
     /// A sink is inside a pull right now, which can wait on the network
     /// while a stream buffers: alive, however long it takes.
     pulling: AtomicBool,
+    /// Pause, play, a skip and a seek fade, so none of them clicks. Kept
+    /// here so a move to another output carries on from it.
+    fader: Fader,
+}
+
+/// Whether the sound is faded in (heard) or out (silent), how long the
+/// fade between takes, and how far in it is now (an f32's bits).
+struct Fader {
+    on: AtomicBool,
+    ms: AtomicU32,
+    level: AtomicU32,
+}
+
+/// How long pause and play take to fade out and in.
+const PAUSE_FADE_MS: u32 = 150;
+/// How long a skip or a seek takes to fade the old sound out and the new in.
+const CUT_FADE_MS: u32 = 50;
+
+impl Fader {
+    fn new(level: f32) -> Fader {
+        Fader { on: AtomicBool::new(true), ms: AtomicU32::new(CUT_FADE_MS), level: AtomicU32::new(level.to_bits()) }
+    }
+
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    /// Fades the sound in or out over `ms`. Fading out, waits until it is
+    /// silent, so what is stopped or cut next makes no click. Nothing pulls
+    /// a paused output, so there it goes silent at once.
+    fn fade(&self, on: bool, ms: u32, paused: bool) {
+        self.ms.store(ms, Ordering::Relaxed);
+        self.on.store(on, Ordering::Relaxed);
+        if on {
+            return;
+        }
+        if paused {
+            self.level.store(0f32.to_bits(), Ordering::Relaxed);
+            return;
+        }
+        // A dead output never gets there: never waited on for long.
+        let until = Instant::now() + Duration::from_millis(ms as u64 + 100);
+        while self.level() > 0.0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Scales a chunk just taken from the mix by the fade, a step a frame.
+    fn shape(&self, chunk: &mut [f32], rate: u32) {
+        let target = if self.on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
+        let mut level = self.level();
+        if level == target {
+            if target == 0.0 {
+                chunk.fill(0.0);
+            }
+            return;
+        }
+        let step = 1000.0 / (rate as f32 * self.ms.load(Ordering::Relaxed).max(1) as f32);
+        for frame in chunk.chunks_mut(2) {
+            level = if target > level { (level + step).min(target) } else { (level - step).max(target) };
+            // Eased, so the ends of the fade are soft too.
+            let gain = level * level * (3.0 - 2.0 * level);
+            for sample in frame {
+                *sample *= gain;
+            }
+        }
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// Milliseconds since the engine first asked, for `Mixer::pulled_ms` and
@@ -533,6 +628,7 @@ impl Iterator for Handoff {
                     self.pulled = Some(done);
                 }
             }
+            self.mixer.fader.shape(&mut chunk, self.rate);
             self.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
             self.mixer.pulling.store(false, Ordering::Relaxed);
             self.ended = chunk.len() < HANDOFF;
@@ -620,6 +716,11 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Command::Load { input, generation }) => {
+                // A song cut off as it plays fades out, and the next in.
+                let cut = playing.as_ref().is_some_and(|p| !p.out.is_paused() && !p.out.empty());
+                if let Some(p) = playing.as_ref().filter(|_| cut) {
+                    p.mixer.fader.fade(false, CUT_FADE_MS, false);
+                }
                 playing = None;
                 next = None;
                 wanted = 0;
@@ -642,7 +743,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 };
                 let opened = open_track(input, rate).and_then(|track| {
                     status.duration_ms.store(length_ms(&track), Ordering::SeqCst);
-                    start(target, rate, track, volume, done_tx.clone())
+                    start(target, rate, track, volume, done_tx.clone(), cut)
                 });
                 match opened {
                     Ok(started) => {
@@ -722,14 +823,16 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 if let Some(p) = &playing {
                     // Paused, nothing pulled; that wasn't a dead output.
                     p.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
+                    p.mixer.fader.fade(true, PAUSE_FADE_MS, false);
                     p.out.play();
                     status.state.store(PLAYING, Ordering::SeqCst);
                 }
             }
             Ok(Command::Pause) => {
                 if let Some(p) = &playing {
-                    p.out.pause();
                     status.state.store(PAUSED, Ordering::SeqCst);
+                    p.mixer.fader.fade(false, PAUSE_FADE_MS, p.out.is_paused());
+                    p.out.pause();
                     // On a phone the output closes while paused. A paused
                     // song still kept its stream running, in silence, and
                     // Bluetooth earbuds go by the stream: they took it as
@@ -758,7 +861,13 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                         let mut mix = p.mixer.mix.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = rodio::Source::try_seek(&mut *mix, to);
                     } else {
+                        let paused = p.out.is_paused();
+                        p.mixer.fader.fade(false, CUT_FADE_MS, paused);
                         p.out.seek(to);
+                        // Paused, it fades in on play.
+                        if !paused {
+                            p.mixer.fader.fade(true, CUT_FADE_MS, false);
+                        }
                     }
                 }
             }
@@ -994,6 +1103,7 @@ fn start(
     track: crate::decode::Track,
     volume: f32,
     done: Sender<mix::Deck>,
+    fade_in: bool,
 ) -> Result<Playing, String> {
     let (tx, rx) = mpsc::channel();
     let monitor = Arc::new(mix::Monitor::default());
@@ -1005,6 +1115,7 @@ fn start(
         // for a dead one.
         pulled_ms: AtomicU64::new(clock_ms()),
         pulling: AtomicBool::new(false),
+        fader: Fader::new(if fade_in { 0.0 } else { 1.0 }),
     });
     let out = Out::attach(&mixer, rate, target, volume, false)?;
     Ok(Playing {
@@ -1258,6 +1369,7 @@ impl HttpSource {
 /// serves short ranges at full speed.
 fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<(), String> {
     let http = crate::innertube::agent(Duration::from_secs(20));
+    let mut short = 0;
     loop {
         if shared.stopped() {
             return Ok(());
@@ -1284,8 +1396,13 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
                 wait_to_retry(shared);
                 continue;
             }
-            Err(e) => return Err(stream_error(e)),
+            Err(e) => {
+                let e = stream_error(e);
+                note(&format!("audio download: {e} at {offset} bytes"));
+                return Err(e);
+            }
         };
+        let status = response.status();
         let total = response
             .header("Content-Range")
             .and_then(|h| h.rsplit('/').next())
@@ -1331,12 +1448,28 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
             }
         }
         if dropped {
+            note(&format!("audio download: the connection dropped at {} bytes, asking again", offset + received));
             wait_to_retry(shared);
             continue;
         }
         let offset = offset + received;
-        if whole_file || received == 0 || total.is_some_and(|t| offset >= t) {
-            return Ok(());
+        match total.or(shared.buffer.lock().unwrap().total) {
+            Some(t) if offset >= t => return Ok(()),
+            // Short of the song with no error: an empty answer, or one cut
+            // off cleanly. Ending here would end the song partway through,
+            // so the rest is asked for again, a few times.
+            Some(t) if received == 0 || whole_file => {
+                short += 1;
+                let how = if received == 0 { "came empty" } else { "ended early" };
+                note(&format!("audio download: an answer {how} at {offset} of {t} bytes (http {status})"));
+                if !shared.patient || short > SHORT_TRIES {
+                    return Err(format!("{STREAM_FAILED}: the download stopped at {offset} of {t} bytes"));
+                }
+                wait_to_retry(shared);
+            }
+            Some(_) => short = 0,
+            None if whole_file || received == 0 => return Ok(()),
+            None => {}
         }
     }
 }
@@ -1671,6 +1804,57 @@ fn engine_plays_seeks_mixes_and_follows() {
     audio.stop();
 }
 
+/// A song's download that gets an empty answer partway, with no error,
+/// asks again rather than ending there, and the song gets every byte.
+#[cfg(test)]
+#[test]
+fn an_empty_answer_partway_is_asked_again() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let data: Vec<u8> = (0..1_700_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let served = data.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut range = (0u64, served.len() as u64 - 1);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    let (a, b) = r.trim().split_once('-').unwrap();
+                    range = (a.parse().unwrap(), b.parse::<u64>().unwrap().min(served.len() as u64 - 1));
+                }
+            }
+            // The third answer has nothing in it, as the phone saw 2 MB in.
+            let body: &[u8] = if n == 2 { &[] } else { &served[range.0 as usize..=range.1 as usize] };
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                range.0, range.1, served.len(), body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    let mut source = HttpSource::open(url, Vec::new(), None);
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
+    assert_eq!(got.len(), data.len());
+    assert!(got == data);
+}
+
+#[cfg(test)]
+#[test]
+fn a_song_stopping_well_short_of_its_length_ended_early() {
+    assert!(ended_early(64_600, 299_400));
+    assert!(!ended_early(296_000, 299_400), "the last few seconds are its end");
+    assert!(!ended_early(64_600, 0), "with no length known, an end is an end");
+}
+
 /// A song's download cut off partway carries on from where it stopped
 /// once the connection answers again, and the song gets every byte.
 #[cfg(test)]
@@ -1713,4 +1897,26 @@ fn a_dropped_stream_carries_on_where_it_stopped() {
     source.read_to_end(&mut got).unwrap();
     assert_eq!(got.len(), data.len());
     assert!(got == data, "the bytes after the drop follow on from those before it");
+}
+
+#[cfg(test)]
+#[test]
+fn a_fade_out_ends_silent_and_a_fade_in_comes_back() {
+    let fader = Fader::new(1.0);
+    fader.on.store(false, Ordering::Relaxed);
+    // 50 ms at 48 kHz is 2,400 frames: three chunks of 1,024 get there.
+    let mut chunk = vec![1.0f32; 2048];
+    for _ in 0..3 {
+        chunk.fill(1.0);
+        fader.shape(&mut chunk, 48_000);
+    }
+    assert_eq!(fader.level(), 0.0);
+    assert!(chunk[0] > 0.0 && chunk[2047] == 0.0, "silent by the end of the fade");
+    chunk.fill(1.0);
+    fader.shape(&mut chunk, 48_000);
+    assert!(chunk.iter().all(|s| *s == 0.0), "stays silent");
+    fader.on.store(true, Ordering::Relaxed);
+    chunk.fill(1.0);
+    fader.shape(&mut chunk, 48_000);
+    assert!(chunk[0] < 0.01 && chunk[2047] > chunk[0], "comes back gradually");
 }

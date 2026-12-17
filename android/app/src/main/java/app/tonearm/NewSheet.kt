@@ -286,7 +286,7 @@ internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: 
         },
     ) {
         Title("Set visibility", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        SheetLine()
         Column(Modifier.padding(vertical = 8.dp)) {
             VISIBILITIES.forEach { choice ->
                 Row(

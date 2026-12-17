@@ -4,6 +4,7 @@ mod artist_mix;
 mod assistants;
 mod blur;
 mod canvas;
+mod fancy;
 mod casting;
 mod collab;
 mod detail;
@@ -36,6 +37,8 @@ mod sign_in;
 #[cfg(windows)]
 mod single;
 #[cfg(windows)]
+mod fullscreen;
+#[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
 mod touchpad;
@@ -45,9 +48,12 @@ mod motion;
 mod music_video;
 #[cfg(windows)]
 mod notify;
+mod onboarding;
 mod output_device;
 mod update;
 mod overscroll;
+mod page_keep;
+mod save_to;
 mod wheel;
 
 use tonearm_core::sleep::Sleep;
@@ -87,6 +93,12 @@ const BEAT_TICK: Duration = Duration::from_millis(66);
 const BACKDROP_FADE: Duration = Duration::from_millis(800);
 /// Links got ahead of a click at once. More would only crowd YouTube.
 const WARM_AT_ONCE: usize = 2;
+
+thread_local! {
+    /// Songs whose music video was looked at: true where it is only the
+    /// cover, square in the middle on black.
+    static SQUARE_VIDEOS: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+}
 /// How often the playback session is saved while a song plays, so a
 /// crash loses little of your place.
 const SESSION_EVERY: Duration = Duration::from_secs(10);
@@ -148,13 +160,65 @@ fn chip_row(chips: &[innertube::model::Chip]) -> RowData {
     }
 }
 
-/// How long Home and its chips' pages are kept before they load again.
-const HOME_KEPT_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long Home and its chips' pages show as they were without being asked
+/// for again. Older than this, they still show, and the new one is there the
+/// next time: its picks differ each time, so it never swaps in under you.
+const HOME_FRESH: Duration = Duration::from_secs(10 * 60);
+/// Home older than this is a day out of date, and loads first.
+const HOME_KEPT_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 
 thread_local! {
     /// Home ("") and each mood chip's page, by the chip's params, with
     /// when it was fetched.
     static HOME_PAGES: RefCell<HashMap<String, (Page, Instant)>> = RefCell::new(HashMap::new());
+    /// Library as last shown, with when it was fetched: shown at once when
+    /// Library opens again, while it is asked for afresh behind it.
+    static LIBRARY_PAGE: RefCell<Option<(Page, Instant)>> = const { RefCell::new(None) };
+}
+
+/// Library fetched this recently isn't asked for again.
+const LIBRARY_FRESH: Duration = Duration::from_secs(15);
+
+pub(crate) fn forget_library_page() {
+    LIBRARY_PAGE.with(|kept| kept.borrow_mut().take());
+}
+
+/// Library's rows, as YouTube Music's library page gives them, put one
+/// kind to a row: your YouTube Music playlists, then artists, then albums,
+/// then anything else the library holds.
+fn library_rows(page: &mut Page) {
+    use innertube::model::Kind;
+    let is_artist = |i: &Item| i.kind == Kind::Artist || i.browse_id.as_deref().is_some_and(|id| id.starts_with("UC"));
+    let is_album = |i: &Item| i.kind == Kind::Album || i.browse_id.as_deref().is_some_and(|id| id.starts_with("MPRE"));
+    let mut rows = Vec::new();
+    for mut shelf in std::mem::take(&mut page.shelves) {
+        if shelf.title == "Artists and albums" {
+            let items = std::mem::take(&mut shelf.items);
+            let (artists, rest): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| is_artist(i));
+            let (albums, rest): (Vec<Item>, Vec<Item>) = rest.into_iter().partition(|i| is_album(i));
+            for (title, items) in [("Artists", artists), ("Albums", albums), ("More in your library", rest)] {
+                if !items.is_empty() {
+                    rows.push(innertube::model::Shelf { title: title.into(), items, ..shelf.clone() });
+                }
+            }
+        } else {
+            if shelf.carousel && shelf.layout == Layout::Cards && shelf.title.is_empty() {
+                shelf.title = "YouTube Music".into();
+            }
+            rows.push(shelf);
+        }
+    }
+    page.shelves = rows;
+}
+
+/// Library's page with each of its rows in the order picked in Sort by.
+fn library_in_order(mut page: Page) -> Page {
+    use tonearm_core::list_order;
+    let order = list_order::ORDERS[list_order::library_choice()];
+    for shelf in &mut page.shelves {
+        list_order::sort(&mut shelf.items, order);
+    }
+    page
 }
 
 /// Library's card for signing in to YouTube Music, opened like a page.
@@ -173,12 +237,20 @@ fn ytm_sign_in_shelf() -> innertube::model::Shelf {
     shelf
 }
 
-fn home_page_kept(key: &str) -> Option<Page> {
+/// With whether it is recent enough to leave at that.
+fn home_page_kept(key: &str) -> Option<(Page, bool)> {
     HOME_PAGES.with(|pages| {
         let pages = pages.borrow();
         let (page, at) = pages.get(key)?;
-        (at.elapsed() < HOME_KEPT_FOR).then(|| page.clone())
+        (at.elapsed() < HOME_KEPT_FOR).then(|| (page.clone(), at.elapsed() < HOME_FRESH))
     })
+}
+
+/// Forgets every page kept: another account, or signed out.
+fn forget_pages() {
+    HOME_PAGES.with(|pages| pages.borrow_mut().clear());
+    forget_library_page();
+    page_keep::forget_all();
 }
 
 fn keep_home_page(key: String, page: &Page) {
@@ -198,7 +270,7 @@ fn want_home_backdrop(url: &str) -> u64 {
 }
 
 /// Where a thumbnail goes once it has loaded.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Page { generation: u64, id: usize },
     Queue { generation: u64, index: usize },
@@ -250,6 +322,8 @@ enum Target {
     /// A song cover on the Mixes to fix page, on every card with that song:
     /// its video id, eleven characters, kept as bytes so Target stays Copy.
     FixCover { video_id: [u8; 11] },
+    /// A playlist's picture in Add to playlist: the list is drawn again.
+    SaveTo { generation: u64 },
 }
 
 /// The entries Quick access shows in the side menu.
@@ -599,6 +673,14 @@ struct App {
     /// The clip looping as the cover: in the panel, or in both views when
     /// they show the same one.
     canvas: RefCell<Option<Motion>>,
+    /// The video playing before a restart at another size, kept showing
+    /// until the new one's first frame, so the picture never stops.
+    handover: RefCell<Option<Motion>>,
+    /// Fancy lyrics on: the song's generation, and its lyrics as found, to
+    /// go back to. Only ever the song playing.
+    fancy: RefCell<Option<(u64, lyrics::Lyrics)>>,
+    /// When Ctrl+6 was pressed, for Ctrl+7 to follow.
+    fancy_key: Cell<Option<Instant>>,
     /// The clip in expanded Now playing, when it is not the panel's.
     wide: RefCell<Option<Motion>>,
     /// The music video playing in the cover's place, and its song's
@@ -759,13 +841,30 @@ fn megabytes(bytes: u64) -> String {
 }
 
 /// Runs `f` on the UI thread with the app. Safe to call from any thread.
+#[track_caller]
 fn on_ui(f: impl FnOnce(&Rc<App>) + Send + 'static) {
+    let from = std::panic::Location::caller();
     let _ = slint::invoke_from_event_loop(move || {
         let app = APP.with(|slot| slot.borrow().clone());
         if let Some(app) = app {
+            let started = Instant::now();
             f(&app);
+            // Anything holding the window this long is felt as a freeze.
+            let took = started.elapsed();
+            if took > Duration::from_millis(150) {
+                eprintln!("slow on the window: {took:?} from {from}");
+            }
         }
     });
+}
+
+/// When Tonearm started, for `startup_mark`.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Notes how long after starting a step of opening the window came.
+fn startup_mark(step: &str) {
+    let started = STARTED.get_or_init(Instant::now);
+    eprintln!("startup: {step} at {} ms", started.elapsed().as_millis());
 }
 
 /// The average colour of a picture, scaled so its brightest channel is
@@ -1020,7 +1119,12 @@ impl App {
         }
         let mut pending = self.pending.borrow_mut();
         if let Some(waiting) = pending.get_mut(&key) {
-            waiting.push(target);
+            // A list that draws itself again asks for every picture still
+            // coming each time: once is enough, or the asks double with
+            // every picture that comes in.
+            if !waiting.contains(&target) {
+                waiting.push(target);
+            }
             return None;
         }
         // The playing song's cover goes ahead of every thumbnail queued
@@ -1045,6 +1149,10 @@ impl App {
                     // Friends draws itself again, from the cache.
                     if let Target::Friends { generation } = target {
                         app.draw_friends(generation);
+                        continue;
+                    }
+                    if let Target::SaveTo { generation } = target {
+                        app.save_to_draw(generation);
                         continue;
                     }
                     app.place_thumb(target, Image::from_rgba8(pixels.clone()));
@@ -1445,7 +1553,7 @@ impl App {
         // songs matched to YouTube Music as the page shows.
         if let Route::Browse { id, .. } = &route {
             if id.starts_with(spotify::PREFIX) {
-                self.open_spotify(generation, id.clone());
+                self.open_spotify(generation, &route, id.clone());
                 return;
             }
             // A Tonearm DJ mix: today's, kept since Home asked for them.
@@ -1467,6 +1575,14 @@ impl App {
         // Library: your YouTube Music library, under a row of your Spotify
         // playlists when Spotify is signed in. Both are asked for at once.
         if let Route::Library = route {
+            let kept = LIBRARY_PAGE.with(|kept| kept.borrow().clone());
+            if let Some((page, at)) = &kept {
+                self.show(generation, Ok(library_in_order(page.clone())));
+                if at.elapsed() < LIBRARY_FRESH {
+                    return;
+                }
+            }
+            let shown = kept.map(|(page, _)| format!("{page:?}"));
             let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
             let signed_in = self.client.signed_in();
             self.api.run(move || {
@@ -1475,7 +1591,7 @@ impl App {
                 // Signed out of YouTube Music: Spotify still shows, and a
                 // card to sign in stands where its library would be.
                 let result = if signed_in {
-                    client.browse("FEmusic_library_landing", None)
+                    tonearm_core::my_playlists::library_page(&client)
                 } else {
                     Ok(Page {
                         title: "Library".into(),
@@ -1486,23 +1602,29 @@ impl App {
                 let shelf = spotify.and_then(|s| s.join().ok());
                 on_ui(move |app| {
                     let result = result.map(|mut page| {
+                        library_rows(&mut page);
                         match shelf {
-                            Some(Ok(shelf)) => {
-                                // Its own grid keeps wrapping, now under a title.
-                                for own in page.shelves.iter_mut().filter(|s| s.carousel && s.layout == Layout::Cards) {
-                                    own.layout = Layout::Wrapped;
-                                    if own.title.is_empty() {
-                                        own.title = "YouTube Music".into();
-                                    }
-                                }
-                                page.shelves.insert(0, shelf);
-                            }
+                            Some(Ok(shelf)) => page.shelves.insert(0, shelf),
                             Some(Err(message)) => app.toast(format!("Spotify library: {message}")),
                             None => page.shelves.insert(0, spotify::connect_shelf()),
                         }
                         page
                     });
-                    app.show(generation, result);
+                    let Some(shown) = shown else {
+                        if let Ok(page) = &result {
+                            LIBRARY_PAGE.with(|kept| *kept.borrow_mut() = Some((page.clone(), Instant::now())));
+                        }
+                        app.show(generation, result.map(library_in_order));
+                        return;
+                    };
+                    // The kept copy is on screen: a failed fetch leaves it,
+                    // and a changed library takes its place, still on Library.
+                    let Ok(page) = result else { return };
+                    let changed = format!("{page:?}") != shown;
+                    LIBRARY_PAGE.with(|kept| *kept.borrow_mut() = Some((page, Instant::now())));
+                    if changed && app.page_untouched(generation) {
+                        app.open(Route::Library, false);
+                    }
                 });
             });
             return;
@@ -1514,17 +1636,21 @@ impl App {
             Route::Browse { id, params } if id == "FEmusic_home" => Some(params.clone().unwrap_or_default()),
             _ => None,
         };
+        let mut home_behind = false;
         if let Some(key) = &home_key {
-            if let Some(page) = home_page_kept(key) {
+            if let Some((page, fresh)) = home_page_kept(key) {
                 let card = page.shelves.iter().any(|s| s.items.iter().any(is_dj_making));
                 self.show(generation, Ok(page));
                 if card {
                     self.tick_dj_card();
                 }
-                return;
+                if fresh {
+                    return;
+                }
+                home_behind = true;
             }
         }
-        if let Some(chips) = held_chips {
+        if let Some(chips) = held_chips.filter(|_| !home_behind) {
             let mut page = self.page.borrow_mut();
             page.rows.push(chip_row(&chips));
             page.chips = chips;
@@ -1545,6 +1671,9 @@ impl App {
                     if let (Ok(page), false) = (&page, making) {
                         keep_home_page(String::new(), page);
                     }
+                    if home_behind {
+                        return;
+                    }
                     app.show(generation, page);
                     if card {
                         app.tick_dj_card();
@@ -1560,7 +1689,9 @@ impl App {
                     if let Ok(page) = &result {
                         keep_home_page(key, page);
                     }
-                    app.show(generation, result);
+                    if !home_behind {
+                        app.show(generation, result);
+                    }
                 });
             });
             return;
@@ -1568,30 +1699,32 @@ impl App {
         // All search results: your playlists on YouTube Music and Spotify
         // with the name searched for lead them, asked for at the same time.
         if let Route::Search(query, 0) = &route {
+            let Some(asked) = self.show_kept(generation, &route) else { return };
             let query = query.clone();
             self.api.run(move || {
                 let result = std::thread::scope(|scope| {
-                    let yours = scope.spawn(|| tonearm_core::library_search::cards(&client));
+                    let yours = scope.spawn(|| tonearm_core::my_playlists::cards(&client));
                     let result = tonearm_core::youtube_songs::search_in(&client, &query, 0);
                     result.map(|mut page| {
                         tonearm_core::library_search::add_to_search(&mut page, &yours.join().unwrap_or_default(), &query);
                         page
                     })
                 });
-                on_ui(move |app| app.show(generation, result));
+                on_ui(move |app| app.page_came(asked, result.map(|page| (page, Vec::new()))));
             });
             return;
         }
+        let Some(asked) = self.show_kept(generation, &route) else { return };
         self.api.run(move || {
             let result = match &route {
                 Route::Home => client.browse("FEmusic_home", None),
                 Route::Explore => tonearm_core::explore::fetch(&client),
-                Route::Library => client.browse("FEmusic_library_landing", None),
+                Route::Library => tonearm_core::my_playlists::library_page(&client),
                 // With an artist's next release, and its own page.
                 Route::Browse { id, params } => tonearm_core::upcoming::browse(&client, id, params.as_deref()),
                 // Playlists: yours that match lead the list.
                 Route::Search(query, 5) => std::thread::scope(|scope| {
-                    let yours = scope.spawn(|| tonearm_core::library_search::cards(&client));
+                    let yours = scope.spawn(|| tonearm_core::my_playlists::cards(&client));
                     tonearm_core::youtube_songs::search_in(&client, query, 5).map(|mut page| {
                         tonearm_core::library_search::add_to_tab(&mut page, &yours.join().unwrap_or_default(), query);
                         page
@@ -1601,7 +1734,7 @@ impl App {
                 Route::Search(query, tab) => tonearm_core::youtube_songs::search_in(&client, query, *tab),
                 Route::Downloads => Ok(offline::downloads_page()),
             };
-            on_ui(move |app| app.show(generation, result));
+            on_ui(move |app| app.page_came(asked, result.map(|page| (page, Vec::new()))));
         });
     }
 
@@ -1631,28 +1764,27 @@ impl App {
 
     /// Opens a Spotify page: your library's grid, a playlist or Liked
     /// Songs. Songs matched before play at once; the rest are matched now.
-    fn open_spotify(self: &Rc<Self>, generation: u64, id: String) {
+    fn open_spotify(self: &Rc<Self>, generation: u64, route: &Route, id: String) {
+        let Some(asked) = self.show_kept(generation, route) else { return };
         let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
         self.api.run(move || {
             let result = spotify::page(&http, &cookie, &id);
-            on_ui(move |app| match result {
-                Ok((page, tracks)) => {
-                    app.show(generation, Ok(page));
-                    if app.page.borrow().generation != generation {
-                        return;
-                    }
-                    // A card's play button: play what is matched already.
-                    if app.spotify_autoplay.borrow().as_deref() == Some(id.as_str())
-                        && !app.page_songs().is_empty()
-                    {
-                        app.spotify_autoplay.borrow_mut().take();
-                        app.play_page(false);
-                    }
-                    app.match_spotify(id, tracks);
-                }
-                Err(message) => app.show(generation, Err(message)),
-            });
+            on_ui(move |app| app.page_came(asked, result));
         });
+    }
+
+    /// A Spotify page is on screen: plays it if its card's play button
+    /// opened it, and matches the songs not matched yet.
+    fn spotify_shown(self: &Rc<Self>, generation: u64, id: String, tracks: Vec<spotify::Track>) {
+        if self.page.borrow().generation != generation {
+            return;
+        }
+        // A card's play button: play what is matched already.
+        if self.spotify_autoplay.borrow().as_deref() == Some(id.as_str()) && !self.page_songs().is_empty() {
+            self.spotify_autoplay.borrow_mut().take();
+            self.play_page(false);
+        }
+        self.match_spotify(id, tracks);
     }
 
     /// A Spotify playlist's card's play button: its songs matched before
@@ -1921,6 +2053,9 @@ impl App {
                 let made = !tonearm_core::dj::mixes(&client).is_empty() && !tonearm_core::dj::is_new_day();
                 on_ui(move |app| {
                     let home = matches!(app.history.borrow().last(), Some(Route::Home));
+                    if made {
+                        HOME_PAGES.with(|pages| pages.borrow_mut().remove(""));
+                    }
                     if made && home && !app.ui.window().is_visible() {
                         app.open(Route::Home, false);
                     }
@@ -3844,6 +3979,13 @@ impl App {
         if !message.starts_with(audio::STREAM_FAILED) {
             return false;
         }
+        self.pick_up(self.audio.status.position_ms.load(Ordering::SeqCst))
+    }
+
+    /// Plays the song again from `position_ms` on a fresh link: its stream
+    /// failed, or its sound ran out before its end. Once per song: false
+    /// when it has had its go, and the queue moves on.
+    fn pick_up(self: &Rc<Self>, position_ms: u64) -> bool {
         let (index, id) = {
             let player = self.player.borrow();
             let Some(id) = player.queue.current().and_then(|i| i.video_id.clone()) else {
@@ -3855,9 +3997,14 @@ impl App {
         if self.retried.replace(Some(id.clone())).as_deref() == Some(id.as_str()) {
             return false;
         }
-        let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        let position = position_ms as f32 / 1000.0;
+        eprintln!("song change: none, picking {id} up again at {position:.1} s");
         if let Some(resolver) = &self.resolver {
             resolver.forget(&id);
+        }
+        // A cached copy that ran out is cut short: the next play streams.
+        if let Some(path) = tonearm_core::offline::saved_file(&id) {
+            tonearm_core::offline::discard_broken(&path);
         }
         self.player.borrow_mut().resume_at = Some((id, position));
         self.play_index(index);
@@ -3899,6 +4046,8 @@ impl App {
         at: Option<f32>,
     ) {
         tonearm_core::queue_log::note(&format!("picked here ({from})"), items.len(), items.get(index).map_or("", |i| i.title.as_str()));
+        let artist = items.get(index).and_then(|i| i.artists.first()).and_then(|(_, id)| id.as_deref());
+        tonearm_core::list_order::started(Some(&from), artist);
         // A Party guest's pick goes to the Party; their own queue stays.
         if let Some(item) = items.get(index) {
             // A remote's list goes with where to start and whether it mixes,
@@ -4377,6 +4526,7 @@ impl App {
         ui.set_queue_index(index as i32);
         self.sync_up_next();
         ui.set_liked(false);
+        ui.set_in_playlist(false);
         if album.is_empty() {
             self.find_album(index, &item, generation);
         }
@@ -4401,7 +4551,25 @@ impl App {
             let client = self.client.clone();
             self.api.run(move || {
                 let liked = client.liked(&video_id).ok().flatten() == Some(true);
+                let listed = client.in_a_playlist(&video_id).unwrap_or(false);
+                if !listed {
+                    // A music-only track YouTube can't see: the playlists are read.
+                    let client = client.clone();
+                    let video_id = video_id.clone();
+                    std::thread::spawn(move || {
+                        if client.in_a_playlist_read(&video_id).unwrap_or(false) {
+                            on_ui(move |app| {
+                                if app.player.borrow().generation == generation {
+                                    app.ui.set_in_playlist(true);
+                                }
+                            });
+                        }
+                    });
+                }
                 on_ui(move |app| {
+                    if listed && app.player.borrow().generation == generation {
+                        app.ui.set_in_playlist(true);
+                    }
                     let mut player = app.player.borrow_mut();
                     if liked && player.generation == generation && !player.liked {
                         player.liked = true;
@@ -4864,6 +5032,23 @@ impl App {
             (true, false, false) if key(Key::UpArrow) => self.set_volume(self.ui.get_volume() + 0.1),
             (true, false, false) if key(Key::DownArrow) => self.set_volume(self.ui.get_volume() - 0.1),
             (true, false, false) if text.eq_ignore_ascii_case("s") => self.toggle_shuffle(),
+            // A hidden extra: Ctrl+6 then Ctrl+7 turns the lyrics fancy.
+            (true, false, false) if text == "6" => self.fancy_key.set(Some(Instant::now())),
+            (true, false, false) if text == "7" && self.fancy_key.take().is_some_and(|at| at.elapsed() < Duration::from_millis(1500)) => {
+                self.toggle_fancy();
+            }
+            // Now playing spread over the page, or back.
+            (true, false, false) if text.eq_ignore_ascii_case("e") => {
+                self.ui.set_np_expanded(!self.ui.get_np_expanded());
+            }
+            // A music video over the whole screen, or back.
+            (true, false, false) if text.eq_ignore_ascii_case("f") => {
+                if self.ui.get_video_full() {
+                    self.set_video_full(false);
+                } else if self.ui.get_track_video() {
+                    self.set_video_full(true);
+                }
+            }
             (true, false, false) if text.eq_ignore_ascii_case("r") => self.refresh_page(),
             (true, false, false) if text.eq_ignore_ascii_case("l") || text.eq_ignore_ascii_case("k") => {
                 self.ui.invoke_focus_search();
@@ -4873,6 +5058,36 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// The playing song's lyrics in fancy English, or back to as they were.
+    /// The next song comes in plain.
+    fn toggle_fancy(self: &Rc<Self>) {
+        let (generation, found) = {
+            let state = self.lyrics.borrow();
+            (state.generation, state.found.clone())
+        };
+        let was = self.fancy.borrow_mut().take();
+        if let Some((_, original)) = was.filter(|(g, _)| *g == generation) {
+            self.show_lyrics(generation, Some(original));
+            self.toast("Plain English again");
+            return;
+        }
+        let Some(found) = found.filter(|_| self.ui.get_lyrics_state() == 2) else {
+            self.toast("No lyrics to make fancy");
+            return;
+        };
+        let mut fine = found.clone();
+        for line in &mut fine.lines {
+            line.text = fancy::fancy(&line.text);
+            // The words changed, so their timings no longer fit: the line
+            // lights up whole.
+            line.syllables.clear();
+            line.background.clear();
+        }
+        *self.fancy.borrow_mut() = Some((generation, found));
+        self.show_lyrics(generation, Some(fine));
+        self.toast("Verily, thy lyrics are now most fancy");
     }
 
     /// Ctrl+R, as a browser's reload: the page shown loads again,
@@ -5762,18 +5977,55 @@ impl App {
                 (heard, status.state.load(Ordering::SeqCst) == audio::PLAYING)
             })
         });
+        // Known from the last time it played: the cover takes the video's
+        // look at once.
+        let known = self.playing_id().and_then(|song| SQUARE_VIDEOS.with(|s| s.borrow().get(&song).copied()));
+        self.ui.set_video_square(known.unwrap_or(false));
+        let told = std::sync::atomic::AtomicBool::new(known.is_some());
+        let waiting = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let clip = music_video::play(
             stream.url,
             stream.headers,
             width,
             clock,
             move |pixels, _blur| {
+                // Looked at until a frame tells, which the first bright one does.
+                let square = if told.load(Ordering::Relaxed) {
+                    None
+                } else {
+                    let square = music_video::square_cover(&pixels);
+                    if square.is_some() {
+                        told.store(true, Ordering::Relaxed);
+                    }
+                    square
+                };
+                // One frame waits for the window at a time: while it is
+                // still drawing the last, a new one is dropped rather than
+                // queued, or a big picture backs up and the video freezes.
+                if waiting.swap(true, Ordering::AcqRel) && square.is_none() {
+                    return;
+                }
+                let waiting = waiting.clone();
                 on_ui(move |app| {
-                    if !app.canvas.borrow().as_ref().is_some_and(|m| m.id == id) {
+                    waiting.store(false, Ordering::Release);
+                    if app.canvas.borrow().as_ref().is_some_and(|m| m.id == id) {
+                        // Here: the one it took over from can stop.
+                        app.handover.borrow_mut().take();
+                    } else if !app.handover.borrow().as_ref().is_some_and(|m| m.id == id) {
                         return;
                     }
+                    if let Some(square) = square {
+                        app.ui.set_video_square(square);
+                        if let Some(song) = app.playing_id() {
+                            SQUARE_VIDEOS.with(|s| s.borrow_mut().insert(song, square));
+                        }
+                    }
                     let image = Image::from_rgba8(pixels);
-                    app.ui.set_track_motion(image.clone());
+                    // Under fullscreen the side panel's cover can't be seen;
+                    // leaving it saves drawing every frame twice.
+                    if !app.ui.get_video_full() {
+                        app.ui.set_track_motion(image.clone());
+                    }
                     app.ui.set_track_motion_on(true);
                     app.ui.set_wide_motion(image);
                     app.ui.set_wide_motion_on(true);
@@ -5791,7 +6043,8 @@ impl App {
             },
         );
         self.wide.borrow_mut().take();
-        *self.canvas.borrow_mut() = Some(Motion { id, clip, panel: true, wide: true });
+        let before = self.canvas.borrow_mut().replace(Motion { id, clip, panel: true, wide: true });
+        *self.handover.borrow_mut() = before;
     }
 
     /// Looks for the playing song's other version on a worker (a song's
@@ -5819,6 +6072,10 @@ impl App {
     /// Song | Video: plays the playing song's other version in its place in
     /// the queue, from the same moment, as YouTube Music's app switches.
     fn switch_version(self: &Rc<Self>) {
+        // A remote asks the device playing, which knows where it is.
+        if self.connect_remote("switch_version", serde_json::json!({})) {
+            return;
+        }
         let (index, item) = {
             let player = self.player.borrow();
             let Some(item) = player.queue.current().cloned() else { return };
@@ -5849,17 +6106,35 @@ impl App {
             return;
         }
         self.ui.set_video_full(full);
+        #[cfg(windows)]
+        fullscreen::set(self.ui.window(), full);
+        #[cfg(not(windows))]
         self.ui.window().set_fullscreen(full);
         // The sung line along the bottom comes from the video's captions.
         if full {
             self.load_lyrics();
         }
         let video = self.video.borrow().clone();
-        if let Some((stream, generation)) = video {
-            if self.player.borrow().generation == generation {
-                self.start_video(stream, generation);
-            }
-        }
+        let Some((stream, generation)) = video.filter(|(_, g)| self.player.borrow().generation == *g) else {
+            return;
+        };
+        // The picture as tall as it now shows: up to 1080 lines over the
+        // whole screen, 720 in the cover's place. Both are kept, so coming
+        // back is at once.
+        let id = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
+        let (Some(id), Some(resolver)) = (id, self.resolver.clone()) else {
+            self.start_video(stream, generation);
+            return;
+        };
+        self.api.run(move || {
+            let height = if full { resolver::FULLSCREEN_HEIGHT } else { resolver::VIDEO_HEIGHT };
+            let picture = resolver.resolve_video_up_to(&id, height);
+            on_ui(move |app| {
+                if app.player.borrow().generation == generation && app.ui.get_video_full() == full {
+                    app.start_video(picture.unwrap_or(stream), generation);
+                }
+            });
+        });
     }
 
     /// Stops the Canvas and fades back to the still cover underneath.
@@ -5867,10 +6142,12 @@ impl App {
         // Dropping the clips stops their threads.
         self.video.borrow_mut().take();
         self.canvas.borrow_mut().take();
+        self.handover.borrow_mut().take();
         self.wide.borrow_mut().take();
         self.ui.set_track_motion_on(false);
         self.ui.set_wide_motion_on(false);
         self.ui.set_track_video(false);
+        self.ui.set_video_square(false);
         let still = self.ui.get_track_art();
         self.backdrop_of(&still);
     }
@@ -6190,7 +6467,11 @@ impl App {
             (state.generation, state.found.clone())
         };
         if found.is_some() {
+            // The same lines broken anew: the one being sung stays lit, so
+            // nothing loses its place until the next tick.
+            let line = self.ui.get_lyrics_line();
             self.show_lyrics(generation, found);
+            self.ui.set_lyrics_line(line);
         }
     }
 
@@ -6402,12 +6683,16 @@ impl App {
         state.synced = found.synced;
         // Whole lines, by line number, for the Now playing preview. It wraps
         // them itself and scrolls to `lyrics_line`.
+        // Kept when only the width changed: made again, it starts over from
+        // the top and glides back down, jumping about while a panel is resized.
         let texts: Vec<SharedString> = found.lines.iter().map(|l| l.text.as_str().into()).collect();
-        self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
+        let shown = self.ui.get_lyrics_preview();
+        if shown.row_count() != texts.len() || texts.iter().enumerate().any(|(i, t)| shown.row_data(i).as_ref() != Some(t)) {
+            self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
+        }
         self.ui.set_lyrics(ModelRc::from(rows.clone()));
         self.ui.set_lyrics_synced(found.synced);
         self.ui.set_lyrics_source(found.source.into());
-        self.ui.set_lyrics_video_timed(lyrics::timed_to_video(found.source));
         self.ui.set_lyrics_focus(0.0);
         self.ui.set_lyrics_line(-1);
         self.ui.set_lyrics_state(2);
@@ -6568,7 +6853,13 @@ impl App {
             match state {
                 audio::ENDED => {
                     status.state.store(audio::IDLE, Ordering::SeqCst);
-                    self.track_ended();
+                    let at = status.position_ms.load(Ordering::SeqCst);
+                    let length = status.duration_ms.load(Ordering::SeqCst);
+                    // Sound that ran out well before the song's end is a
+                    // stream that stopped short: picked up, not skipped.
+                    if !(audio::ended_early(at, length) && self.pick_up(at)) {
+                        self.track_ended();
+                    }
                     return;
                 }
                 audio::FAILED => {
@@ -7065,6 +7356,7 @@ impl App {
         self.ui.set_spotify_paste_open(false);
         spotify_token::forget_token();
         self.apply_services("Signed in to Spotify");
+        forget_pages();
         if matches!(self.history.borrow().last(), Some(Route::Library)) {
             self.open(Route::Library, false);
         }
@@ -7074,6 +7366,7 @@ impl App {
     fn canvas_unlink(self: &Rc<Self>) {
         self.settings.borrow_mut().spotify_cookie.clear();
         spotify_token::forget_token();
+        forget_pages();
         self.stop_canvas();
         self.apply_services("Canvas is off");
     }
@@ -7368,6 +7661,7 @@ impl App {
     /// core may rotate it. A pasted cookie is shared with the browser.
     fn sign_in_with(self: &Rc<Self>, cookie: &str, own: bool) {
         self.client.set_session(Some(cookie), own);
+        forget_pages();
         // Signed in, the lookup can also ask as YouTube Music's web client.
         if let Some(resolver) = &self.resolver {
             resolver.set_cookie(Some(cookie.to_string()));
@@ -7508,6 +7802,7 @@ impl App {
     fn sign_out(self: &Rc<Self>) {
         // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
+        forget_pages();
         store::clear("session");
         store::clear(OWN_SESSION);
         if let Some(resolver) = &self.resolver {
@@ -7735,7 +8030,11 @@ fn load_session(client: &Client) -> Option<String> {
 /// can check the parsers against the live service without the UI.
 fn probe(args: &[String]) {
     let client = Client::new();
-    load_session(&client);
+    // Used as a pasted sign in, so it is never rotated: new cookies would
+    // die with this run and leave the app's saved ones refused.
+    if let Some(cookie) = load_session(&client).filter(|_| args.first().map(String::as_str) != Some("rotate")) {
+        client.set_session(Some(&cookie), false);
+    }
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
     let page = match arg(0) {
         // `--probe rotate` rotates the saved sign in once, as the app does
@@ -7793,11 +8092,42 @@ fn probe(args: &[String]) {
             }
         }),
         // As the app opens pages: with an artist's next release.
+        // What Add to playlist lists for a song: --probe save-targets <video id>
+        "save-targets" => {
+            match client.save_targets(arg(1)) {
+                Ok(targets) => {
+                    for t in &targets {
+                        println!("{} {:?} | {:?} | in: {} | art: {}", t.id, t.title, t.line, t.contains, !t.art.is_empty());
+                    }
+                    // What reading the playlists finds, for a track YouTube can't see.
+                    client.youtube_playlists_with(arg(1), &targets, |id| println!("read in: {id}"));
+                }
+                Err(e) => println!("error: {e}"),
+            }
+            return;
+        }
         "browse" => tonearm_core::upcoming::browse(&client, arg(1), None),
+        "library" => tonearm_core::my_playlists::library_page(&client),
         // An album page after a song on it was played, as when its link is
         // followed from Now playing: --probe album-after <video id> <album id>
         // A browse as another client of music.youtube.com, saved raw:
         // --probe raw-as <client> <version> <browse id> <file>
+        // Any request, its answer saved raw: --probe raw-post <endpoint> <body json> <file>
+        "raw-post" => {
+            // An endpoint starting "yt:" goes to YouTube itself.
+            let answer = serde_json::from_str(arg(2)).map_err(|e| e.to_string()).and_then(|body| match arg(1).strip_prefix("yt:") {
+                Some(endpoint) => client.post_youtube(endpoint, body),
+                None => client.post(arg(1), body),
+            });
+            match answer {
+                Ok(json) => {
+                    let _ = std::fs::write(arg(3), json.to_string());
+                    println!("saved");
+                }
+                Err(e) => println!("error: {e}"),
+            }
+            return;
+        }
         // A page opened with params, saved raw: --probe raw-params <id> <params> <file>
         "raw-params" => {
             match client.post("browse", serde_json::json!({"browseId": arg(1), "params": arg(2)})) {
@@ -7922,6 +8252,9 @@ fn probe(args: &[String]) {
                 let count: usize = page.shelves.iter().map(|s| s.items.len()).sum();
                 total += count;
                 println!("page {round}: {count} items, {total} in all, more {}", page.continuation.is_some());
+                for item in page.shelves.iter().flat_map(|s| s.items.iter()) {
+                    println!("   {} | {} | {:?}", item.title, item.subtitle, item.browse_id);
+                }
                 let Some(token) = page.continuation.clone() else { break };
                 page = match client.more(&token) {
                     Ok(next) => next,
@@ -8001,6 +8334,60 @@ fn probe(args: &[String]) {
             for item in page.shelves.iter().flat_map(|s| s.items.iter()).filter(|i| i.video_id.is_some()).take(4) {
                 let found = tonearm_core::song_version::album_of(&client, item);
                 println!("{} | {} -> {:?}", item.title, item.subtitle, found);
+            }
+            return;
+        }
+        // `--probe video-full <id>`: plays the video as fullscreen does, up
+        // to 1080 lines at 1920 wide, for 15 s, with the frames shown each
+        // second, the longest wait between two, and the time spent in a frame.
+        "video-full" => {
+            let Some(resolver) = resolver::default() else {
+                return println!("error: no resolver");
+            };
+            let stream = match resolver.resolve_video_up_to(arg(1), tonearm_core::resolver::FULLSCREEN_HEIGHT) {
+                Ok(stream) => stream,
+                Err(message) => return println!("error: {message}"),
+            };
+            let itag = stream.url.split("itag=").nth(1).and_then(|s| s.split('&').next()).unwrap_or("?");
+            println!("itag {itag}");
+            let started = Instant::now();
+            let clock: music_video::Clock = Box::new(move || Some((30_000 + started.elapsed().as_millis() as u64, true)));
+            let (tx, rx) = std::sync::mpsc::channel::<(Instant, u32, u32, Duration)>();
+            let failed = std::sync::Mutex::new(Some(tx.clone()));
+            let _clip = music_video::play(
+                stream.url.clone(),
+                stream.headers.clone(),
+                1920,
+                clock,
+                move |pixels, _| {
+                    // What the app does with each frame on its way to the window.
+                    let at = Instant::now();
+                    let (w, h) = (pixels.width(), pixels.height());
+                    let _image = slint::Image::from_rgba8(pixels);
+                    let _ = tx.send((at, w, h, at.elapsed()));
+                },
+                move |message| {
+                    println!("failed: {message}");
+                    failed.lock().unwrap().take();
+                },
+            );
+            let mut last: Option<Instant> = None;
+            let mut second = 0u64;
+            let (mut count, mut longest) = (0, Duration::ZERO);
+            while started.elapsed() < Duration::from_secs(16) {
+                let Ok((at, w, h, _)) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+                if let Some(before) = last {
+                    longest = longest.max(at - before);
+                }
+                last = Some(at);
+                count += 1;
+                let now = started.elapsed().as_secs();
+                if now != second {
+                    println!("{second:>2} s: {count} frames, {w}x{h}, longest gap {longest:?}");
+                    second = now;
+                    count = 0;
+                    longest = Duration::ZERO;
+                }
             }
             return;
         }
@@ -8469,6 +8856,42 @@ fn probe(args: &[String]) {
             let _ = std::fs::write(arg(2), bytes);
             return;
         }
+        // A whole song fetched as the player fetches it, chunk by chunk,
+        // with each chunk's answer: --probe stream-all <video id>
+        "stream-all" => {
+            let Some(resolver) = resolver::default() else {
+                return println!("error: no resolver");
+            };
+            resolver.set_cookie(client.cookie());
+            let stream = match resolver.resolve(arg(1)) {
+                Ok(stream) => stream,
+                Err(message) => return println!("error: {message}"),
+            };
+            println!("duration {} url {}", stream.duration, &stream.url[..stream.url.len().min(120)]);
+            let http = innertube::agent(Duration::from_secs(20));
+            let (mut offset, chunk) = (0u64, 512 * 1024u64);
+            for n in 0..40 {
+                let mut request = http.get(&stream.url).set("Range", &format!("bytes={offset}-{}", offset + chunk - 1));
+                for (key, value) in &stream.headers {
+                    request = request.set(key, value);
+                }
+                match request.call() {
+                    Ok(response) => {
+                        let (status, range) = (response.status(), response.header("Content-Range").map(str::to_string));
+                        let mut body = Vec::new();
+                        let read = std::io::Read::read_to_end(&mut response.into_reader(), &mut body);
+                        println!("chunk {n}: http {status} range {range:?} got {} bytes {:?}", body.len(), read.err());
+                        let total = range.as_deref().and_then(|r| r.rsplit('/').next()?.parse::<u64>().ok());
+                        offset += body.len() as u64;
+                        if body.is_empty() || total.is_some_and(|t| offset >= t) {
+                            return println!("stopped at {offset} of {total:?}");
+                        }
+                    }
+                    Err(e) => return println!("chunk {n}: error {e} at {offset}"),
+                }
+            }
+            return;
+        }
         "stream" => {
             let Some(resolver) = resolver::default() else {
                 return println!("error: no resolver");
@@ -8768,6 +9191,7 @@ impl App {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    STARTED.get_or_init(Instant::now);
     tonearm_core::account::set_app_version(update::VERSION);
     // Started by an AI assistant: no window, only the conversation.
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
@@ -8796,8 +9220,10 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     };
 
+    startup_mark("single copy claimed");
     update::clean_up();
     let ui = AppWindow::new()?;
+    startup_mark("window made");
     frames::install(&ui);
     ui_timing::install(&ui);
     home_fade::install(&ui);
@@ -8963,6 +9389,9 @@ fn main() -> Result<(), slint::PlatformError> {
         lyrics: RefCell::default(),
         cover: RefCell::new(None),
         canvas: RefCell::new(None),
+        handover: RefCell::new(None),
+        fancy: RefCell::new(None),
+        fancy_key: Cell::new(None),
         wide: RefCell::new(None),
         video: RefCell::new(None),
         clips: Cell::new(0),
@@ -9139,6 +9568,22 @@ translate: Cell::new(load_translate()),
     on!(on_assistants_set_up, |app, which| app.assistants_set_up(which));
     on!(on_assistants_page_open, |app| app.assistants_list());
     on!(on_assistants_disconnect, |app, i| app.assistants_disconnect(i as usize));
+    on!(on_save_open_playing, |app| {
+        if let Some(item) = app.player.borrow().queue.current().cloned() {
+            app.save_to_open(item);
+        }
+    });
+    on!(on_save_toggle, |app, id| app.save_to_toggle(id.to_string()));
+    on!(on_save_search, |app, text| app.save_to_search(text.to_string()));
+    on!(on_save_new, |app| app.save_to_new());
+    on!(on_save_cancel, |app| app.save_to_cancel());
+    on!(on_save_done, |app| app.save_to_done());
+    on!(on_widths_changed, |app, menu, panel| {
+        app.disk.run(move || {
+            let _ = store::save("menu-width", &menu.round().to_string());
+            let _ = store::save("panel-width", &panel.round().to_string());
+        });
+    });
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
             let _ = store::save("menu-collapsed", if collapsed { "1" } else { "0" });
@@ -9270,6 +9715,8 @@ translate: Cell::new(load_translate()),
     app.show_tonearm_account();
     app.check_developer();
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
+    on!(on_onboarding_next, |app| app.onboarding_next());
+    on!(on_onboarding_back, |app| app.onboarding_back());
     on!(on_spotify_sign_in, |app| sign_in::open_for(&app, sign_in::Service::Spotify));
     on!(on_sync_open, |app, key, side| app.sync_open(&key, side));
     on!(on_sync_act, |app, key, action| app.sync_act(key.to_string(), action));
@@ -9298,6 +9745,12 @@ translate: Cell::new(load_translate()),
     on!(on_local_scan, |app| app.local_scan(true));
     on!(on_local_unmatched_open, |app| app.local_unmatched_open());
     on!(on_local_history_changed, |_app, on| tonearm_core::local_library::set_counts_in_history(on));
+    app.ui.set_library_orders(ModelRc::new(VecModel::from_iter(tonearm_core::list_order::NAMES.map(SharedString::from))));
+    app.ui.set_library_order(tonearm_core::list_order::library_choice() as i32);
+    on!(on_library_order_changed, |app, choice| {
+        tonearm_core::list_order::set_library_choice(choice.max(0) as usize);
+        app.open(Route::Library, false);
+    });
     on!(on_crossfade_choice_changed, |app, choice| app.set_crossfade_choice(choice));
     on!(on_crossfade_manual_choice_changed, |app, choice| app.set_crossfade_manual_choice(choice));
     on!(on_crossfade_type_choice_changed, |app, choice| app.set_crossfade_type_choice(choice));
@@ -9369,6 +9822,7 @@ translate: Cell::new(load_translate()),
     app.show_quick_access();
     app.show_services();
     app.start_settings_sync();
+    app.start_onboarding();
     app.ui.set_crossfade_choice(
         CROSSFADE_CHOICES
             .iter()
@@ -9396,6 +9850,14 @@ translate: Cell::new(load_translate()),
     app.ui.set_close_choice(if app.close_to_tray.get() { 0 } else { 1 });
     // The side menu as it was left: folded to its icons, or open.
     app.ui.set_menu_collapsed(store::load("menu-collapsed").is_some_and(|v| v.trim() == "1"));
+    // The side menu's and side panel's widths, as last dragged.
+    let width = |key: &str| store::load(key).and_then(|v| v.trim().parse::<f32>().ok());
+    if let Some(w) = width("menu-width") {
+        app.ui.set_menu_width(w);
+    }
+    if let Some(w) = width("panel-width") {
+        app.ui.set_panel_wanted(w);
+    }
     // Lossless files: the card at once, a scan for new files once started up.
     app.ui.set_local_history(tonearm_core::local_library::counts_in_history());
     app.show_local(&tonearm_core::local_library::status());
@@ -9470,6 +9932,17 @@ translate: Cell::new(load_translate()),
         })
     });
     app.ui.show()?;
+    startup_mark("set up");
+    // The first moment the window is free again, and any long hold after.
+    slint::Timer::single_shot(Duration::ZERO, || startup_mark("window free"));
+    let beat = Rc::new(Cell::new(Instant::now()));
+    let watch = slint::Timer::default();
+    watch.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+        let gap = beat.replace(Instant::now()).elapsed();
+        if gap > Duration::from_millis(300) {
+            startup_mark(&format!("window held {} ms", gap.as_millis()));
+        }
+    });
     let result = slint::run_event_loop_until_quit();
     let _ = app.ui.hide();
     app.assistants.borrow_mut().take();

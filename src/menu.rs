@@ -50,6 +50,8 @@ pub enum Action {
     ShareTransition,
     /// Opens the report sheet for the last mix heard.
     ReportMix,
+    /// Copies a link to the playlist, to paste and share.
+    Share(String),
     /// Opens the editor on the mix from the song playing into the next.
     EditNextMix,
     /// Fetches an album or playlist, then plays or downloads its songs.
@@ -59,12 +61,8 @@ pub enum Action {
     /// A watch endpoint, such as the shuffle on the artist page open now.
     Endpoint(Item),
     PlayPage(bool),
-    /// Lists the user's playlists in the menu, to add a song to one.
+    /// Opens Add to playlist for a song.
     AddToPlaylist(Item),
-    /// Adds a song to a playlist: playlist id, its title, the song.
-    IntoPlaylist(String, String, Item),
-    /// Asks for a name, then makes a playlist, with this song in it.
-    NewPlaylist(Option<Item>),
     /// Takes a song out of the playlist on this page.
     OutOfPlaylist(String, Item),
     /// Takes the song at this place in the queue out of it, if it is
@@ -171,6 +169,7 @@ impl Lines<'_> {
             I::Open => icons.get_open(),
             I::Library => icons.get_library(),
             I::Report => icons.get_warning_circle(),
+            I::Link => icons.get_link(),
         }
     }
 }
@@ -295,6 +294,7 @@ impl App {
                 core_menu::Action::LikePlaying => Action::LikePlaying,
                 core_menu::Action::ShareTransition => Action::ShareTransition,
                 core_menu::Action::ReportMix => Action::ReportMix,
+                core_menu::Action::Share(link) => Action::Share(link),
                 core_menu::Action::AddToPlaylist => Action::AddToPlaylist(item.clone()),
                 core_menu::Action::Play => Action::Collection(item.clone(), Then::Play),
                 core_menu::Action::Shuffle => Action::Collection(item.clone(), Then::Shuffle),
@@ -479,6 +479,12 @@ impl App {
                 lines.glyph("Edit order", edit, Action::EditOrder);
             }
         }
+        let link = core_menu::playlist_link(&open)
+            .or_else(|| header.playlist_id.as_deref().and_then(|list| core_menu::playlist_link(&format!("VL{list}"))));
+        if let Some(link) = link.filter(|_| header.kind == PageKind::Playlist || crate::spotify::is_playlist(&open)) {
+            let icon = lines.icons.get_link();
+            lines.glyph("Share", icon, Action::Share(link));
+        }
         self.copy_line(lines, &open, &header.title);
         self.sync_lines(lines, &open, &header.title);
         if let Some(item) = self.page_pin(&header) {
@@ -536,6 +542,9 @@ impl App {
 
     /// Opens the page shown now again, so it shows what just changed.
     pub(crate) fn reload_page(self: &Rc<Self>) {
+        // Something in it changed: it and Library are asked for afresh.
+        crate::forget_library_page();
+        self.forget_open_page();
         let current = self.history.borrow().last().cloned();
         if let Some(route) = current {
             self.open(route, false);
@@ -581,28 +590,23 @@ impl App {
             Action::LikePlaying => self.toggle_like(),
             Action::ShareTransition => self.share_playing_transition(),
             Action::ReportMix => self.open_mix_report(),
+            Action::Share(link) => {
+                if crate::party::copy_text(&link) {
+                    self.toast("Link copied");
+                } else {
+                    self.toast(link);
+                }
+            }
             Action::EditNextMix => self.edit_next_mix(),
             Action::Collection(item, then) => self.collection(item, then),
             Action::Artist(id, shuffle) => self.artist_mix(id, shuffle),
             Action::Endpoint(endpoint) => self.play_endpoint(endpoint),
             Action::PlayPage(shuffle) => self.play_page(shuffle),
-            Action::AddToPlaylist(item) => self.playlist_menu(item),
-            Action::IntoPlaylist(playlist, title, item) => {
-                let client = self.client.clone();
-                self.api.run(move || {
-                    let result = client.add_song_placed(&playlist, &item);
-                    on_ui(move |app| match result {
-                        Ok(set_video_id) => {
-                            app.toast_icon(crate::ToastIcon::Playlist, format!("Added {} to {title}", item.title));
-                            app.sync_soon(&playlist);
-                            // Shows at once on the playlist, if it is open.
-                            app.added_to_playlist(&playlist, item, set_video_id);
-                        }
-                        Err(message) => app.toast_problem(message),
-                    });
-                });
+            // Every Add to playlist opens the one picker.
+            Action::AddToPlaylist(item) => {
+                self.ui.set_save_anchored(false);
+                self.save_to_open(item);
             }
-            Action::NewPlaylist(item) => self.ask_new_playlist(item),
             Action::OutOfQueue(at, item) => self.remove_from_queue(at, &item),
             Action::OutOfPlaylist(playlist, item) => {
                 // A Spotify song's place is enough; it may not be matched yet.
@@ -638,6 +642,8 @@ impl App {
                                     move |app| app.run_action(Action::Library(playlist.clone(), true, title2.clone())),
                                 );
                             }
+                            crate::forget_library_page();
+                            crate::page_keep::changed();
                             if app.on_library_page() {
                                 app.reload_page();
                             }
@@ -657,6 +663,8 @@ impl App {
                             } else {
                                 format!("Stopped following {name}")
                             });
+                            crate::forget_library_page();
+                            crate::page_keep::changed();
                             if !follow && app.on_library_page() {
                                 app.reload_page();
                             }
@@ -710,40 +718,6 @@ impl App {
         }
     }
 
-    /// Fetches the user's playlists, then opens the menu again listing
-    /// them, with a line for a new one first.
-    fn playlist_menu(self: &Rc<Self>, item: Item) {
-        let client = self.client.clone();
-        self.api.run(move || {
-            let result = client.my_playlists_everywhere();
-            on_ui(move |app| {
-                let playlists = match result {
-                    Ok(playlists) => playlists,
-                    Err(message) => {
-                        app.toast(message);
-                        return;
-                    }
-                };
-                let mut lines = Lines {
-                    icons: app.ui.global::<Icons>(),
-                    entries: Vec::new(),
-                    actions: Vec::new(),
-                };
-                let library = lines.icons.get_library();
-                lines.glyph("New playlist", library.clone(), Action::NewPlaylist(Some(item.clone())));
-                // The menu grows down the window, so keep it to a screenful.
-                for (title, id) in playlists.into_iter().take(14) {
-                    let action = Action::IntoPlaylist(id, title.clone(), item.clone());
-                    lines.glyph(title, library.clone(), action);
-                }
-                let Lines { entries, actions, .. } = lines;
-                *app.menu.borrow_mut() = actions;
-                app.ui.set_menu_entries(ModelRc::new(VecModel::from(entries)));
-                app.ui.invoke_reopen_menu();
-            });
-        });
-    }
-
     /// New playlist, as YouTube Music asks: title, visibility, Collaborate.
     /// `item` is the song it starts with, from a song's menu.
     pub fn ask_new_playlist(self: &Rc<Self>, item: Option<Item>) {
@@ -780,6 +754,8 @@ impl App {
                         Ok(()) => {
                             app.toast_icon(crate::ToastIcon::Removed, format!("Deleted {title}"));
                             app.forget_page(&playlist);
+                            crate::forget_library_page();
+                            app.forget_open_page();
                             if app.history.borrow().len() > 1 {
                                 app.back();
                             } else {
@@ -836,53 +812,71 @@ impl App {
     /// Puts a song right after the one playing. A song already in the
     /// queue moves there instead of showing twice.
     pub fn play_next(self: &Rc<Self>, item: Item) {
-        let Some(video_id) = item.video_id.clone() else {
-            return;
-        };
+        if let Some((icon, told)) = self.put_next(item) {
+            self.toast_told(icon, told);
+        }
+    }
+
+    /// As `play_next`, giving what to say about it instead of saying it:
+    /// nothing is said here when another device asked, as it says so there.
+    pub(crate) fn put_next(self: &Rc<Self>, item: Item) -> Option<(Option<crate::ToastIcon>, String)> {
+        let video_id = item.video_id.clone()?;
         if self.party_guest_add(&item, true) || self.connect_add(&item, true) {
-            return;
+            return None;
         }
         if self.player.borrow().queue.items().is_empty() {
             self.set_queue(vec![item], 0);
-            return;
+            return None;
         }
         let title = item.title.clone();
         // First of the songs queued by hand; a copy further on moves up.
         let added = self.player.borrow_mut().queue.play_next(item, |i| crate::same_song(i, &video_id));
         match added {
-            tonearm_core::queue::Added::Playing => return self.toast("That is playing now"),
+            tonearm_core::queue::Added::Playing => return Some((None, "That is playing now".into())),
             // Already next (now as one queued by hand): moving it would
             // rebuild the queue for nothing.
-            tonearm_core::queue::Added::AlreadyNext => return self.toast(format!("{title} already plays next")),
+            tonearm_core::queue::Added::AlreadyNext => return Some((None, format!("{title} already plays next"))),
             _ => {}
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast_icon(crate::ToastIcon::PlayNext, format!("{title} plays next"));
+        Some((Some(crate::ToastIcon::PlayNext), format!("{title} plays next")))
+    }
+
+    fn toast_told(self: &Rc<Self>, icon: Option<crate::ToastIcon>, told: String) {
+        match icon {
+            Some(icon) => self.toast_icon(icon, told),
+            None => self.toast(told),
+        }
     }
 
     /// Add to queue, as on Spotify: after the songs queued by hand, ahead
     /// of the rest of the list. A song further on in the list moves up
     /// into them; one queued by hand already stays where it is.
     pub fn add_to_queue(self: &Rc<Self>, item: Item) {
-        if item.video_id.is_none() {
-            return;
+        if let Some((icon, told)) = self.put_in_queue(item) {
+            self.toast_told(icon, told);
         }
+    }
+
+    /// As `add_to_queue`, giving what to say about it (see `put_next`).
+    pub(crate) fn put_in_queue(self: &Rc<Self>, item: Item) -> Option<(Option<crate::ToastIcon>, String)> {
+        item.video_id.as_ref()?;
         if self.party_guest_add(&item, false) || self.connect_add(&item, false) {
-            return;
+            return None;
         }
         if self.player.borrow().queue.items().is_empty() {
             self.set_queue(vec![item], 0);
-            return;
+            return None;
         }
         let title = item.title.clone();
-        if let Err(told) = self.player.borrow_mut().queue_by_hand(item) {
-            self.toast(told);
-            return;
+        let refused = self.player.borrow_mut().queue_by_hand(item).err();
+        if let Some(told) = refused {
+            return Some((None, told.to_string()));
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast_icon(crate::ToastIcon::Queue, format!("Added {title} to the queue"));
+        Some((Some(crate::ToastIcon::Queue), format!("Added {title} to the queue")))
     }
 
     /// Remove from queue: the song at `at` in the queue, if it is still

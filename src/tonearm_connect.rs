@@ -405,8 +405,14 @@ impl App {
                     self.cycle_repeat();
                 }
             }
-            Command::Add { item, next: true } => self.play_next(item),
-            Command::Add { item, next: false } => self.add_to_queue(item),
+            Command::SwitchVersion => self.switch_version(),
+            // The device that asked says so: nothing pops up here.
+            Command::Add { item, next: true } => {
+                self.put_next(item);
+            }
+            Command::Add { item, next: false } => {
+                self.put_in_queue(item);
+            }
             // Remove from queue on a remote: still that song at that place.
             Command::Remove { item, index } => {
                 let removed = {
@@ -464,7 +470,7 @@ impl App {
                     None if playing_now => {}
                     None if self.player.borrow().queue.items().is_empty() => self.set_queue(vec![item], 0),
                     None => {
-                        self.play_next(item);
+                        self.put_next(item);
                         self.next();
                     }
                 }

@@ -154,12 +154,18 @@ pub enum Command {
     /// A remote dragged a song in the queue: the song at `from` among the
     /// next songs goes to `to`, when it is still that song there.
     Move { item: Item, from: usize, to: usize },
+    /// Switch to video, or to audio: the playing song swapped for its other
+    /// version from where it is, found by the device playing it.
+    SwitchVersion,
 }
 
 impl Command {
     /// A command from one of the account's own devices. Only they may send
     /// a list to take the queue's place, so a Party reads with `parse`.
     fn from_device(name: &str, args: &Value) -> Option<Command> {
+        if name == "switch_version" {
+            return Some(Command::SwitchVersion);
+        }
         if name == "play_item" {
             if let Some(list) = list_from(args) {
                 return Some(list);
@@ -1133,6 +1139,9 @@ mod tests {
         assert!(matches!(Command::parse("seek", &json!({"ms": 5000})), Some(Command::Seek(5000))));
         assert!(matches!(Command::parse("volume", &json!({"level": 2.0})), Some(Command::Volume(v)) if v == 1.0));
         assert!(matches!(Command::parse("repeat", &json!({"mode": 2})), Some(Command::Repeat(Repeat::One))));
+        // Only the account's own devices switch the version, not a Party.
+        assert!(matches!(Command::from_device("switch_version", &json!({})), Some(Command::SwitchVersion)));
+        assert!(Command::parse("switch_version", &json!({})).is_none());
         assert!(Command::parse("shuffle", &json!({})).is_none());
         let item = json!({"item": {"video_id": "abc", "title": "Guide light"}, "index": 2});
         let Some(Command::PlayItem { item, index }) = Command::parse("play_item", &item) else { panic!() };

@@ -1,8 +1,61 @@
 fn main() {
     check_page_edge("../../ui/app.slint");
+    check_overlays("../../ui/app.slint");
     check_settings_rows("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
+}
+
+/// Stops the build when an `Overlay` is missing from `overlay-open`. One
+/// left out could not be scrolled up: the page under it took the scroll.
+fn check_overlays(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let start = text.find("property <bool> overlay-open:").expect("ui/app.slint has no overlay-open");
+    let open = &text[start..start + text[start..].find(';').expect("overlay-open has no end")];
+    let listed: Vec<&str> = open.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c))).collect();
+    let missing: Vec<String> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.ends_with("Overlay {"))
+        .filter_map(|(i, l)| {
+            let (condition, _) = l.trim_start().strip_prefix("if ")?.split_once(':')?;
+            (!listed.contains(&condition)).then(|| format!("  line {}: {condition}", i + 1))
+        })
+        .collect();
+    if !missing.is_empty() {
+        panic!("overlays missing from overlay-open in ui/app.slint:\n{}", missing.join("\n"));
+    }
+    // Boxes and buttons have no room of their own, so in an overlay of menu
+    // rows (the default `inset`) they stood 12 pixels outside the title's edge.
+    let mut rows_at: Option<usize> = None;
+    // A layout around them with the 12 pixels itself puts them right.
+    let lines: Vec<&str> = text.lines().collect();
+    let padded = |i: usize| {
+        lines[i.saturating_sub(4)..i].iter().any(|l| ["padding: 12px;", "padding-left: 12px;"].contains(&l.trim()))
+    };
+    let mut wrong = Vec::new();
+    for (i, line) in lines.iter().copied().enumerate() {
+        let inner = line.trim_start();
+        if line.starts_with("    if ") && line.ends_with("Overlay {") {
+            rows_at = Some(i + 1);
+        } else if line == "    }" {
+            rows_at = None;
+        } else if line.starts_with("        inset: ") && rows_at.is_some() {
+            // One edge for every overlay. 0 is for one drawing its own header.
+            if !["inset: Edge.overlay;", "inset: 0px;"].contains(&inner) {
+                wrong.push(format!("  line {}: an inset of its own", i + 1));
+            }
+            rows_at = None;
+        } else if rows_at.is_some() && ["OverlayField {", "PillButton {"].iter().any(|c| inner.ends_with(c)) && !padded(i) {
+            wrong.push(format!("  line {}", i + 1));
+        }
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "in an Overlay of rows, use its search, action and footer for boxes and buttons (or inset: Edge.overlay):\n{}",
+            wrong.join("\n")
+        );
+    }
 }
 
 /// Stops the build when a page row places itself by hand. Every row in the

@@ -255,6 +255,8 @@ impl App {
         let mut data = self.ui.get_header();
         data.followed = follow;
         self.ui.set_header(data);
+        crate::forget_library_page();
+        self.forget_open_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.subscribe(&channel, follow);
@@ -288,6 +290,8 @@ impl App {
         let mut data = self.ui.get_header();
         data.liked = like;
         self.ui.set_header(data);
+        crate::forget_library_page();
+        self.forget_open_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.rate_playlist(&playlist, like);

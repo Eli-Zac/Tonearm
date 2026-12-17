@@ -101,8 +101,6 @@ fun Song.asItem() = Item(
 @Composable
 fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Unit) {
     val item = request.item
-    // Add to playlist turns the menu into the list of the user's playlists.
-    var picking by remember(request) { mutableStateOf(false) }
     // Pin to Quick access turns it into Quick access and its folders.
     var placing by remember(request) { mutableStateOf(false) }
     // Only locks inside the core, so cheap enough to read as it opens.
@@ -147,10 +145,8 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                 if (under.isNotEmpty()) Dim(under, 14.sp)
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
-        if (picking) {
-            PlaylistPicker(item, core, host, onClose)
-        } else if (placing) {
+        SheetLine()
+        if (placing) {
             PinPlaces(item, core, host, onClose)
         } else {
             // A song up next in the queue: first of all, it can go.
@@ -162,7 +158,11 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                     }
                 }
             }
-            Entries(item, lines, core, host, onClose, onPlace = { placing = true }) { picking = true }
+            // Add to playlist closes the menu for its own sheet.
+            Entries(item, lines, core, host, onClose, onPlace = { placing = true }) {
+                onClose()
+                SaveTo.open = item
+            }
             // The user's own playlist: everything about it (title,
             // description, visibility, voting, Collaborate, delete) in one
             // sheet, as the desktop's.
@@ -205,6 +205,7 @@ private fun glyph(icon: MenuIcon) = when (icon) {
     MenuIcon.LIBRARY -> Icons.library
     MenuIcon.PIN -> Icons.pin
     MenuIcon.REPORT -> Icons.warningCircle
+    MenuIcon.LINK -> Icons.link
 }
 
 @Composable
@@ -281,6 +282,7 @@ private fun Entries(
                     }
                 }
             }
+            is MenuAction.Share -> TransitionShare.send(context, action.link, "Share playlist")
             // The menu turned into `PinPlaces` instead.
             is MenuAction.TogglePin -> {}
         }
@@ -333,36 +335,6 @@ private fun PinPlaces(item: Item, core: Core, host: MenuHost, onClose: () -> Uni
         }
         MenuEntry(Icons.edit, "New folder…") { naming = "" }
         if (here != null) MenuEntry(Icons.trash, "Unpin") { done { core.togglePin(item) } }
-    }
-}
-
-/** The user's playlists, to put the song in one. */
-@Composable
-private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -> Unit) {
-    val playlists by produceState<List<Link>?>(null, item) {
-        value = withContext(Dispatchers.IO) { runCatching { core.myPlaylists() }.getOrDefault(emptyList()) }
-    }
-    val list = playlists
-    when {
-        list == null -> Loading(Modifier.fillMaxWidth().height(160.dp))
-        list.isEmpty() -> Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-            Dim("No playlists to add to", 15.sp)
-        }
-        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(vertical = 6.dp)) {
-            items(list) { playlist ->
-                MenuEntry(Icons.library, playlist.name) {
-                    onClose()
-                    val id = playlist.id ?: return@MenuEntry
-                    host.run {
-                        val place = core.addToPlaylist(id, item)
-                        // Its page shows the song: at once if open, else
-                        // when next opened.
-                        PlaylistAdds.added(id, item, place)
-                        "Added ${item.title} to ${playlist.name}"
-                    }
-                }
-            }
-        }
     }
 }
 

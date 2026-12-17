@@ -22,6 +22,8 @@ pub enum MenuIcon {
     Pin,
     /// Report last mix: a warning circle.
     Report,
+    /// Share: a link.
+    Link,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -56,6 +58,8 @@ pub enum MenuAction {
     ShareTransition,
     /// Opens the report sheet for the last mix heard.
     ReportMix,
+    /// Opens the share sheet with this link to the playlist.
+    Share { link: String },
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -91,6 +95,7 @@ fn icon(icon: core::Icon) -> MenuIcon {
         core::Icon::Open => MenuIcon::Open,
         core::Icon::Library => MenuIcon::Library,
         core::Icon::Report => MenuIcon::Report,
+        core::Icon::Link => MenuIcon::Link,
     }
 }
 
@@ -115,5 +120,6 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::Follow { channel, follow } => MenuAction::Follow { channel, follow },
         core::Action::ShareTransition => MenuAction::ShareTransition,
         core::Action::ReportMix => MenuAction::ReportMix,
+        core::Action::Share(link) => MenuAction::Share { link },
     }
 }

@@ -42,8 +42,8 @@ fun PathMark(shape: String, color: Color, size: Dp = 20.dp, modifier: Modifier =
 object TransitionShare {
     /** The link's share sheet. Started from the app's own context, so it
      *  needs a new task. */
-    fun send(context: Context, link: String) {
+    fun send(context: Context, link: String, title: String = "Share transition") {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
-        context.startActivity(Intent.createChooser(send, "Share transition").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }

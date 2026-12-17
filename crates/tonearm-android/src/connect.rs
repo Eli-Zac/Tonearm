@@ -420,6 +420,7 @@ impl Tonearm {
             Command::Pause if playing => self.pause_here(),
             Command::Play | Command::Pause => {}
             Command::Next => {
+                crate::playing::log("song change: Next from another device");
                 let _ = self.next();
             }
             Command::Previous => {
@@ -435,6 +436,15 @@ impl Tonearm {
             Command::Repeat(mode) => {
                 self.queue.lock().unwrap().repeat = mode;
                 self.changed();
+            }
+            // Off this thread: finding the other version may ask the network.
+            Command::SwitchVersion => {
+                std::thread::spawn(|| {
+                    let Some(me) = ME.get().and_then(Weak::upgrade) else { return };
+                    if me.has_other_version() {
+                        let _ = me.switch_version();
+                    }
+                });
             }
             // An AI assistant sends a song by its id alone: look it up first,
             // in order, off this thread.
@@ -524,6 +534,7 @@ impl Tonearm {
                             _ => {}
                         }
                         self.changed();
+                        crate::playing::log("song change: a song picked on another device");
                         let _ = self.next();
                     }
                 }

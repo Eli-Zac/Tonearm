@@ -36,7 +36,7 @@ internal fun TonearmAccountPage(core: Core, onToast: (String) -> Unit) {
     var account by remember { mutableStateOf<TonearmAccount?>(core.tonearmAccount()) }
     val signedIn = account
     if (signedIn == null) {
-        SignedOut(core, onToast) { account = it }
+        TonearmSignInCards(core, onToast) { account = it }
     } else {
         SignedIn(core, signedIn, onToast) { account = null }
     }
@@ -79,7 +79,7 @@ private suspend fun <T> attempt(onToast: (String) -> Unit, work: () -> T): T? =
     )
 
 @Composable
-private fun SignedOut(core: Core, onToast: (String) -> Unit, onSignedIn: (TonearmAccount) -> Unit) {
+internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedIn: (TonearmAccount) -> Unit) {
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }

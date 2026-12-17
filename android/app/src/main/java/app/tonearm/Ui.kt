@@ -1376,6 +1376,13 @@ fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Action
     }
 }
 
+/** The line between a sheet's parts: under its title, and over its buttons
+ *  where a list scrolls between the two. */
+@Composable
+fun SheetLine(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+}
+
 /** A sheet's grab bar: 36 by 4, round at the ends. The one every sheet
  *  shows, so they all look alike. */
 @Composable
@@ -2321,36 +2328,50 @@ fun PillButton(
     danger: Boolean = false,
     modifier: Modifier = Modifier,
     small: Boolean = false,
+    /** Over a picture: the see-through grey of the buttons on a video. */
+    overPicture: Boolean = false,
+    /** Drawn before the label, 16 dp. */
+    icon: (@Composable () -> Unit)? = null,
+    /** 48 dp with bigger words, as the one button at the foot of a page. */
+    tall: Boolean = false,
+    /** Greyed and not pressable, as Continue before a sign in is done. */
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     val background = when {
+        !enabled -> Color(0x0AFFFFFF)
         primary -> if (pressed) Color.White else Color(0xFFF0F0F3)
         danger -> if (pressed) Color(0x33FF4F6D) else Color(0x1AFF4F6D)
+        overPicture -> if (pressed) Color(0xB3747474) else Color(0x995C5C5C)
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
-    Box(
-        modifier.height(if (small) 30.dp else 36.dp).clip(Tonearm.iconShape).background(background)
-            .clickable(interactionSource = press, indication = null, onClick = onClick)
+    Row(
+        modifier.height(if (small) 30.dp else if (tall) 48.dp else 36.dp).clip(Tonearm.iconShape).background(background)
+            .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
             .padding(horizontal = if (small) 12.dp else 18.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        // Centred when the button is made wider than its words.
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
+        icon?.invoke()
         Text(
             text,
             color = when {
+                !enabled -> Tonearm.faint
                 primary -> Color(0xFF08080A)
                 danger -> Color(0xFFFF8095)
                 else -> Tonearm.text
             },
-            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = if (small) 13.sp else 14.sp, maxLines = 1,
+            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = if (small) 13.sp else if (tall) 16.sp else 14.sp, maxLines = 1,
         )
     }
 }
 
 /** Developer accounts: how the Auto mix just heard was, in one tap
- *  (docs/automix-plan.md, step 3). Shown above the mini player for 20
- *  seconds after the mix ends. */
+ *  (docs/automix-plan.md, step 3). Shown in Now playing, in place of its
+ *  panel buttons, for 20 seconds after the mix ends. */
 @Composable
 fun RateMixStrip(core: uniffi.tonearm_android.Tonearm, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -2359,7 +2380,7 @@ fun RateMixStrip(core: uniffi.tonearm_android.Tonearm, onDone: () -> Unit) {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.rateMix(key) } }
     }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

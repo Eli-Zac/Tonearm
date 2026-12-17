@@ -147,7 +147,7 @@ fun CollabSheet(
                             }
                         }
                     }
-                    Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(1.dp).background(Tonearm.line))
+                    SheetLine(Modifier.padding(top = 6.dp))
                     Title("Collaborators", size = 16.sp, weight = FontWeight.Bold,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp))
                     shown.members.forEachIndexed { index, member ->

@@ -461,6 +461,7 @@ impl App {
         let Some(vote) = vote else { return };
         let shown = vote.pressed(up);
         self.show_vote(id, &shown);
+        self.forget_open_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.vote(&vote, up);

@@ -55,6 +55,9 @@ pub struct Playlist {
     pub own: bool,
     /// Its owner, as "spotify:user:…".
     pub owner_uri: String,
+    /// When Spotify says it was last played, in unix seconds; 0 when it
+    /// doesn't say.
+    pub played_at: i64,
 }
 
 /// A song in a playlist or in Liked Songs.
@@ -345,9 +348,24 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
             editable: false,
             own: false,
             owner_uri: text(data, "/ownerV2/data/uri"),
+            played_at: seconds_at(&text(entry, "/playedAt/isoString")),
         });
     })?;
     Ok(lists)
+}
+
+/// A date as Spotify writes it ("2026-12-16T09:43:30Z"), in unix seconds;
+/// 0 when it isn't one.
+fn seconds_at(date: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(date).map_or(0, |at| at.timestamp())
+}
+
+/// When each of your Spotify playlists was last played on Spotify, by
+/// Tonearm's id for it, from the list last fetched.
+pub fn playlists_played() -> Vec<(String, i64)> {
+    let lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    let lists = lists.iter().flat_map(|(_, lists)| lists);
+    lists.filter(|l| l.played_at > 0).map(|l| (playlist_key(&l.id), l.played_at)).collect()
 }
 
 /// Your Liked Songs, newest first.
@@ -391,6 +409,7 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             owner_uri: text(p, "/ownerV2/data/uri"),
+            played_at: 0,
         });
     };
     paged(http, &token, PLAYLIST, 100, vars, "/data/playlistV2/content", first, |_, entry| {
@@ -407,7 +426,73 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
         }
     })?;
     let head = head.unwrap_or(Playlist { id: id.to_string(), ..Playlist::default() });
+    with_songs(|songs| songs.insert(id.to_string(), (Instant::now(), tracks.clone())));
     Ok((head, tracks))
+}
+
+/// Each playlist's songs as last read, by its id, for the ticks in Add to
+/// playlist. One changed here is read again.
+static SONGS: Mutex<Option<HashMap<String, (Instant, Vec<Track>)>>> = Mutex::new(None);
+const SONGS_FRESH: Duration = Duration::from_secs(10 * 60);
+
+fn with_songs<T>(f: impl FnOnce(&mut HashMap<String, (Instant, Vec<Track>)>) -> T) -> T {
+    f(SONGS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+fn songs_cached(http: &ureq::Agent, cookie: &str, id: &str) -> Result<Vec<Track>, String> {
+    let kept = with_songs(|songs| songs.get(id).filter(|(at, _)| at.elapsed() < SONGS_FRESH).map(|(_, t)| t.clone()));
+    match kept {
+        Some(tracks) => Ok(tracks),
+        None => playlist(http, cookie, id).map(|(_, tracks)| tracks),
+    }
+}
+
+/// The places of a song in a playlist: every copy of the Spotify song it
+/// is, or else the one that is the same song under another id.
+fn places_of(tracks: &[Track], item: &Item, spotify_id: Option<&str>) -> Vec<String> {
+    let same: Vec<String> = tracks.iter().filter(|t| Some(t.id.as_str()) == spotify_id).map(|t| t.uid.clone()).collect();
+    if !same.is_empty() {
+        return same;
+    }
+    same_song_in(tracks, item).map(|n| tracks[n].uid.clone()).into_iter().collect()
+}
+
+/// Calls `found` with each of the user's own playlists (as `playlist_key`)
+/// that has the song, as they are read, a few at a time.
+pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), String> {
+    let lists = own_playlist_details()?;
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item).ok().flatten();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some(list) = lists.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    let Ok(tracks) = songs_cached(&http, &cookie, &list.id) else { continue };
+                    if !places_of(&tracks, item, track.as_ref().map(|t| t.id.as_str())).is_empty() {
+                        found(playlist_key(&list.id));
+                    }
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Takes a song out of a Spotify playlist, by the song: Add to playlist's
+/// untick. Read afresh first, so it is the place it has now.
+pub fn remove_item(playlist: &str, item: &Item) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item)?;
+    let (_, tracks) = self::playlist(&http, &cookie, id)?;
+    let places = places_of(&tracks, item, track.as_ref().map(|t| t.id.as_str()));
+    if places.is_empty() {
+        return Ok(());
+    }
+    remove_tracks(&http, &cookie, id, &places)
 }
 
 /// Spotify's own answer for a playlist's first songs, as it comes, for
@@ -464,6 +549,7 @@ pub fn playlists_cached(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist
 /// Drops the kept playlists, when the account signed in changes.
 pub fn forget_playlists() {
     *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    with_songs(HashMap::clear);
 }
 
 // ------------------------------------------------------------------- edits
@@ -507,6 +593,7 @@ fn track_uris(ids: &[String]) -> Vec<String> {
 
 /// Adds songs, by track id, to the end of a playlist, in order.
 pub fn add_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, ids: &[String]) -> Result<(), String> {
+    with_songs(|songs| songs.remove(playlist_id));
     let token = crate::spotify_token::web_token(http, cookie)?;
     for batch in ids.chunks(100) {
         mutate(
@@ -526,6 +613,7 @@ pub fn add_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, ids: &[St
 
 /// Takes songs out of a playlist, by their places in it (`Track::uid`).
 pub fn remove_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, uids: &[String]) -> Result<(), String> {
+    with_songs(|songs| songs.remove(playlist_id));
     let token = crate::spotify_token::web_token(http, cookie)?;
     for batch in uids.chunks(100) {
         mutate(
@@ -680,14 +768,21 @@ fn my_uri(http: &ureq::Agent, token: &str) -> Result<String, String> {
 
 /// The playlists you made, for Add to playlist: name and browse id.
 pub fn own_playlists() -> Result<Vec<(String, String)>, String> {
+    Ok(own_playlist_details()?.into_iter().map(|l| (l.name, playlist_key(&l.id))).collect())
+}
+
+/// The user's own Spotify playlists in full: cover and song count too,
+/// for Add to playlist.
+pub fn own_playlist_details() -> Result<Vec<Playlist>, String> {
     let (http, cookie) = session()?;
     let token = crate::spotify_token::web_token(&http, &cookie)?;
     let me = my_uri(&http, &token)?;
-    Ok(playlists_cached(&http, &cookie)?
-        .into_iter()
-        .filter(|l| l.owner_uri == me)
-        .map(|l| (l.name, format!("{PREFIX}playlist:{}", l.id)))
-        .collect())
+    Ok(playlists_cached(&http, &cookie)?.into_iter().filter(|l| l.owner_uri == me).collect())
+}
+
+/// The id Tonearm uses for Spotify playlist `id`.
+pub fn playlist_key(id: &str) -> String {
+    format!("{PREFIX}playlist:{id}")
 }
 
 /// Adds a YouTube Music song to a Spotify playlist, as the Spotify song
@@ -1196,6 +1291,20 @@ pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Tra
         ..Page::default()
     };
     Ok((page, tracks))
+}
+
+/// Puts the matches known by now on a playlist's page made before them.
+pub fn match_known(page: &mut Page, tracks: &[Track]) {
+    let Some(shelf) = page.shelves.first_mut() else { return };
+    for (item, track) in shelf.items.iter_mut().zip(tracks) {
+        if item.video_id.is_none() {
+            if let Some(Some(found)) = known(track) {
+                let place = item.set_video_id.take();
+                *item = song_item(track, Some(&found));
+                item.set_video_id = place;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- matching
@@ -1725,6 +1834,26 @@ pub fn forget_copy(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_is_found_in_a_playlist_by_its_id_then_by_what_it_is() {
+        let track = |id: &str, uid: &str, title: &str| Track {
+            id: id.into(),
+            uid: uid.into(),
+            title: title.into(),
+            artists: vec!["Foo Fighters".into()],
+            album: "The Colour and the Shape".into(),
+            duration_ms: 250_000,
+            ..Track::default()
+        };
+        let tracks = [track("a", "1", "Everlong"), track("b", "2", "Monkey Wrench"), track("a", "3", "Everlong")];
+        let song = as_result(&tracks[0]);
+        // Every copy of it, and nothing else.
+        assert_eq!(places_of(&tracks, &song, Some("a")), ["1", "3"]);
+        // Under another id there, it is still the same song.
+        assert_eq!(places_of(&tracks[..2], &song, Some("other")), ["1"]);
+        assert!(places_of(&tracks[1..2], &song, Some("a")).is_empty());
+    }
 
     /// Changes a real playlist and puts it back: renames it, adds a song,
     /// moves it to the top, takes it out, then restores the name,

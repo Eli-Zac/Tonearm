@@ -83,6 +83,19 @@ class MainActivity : ComponentActivity() {
         FriendsAlerts.start(this, core)
         setContent {
             TonearmTheme {
+                // The setup screen stands in for the app while a step is due,
+                // and comes back after signing out (docs/onboarding.md).
+                var ready by remember { mutableStateOf(core.onboardingSteps().isEmpty()) }
+                LaunchedEffect(ready) {
+                    while (ready) {
+                        kotlinx.coroutines.delay(2000)
+                        if (core.onboardingSteps().any { it.toInt() <= 2 }) ready = false
+                    }
+                }
+                if (!ready) {
+                    OnboardingScreen(core) { ready = true }
+                    return@TonearmTheme
+                }
                 androidx.compose.foundation.layout.Box {
                     App(core, controller)
                     // A music video over the whole screen, above everything.
@@ -307,6 +320,9 @@ fun MiniPlayer(
     cast: uniffi.tonearm_android.CastState?,
     connect: uniffi.tonearm_android.ConnectView?,
     onDevices: () -> Unit,
+    /** Add to playlist; [saved] while the song is liked or just saved. */
+    saved: Boolean = false,
+    onSave: () -> Unit = {},
     onOpen: () -> Unit,
 ) {
     val output = rememberOutputDevice()
@@ -491,9 +507,18 @@ fun MiniPlayer(
                 contentAlignment = Alignment.Center,
             ) {
                 val away = now.connect || (cast != null && (cast.active >= 0 || cast.connecting))
-                DeviceIcon(DeviceKind.playing(cast, connect, output), if (away) Tonearm.accent else Tonearm.text, size = 22.dp)
+                // A little larger than the play button beside it, as Spotify's pair.
+                DeviceIcon(DeviceKind.playing(cast, connect, output), if (away) Tonearm.accent else Tonearm.text, size = 28.dp)
             }
-            IconButton(if (now.playing) Icons.pause else Icons.play, size = 26) {
+            // Add to playlist, as tall as the device icon, as Spotify's.
+            Box(
+                Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSave),
+                contentAlignment = Alignment.Center,
+            ) {
+                SaveCircle(saved, 23.dp)
+            }
+            // As tall as Spotify's play button.
+            IconButton(if (now.playing) Icons.pause else Icons.play, size = 23) {
                 if (now.playing) controller.pause() else controller.play()
             }
         }
@@ -585,7 +610,7 @@ private fun miniLine(
         casting != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DeviceIcon(DeviceKind.of(casting.kind), Tonearm.accent, size = 12.dp, weight = 2f)
+                    DeviceIcon(DeviceKind.of(casting.kind), Tonearm.accent, size = 13.dp, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText((if (cast.connecting) "Connecting to " else "") + casting.name)
                 }
@@ -597,7 +622,7 @@ private fun miniLine(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Image(
                         painterResource(R.drawable.ic_android_auto),
-                        null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
+                        null, Modifier.size(13.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
                     )
                     Spacer(Modifier.width(6.dp))
                     DeviceText(car)
@@ -607,7 +632,7 @@ private fun miniLine(
         output != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DeviceIcon(DeviceKind.HEADPHONES, Tonearm.accent, size = 12.dp, weight = 2f)
+                    DeviceIcon(DeviceKind.HEADPHONES, Tonearm.accent, size = 13.dp, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText(output.name)
                 }

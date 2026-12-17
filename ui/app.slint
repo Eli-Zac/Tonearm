@@ -489,6 +489,17 @@ export struct LastfmView {
     albums: [LastfmRow],
 }
 
+// A playlist in Add to playlist: ticked when the song is in it.
+export struct SaveRow {
+    id: string,
+    spotify: bool,
+    title: string,
+    line: string,
+    art: image,
+    has-art: bool,
+    on: bool,
+}
+
 export struct FriendUser {
     id: string,
     name: string,
@@ -1015,6 +1026,9 @@ global Edge {
     out property <length> page: 24px;
     out property <length> card: 10px;
     out property <length> row: 8px;
+    // An overlay's: its title, text, pictures, boxes and buttons all start
+    // and end here, on every one of them.
+    out property <length> overlay: 16px;
 }
 
 component SkeletonCard inherits Rectangle {
@@ -1526,6 +1540,9 @@ component Countdown inherits Rectangle {
 
 export global Hero {
     public pure function pad(compact: bool) -> length { return compact ? 16px : 24px; }
+    // Above and below the art and buttons: the wide page's, narrow too,
+    // so the buttons never sit tight on the hero's foot.
+    public pure function vpad() -> length { return 24px; }
     public pure function art(compact: bool) -> length { return compact ? 152px : 216px; }
     // kind and banner as in PageHeader. countdown: a release not out yet,
     // whose countdown card stands between the meta and the buttons on a
@@ -1535,7 +1552,7 @@ export global Hero {
             // Label, title, owner, meta and buttons, with padding.
             : kind == 7 ? (compact ? 200px : 240px)
             // The countdown card's height, with the space above it.
-            : art(compact) + pad(compact) * 2 + (countdown && compact ? 106px : 0px);
+            : art(compact) + vpad() * 2 + (countdown && compact ? 106px : 0px);
     }
 }
 
@@ -1550,7 +1567,7 @@ component SkeletonDetail inherits Rectangle {
     property <length> art-size: Hero.art(compact);
     property <length> hero: Hero.height(1, banner, compact, false);
     property <length> text-x: banner ? pad : pad + art-size + pad;
-    property <length> buttons-y: hero - pad - (compact ? 44px : 56px);
+    property <length> buttons-y: hero - Hero.vpad() - (compact ? 44px : 56px);
     property <length> meta-y: buttons-y - 10px - 6px - 13px;
     property <length> byline-y: meta-y - 6px - 16px;
     property <length> title-h: compact ? 28px : 40px;
@@ -1564,7 +1581,7 @@ component SkeletonDetail inherits Rectangle {
         background: #ffffff0a;
         if !root.banner: Bone {
             x: root.pad;
-            y: root.pad;
+            y: Hero.vpad();
             width: root.art-size;
             height: root.art-size;
             corner: root.round ? root.art-size / 2 : 10px;
@@ -1811,6 +1828,8 @@ component IconButton inherits Rectangle {
     // An outline in a 24 unit box (DeviceIcons), drawn instead of `icon`
     // at the icon font's line weight.
     in property <string> line;
+    // `shape`'s inner parts cut out of it, as a tick from its circle.
+    in property <bool> cut-out;
     // Draw the icon from the fill weight.
     in property <bool> fill;
     // A small dot under the icon, for a toggle that is on.
@@ -1870,6 +1889,7 @@ component IconButton inherits Rectangle {
         viewbox-width: root.shape-box;
         viewbox-height: root.shape-box;
         commands: shape;
+        fill-rule: root.cut-out ? FillRule.evenodd : FillRule.nonzero;
         fill: filled ? #08080a : shown-tint;
         animate fill { duration: 120ms; }
     }
@@ -2070,8 +2090,8 @@ component WashFade inherits Rectangle {
         // two, and the strips showed as light and dark lines.
         y: round((root.top + i * root.height / root.count) / 1phx) * 1phx - root.top;
         height: round((root.top + (i + 1) * root.height / root.count) / 1phx) * 1phx - root.top - self.y;
-        // Eased in, as the panel colour's two stacked fades were.
-        amount: root.strength * pow((i + 1) / root.count, 1.6);
+        // Eased at both ends, as `cover_fade.rs` draws it.
+        amount: root.strength * pow((i + 1) / root.count, 2) * (3 - 2 * (i + 1) / root.count);
         source: root.source;
         canvas-width: root.canvas-width;
         canvas-height: root.canvas-height;
@@ -2123,14 +2143,41 @@ component PillButton inherits Rectangle {
     in property <bool> bars-running;
     // Spotify's toolbar size: 32 px tall, a little smaller text.
     in property <bool> small;
+    // An outline icon before the label: path commands in a 24-unit box.
+    in property <string> icon;
+    // Over a picture: the see-through grey of the fullscreen button, so it
+    // reads on a dark picture and a light one.
+    in property <bool> over-picture;
+    // Greyed out and not pressable, as Continue before a sign in is done.
+    in property <bool> enabled: true;
+    out property <bool> has-hover: touch.has-hover;
     callback clicked;
+    property <length> start: root.bars ? 36px : root.icon != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
     height: small ? 32px : 36px;
-    width: label.preferred-width + (small ? 28px : 36px) + (bars ? 20px : 0px);
+    width: label.preferred-width + self.start + (small ? 14px : 18px);
     border-radius: self.height / 4;
-    background: primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
+    background: !root.enabled ? #ffffff0a
+        : primary ? ((touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3)
         : danger ? ((touch.has-hover && !Scroll.active) ? #ff4f6d33 : #ff4f6d1a)
+        : over-picture ? (touch.has-hover ? #747474b3 : #5c5c5c99)
         : ((touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14);
+    border-width: over-picture ? 1px : 0px;
+    border-color: #ffffff1a;
     animate background { duration: 120ms; }
+    if root.icon != "": Path {
+        x: root.small ? 14px : 18px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        fill: transparent;
+        stroke: root.primary ? #08080a : Theme.text;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
     if root.bars: Bars {
         x: 16px;
         y: (parent.height - self.height) / 2;
@@ -2139,17 +2186,18 @@ component PillButton inherits Rectangle {
         tint: root.primary ? #08080a : Theme.text;
     }
     label := Text {
-        x: root.bars ? 36px : root.small ? 14px : 18px;
+        x: root.start;
         width: self.preferred-width;
         text: root.text;
-        color: primary ? #08080a : danger ? #ff8095 : Theme.text;
+        color: !root.enabled ? Theme.faint : primary ? #08080a : danger ? #ff8095 : Theme.text;
         font-size: root.small ? 13px : 14px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
+        enabled: root.enabled;
+        mouse-cursor: Scroll.active || !root.enabled ? default : pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -2203,107 +2251,77 @@ component FloatingButton inherits Rectangle {
     }
 }
 
-// A card over the window, framed the same way for every overlay: the page
-// dimmed under it, the card's corners, border and shadow, the title and
-// what it is about 24 pixels in, and the content (its children) below.
-// Text in the content lines up with the title: menu rows that carry their
-// own 12 pixels of room sit in `inset` 12 (the default), while fields and
-// buttons take `inset` 24. Centred over the dimmed page, as dialogs are, or
-// `anchored` just above a point (its right edge at `anchor-x`, sitting
-// above `anchor-y`) with the page left undimmed, as the New menu opens over
-// its button. With `drop` as well it hangs under the point instead, its left
-// edge there, as the top bar's menu opens under its button. A click outside
-// or Escape calls `closed`.
-component Overlay inherits Rectangle {
-    in property <string> title;
-    // A line or more under the title, saying what it is about.
-    in property <string> about;
-    in property <bool> anchored;
-    in property <length> anchor-x;
-    in property <length> anchor-y;
-    in property <bool> drop;
-    in property <length> card-width: 400px;
-    in property <length> inset: 12px;
-    // Room between the content's children.
-    in property <length> spacing: 0px;
-    callback closed();
-    // Only a centred dialog dims the page. One anchored to its button
-    // leaves it as it is, and a click anywhere off it still closes it.
-    background: root.anchored ? transparent : #00000099;
-    TouchArea {
-        clicked => { root.closed(); }
+component ScrollThumb inherits Rectangle {
+    in-out property <length> content-y;
+    in property <length> content-height;
+    in property <length> view-height;
+    // The height `content-y` is measured against. A ListView's is its
+    // guess, from the rows it has made, and `content-y` moves with it as
+    // the guess changes; `content-height` may be the true height, which
+    // sizes the thumb without it changing as the guess does. Placing the
+    // thumb by the true height with the guess's `content-y` made it jump.
+    in property <length> scroll-height: root.content-height;
+    // Where the content is scrolled to against `content-height`, for the
+    // thumb's place, when that is known better than `content-y` (see
+    // the page list's `page-scroll`).
+    in property <length> shown-y: root.content-y;
+    // Space kept free at each end, so a rounded corner never cuts it.
+    in property <length> inset: 10px;
+    property <length> track: max(1px, root.height - root.inset * 2);
+    // `content-y`'s range, for clicks and drags to move it by.
+    property <length> range: max(0px, root.scroll-height - root.view-height);
+    // `shown-y`'s, for the thumb's place.
+    property <length> shown-range: max(0px, root.content-height - root.view-height);
+    property <length> thumb: root.range > 0 ? max(40px, root.track * min(1, root.view-height / root.content-height)) : 0px;
+    property <length> travel: max(1px, root.track - root.thumb);
+    property <length> at: root.shown-range > 0 ? max(0px, min(root.travel, -root.shown-y / root.shown-range * root.travel)) : 0px;
+    // While dragged, the thumb follows the mouse, and the content follows
+    // the thumb. Placed by the content instead, it shook: a ListView moves
+    // `content-y` as it makes new rows and guesses its height again, so
+    // the content never lands exactly where the mouse asked.
+    property <length> grab-at;
+    property <length> drag-at;
+    width: 14px;
+    visible: root.range > 1px;
+    // Thin and close to the edge, clear of the content beside it; wider
+    // while the mouse is on it, to grab.
+    property <bool> hot: touch.pressed || (touch.has-hover && !Scroll.active);
+    Rectangle {
+        x: parent.width - self.width - 2px;
+        y: root.inset + (touch.pressed ? root.drag-at : root.at);
+        width: root.hot ? 8px : 6px;
+        animate width { duration: 120ms; }
+        height: root.thumb;
+        border-radius: self.width / 2;
+        background: touch.pressed ? #ffffff8c : root.hot ? #ffffff66 : #ffffff40;
+        animate background { duration: 120ms; }
     }
-    FocusScope {
-        // Otherwise, once it has lost focus, it takes the next press
-        // itself to get it back, and a click off the card never reaches
-        // the TouchArea under it: the overlay wouldn't close.
-        focus-on-click: false;
-        init => { self.focus(); }
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.closed();
-                return accept;
-            }
-            reject
-        }
-        card := Rectangle {
-            width: min(root.card-width, root.width - 48px);
-            // As tall as what it holds, but never past the window's edges
-            // (24 px clear of each): what doesn't fit scrolls under the
-            // title (`body`), so no overlay can run off the screen.
-            property <length> bottom-pad: root.inset > 12px ? 24px : 12px;
-            property <length> top: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + (root.inset > 12px ? 20px : 12px);
-            height: min(self.top + content.preferred-height + self.bottom-pad, root.height - 48px);
-            x: !root.anchored ? (root.width - self.width) / 2
-                : max(24px, min(root.width - self.width - 24px, root.drop ? root.anchor-x : root.anchor-x - self.width));
-            y: !root.anchored ? (root.height - self.height) / 2
-                : root.drop ? root.anchor-y + 8px : max(24px, root.anchor-y - self.height - 8px);
-            border-radius: 16px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000099;
-            // Clicks on the card stay on it.
-            TouchArea { }
-            // Placed one under another rather than in a layout, as a layout
-            // under-counts the lines of wrapped text, and the card came out
-            // short.
-            title-text := Text {
-                x: 24px;
-                y: 22px;
-                width: parent.width - 48px;
-                height: root.title == "" ? 0px : self.preferred-height;
-                text: root.title;
-                color: Theme.text;
-                font-size: 20px;
-                font-weight: 700;
-                wrap: word-wrap;
-            }
-            about-text := Text {
-                x: 24px;
-                y: title-text.y + title-text.height + (root.about == "" ? 0px : 8px);
-                width: parent.width - 48px;
-                height: root.about == "" ? 0px : self.preferred-height;
-                text: root.about;
-                color: Theme.dim;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            body := Flickable {
-                x: 0;
-                y: parent.top;
-                width: parent.width;
-                height: parent.height - parent.top - parent.bottom-pad;
-                content-height: content.preferred-height;
-                content := VerticalLayout {
-                    x: root.inset;
-                    y: 0;
-                    width: parent.width - root.inset * 2;
-                    height: self.preferred-height;
-                    spacing: root.spacing;
-                    @children
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                // Off the thumb: it jumps there, centred on the click.
+                if self.mouse-y < root.inset + root.at || self.mouse-y > root.inset + root.at + root.thumb {
+                    root.grab-at = max(0px, min(root.travel, self.mouse-y - root.inset - root.thumb / 2));
+                    root.content-y = -root.grab-at / root.travel * root.range;
+                } else {
+                    root.grab-at = root.at;
                 }
+                root.drag-at = root.grab-at;
+            }
+        }
+        // The content moves by the thumb's own distance, in exact pixels,
+        // from where it was when grabbed: never by the list's guess at its
+        // height, so it stays with the thumb, and nothing jumps on letting
+        // go. (Moved to the guess's place, it went by the wrong amount, and
+        // putting that right on letting go jumped the page.)
+        // Step by step, from where the content is now: a ListView moves
+        // `content-y` itself as it guesses its height again, so a place
+        // worked out from where the drag began went wrong by as much.
+        moved => {
+            if self.pressed {
+                let was = root.drag-at;
+                root.drag-at = max(0px, min(root.travel, root.grab-at + self.mouse-y - self.pressed-y));
+                root.content-y = max(-root.range, min(0px, root.content-y - (root.drag-at - was) / root.travel * root.shown-range));
             }
         }
     }
@@ -2437,6 +2455,140 @@ component Switch inherits Rectangle {
     }
 }
 
+// A playlist in Add to playlist: its picture, name and, under it, its
+// service's logo and name before the line, and a round tick at the end,
+// filled in the accent colour when the song is in it. A click anywhere on
+// the row flips it.
+// Stands in for a PlaylistPickRow while the playlists load: the same
+// height and places, so nothing moves when they come.
+component SkeletonPickRow inherits Rectangle {
+    // Varies the bar lengths so a stack of rows does not look stamped out.
+    in property <int> seed;
+    property <length> left: 12px + 44px + 14px;
+    property <length> room: self.width - root.left - 14px - 24px - 12px;
+    height: 56px;
+    Bone {
+        x: 12px;
+        y: 6px;
+        width: 44px;
+        height: 44px;
+        corner: 6px;
+    }
+    Bone {
+        x: root.left;
+        y: 15px;
+        width: root.room * (0.72 - mod(root.seed * 7, 5) * 0.07);
+        height: 12px;
+    }
+    Bone {
+        x: root.left;
+        y: 33px;
+        width: root.room * (0.42 - mod(root.seed * 3, 4) * 0.05);
+        height: 9px;
+    }
+    Bone {
+        x: root.width - 12px - 24px;
+        y: 16px;
+        width: 24px;
+        height: 24px;
+        corner: 12px;
+    }
+}
+
+component PlaylistPickRow inherits Rectangle {
+    in property <string> title;
+    in property <string> line;
+    in property <bool> spotify;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> on;
+    callback clicked;
+    height: 56px;
+    border-radius: 8px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 6px;
+                background: #ffffff14;
+                clip: true;
+                if root.has-art: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.art;
+                    image-fit: cover;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 12px;
+                        height: 12px;
+                        source: root.spotify ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+                        colorize: root.spotify ? #1db954 : #ff0000;
+                    }
+                }
+                Text {
+                    text: (root.spotify ? "Spotify" : "YouTube Music") + (root.line != "" ? " · " + root.line : "");
+                    color: Theme.dim;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: root.on ? 0px : 1.5px;
+                border-color: Theme.dim;
+                background: root.on ? Theme.accent : transparent;
+                animate background { duration: 120ms; }
+                if root.on: Path {
+                    x: 6px;
+                    y: 6px;
+                    width: 12px;
+                    height: 12px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    commands: "M 1.5 5.2 L 4 7.6 L 8.6 2.6";
+                    fill: transparent;
+                    stroke: #ffffff;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                }
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component ChoiceRow inherits Rectangle {
     in property <string> icon;
     in property <string> stroke;
@@ -2486,7 +2638,7 @@ component ChoiceRow inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
-            Text {
+            if root.line != "": Text {
                 text: root.line;
                 color: Theme.dim;
                 font-size: 12px;
@@ -3599,6 +3751,234 @@ component OverlayField inherits Rectangle {
     }
 }
 
+// An overlay's row for making a new one, laid as the rows of the list under
+// it: a plus on a tile where their pictures are, and the words on their edge.
+component OverlayAction inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 56px;
+    border-radius: 8px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    LogoTile {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 44px;
+        height: 44px;
+        border-radius: 6px;
+        stroke: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 8V16 M8 12H16";
+    }
+    Text {
+        x: 70px;
+        width: parent.width - self.x - 12px;
+        height: 100%;
+        text: root.text;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A card over the window, framed the same way for every overlay: the page
+// dimmed under it, the card's corners, border and shadow, the title and
+// what it is about at `Edge.overlay`, and the content (its children) below.
+// Text in the content lines up with the title: menu rows that carry their
+// own 12 pixels of room sit that much further out (the default), while
+// fields and buttons take `inset: Edge.overlay`. Centred over the dimmed page, as dialogs are, or
+// `anchored` just above a point (its right edge at `anchor-x`, sitting
+// above `anchor-y`) with the page left undimmed, as the New menu opens over
+// its button. With `drop` as well it hangs under the point instead, its left
+// edge there, as the top bar's menu opens under its button. A click outside
+// or Escape calls `closed`. No taller than `max-card-height`: past it the
+// content scrolls between the title and the footer's buttons, which stay,
+// with a line against each.
+// A list to pick from has its search box and its row for a new one (`search`
+// and `action`) over the scrolling rows too, all on the title's edge.
+component Overlay inherits Rectangle {
+    in property <string> title;
+    // A line or more under the title, saying what it is about.
+    in property <string> about;
+    in property <bool> anchored;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <bool> drop;
+    in property <length> card-width: 400px;
+    in property <length> inset: Edge.overlay - 12px;
+    // Room between the content's children.
+    in property <length> spacing: 0px;
+    in property <length> max-card-height: 600px;
+    // The footer's buttons, on the right under the content, which scrolls
+    // above them: `secondary-text` (as Cancel) beside `primary-text` (as
+    // Done). Either left empty has no button.
+    in property <string> primary-text;
+    in property <string> secondary-text;
+    callback primary();
+    callback secondary();
+    // A search box under the title, shown when it has a placeholder.
+    in property <string> search-placeholder;
+    in-out property <string> search;
+    callback search-edited(string);
+    // A row under that for making a new one.
+    in property <string> action-text;
+    callback action();
+    // The content's room, kept however much is in it, so the card holds
+    // still while a list loads or is narrowed. 0 fits the content.
+    in property <length> body-height: 0px;
+    // The lines where the scrolling content goes under the title and over
+    // the footer. On their own they show when there is something to scroll,
+    // and always on a list to pick from, so they don't come and go as it is
+    // narrowed. An overlay better with or without them says so here.
+    in property <bool> lines: root.action-text != "" || body.content-height > body.height + 1px;
+    changed search => {
+        body.content-y = 0;
+        root.search-edited(root.search);
+    }
+    callback closed();
+    // Only a centred dialog dims the page. One anchored to its button
+    // leaves it as it is, and a click anywhere off it still closes it.
+    background: root.anchored ? transparent : #00000099;
+    TouchArea {
+        clicked => { root.closed(); }
+    }
+    FocusScope {
+        // Otherwise, once it has lost focus, it takes the next press
+        // itself to get it back, and a click off the card never reaches
+        // the TouchArea under it: the overlay wouldn't close.
+        focus-on-click: false;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+        card := Rectangle {
+            width: min(root.card-width, root.width - 48px);
+            // As tall as what it holds, but never past the window's edges
+            // (24 px clear of each): what doesn't fit scrolls under the
+            // title (`body`), so no overlay can run off the screen.
+            property <bool> boxes: root.inset >= Edge.overlay;
+            property <length> bottom-pad: self.boxes || self.has-footer ? Edge.overlay : 8px;
+            property <length> head: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + (self.boxes ? 16px : 12px);
+            property <length> search-room: root.search-placeholder == "" ? 0px : 48px;
+            property <length> action-room: root.action-text == "" ? 0px : 61px;
+            property <length> top: self.head + self.search-room + self.action-room;
+            property <bool> has-footer: root.primary-text != "" || root.secondary-text != "";
+            property <length> footer-height: self.has-footer ? 52px : 0px;
+            height: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
+            x: !root.anchored ? (root.width - self.width) / 2
+                : max(24px, min(root.width - self.width - 24px, root.drop ? root.anchor-x : root.anchor-x - self.width));
+            y: !root.anchored ? (root.height - self.height) / 2
+                : root.drop ? root.anchor-y + 8px : max(24px, root.anchor-y - self.height - 8px);
+            border-radius: 16px;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            // Clicks on the card stay on it.
+            TouchArea { }
+            // Placed one under another rather than in a layout, as a layout
+            // under-counts the lines of wrapped text, and the card came out
+            // short.
+            title-text := Text {
+                x: Edge.overlay;
+                y: Edge.overlay;
+                width: parent.width - Edge.overlay * 2;
+                height: root.title == "" ? 0px : self.preferred-height;
+                text: root.title;
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            about-text := Text {
+                x: Edge.overlay;
+                y: title-text.y + title-text.height + (root.about == "" ? 0px : 8px);
+                width: parent.width - Edge.overlay * 2;
+                height: root.about == "" ? 0px : self.preferred-height;
+                text: root.about;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            if root.search-placeholder != "": OverlayField {
+                x: Edge.overlay;
+                y: card.head;
+                width: parent.width - Edge.overlay * 2;
+                placeholder: root.search-placeholder;
+                text <=> root.search;
+            }
+            if root.action-text != "": OverlayAction {
+                x: Edge.overlay - 12px;
+                y: card.head + card.search-room;
+                width: parent.width - self.x * 2;
+                text: root.action-text;
+                clicked => { root.action(); }
+            }
+            body := Flickable {
+                x: 0;
+                y: parent.top;
+                width: parent.width;
+                height: parent.height - parent.top - parent.bottom-pad - parent.footer-height;
+                content-height: content.preferred-height;
+                content := VerticalLayout {
+                    x: root.inset;
+                    y: 0;
+                    width: parent.width - root.inset * 2;
+                    height: self.preferred-height;
+                    spacing: root.spacing;
+                    @children
+                }
+            }
+            if root.lines && card.top > 0px: Rectangle {
+                y: body.y - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+            if root.lines && card.has-footer: Rectangle {
+                y: body.y + body.height;
+                height: 1px;
+                background: Theme.line;
+            }
+            // Shows only when the content is taller than its room.
+            ScrollThumb {
+                x: parent.width - self.width;
+                y: body.y;
+                height: body.height;
+                content-y <=> body.content-y;
+                content-height: body.content-height;
+                view-height: body.height;
+                inset: 4px;
+            }
+            if self.has-footer: HorizontalLayout {
+                x: Edge.overlay;
+                y: parent.height - parent.bottom-pad - 36px;
+                width: parent.width - self.x * 2;
+                height: 36px;
+                alignment: end;
+                spacing: 10px;
+                if root.secondary-text != "": PillButton {
+                    text: root.secondary-text;
+                    clicked => { root.secondary(); }
+                }
+                if root.primary-text != "": PillButton {
+                    text: root.primary-text;
+                    primary: true;
+                    clicked => { root.primary(); }
+                }
+            }
+        }
+    }
+}
+
 // A row in an overlay that opens something else, as ChoiceSetting with
 // `bleed` 12 looks: a title, a line under it and an arrow, its hover
 // reaching 12 pixels past each side.
@@ -3827,6 +4207,117 @@ component CollabMemberRow inherits Rectangle {
 // and the label it is on at its right. A drag shows where it is going and
 // picks it once let go; a click picks the stop nearest. The phone's
 // StepSlider.
+// The setup screen's picture (docs/onboarding.md): Tonearm's logo, five
+// bars, in the middle of a sound wave as wide as the page, more of it lit at
+// each step. On the mixing step it is two songs, pink into violet; on the
+// last it is whole. Bars only change height and colour, and only when the
+// step does, middle ones first.
+component SetupWave inherits Rectangle {
+    in property <int> step;
+    property <[float]> logo: [0.36, 0.68, 1.0, 0.68, 0.36];
+    // How much of each half is lit, by step.
+    property <[float]> reach: [0, 0.3, 0.5, 0.7, 1, 1];
+    // One bar every 13 px or so, an odd number so the logo sits mid way.
+    property <int> count: max(25, floor((self.width + 5px) / 13px / 2) * 2 + 1);
+    property <int> mid: floor(self.count / 2);
+    height: 72px;
+    for i in root.count: Rectangle {
+        property <int> d: abs(i - root.mid);
+        property <bool> lit: self.d <= 2 || self.d <= root.reach[max(0, min(5, root.step))] * root.mid;
+        property <float> h: self.d <= 2 ? root.logo[i - root.mid + 2]
+            : self.lit ? 0.22 + 0.78 * abs(sin((i * 1.9 + 0.7) * 1rad) * cos(i * 0.55 * 1rad))
+            : 0.06;
+        x: i * (root.width - 8px) / (root.count - 1);
+        width: 8px;
+        height: max(4px, root.height * self.h);
+        y: (root.height - self.height) / 2;
+        border-radius: 4px;
+        background: root.step == 4 && self.lit ? (i > root.mid ? #8f7dff : Theme.accent)
+            : self.d <= 2 || (root.step == 5 && self.lit) ? Theme.accent
+            : self.lit ? Theme.dim
+            : #ffffff2e;
+        animate height { duration: 450ms; delay: self.d * 10ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        animate background { duration: 300ms; }
+    }
+}
+
+// One way songs can flow on the setup screen: a small picture of two songs
+// meeting, its name and what it does, and a tick when it is the one picked.
+// `kind` 0 is Off, 1 Basic, 2 Automix.
+component SetupChoice inherits Rectangle {
+    in property <int> kind;
+    in property <string> title;
+    in property <string> about;
+    in property <bool> recommended;
+    in property <bool> on;
+    callback clicked;
+    property <[float]> wave: [0.23, 0.63, 0.72, 0.57, 0.81, 0.27, 0.38, 0.64, 0.51, 0.96, 0.35];
+    property <[float]> fade: [1, 1, 1, 1, 0.8, 0, 0.6, 0.8, 1, 1, 1];
+    min-height: 64px;
+    border-radius: 12px;
+    background: Theme.island;
+    border-width: 1px;
+    border-color: root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff40 : #ffffff1f;
+    animate border-color { duration: 150ms; }
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        Rectangle {
+            width: 64px;
+            height: 36px;
+            y: (parent.height - self.height) / 2;
+            for k in 11: Rectangle {
+                property <float> h: root.kind == 2 ? root.wave[k] : root.kind == 1 ? root.fade[k] : (k == 5 ? 0 : 1);
+                x: 2px + k * 5.6px;
+                width: 3.4px;
+                height: 36px * 0.62 * self.h;
+                y: (parent.height - self.height) / 2;
+                border-radius: 1.7px;
+                background: k < 5 ? Theme.accent : k > 5 ? #8f7dff : (root.kind == 2 ? Theme.text : transparent);
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 700; }
+                if root.recommended: Text { text: "Recommended"; color: Theme.accent; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+            }
+            Text { text: root.about; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+        }
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            border-width: root.on ? 0px : 1.5px;
+            border-color: #ffffff40;
+            background: root.on ? Theme.text : transparent;
+            if root.on: Path {
+                width: 12px;
+                height: 12px;
+                x: 5px;
+                y: 5px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M5 12.5 L10 17.5 L19 7";
+                fill: transparent;
+                stroke: #08080a;
+                stroke-width: 3px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component StepSlider inherits HorizontalLayout {
     in property <[string]> labels;
     // Index into labels.
@@ -3958,6 +4449,28 @@ component SwitchedSlider inherits VerticalLayout {
 // Pulses in place of a cover that is still on its way, like the skeletons.
 // A cover that never comes (a dead link, or a song with none) stops it after
 // a while, so an idle app stays idle.
+// A picture that fills its box, cropping, at `whole` 0, and shows all of
+// itself in the middle at 1, in between on the way. A cover grows or
+// shrinks smoothly into a video that shows it whole on black.
+component FitImage inherits Rectangle {
+    in property <image> source;
+    in property <float> whole;
+    property <float> iw: max(1, root.source.width);
+    property <float> ih: max(1, root.source.height);
+    property <float> cropped: max(root.width / 1px / iw, root.height / 1px / ih);
+    property <float> shown-whole: min(root.width / 1px / iw, root.height / 1px / ih);
+    property <float> k: cropped + (shown-whole - cropped) * root.whole;
+    clip: true;
+    Image {
+        width: iw * k * 1px;
+        height: ih * k * 1px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.source;
+        image-fit: fill;
+    }
+}
+
 component ArtPending inherits Rectangle {
     in property <bool> waiting;
     property <bool> gave-up;
@@ -4390,6 +4903,9 @@ component SongRow inherits Rectangle {
     // under their titles: who added it, and the votes while voting is on.
     in property <bool> added-by-column;
     in property <bool> vote-column;
+    // Off on a page too narrow for them, as the column titles go.
+    in property <bool> fit-votes: true;
+    in property <bool> fit-added-by: true;
     callback add;
     callback edit-mix;
     // Plays the end of this song into the next, through the transition.
@@ -4701,7 +5217,7 @@ component SongRow inherits Rectangle {
         }
         // Its vote while voting is on: up, the count, down. The one cast
         // is lit; pressing it again takes it back.
-        if root.vote-column || item.can-vote: HorizontalLayout {
+        if (root.vote-column || item.can-vote) && root.fit-votes: HorizontalLayout {
             width: 82px;
             spacing: 2px;
             VerticalLayout {
@@ -4753,7 +5269,7 @@ component SongRow inherits Rectangle {
         // Added by: who added it, or who a Blend has it for, as Spotify's
         // column after the album: their faces, each a little over the
         // last. A click says who they are.
-        if root.added-by-column || item.has-added-by: VerticalLayout {
+        if (root.added-by-column || item.has-added-by) && root.fit-added-by: VerticalLayout {
             width: 96px;
             alignment: center;
             if item.has-added-by: Rectangle {
@@ -5308,57 +5824,20 @@ component FullButton inherits Rectangle {
     }
 }
 
-// Song | Video, as YouTube Music's app switches a song for its music video
-// and back: the lit half is the one playing; a click plays the other from
-// the same moment. As tall as the fullscreen button beside it and the
-// same grey, with the lit half a chip set inside it.
-component VersionSwitch inherits Rectangle {
+// Switch to video / Switch to audio on the cover's foot, which plays the
+// other version from the same moment, as YouTube Music's app swaps a song
+// for its music video and back. Its outline icon says what a click brings:
+// a screen with a play mark, or a note.
+component VersionSwitch inherits PillButton {
     in property <bool> is-video;
-    out property <bool> has-hover: switch-touch.has-hover;
     callback switch;
-    width: 142px;
-    height: 40px;
-    border-radius: self.height / 4;
-    background: #5c5c5c99;
-    border-width: 1px;
-    border-color: #ffffff1a;
-    Rectangle {
-        x: root.is-video ? 71px : 3px;
-        y: 3px;
-        animate x { duration: 200ms; easing: ease-out; }
-        width: 68px;
-        height: 34px;
-        border-radius: 8px;
-        background: Theme.text;
-    }
-    HorizontalLayout {
-        x: 3px;
-        width: 136px;
-        Text {
-            width: 68px;
-            text: "Song";
-            color: !root.is-video ? #08080a : Theme.text;
-            animate color { duration: 150ms; }
-            font-size: 14px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        Text {
-            width: 68px;
-            text: "Video";
-            color: root.is-video ? #08080a : Theme.text;
-            animate color { duration: 150ms; }
-            font-size: 14px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-    switch-touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.switch(); }
-    }
+    small: true;
+    over-picture: true;
+    text: root.is-video ? "Switch to audio" : "Switch to video";
+    icon: root.is-video
+        ? "M9 18 V6 L20 4 V16 M9 18 A3 3 0 1 1 6 15 A3 3 0 0 1 9 18 Z M20 16 A3 3 0 1 1 17 13 A3 3 0 0 1 20 16 Z"
+        : "M4 5 H20 A1 1 0 0 1 21 6 V18 A1 1 0 0 1 20 19 H4 A1 1 0 0 1 3 18 V6 A1 1 0 0 1 4 5 Z M10 9 L15 12 L10 15 Z";
+    clicked => { root.switch(); }
 }
 
 // A heading in the sidebar over a group of entries, such as Quick access.
@@ -5420,8 +5899,9 @@ component MixCovers inherits Rectangle {
     // The small covers' size, the gap between them,
     // and where the pair sits: in the middle.
     // Between two videos they are 16:9, and sit between
-    // the heading and the title.
-    property <length> c: self.width * (0.45 - 0.04 * root.video-t);
+    // the heading and the title. Room is left beside them
+    // for the light's glow, which is cut off at the edge.
+    property <length> c: self.width * (0.43 - 0.02 * root.video-t);
     property <length> ch: self.c * (1 - 7 / 16 * root.video-t);
     property <length> g: self.width * 0.05;
     property <length> cy: (self.height - self.ch) / 2 - 11px * root.video-t;
@@ -5716,8 +6196,31 @@ component CoverHover inherits Rectangle {
     in property <bool> is-video;
     callback full;
     callback switch;
+    // Where the switch starts, on the line the title starts on.
+    in property <length> left: 20px;
+    // Off while something else, such as a mix, is drawn where the cover was.
+    in property <bool> masked: true;
     hover := TouchArea { }
     property <bool> on: hover.has-hover || pick.has-hover || full-button.has-hover;
+    // The cover darkens while the buttons show, so they stand out on any
+    // picture, as on the phone. It eases off again at the very foot, where
+    // the cover fades into the panel, so it leaves no edge there.
+    Rectangle {
+        opacity: root.on && root.masked && (root.video || root.other) ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        background: @linear-gradient(180deg, #00000033 0%, #00000066 55%, #00000066 75%, #00000000 100%);
+    }
+    // At the cover's foot on the left, over the title, while the pointer is
+    // over the cover.
+    pick := VersionSwitch {
+        x: root.left;
+        y: parent.height - 40px - root.foot + (40px - self.height) / 2;
+        visible: root.other;
+        opacity: root.on ? 1 : 0;
+        animate opacity { duration: 150ms; }
+        is-video: root.is-video;
+        switch => { root.switch(); }
+    }
     HorizontalLayout {
         x: parent.width - self.preferred-width - 12px;
         y: parent.height - 40px - root.foot;
@@ -5725,15 +6228,6 @@ component CoverHover inherits Rectangle {
         spacing: 8px;
         opacity: root.on ? 1 : 0;
         animate opacity { duration: 150ms; }
-        VerticalLayout {
-            alignment: center;
-            visible: root.other;
-            width: root.other ? 142px : 0px;
-            pick := VersionSwitch {
-                is-video: root.is-video;
-                switch => { root.switch(); }
-            }
-        }
         full-button := FullButton {
             visible: root.video;
             width: root.video ? 40px : 0px;
@@ -5891,7 +6385,7 @@ component SuggestRow inherits Rectangle {
         padding-right: 14px;
         spacing: 12px;
         if root.data.kind != 1: Icon {
-            width: 44px;
+            width: 20px;
             text: root.data.kind == 2 ? Icons.recent : Icons.search;
             color: Theme.dim;
             font-size: 20px;
@@ -5905,6 +6399,7 @@ component SuggestRow inherits Rectangle {
                 font-size: 16px;
                 font-weight: 700;
                 vertical-alignment: center;
+                overflow: elide;
             }
             Text {
                 text: root.data.tail;
@@ -6094,14 +6589,16 @@ component SearchBox inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if root.text == "" && root.rows.length > 0: Text {
-            height: 28px;
-            x: 14px;
-            text: "Recent searches";
-            color: Theme.dim;
-            font-size: 12px;
-            font-weight: 700;
-            vertical-alignment: center;
+        if root.text == "" && root.rows.length > 0: HorizontalLayout {
+            padding-left: 8px;
+            Text {
+                height: 28px;
+                text: "Recent searches";
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
         }
         if root.loading && root.rows.length == 0: VerticalLayout {
             for i in 6: SkeletonRow {
@@ -7260,82 +7757,6 @@ component CardWrap inherits Rectangle {
     }
 }
 
-component ScrollThumb inherits Rectangle {
-    in-out property <length> content-y;
-    in property <length> content-height;
-    in property <length> view-height;
-    // The height `content-y` is measured against. A ListView's is its
-    // guess, from the rows it has made, and `content-y` moves with it as
-    // the guess changes; `content-height` may be the true height, which
-    // sizes the thumb without it changing as the guess does. Placing the
-    // thumb by the true height with the guess's `content-y` made it jump.
-    in property <length> scroll-height: root.content-height;
-    // Where the content is scrolled to against `content-height`, for the
-    // thumb's place, when that is known better than `content-y` (see
-    // the page list's `page-scroll`).
-    in property <length> shown-y: root.content-y;
-    // Space kept free at each end, so a rounded corner never cuts it.
-    in property <length> inset: 10px;
-    property <length> track: max(1px, root.height - root.inset * 2);
-    // `content-y`'s range, for clicks and drags to move it by.
-    property <length> range: max(0px, root.scroll-height - root.view-height);
-    // `shown-y`'s, for the thumb's place.
-    property <length> shown-range: max(0px, root.content-height - root.view-height);
-    property <length> thumb: root.range > 0 ? max(40px, root.track * min(1, root.view-height / root.content-height)) : 0px;
-    property <length> travel: max(1px, root.track - root.thumb);
-    property <length> at: root.shown-range > 0 ? max(0px, min(root.travel, -root.shown-y / root.shown-range * root.travel)) : 0px;
-    // While dragged, the thumb follows the mouse, and the content follows
-    // the thumb. Placed by the content instead, it shook: a ListView moves
-    // `content-y` as it makes new rows and guesses its height again, so
-    // the content never lands exactly where the mouse asked.
-    property <length> grab-at;
-    property <length> drag-at;
-    width: 14px;
-    visible: root.range > 1px;
-    // Thin and close to the edge, clear of the content beside it; wider
-    // while the mouse is on it, to grab.
-    property <bool> hot: touch.pressed || (touch.has-hover && !Scroll.active);
-    Rectangle {
-        x: parent.width - self.width - 2px;
-        y: root.inset + (touch.pressed ? root.drag-at : root.at);
-        width: root.hot ? 8px : 6px;
-        animate width { duration: 120ms; }
-        height: root.thumb;
-        border-radius: self.width / 2;
-        background: touch.pressed ? #ffffff8c : root.hot ? #ffffff66 : #ffffff40;
-        animate background { duration: 120ms; }
-    }
-    touch := TouchArea {
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                // Off the thumb: it jumps there, centred on the click.
-                if self.mouse-y < root.inset + root.at || self.mouse-y > root.inset + root.at + root.thumb {
-                    root.grab-at = max(0px, min(root.travel, self.mouse-y - root.inset - root.thumb / 2));
-                    root.content-y = -root.grab-at / root.travel * root.range;
-                } else {
-                    root.grab-at = root.at;
-                }
-                root.drag-at = root.grab-at;
-            }
-        }
-        // The content moves by the thumb's own distance, in exact pixels,
-        // from where it was when grabbed: never by the list's guess at its
-        // height, so it stays with the thumb, and nothing jumps on letting
-        // go. (Moved to the guess's place, it went by the wrong amount, and
-        // putting that right on letting go jumped the page.)
-        // Step by step, from where the content is now: a ListView moves
-        // `content-y` itself as it guesses its height again, so a place
-        // worked out from where the drag began went wrong by as much.
-        moved => {
-            if self.pressed {
-                let was = root.drag-at;
-                root.drag-at = max(0px, min(root.travel, root.grab-at + self.mouse-y - self.pressed-y));
-                root.content-y = max(-root.range, min(0px, root.content-y - (root.drag-at - was) / root.travel * root.shown-range));
-            }
-        }
-    }
-}
-
 component Appear inherits Rectangle {
     callback appeared;
     init => { root.appeared(); }
@@ -7575,6 +7996,9 @@ component DetailHeader inherits Rectangle {
     in property <PageHeader> data;
     in property <color> tint: #2b2440;
     in property <bool> compact;
+    // Pulled down past the page's top: the page draws the banner picture
+    // behind the list, stretched to fill the gap too, so it leaves its own.
+    in property <bool> lifted;
     // An album's moving cover, faded in over the still art once it plays.
     in property <image> motion;
     in property <bool> motion-on;
@@ -7616,7 +8040,8 @@ component DetailHeader inherits Rectangle {
     property <bool> show5: root.show4 && root.used + root.w1 + root.w2 + root.w3 + root.w4 + root.w5 <= root.room;
     out property <int> fit: !root.show1 ? 0 : !root.show2 ? 1 : !root.show3 ? 2 : !root.show4 ? 3 : !root.show5 ? 4 : 5;
     border-radius: 0px;
-    background: @linear-gradient(180deg, root.tint.with-alpha(0.78) 0%, root.tint.with-alpha(0.14) 100%);
+    background: root.banner && root.data.has-art && root.lifted ? transparent
+        : @linear-gradient(180deg, root.tint.with-alpha(0.78) 0%, root.tint.with-alpha(0.14) 100%);
 
     TouchArea {
         pointer-event(event) => {
@@ -7626,7 +8051,7 @@ component DetailHeader inherits Rectangle {
         }
     }
 
-    if root.banner && root.data.has-art: Rectangle {
+    if root.banner && root.data.has-art && !root.lifted: Rectangle {
         border-radius: 0px;
         clip: true;
         Image {
@@ -7645,7 +8070,7 @@ component DetailHeader inherits Rectangle {
     // The square or round art, with a soft shadow under it.
     if root.side-art: Rectangle {
         x: root.pad;
-        y: root.pad;
+        y: Hero.vpad();
         width: root.art-size;
         height: root.art-size;
         border-radius: root.data.round ? root.art-size / 2 : 10px;
@@ -7744,9 +8169,9 @@ component DetailHeader inherits Rectangle {
     }
     Rectangle {
         x: root.text-x;
-        y: root.side-art ? root.pad : 0px;
+        y: root.side-art ? Hero.vpad() : 0px;
         width: root.width - root.text-x - root.pad - (root.side-countdown ? 340px : 0px);
-        height: root.side-art ? root.height - root.pad * 2 : root.height - root.pad;
+        height: root.side-art ? root.height - Hero.vpad() * 2 : root.height - root.pad;
         VerticalLayout {
             alignment: end;
             spacing: 6px;
@@ -9217,6 +9642,49 @@ component FriendActivityLine inherits Rectangle {
     }
 }
 
+// The gap at a column's edge, dragged to resize the column: a thin line
+// shows on hover and while dragging. `dragged` gives how far the mouse has
+// moved since the press, in the window, so it holds as the edge moves.
+component EdgeHandle inherits Rectangle {
+    in-out property <bool> resizing;
+    in-out property <length> start;
+    callback start-drag;
+    callback dragged(length);
+    callback done;
+    property <length> from;
+    // Only along the straight part of the edges, not past their round corners.
+    Rectangle {
+        x: (parent.width - 2px) / 2;
+        y: Theme.radius;
+        width: 2px;
+        height: parent.height - Theme.radius * 2;
+        border-radius: 1px;
+        background: touch.pressed || touch.has-hover ? Theme.dim : transparent;
+        animate background { duration: 120ms; }
+    }
+    touch := TouchArea {
+        mouse-cursor: col-resize;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.from = self.absolute-position.x + self.mouse-x;
+                root.start-drag();
+                root.resizing = true;
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.dragged(self.absolute-position.x + self.mouse-x - root.from);
+            }
+        }
+        changed pressed => {
+            if !self.pressed && root.resizing {
+                root.resizing = false;
+                root.done();
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Tonearm";
     // Counts frames while measuring (`Frames`); nothing otherwise.
@@ -9256,6 +9724,10 @@ export component AppWindow inherits Window {
     // page
     in property <[RowData]> rows;
     in property <string> page-title;
+    // Library's Sort by: the orders there are, and the one picked.
+    in property <[string]> library-orders;
+    in-out property <int> library-order;
+    callback library-order-changed(int);
     // The tab on a search results page, or -1 when not on one.
     in property <int> search-tab: -1;
     // A search that found nothing: its message, shown in the middle of the page.
@@ -9732,11 +10204,9 @@ export component AppWindow inherits Window {
     callback cover-pulse-changed(bool);
     // How hard the bass hits now, 0 to 1, while the cover pulses.
     in property <float> bass-hit;
-    // The lyrics on hand are timed to the video itself (its song's lyrics
-    // moved to fit it, or its captions): only then can the fullscreen video
-    // show them.
-    in property <bool> lyrics-video-timed;
-    property <bool> video-captions: root.lyrics-state == 2 && root.lyrics-synced && root.lyrics-video-timed;
+    // Synced lyrics follow what is heard, so fullscreen shows them as the
+    // expanded view does.
+    property <bool> video-captions: root.lyrics-state == 2 && root.lyrics-synced;
     // The playing song's other version was found (a song's music video, or
     // a video's song), and whether what plays is the video one: the
     // Song | Video switch. `switch-version` plays the other.
@@ -9746,13 +10216,22 @@ export component AppWindow inherits Window {
     // The last song's cover had a video's shape, and this one's is a video
     // too, playing or still on its way: the shape stays between them.
     in property <bool> video-held;
+    // A music video on its way: the cover takes its shape at once, before
+    // the first frame.
     in property <bool> video-coming;
     // A song mixing into a video keeps the cover's own shape until the mix
     // is over, so it changes once a mix at the most. The expanded view has
     // no pair of covers to wait for.
-    property <bool> video-shape: (root.video-held && root.video-coming) || (root.track-video && (!root.mix-anim || root.np-expanded));
+    property <bool> mix-waits: root.mix-anim && !root.np-expanded;
+    property <bool> video-shape: (root.video-coming && (root.video-held || !root.mix-waits)) || (root.track-video && !root.mix-waits);
     property <float> video-t: root.video-shape ? 1 : 0;
     animate video-t { duration: 450ms; easing: ease-in-out; }
+    // The music video is only the cover, square on black: the cover shrinks
+    // into its place as the shape changes, so the video's coming in shows
+    // nothing new.
+    in property <bool> video-square;
+    property <float> square-t: root.video-square && root.video-shape ? 1 : 0;
+    animate square-t { duration: 450ms; easing: ease-in-out; }
     // The song going out during a crossfade. Its cover and name stay on
     // show and fade out over the crossfade, as its sound does, while the new
     // song's fade in.
@@ -9851,6 +10330,8 @@ export component AppWindow inherits Window {
     in property <[CreditData]> track-sound;
     in property <bool> buffering;
     in property <bool> liked;
+    // The playing song is in one of the user's playlists.
+    in property <bool> in-playlist;
     in property <float> progress;
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
@@ -9939,7 +10420,9 @@ export component AppWindow inherits Window {
     in property <[string]> lyrics-preview;
     // How far the preview has scrolled: the top of the line being sung.
     property <length> preview-offset;
-    animate preview-offset { duration: 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // At once while a column's edge is dragged, so the sung line stays put
+    // instead of chasing each new width.
+    animate preview-offset { duration: root.resizing ? 0ms : 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     callback navigate(int);
     callback back();
@@ -9977,10 +10460,27 @@ export component AppWindow inherits Window {
     out property <bool> typing: TextInputInterface.text-input-focused;
     // An Overlay (or Mix's page) is open: it holds the focus for its
     // Escape, so the app leaves it there rather than handing it back to
-    // the shortcuts.
+    // the shortcuts, and scrolls go to it, not to stretching the page under
+    // it. The UI crate's build refuses an Overlay missing from this.
     out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open
         || root.new-open || root.nav-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
-        || root.np-open || root.ep-open || root.artist-mix-open;
+        || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
+        || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
+        || root.onboarding-step >= 0;
+    // The setup screen (docs/onboarding.md): the step shown, -1 when none
+    // is due. 0 Welcome, 1 the Tonearm account, 2 YouTube Music, 3 Spotify,
+    // 4 the mix choices, 5 done. Its place among the steps due, and how
+    // many there are, for the dots along its top.
+    in property <int> onboarding-step: -1;
+    in property <int> onboarding-place;
+    in property <int> onboarding-count;
+    in property <bool> onboarding-spotify;
+    // Which of the six steps show a tick in the list down the side.
+    in property <[bool]> onboarding-done;
+    // Falls to false while one page fades out and the next comes in.
+    in property <bool> onboarding-shown: true;
+    callback onboarding-next();
+    callback onboarding-back();
     out property <bool> hotkeys-focused: hotkeys.has-focus;
     public function focus-hotkeys() { hotkeys.focus(); }
     public function focus-search() { search.take-focus(); }
@@ -10394,6 +10894,22 @@ export component AppWindow inherits Window {
         root.settings-page = 6;
     }
 
+    // Add to playlist (src/save_to.rs): every playlist, ticked where the
+    // song is. Over the player bar's button, or centred from a song's menu.
+    in-out property <bool> save-open;
+    in-out property <bool> save-anchored;
+    property <length> save-x;
+    property <length> save-y;
+    in property <bool> save-loading;
+    in property <[SaveRow]> save-rows;
+    in-out property <string> save-query;
+    callback save-open-playing();
+    callback save-toggle(string);
+    callback save-search(string);
+    callback save-new();
+    callback save-cancel();
+    callback save-done();
+
     // The side menu shows only its icons, its labels as tooltips. Saved.
     in-out property <bool> menu-collapsed;
     callback menu-collapsed-changed(bool);
@@ -10409,10 +10925,18 @@ export component AppWindow inherits Window {
     callback pinned-into(int, int);
 
     property <length> gap: 8px;
+    // The side menu's and the side panel's widths as dragged by their
+    // edges, saved. Each is held to a sensible range, and the page between
+    // them keeps at least 420 px.
+    in-out property <length> menu-width: 216px;
+    in-out property <length> panel-wanted: 430px;
+    callback widths-changed(length, length);
+    // Dragging an edge: the widths follow the mouse at once, not sliding.
+    property <bool> resizing;
     // The side menu's width, sliding between its two sizes.
-    property <length> side: menu-collapsed ? 64px : 216px;
-    animate side { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    property <length> panel-width: 430px;
+    property <length> side: menu-collapsed ? 64px : clamp(menu-width, 180px, 360px);
+    animate side { duration: root.resizing ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <length> panel-width: max(340px, min(clamp(panel-wanted, 340px, 640px), root.width - side - gap * 4 - 420px));
     property <length> player-height: 84px;
     // The bar across the top of the window: back, home and search.
     property <length> top-bar: 64px;
@@ -10515,8 +11039,21 @@ export component AppWindow inherits Window {
     property <length> search-width: min(480px, max(220px, root.width - 440px));
     // Narrow windows get a smaller hero.
     property <bool> compact: settled-width < 700px;
+    // A song row's columns, each shown only while the title keeps 200 px:
+    // the votes first, then the tempo and key, Added by, and the album last.
+    // Beside the title: the number, art, length, download slot and gaps.
+    property <length> column-room: settled-width - 100px - 92px - 200px;
+    property <length> votes-w: header.voting ? 94px : 0px;
+    property <length> mixing-w: header.mixing ? 120px : 0px;
+    property <length> added-w: header.collaborative || header.people ? 108px : 0px;
+    property <bool> fit-votes: column-room >= votes-w;
+    property <bool> fit-mixing: column-room >= votes-w + mixing-w;
+    property <bool> fit-added-by: column-room >= votes-w + mixing-w + added-w;
     // Playlists show the album in its own column when there is room.
-    property <bool> show-album: settled-width >= 760px;
+    property <bool> show-album: settled-width >= 760px
+        && column-room >= votes-w + mixing-w + (fit-added-by ? added-w : 0px) + settled-width * 0.24 + 12px;
+    // A banner page pulled down past its top (see the page list).
+    property <bool> banner-lifted: page-pull > 0 && rows.length > 0 && rows[0].kind == 4 && header.banner && header.has-art;
     property <length> hero-height: Hero.height(header.kind, header.banner, compact, header.countdown-day != "");
     // The bottom of a detail page's hero, in window coordinates, as it
     // scrolls. Far down until a hero shows.
@@ -10682,7 +11219,9 @@ export component AppWindow inherits Window {
     property <length> wide-art-y: top-bar + 64px + round((body-height - 64px - root.wide-art - 84px) / 2 / 1px) * 1px;
     // The panel's cover in the window.
     property <length> np-art-y: top-bar + root.np-scroll;
-    property <length> np-art-h: panel-width * (1.2 - (1.2 - 9 / 16) * root.video-t);
+    // On a whole pixel: a video's 16:9 often isn't, and the fade then left
+    // a bright sliver of the video showing along the foot.
+    property <length> np-art-h: round(panel-width * (1.2 - (1.2 - 9 / 16) * root.video-t) / 1px) * 1px;
     // The expanded cover's height: square, or a music video's 16:9.
     property <length> wide-art-h: root.wide-art * (1 - 7 / 16 * root.video-t);
     // How wide the lyrics will be once the view settles. Rust breaks lines
@@ -10711,7 +11250,18 @@ export component AppWindow inherits Window {
     // the view itself scrolls, over every line.
     property <length> lyrics-at: lyrics-free ? 0px : lyrics-scroll;
     callback lyrics-width-changed();
-    changed lyrics-width => { root.lyrics-width-changed(); }
+    // While an edge is dragged the lines keep their breaks, broken anew once
+    // it is let go, rather than laid out again at every step.
+    changed lyrics-width => {
+        if !root.resizing {
+            root.lyrics-width-changed();
+        }
+    }
+    changed resizing => {
+        if !root.resizing {
+            root.lyrics-width-changed();
+        }
+    }
 
     // A new line in view takes back any scrolling by hand, unless the
     // view was freed.
@@ -10735,6 +11285,8 @@ export component AppWindow inherits Window {
     // read from disk (a Tonearm DJ mix, Downloads) takes the list's rows in
     // the same moment the last page's go, so the list kept its scroll.
     in-out property <int> pages-opened;
+    // The page is scrolled to its top: a newer copy of it may take its place.
+    out property <bool> page-at-top: true;
 
     // Every island has a fixed place. Nothing here feeds the window's own
     // size, so opening a panel never resizes the window.
@@ -10835,6 +11387,9 @@ export component AppWindow inherits Window {
                         collapsed: root.menu-collapsed;
                     }
                     pinned-view := Flickable {
+                        // A mouse drag moves a pin, never the list; the
+                        // wheel and touchpad still scroll it.
+                        mouse-drag-pan-enabled: false;
                         content-height: root.pinned.length * 46px - 4px;
                         content-y <=> pin-drag.scroll;
                         init => {
@@ -10945,6 +11500,15 @@ export component AppWindow inherits Window {
                             overflow: elide;
                         }
                     }
+                    if root.nav == 2: VerticalLayout {
+                        alignment: center;
+                        padding-right: 14px;
+                        Dropdown {
+                            options: root.library-orders;
+                            selected <=> root.library-order;
+                            changed(i) => { root.library-order-changed(i); }
+                        }
+                    }
                     if root.page-playable: VerticalLayout {
                         alignment: center;
                         PillButton {
@@ -10997,6 +11561,8 @@ export component AppWindow inherits Window {
                     // A new page starts at its top.
                     property <int> opened: root.pages-opened;
                     changed opened => { page-list.content-y = 0; }
+                    property <bool> at-top: page-list.content-y >= -4px;
+                    changed at-top => { root.page-at-top = self.at-top; }
                     // Home: YouTube Music's picture at the top, behind the
                     // shelves, scrolling away with them. From the island's
                     // own top edge, up over the room above the page, which
@@ -11070,6 +11636,30 @@ export component AppWindow inherits Window {
                     // Holds the list in place while it is pulled past its ends.
                     Rectangle {
                         clip: true;
+                        // Pulled down from the top, the hero's colour runs up
+                        // into the gap instead of leaving it bare. Solid and
+                        // over the list, a pixel onto the hero: its see-through
+                        // top over the plain page is this colour, so no seam.
+                        if root.banner-lifted: Rectangle {
+                            // A banner instead grows to fill it, as if pulled
+                            // with the page; under the list, which draws the
+                            // banner's darkening and words over it.
+                            y: 0;
+                            height: root.page-pull + root.hero-height;
+                            clip: true;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.header.art;
+                                image-fit: cover;
+                            }
+                        }
+                        if root.page-pull > 0 && root.rows.length > 0 && root.rows[0].kind == 4 && !root.banner-lifted: Rectangle {
+                            z: 1;
+                            y: 0;
+                            height: root.page-pull + 1px;
+                            background: root.shown-page-tint.mix(Theme.island, 0.78);
+                        }
                         page-list := ListView {
                             // Pulled past an end: the whole list slides, its scroll left in range.
                             y: root.page-pull;
@@ -11146,10 +11736,12 @@ export component AppWindow inherits Window {
                                     // room, except beside the tempo and key, which
                                     // stand before the album and would move right.
                                     show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
-                                    mixing: root.header.mixing && row.style >= 2;
+                                    mixing: root.header.mixing && row.style >= 2 && root.fit-mixing;
                                     addable: row.style == 3;
                                     added-by-column: root.header.collaborative || root.header.people;
                                     vote-column: root.header.voting;
+                                    fit-votes: root.fit-votes;
+                                    fit-added-by: root.fit-added-by;
                                     add => { root.recommend-add(row.item.id); }
                                     bpm: row.bpm;
                                     camelot: row.camelot;
@@ -11294,6 +11886,7 @@ export component AppWindow inherits Window {
                                     data: root.header;
                                     tint: root.shown-page-tint;
                                     compact: root.compact;
+                                    lifted: root.banner-lifted;
                                     motion: root.page-motion;
                                     motion-on: root.page-motion-on;
                                     play => { root.play-page(false); }
@@ -11389,9 +11982,9 @@ export component AppWindow inherits Window {
                                     width: parent.width - 2 * (Edge.page - Edge.row);
                                     show-art: row.style == 2;
                                     show-album: row.style == 2 && root.show-album;
-                                    mixing: root.header.mixing;
-                                    added-by: root.header.collaborative || root.header.people;
-                                    voting: root.header.voting;
+                                    mixing: root.header.mixing && root.fit-mixing;
+                                    added-by: (root.header.collaborative || root.header.people) && root.fit-added-by;
+                                    voting: root.header.voting && root.fit-votes;
                                     sort-column: root.sort-column;
                                     sort-descending: root.sort-descending;
                                     sort(c) => { root.sort-by(c); }
@@ -11527,9 +12120,9 @@ export component AppWindow inherits Window {
                             width: parent.width - 32px;
                             show-art: page-box.columns == 2;
                             show-album: page-box.columns == 2 && root.show-album;
-                            mixing: root.header.mixing;
-                            added-by: root.header.collaborative || root.header.people;
-                            voting: root.header.voting;
+                            mixing: root.header.mixing && root.fit-mixing;
+                            added-by: (root.header.collaborative || root.header.people) && root.fit-added-by;
+                            voting: root.header.voting && root.fit-votes;
                             sort-column: root.sort-column;
                             sort-descending: root.sort-descending;
                             sort(c) => { root.sort-by(c); }
@@ -12288,8 +12881,8 @@ export component AppWindow inherits Window {
                                 selected <=> root.crossfade-type-choice;
                                 changed(i) => { root.crossfade-type-choice-changed(i); }
                             }
-                            // How long, once it is on.
-                            if root.crossfade-type-choice > 0: HorizontalLayout {
+                            // How long, for Basic: Automix picks its own length from the bars.
+                            if root.crossfade-type-choice == 1: HorizontalLayout {
                                 padding-left: 20px;
                                 padding-right: 20px;
                                 padding-bottom: 20px;
@@ -13614,11 +14207,13 @@ export component AppWindow inherits Window {
                     ArtPending {
                         waiting: !root.track-has-art && root.motion-t <= 0;
                     }
-                    if root.track-has-art && !root.mix-anim: Image {
-                        width: 100%;
-                        height: 100%;
+                    if root.square-t > 0 && !root.mix-anim: Rectangle {
+                        background: black;
+                        opacity: root.square-t;
+                    }
+                    if root.track-has-art && !root.mix-anim: FitImage {
                         source: root.track-art;
-                        image-fit: cover;
+                        whole: root.square-t;
                     }
                     // Under the mix it is hidden by the pair, which carry
                     // their own moving covers, so it goes on straight after.
@@ -13685,8 +14280,8 @@ export component AppWindow inherits Window {
                         canvas-width: root.width;
                         canvas-height: root.height;
                     }
-                    // Song | Video and a music video's fullscreen button,
-                    // above the heart, while the pointer is over the cover.
+                    // Switch to video or audio, over the title, and a music
+                    // video's fullscreen button while the pointer is over it.
                     if root.has-track && !root.mix-anim: CoverHover {
                         foot: 80px;
                         video: root.track-video;
@@ -13788,6 +14383,12 @@ export component AppWindow inherits Window {
                                 // How far down the window the line ends.
                                 property <length> bottom: self.y - root.preview-offset + self.height;
                                 changed current => {
+                                    if self.current {
+                                        root.preview-offset = self.y;
+                                    }
+                                }
+                                // Re-wrapped to a new width, it moves: the window follows.
+                                changed y => {
                                     if self.current {
                                         root.preview-offset = self.y;
                                     }
@@ -15911,6 +16512,29 @@ export component AppWindow inherits Window {
         }
     }
 
+    // The side menu's right edge: dragged, it widens or narrows the menu.
+    if !root.menu-collapsed: EdgeHandle {
+        x: root.side + root.gap - 3px;
+        y: root.top-bar;
+        width: root.gap + 6px;
+        height: root.body-height;
+        resizing <=> root.resizing;
+        dragged(by) => { root.menu-width = clamp(self.start + by, 180px, 360px); }
+        start-drag => { self.start = root.side; }
+        done => { root.widths-changed(root.menu-width, root.panel-wanted); }
+    }
+    // The side panel's left edge, while it is open.
+    if root.panel-t >= 1 && root.full-t <= 0: EdgeHandle {
+        x: root.panel-x - root.gap - 3px;
+        y: root.top-bar;
+        width: root.gap + 6px;
+        height: root.body-height;
+        resizing <=> root.resizing;
+        dragged(by) => { root.panel-wanted = clamp(self.start - by, 340px, 640px); }
+        start-drag => { self.start = root.panel-width; }
+        done => { root.widths-changed(root.menu-width, root.panel-wanted); }
+    }
+
     // Now playing, expanded. It grows out of the panel to cover the page.
     if root.expand-t > 0: Rectangle {
         // It stays put and fades. The cover is what moves, on its own layer.
@@ -16023,17 +16647,17 @@ export component AppWindow inherits Window {
             }
             // The last cover and the new one, crossfading; through a mix,
             // the pair below instead.
-            if !root.mix-anim: Image {
-                width: 100%;
-                height: 100%;
-                source: root.art-a;
-                image-fit: cover;
+            if root.square-t > 0 && !root.mix-anim: Rectangle {
+                background: black;
+                opacity: root.square-t;
             }
-            if !root.mix-anim: Image {
-                width: 100%;
-                height: 100%;
+            if !root.mix-anim: FitImage {
+                source: root.art-a;
+                whole: root.square-t;
+            }
+            if !root.mix-anim: FitImage {
                 source: root.art-b;
-                image-fit: cover;
+                whole: root.square-t;
                 opacity: root.art-b-t;
             }
             if root.motion-t > 0 && !root.mix-anim: Image {
@@ -16105,9 +16729,11 @@ export component AppWindow inherits Window {
                 canvas-width: root.width;
                 canvas-height: root.height;
             }
-            // Song | Video and a music video's fullscreen button, once the
-            // view is open.
+            // Switch to video or audio and a music video's fullscreen
+            // button, once the view is open.
             if root.has-track && root.expand-t >= 1: CoverHover {
+                left: 12px;
+                masked: !root.mix-anim;
                 video: root.track-video;
                 other: root.track-other;
                 is-video: root.track-is-video;
@@ -16317,6 +16943,16 @@ export component AppWindow inherits Window {
                 }
                 changed active => {
                     if self.active && row.first {
+                        self.bring-in();
+                    }
+                }
+                // Lines re-broken for a new width move it: the view follows.
+                // Not for the pixel or so the lines around it grow and
+                // shrink by as it lights up: each new target restarts the
+                // rows' delays, and the slide stalled halfway.
+                changed y => {
+                    if self.active && row.first
+                        && abs(clamp(self.y - lyrics-view.height * 0.2, 0px, max(0px, lines.preferred-height - lyrics-view.height)) - root.lyrics-scroll) > 6px {
                         self.bring-in();
                     }
                 }
@@ -16657,12 +17293,12 @@ export component AppWindow inherits Window {
                 for r in rate-choices: PillButton { small: true; text: r.label; }
             }
         }
-        property <bool> rate-beside: full-rate.preferred-width <= side - 78px - 60px - 52px - 8px;
+        property <bool> rate-beside: full-rate.preferred-width <= side - 78px - 60px - 88px - 8px;
         property <length> rate-room: side - 78px - 12px;
         property <bool> rate-short: !rate-beside && full-rate.preferred-width > rate-room;
         // The song lines and heart, faded while the buttons stand in for them.
         property <float> lines-shown: rate-beside ? 1 : 1 - rating;
-        property <length> info-room: max(60px, side - 78px - 52px - (rate-beside ? rating * (rate-strip.preferred-width + 8px) : 0px));
+        property <length> info-room: max(60px, side - 78px - 88px - (rate-beside ? rating * (rate-strip.preferred-width + 8px) : 0px));
         // The Party's line, or Tonearm Connect's "Playing on <device>": a
         // third line under the artist, as Spotify has it. Without one, the
         // title and artist sit centred beside the cover.
@@ -16731,12 +17367,12 @@ export component AppWindow inherits Window {
             open(b) => { root.open-browse(b); }
             menu(x, y) => { root.show-menu(2, 0, x, y); }
         }
-        // How the mix just heard was, in one tap, after the heart and
-        // centred on it; gone after 20 seconds.
+        // How the mix just heard was, in one tap, after the heart and Add to
+        // playlist; gone after 20 seconds.
         // Fades in sliding a little from the heart, and back out: on a box
         // round the row, as a layout draws nothing and takes no opacity.
         Rectangle {
-            x: rate-beside ? 78px + info-width + 48px - 12px * (1 - rating) : 78px + 12px * (1 - rating);
+            x: rate-beside ? 78px + info-width + 84px - 12px * (1 - rating) : 78px + 12px * (1 - rating);
             y: (parent.height - self.height) / 2;
             width: rate-beside ? rate-strip.preferred-width : min(rate-strip.preferred-width, rate-room);
             height: 32px;
@@ -16777,6 +17413,29 @@ export component AppWindow inherits Window {
             tint: root.liked ? Theme.accent : Theme.dim;
             tip: root.liked ? "Remove from liked songs" : "Add to liked songs";
             clicked => { root.toggle-like(); }
+        }
+        // Add to playlist, opening over the button: a tick once the song
+        // is liked or in any playlist, as Spotify's. The circle is as
+        // wide as the heart beside it.
+        if root.has-track && lines-shown > 0: IconButton {
+            property <bool> saved: root.liked || root.in-playlist;
+            opacity: lines-shown;
+            x: 78px + info-width + 8px + 32px + 4px;
+            y: (parent.height - self.height) / 2;
+            width: 32px;
+            height: 32px;
+            line: saved ? "" : "M12 2.75 A9.25 9.25 0 1 1 11.99 2.75 Z M12 8 V16 M8 12 H16";
+            shape: saved ? "M12 2 A10 10 0 1 1 11.99 2 Z M6.79 13.01 L10.5 16.71 L17.21 10.01 L15.79 8.59 L10.5 13.89 L8.21 11.59 Z" : "";
+            cut-out: true;
+            size: 18px;
+            tint: saved ? Theme.accent : Theme.dim;
+            tip: saved ? "Saved: change playlists" : "Add to playlist";
+            clicked => {
+                root.save-x = self.absolute-position.x + self.width;
+                root.save-y = self.absolute-position.y;
+                root.save-anchored = true;
+                root.save-open-playing();
+            }
         }
 
         // centre: transport over the timeline. The buttons and the
@@ -17297,9 +17956,9 @@ export component AppWindow inherits Window {
         height: root.height;
         title: "Edit profile";
         // Wide enough for the picture, both picture buttons and their gaps
-        // (64 + 16 + ~231 + 8 + ~87, plus the 24 px insets) on one line.
+        // (64 + 16 + ~231 + 8 + ~87, plus the insets) on one line.
         card-width: 460px;
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 18px;
         closed => { root.profile-edit-open = false; }
         HorizontalLayout {
@@ -17387,7 +18046,7 @@ export component AppWindow inherits Window {
         height: root.height;
         title: root.prompt-title;
         card-width: 380px;
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 20px;
         closed => { root.prompt-open = false; }
         if !root.prompt-confirm: name := OverlayField {
@@ -17433,7 +18092,7 @@ export component AppWindow inherits Window {
         title: "Share saved mixes";
         about: "Shared mixes play for everyone who hasn't saved their own mix of the same songs.";
         card-width: 560px;
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 12px;
         closed => { root.share-open = false; }
         if root.share-loading: VerticalLayout {
@@ -17488,7 +18147,7 @@ export component AppWindow inherits Window {
         title: "Report last mix";
         about: root.report-when;
         card-width: 460px;
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 16px;
         closed => { root.report-open = false; }
         Rectangle {
@@ -17574,7 +18233,7 @@ export component AppWindow inherits Window {
     if root.party-ask-open: Overlay {
         width: root.width;
         height: root.height;
-        inset: 24px;
+        inset: Edge.overlay;
         closed => { root.party-ask-open = false; }
         // The members, overlapping, centred.
         Rectangle {
@@ -17685,7 +18344,7 @@ export component AppWindow inherits Window {
         height: root.height;
         title: "Discard changes?";
         about: root.discard-then <= -2 ? "If you open another transition now, you'll lose your changes to this one." : "If you go back now, you'll lose your changes.";
-        inset: 24px;
+        inset: Edge.overlay;
         closed => { root.discard-open = false; }
         HorizontalLayout {
             height: 44px;
@@ -18050,6 +18709,43 @@ export component AppWindow inherits Window {
                     root.navigate(3);
                 }
             }
+        }
+    }
+
+    if root.save-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Add to playlist";
+        anchored: root.save-anchored;
+        anchor-x: root.save-x;
+        anchor-y: root.save-y;
+        card-width: 360px;
+        // The phone's: room for the list kept as it loads and is narrowed.
+        body-height: 360px;
+        search-placeholder: "Find a playlist";
+        search <=> root.save-query;
+        search-edited(text) => { root.save-search(text); }
+        action-text: "New playlist";
+        action => { root.save-new(); }
+        secondary-text: "Cancel";
+        primary-text: "Done";
+        secondary => { root.save-cancel(); }
+        primary => { root.save-done(); }
+        closed => { root.save-cancel(); }
+        // A gap under the line, as over the footer's.
+        Rectangle { height: 6px; }
+        // As many stand-in rows as the list has room for.
+        if root.save-loading: VerticalLayout {
+            for i in floor(360px / 56px): SkeletonPickRow { seed: i; }
+        }
+        for row in root.save-rows: PlaylistPickRow {
+            title: row.title;
+            line: row.line;
+            spotify: row.spotify;
+            art: row.art;
+            has-art: row.has-art;
+            on: row.on;
+            clicked => { root.save-toggle(row.id); }
         }
     }
 
@@ -18478,7 +19174,7 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         title: "New playlist";
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 14px;
         closed => { root.np-open = false; }
         property <bool> refused: root.np-collab && root.np-privacy == 2;
@@ -18549,7 +19245,7 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         title: "Edit playlist";
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 14px;
         closed => { root.ep-open = false; }
         property <bool> refused: root.ep-collaborative && root.ep-privacy == 2;
@@ -18644,7 +19340,7 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         card-width: 380px;
-        inset: 20px;
+        inset: Edge.overlay;
         closed => { root.people-open = false; }
         VerticalLayout {
             spacing: 4px;
@@ -18796,7 +19492,7 @@ export component AppWindow inherits Window {
         height: root.height;
         title: root.party-host ? "End the Party?" : "Leave the Party?";
         about: root.party-host ? "Everyone in it stops listening along, and the invite link stops working." : "You stop listening along. You can join again with the code or link.";
-        inset: 24px;
+        inset: Edge.overlay;
         closed => { root.party-end-open = false; }
         HorizontalLayout {
             alignment: end;
@@ -18821,7 +19517,7 @@ export component AppWindow inherits Window {
         height: root.height;
         title: root.collab-confirm-title;
         about: root.collab-confirm-text;
-        inset: 24px;
+        inset: Edge.overlay;
         closed => { root.collab-confirm-open = false; }
         HorizontalLayout {
             alignment: end;
@@ -18849,7 +19545,7 @@ export component AppWindow inherits Window {
         title: "Not matched";
         about: "No YouTube Music song surely matched these files, so their songs still stream. Check their title, artist and length tags, then scan again.";
         card-width: 560px;
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 10px;
         closed => { root.local-unmatched-shown = false; }
         for miss in root.local-misses: VerticalLayout {
@@ -18876,7 +19572,7 @@ export component AppWindow inherits Window {
         title: root.friend-lastfm-name;
         about: root.friend-lastfm-about;
         card-width: 820px;
-        inset: 24px;
+        inset: Edge.overlay;
         closed => { root.friend-lastfm-open = false; }
         LastfmStatsBlock {
             title: "On Last.fm";
@@ -18890,7 +19586,7 @@ export component AppWindow inherits Window {
         height: root.height;
         title: root.invite-headline;
         about: root.invite-message;
-        inset: 24px;
+        inset: Edge.overlay;
         spacing: 18px;
         closed => { root.invite-open = false; }
         if root.invite-has-avatar: HorizontalLayout {
@@ -18982,7 +19678,7 @@ export component AppWindow inherits Window {
                 background: @linear-gradient(180deg, #00000000 0%, Theme.raised 100%);
             }
             Rectangle {
-                x: 24px;
+                x: Edge.overlay;
                 y: parent.height - 14px - 56px;
                 width: 56px;
                 height: 56px;
@@ -18997,9 +19693,9 @@ export component AppWindow inherits Window {
                 }
             }
             VerticalLayout {
-                x: 24px + 56px + 16px;
+                x: Edge.overlay + 56px + 16px;
                 y: parent.height - 14px - 56px;
-                width: parent.width - self.x - 24px;
+                width: parent.width - self.x - Edge.overlay;
                 height: 56px;
                 alignment: center;
                 Text {
@@ -19019,10 +19715,10 @@ export component AppWindow inherits Window {
             }
         }
         VerticalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
+            padding-left: Edge.overlay;
+            padding-right: Edge.overlay;
             padding-top: 16px;
-            padding-bottom: 12px;
+            padding-bottom: Edge.overlay - 8px;
             spacing: 0px;
             // What's here beside when it came out. The size is on the
             // Download button.
@@ -19119,6 +19815,277 @@ export component AppWindow inherits Window {
                 WideButton {
                     text: "Remind me later";
                     clicked => { root.update-dialog-open = false; }
+                }
+            }
+        }
+    }
+
+    // The setup screen: in place of the whole app while a step is due, so
+    // it can't be closed and forgotten. The steps down the side, the page
+    // on one left edge under its wave, Back and Continue in the bottom
+    // corners. Plain on purpose: nothing moves while it is read.
+    if root.onboarding-step >= 0: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: Theme.bg;
+        // Nothing under it takes a click or a scroll.
+        TouchArea { }
+        HorizontalLayout {
+            // The steps, as Settings lists its pages.
+            Rectangle {
+                width: 240px;
+                VerticalLayout {
+                    padding-top: 40px;
+                    alignment: start;
+                    for name[i] in ["Welcome", "Tonearm account", "YouTube Music", "Spotify", "Mixing", "Done"]: step-row := HorizontalLayout {
+                        property <bool> now: i == root.onboarding-step;
+                        property <bool> done: root.onboarding-done[i];
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 10px;
+                            border-width: parent.now || parent.done ? 0px : 1.5px;
+                            border-color: #ffffff40;
+                            background: parent.now ? Theme.accent : parent.done ? Theme.dim : transparent;
+                            Text {
+                                text: step-row.done && !step-row.now ? "✓" : i + 1;
+                                color: step-row.now ? #ffffff : step-row.done ? #08080a : Theme.faint;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+                        }
+                        Text {
+                            text: name;
+                            color: parent.now ? Theme.text : parent.done ? Theme.dim : Theme.faint;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if i == 3: Text {
+                            text: "Optional";
+                            color: Theme.faint;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Rectangle {
+                    vertical-stretch: 1;
+                    setup-flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: max(self.height, setup.preferred-height);
+                        setup := VerticalLayout {
+                            width: setup-flick.width;
+                            padding-left: 48px;
+                            padding-right: 48px;
+                            padding-top: max(44px, setup-flick.height / 8);
+                            padding-bottom: 32px;
+                            spacing: 26px;
+                            alignment: start;
+                            SetupWave { step: root.onboarding-step; }
+                            HorizontalLayout {
+                                alignment: start;
+                                // The page's own words and boxes, faded out and
+                                // in as the step changes.
+                                Rectangle {
+                                    max-width: 520px;
+                                    horizontal-stretch: 1;
+                                    opacity: root.onboarding-shown ? 1 : 0;
+                                    animate opacity { duration: 140ms; }
+                                    VerticalLayout {
+                                        spacing: 18px;
+                                        Text {
+                                            text: root.onboarding-step == 0 ? "Welcome to Tonearm"
+                                                : root.onboarding-step == 1 ? "Sign in to Tonearm"
+                                                : root.onboarding-step == 2 ? "Sign in to YouTube Music"
+                                                : root.onboarding-step == 3 ? "Add Spotify"
+                                                : root.onboarding-step == 4 ? "How should songs flow?"
+                                                : "You're all set";
+                                            color: Theme.text;
+                                            font-size: 30px;
+                                            font-weight: 800;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: root.onboarding-step == 0 ? "Your YouTube Music, mixed like a DJ, on every device you own. This takes a couple of minutes."
+                                                : root.onboarding-step == 1 ? "Your account keeps settings, pins and mixes the same on every device. We email you a six digit code; there's no password."
+                                                : root.onboarding-step == 2 ? "Tonearm plays your YouTube Music library, playlists and likes. Sign in with your Google account in the window that opens."
+                                                : root.onboarding-step == 3 ? "Optional. Your Spotify playlists show in Library and play through Tonearm. You can add it later in Settings."
+                                                : root.onboarding-step == 4 ? "You can change this any time in Settings › Playback."
+                                                : "Your choices follow you to every device you sign in on.";
+                                            color: Theme.dim;
+                                            font-size: 15px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.onboarding-step == 1 && root.tonearm-note != "": Text {
+                                            text: root.tonearm-note;
+                                            color: Theme.accent;
+                                            font-size: 14px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.onboarding-step == 1: VerticalLayout {
+                                            spacing: 10px;
+                                            setup-mail := Field {
+                                                placeholder: "Email address";
+                                                accepted(text) => { root.tonearm-request-code(text); }
+                                            }
+                                            if !root.tonearm-code-sent: HorizontalLayout {
+                                                alignment: start;
+                                                PillButton {
+                                                    text: root.tonearm-busy ? "Sending…" : "Email me a code";
+                                                    primary: true;
+                                                    clicked => { root.tonearm-request-code(setup-mail.text); }
+                                                }
+                                            }
+                                            if root.tonearm-code-sent: VerticalLayout {
+                                                spacing: 10px;
+                                                setup-code := Field {
+                                                    placeholder: "6 digit code";
+                                                    accepted(text) => { root.tonearm-sign-in(setup-mail.text, text); }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 10px;
+                                                    alignment: start;
+                                                    PillButton {
+                                                        text: root.tonearm-busy ? "Signing in…" : "Sign in";
+                                                        primary: true;
+                                                        clicked => { root.tonearm-sign-in(setup-mail.text, setup-code.text); }
+                                                    }
+                                                    PillButton {
+                                                        text: "Send again";
+                                                        clicked => { root.tonearm-request-code(setup-mail.text); }
+                                                    }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-top: 8px;
+                                                padding-bottom: 8px;
+                                                spacing: 12px;
+                                                Rectangle { height: 1px; y: (parent.height - 1px) / 2; horizontal-stretch: 1; background: Theme.line; }
+                                                Text { text: "or"; color: Theme.faint; font-size: 13px; }
+                                                Rectangle { height: 1px; y: (parent.height - 1px) / 2; horizontal-stretch: 1; background: Theme.line; }
+                                            }
+                                            Text {
+                                                text: "Signed in on another device? Open Pair a device in its Settings and enter the code it shows.";
+                                                color: Theme.dim;
+                                                font-size: 14px;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                setup-pair := Field {
+                                                    horizontal-stretch: 1;
+                                                    placeholder: "XXXX-XXXX";
+                                                    accepted(text) => { root.tonearm-pair-claim(text); }
+                                                }
+                                                PillButton {
+                                                    text: root.tonearm-busy ? "Joining…" : "Join";
+                                                    clicked => { root.tonearm-pair-claim(setup-pair.text); }
+                                                }
+                                            }
+                                        }
+                                        if root.onboarding-step == 2 && root.settings-note != "" && root.settings-note != "Checking": Text {
+                                            text: root.settings-note;
+                                            color: Theme.accent;
+                                            font-size: 14px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.onboarding-step == 2: HorizontalLayout {
+                                            alignment: start;
+                                            PillButton {
+                                                text: root.settings-note == "Checking" ? "Checking…" : "Sign in with Google";
+                                                primary: true;
+                                                clicked => { root.open-sign-in(); }
+                                            }
+                                        }
+                                        if root.onboarding-step == 3: HorizontalLayout {
+                                            alignment: start;
+                                            if !root.onboarding-spotify: PillButton {
+                                                text: "Connect Spotify";
+                                                primary: true;
+                                                clicked => { root.spotify-sign-in(); }
+                                            }
+                                            if root.onboarding-spotify: Text {
+                                                text: "✓  Spotify added";
+                                                color: Theme.text;
+                                                font-size: 15px;
+                                                font-weight: 600;
+                                            }
+                                        }
+                                        if root.onboarding-step == 4: VerticalLayout {
+                                            spacing: 8px;
+                                            for choice[i] in [
+                                                { title: "Off", about: "Each song plays to its end, then the next starts." },
+                                                { title: "Basic", about: "The same smooth fade between every song." },
+                                                { title: "Automix", about: "Mixes like a DJ: beat matches the next song in on the phrase." },
+                                            ]: SetupChoice {
+                                                kind: i;
+                                                title: choice.title;
+                                                about: choice.about;
+                                                recommended: i == 2;
+                                                on: root.crossfade-type-choice == i;
+                                                clicked => {
+                                                    root.crossfade-type-choice = i;
+                                                    root.crossfade-type-choice-changed(i);
+                                                }
+                                            }
+                                            // How long, for Basic: Automix picks its own length from the bars.
+                                            if root.crossfade-type-choice == 1: VerticalLayout {
+                                                padding-top: 6px;
+                                                spacing: 8px;
+                                                Text { text: "Fade length"; color: Theme.dim; font-size: 13px; }
+                                                StepSlider {
+                                                    labels: ["1 s", "2 s", "3 s", "4 s", "6 s", "8 s", "10 s", "12 s"];
+                                                    value: max(0, root.crossfade-choice - 1);
+                                                    picked(i) => {
+                                                        root.crossfade-choice = i + 1;
+                                                        root.crossfade-choice-changed(i + 1);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                // Back and Continue in the corners, in the same place on every
+                // page. Continue waits, greyed, until a sign in is done.
+                HorizontalLayout {
+                    padding-left: 48px;
+                    padding-right: 48px;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    PillButton {
+                        text: "Back";
+                        opacity: root.onboarding-place > 0 && root.onboarding-step != 5 ? 1 : 0;
+                        enabled: root.onboarding-place > 0 && root.onboarding-step != 5;
+                        clicked => { root.onboarding-back(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    PillButton {
+                        text: root.onboarding-step == 0 ? "Get started"
+                            : root.onboarding-step == 3 && !root.onboarding-spotify ? "Not now"
+                            : root.onboarding-step == 5 ? "Start listening"
+                            : "Continue";
+                        primary: !(root.onboarding-step == 3 && !root.onboarding-spotify);
+                        enabled: root.onboarding-step != 1 && root.onboarding-step != 2;
+                        clicked => { root.onboarding-next(); }
+                    }
                 }
             }
         }
@@ -19306,11 +20273,14 @@ export component AppWindow inherits Window {
             y: parent.height - (parent.shown || foot.has-hover ? 100px : 44px) - self.height;
             animate y { duration: 250ms; easing: ease-out; }
             height: self.line-height;
-            clip: true;
             for line[i] in root.lyrics-preview: Text {
                 y: i * caption.line-height - caption.offset;
                 width: parent.width;
                 height: caption.line-height;
+                // Gone by two thirds of a line away, so a line fades as it
+                // scrolls off instead of being cut along an edge.
+                opacity: max(0, 1 - abs(self.y / caption.line-height) * 1.5);
+                visible: self.opacity > 0;
                 text: line;
                 color: i == root.lyrics-line ? #ffffff : #ffffff80;
                 animate color { duration: 300ms; }

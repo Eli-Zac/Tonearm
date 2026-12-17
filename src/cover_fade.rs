@@ -101,8 +101,9 @@ fn draw(ui: &AppWindow, slot: usize, frame: &SharedPixelBuffer<Rgba8Pixel>) {
         let y0 = sy.floor() as usize;
         let y1 = (y0 + 1).min(rows - 1);
         let ty = sy - y0 as f32;
-        // As the strips had it: eased in down the fade.
-        let alpha = (spot.strength * ((j as f32 + 1.0) / h as f32).powf(1.6)).clamp(0.0, 1.0);
+        // Eased at both ends, so it neither starts nor lands on an edge.
+        let t = (j as f32 + 1.0) / h as f32;
+        let alpha = (spot.strength * t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0);
         let a = (alpha * 255.0).round() as u8;
         let (top, bottom) = (&src[y0 * stride..(y0 + 1) * stride], &src[y1 * stride..(y1 + 1) * stride]);
         let line = &mut data[(j * w) as usize..((j + 1) * w) as usize];

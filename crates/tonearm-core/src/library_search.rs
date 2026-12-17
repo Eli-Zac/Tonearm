@@ -4,77 +4,20 @@
 //! itself found them. A name typed exactly makes that playlist the top
 //! result.
 //!
-//! The playlists are kept a few minutes, so typing does not ask for them
-//! again, and forgotten when one is made, renamed or deleted.
+//! The playlists come from `my_playlists`, which keeps them a few minutes,
+//! so typing does not ask for them again.
 
-use crate::innertube::model::{Item, Kind, Page, Shelf};
-use crate::innertube::Client;
+use crate::innertube::model::{Item, Page, Shelf};
 use crate::search_results::TOP;
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
-const FRESH: Duration = Duration::from_secs(5 * 60);
 /// Playlists added to one search, at most.
 const SHOWN: usize = 6;
 
-static CARDS: Mutex<Option<(Instant, Vec<Item>)>> = Mutex::new(None);
 /// Browse ids of the playlists search has put in, so the list under the
 /// search box can tell them from the search's own results.
 static YOURS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-/// Your playlists as cards: YouTube Music's library, then Spotify's when
-/// it is connected. Blocks the first time and when they are old.
-pub fn cards(client: &Client) -> Vec<Item> {
-    if let Some((at, cards)) = CARDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if at.elapsed() < FRESH {
-            return cards.clone();
-        }
-    }
-    let spotify = std::thread::spawn(|| {
-        let cookie = crate::services::Settings::load().spotify_cookie;
-        if cookie.is_empty() {
-            return Some(Vec::new());
-        }
-        let http = crate::innertube::agent(Duration::from_secs(10));
-        crate::spotify::playlists_cached(&http, &cookie).ok().map(|lists| {
-            let mut cards = crate::spotify::cards(&lists);
-            for card in &mut cards {
-                card.subtitle = "Playlist • Spotify".into();
-            }
-            cards
-        })
-    });
-    let youtube = if client.signed_in() {
-        client.browse("FEmusic_liked_playlists", None).ok().map(|page| {
-            page.shelves
-                .into_iter()
-                .flat_map(|s| s.items)
-                .filter(|i| i.video_id.is_none() && i.browse_id.as_deref().is_some_and(|id| id.starts_with("VL")))
-                .map(|mut i| {
-                    i.kind = Kind::Playlist;
-                    i
-                })
-                .collect::<Vec<_>>()
-        })
-    } else {
-        Some(Vec::new())
-    };
-    let spotify = spotify.join().ok().flatten();
-    let complete = youtube.is_some() && spotify.is_some();
-    let cards: Vec<Item> = youtube.into_iter().chain(spotify).flatten().collect();
-    // A list that failed to come is asked for again next time.
-    if complete {
-        *CARDS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), cards.clone()));
-    }
-    cards
-}
-
-/// Drops the kept playlists, after one is made, renamed or deleted.
-pub fn forget() {
-    *CARDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    crate::spotify::forget_playlists();
-}
 
 /// Whether search put this in as one of your playlists.
 pub fn is_yours(item: &Item) -> bool {
@@ -215,6 +158,7 @@ pub fn add_to_tab(page: &mut Page, cards: &[Item], query: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::innertube::model::Kind;
 
     #[test]
     fn the_playlists_tab_leads_with_yours() {

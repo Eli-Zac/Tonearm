@@ -23,7 +23,7 @@ const SWEEP_MS = 30_000;
 // move off: the move takes over from its last state at once.
 const QUIET_MS = 20_000;
 
-const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add", "remove", "move"]);
+const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add", "remove", "move", "switch_version"]);
 
 // AI assistants through the cloud (docs/assistants-cloud.md). A device's
 // answer to a call may be as long as the local server takes one.

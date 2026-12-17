@@ -103,6 +103,7 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
     }
     db.execute_batch(SUNG).map_err(e)?;
     db.execute_batch(LIBRARY_MIXES).map_err(e)?;
+    db.execute_batch(PAGES_PLAYED).map_err(e)?;
     Ok(())
 }
 
@@ -668,6 +669,62 @@ pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
     }
     // The pair's planned transition is stale.
     crate::next_song::replan();
+}
+
+/// When each playlist, album and artist was last played (`list_order`), by
+/// its id without "VL", in unix
+/// seconds. Made outside `MIGRATIONS`, as `JUDGEMENTS` is.
+const PAGES_PLAYED: &str = "CREATE TABLE IF NOT EXISTS pages_played (
+        page_id TEXT PRIMARY KEY,
+        played_at INTEGER NOT NULL
+    );";
+/// How many are remembered, the latest ones: each is a key in
+/// the account's settings too, which has room for only so many.
+const PLAYED_KEPT: i64 = 300;
+
+pub fn pages_played() -> std::collections::HashMap<String, i64> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return Default::default();
+    };
+    let Ok(mut query) = db.prepare("SELECT page_id, played_at FROM pages_played") else {
+        return Default::default();
+    };
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+/// Notes a page as played at `at`, now when None. A later play
+/// already noted stays.
+pub fn set_page_played(page_id: &str, at: Option<i64>) {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return;
+    };
+    let done = db
+        .execute(
+            "INSERT INTO pages_played (page_id, played_at) VALUES (?1, ?2)
+             ON CONFLICT (page_id) DO UPDATE SET played_at = MAX(played_at, excluded.played_at)",
+            params![page_id, at.unwrap_or_else(now)],
+        )
+        .and_then(|_| {
+            db.execute(
+                "DELETE FROM pages_played WHERE page_id NOT IN
+                   (SELECT page_id FROM pages_played ORDER BY played_at DESC LIMIT ?1)",
+                params![PLAYED_KEPT],
+            )
+        });
+    if let Err(e) = done {
+        eprintln!("library: {e}");
+    }
+}
+
+pub fn forget_page_played(page_id: &str) {
+    if let Some(db) = db().as_ref() {
+        let _ = db.execute("DELETE FROM pages_played WHERE page_id = ?1", params![page_id]);
+    }
 }
 
 /// The playlists with mix mode on.

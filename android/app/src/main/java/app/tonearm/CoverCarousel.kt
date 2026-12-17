@@ -366,7 +366,8 @@ private class Frame(t: Float, length: Float, w: Float, h: Float) {
     val il = spring01((t - leaveAt - lag) / step)
     val hold = min(oe, ie).coerceIn(0f, 1f) * (1f - max(ol, il).coerceIn(0f, 1f))
     val m = min(w, h)
-    val c = m * 0.45f
+    // Room beside the pair for the light's glow, cut off at the edge.
+    val c = m * 0.43f
     val g = m * 0.05f
     val cy = (h - c) / 2
     val lx = w / 2 - c - g / 2

@@ -536,8 +536,24 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
 
 @Composable
 private fun PlaybackPage(core: Core) {
+    CrossfadeCard(core)
     Card {
-        // Off, Basic or Automix, and how long once it is on.
+        var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
+        SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
+            on = it
+            core.setCrossfadeManual(it)
+            Prefs.syncSoon(core)
+        }
+    }
+    PlaybackPageRest(core)
+}
+
+/** Off, Basic or Automix, and how long once it is on: on Playback and the
+ *  setup screen. */
+@Composable
+internal fun CrossfadeCard(core: Core) {
+    Card {
+        // Off, Basic or Automix, and how long for Basic (Automix picks its own length).
         val types = remember(Prefs.version) { core.crossfadeTypeChoices() }
         var type by remember(types) { mutableIntStateOf(types.selected.toInt()) }
         var length by remember(Prefs.version, type) { mutableIntStateOf(core.crossfadeChoices().selected.toInt()) }
@@ -551,7 +567,7 @@ private fun PlaybackPage(core: Core) {
                 type = it
                 Prefs.syncSoon(core)
             }
-            AnimatedVisibility(type > 0) {
+            AnimatedVisibility(type == 1) {
                 val lengths = remember { core.crossfadeChoices().names.drop(1) }
                 StepSlider(lengths, (length - 1).coerceAtLeast(0), Modifier.padding(top = 4.dp)) {
                     length = it + 1
@@ -561,14 +577,10 @@ private fun PlaybackPage(core: Core) {
             }
         }
     }
-    Card {
-        var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
-        SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
-            on = it
-            core.setCrossfadeManual(it)
-            Prefs.syncSoon(core)
-        }
-    }
+}
+
+@Composable
+private fun PlaybackPageRest(core: Core) {
     Card {
         ChoiceSetting(
             "Playback quality on Wi-Fi",
@@ -1234,7 +1246,7 @@ private fun AccountRow(
     onUnlink: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (divider) Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        if (divider) SheetLine()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1388,7 +1400,7 @@ internal fun ToggleSwitch(on: Boolean, onToggle: (Boolean) -> Unit) {
  * up or down is left to the page, which scrolls.
  */
 @Composable
-private fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+internal fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
     val steps = (labels.size - 1).coerceAtLeast(1)
     var width by remember { mutableIntStateOf(1) }
     val radius = with(LocalDensity.current) { 9.dp.toPx() }

@@ -18,7 +18,9 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
+    // Which setup pages are done (`onboarding`).
+    crate::onboarding::KEY,
     // Whether AI assistants may control the account's devices.
     crate::settings::ASSISTANTS,
     "crossfade",
@@ -65,6 +67,9 @@ const LAYOUT: &str = "quick-access-layout";
 const TRANSITION: &str = "transition/";
 /// A playlist with mix mode on is `mix/<playlist id>` (without "VL").
 const MIX: &str = "mix/";
+/// When a playlist, album or artist was last played is `played/<page id>`
+/// (without "VL"), in unix seconds.
+const PLAYED: &str = "played/";
 const STATE: &str = "sync-state";
 /// The most changes the server takes in one request.
 const CHANGES_PER_CALL: usize = 100;
@@ -132,6 +137,9 @@ fn read_local() -> BTreeMap<String, String> {
     for id in library::mixed_playlists() {
         all.insert(format!("{MIX}{}", id.strip_prefix("VL").unwrap_or(&id)), "on".into());
     }
+    for (id, at) in library::pages_played() {
+        all.insert(format!("{PLAYED}{id}"), at.to_string());
+    }
     all
 }
 
@@ -169,6 +177,15 @@ fn write_local(key: &str, value: Option<&str>) {
                 }
             }
             None => library::set_playlist_mix(id, false),
+        }
+    } else if let Some(id) = key.strip_prefix(PLAYED) {
+        match value {
+            Some(at) => {
+                if let Ok(at) = at.parse() {
+                    library::set_page_played(id, Some(at));
+                }
+            }
+            None => library::forget_page_played(id),
         }
     } else if let Some((_, field)) = SERVICE_KEYS.iter().find(|(k, _)| *k == key) {
         let mut services = crate::services::Settings::load();
@@ -283,11 +300,13 @@ fn sync_once() -> Result<Vec<String>, String> {
         }
     };
 
-    if first {
-        let answer = account::call("GET", "/v1/settings?since=0", Some(&token), None)?;
-        apply(&mut state, remotes(&answer));
-        state.since = answer["now"].as_i64().unwrap_or(0);
-    }
+    // Pull what changed elsewhere first: a device that was away never sends
+    // its old copy of a key over a newer one it hasn't seen, as a laptop's
+    // Quick access without folders once did over folders made elsewhere.
+    // A key changed both here and elsewhere takes the other device's.
+    let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
+    apply(&mut state, remotes(&answer));
+    state.since = answer["now"].as_i64().unwrap_or(state.since);
 
     // Push what changed here.
     let local = read_local();
@@ -307,16 +326,13 @@ fn sync_once() -> Result<Vec<String>, String> {
     // In batches the server takes; each one's answer is settled as it comes.
     let batches: Vec<Vec<(&String, &Option<String>)>> =
         sent.iter().collect::<Vec<_>>().chunks(CHANGES_PER_CALL).map(<[_]>::to_vec).collect();
-    // Changes made here that haven't reached the server: the pull leaves
-    // them be, and the next sync sends them.
-    let mut unsent: std::collections::BTreeSet<String> = sent.keys().cloned().collect();
     for batch in batches {
         let changes: Vec<Value> = batch
             .iter()
             .map(|(key, value)| json!({ "key": key, "value": value, "updated": now }))
             .collect();
-        // One refused (the account full, say) stops the pushing, not the
-        // pulling: what wasn't sent goes again next time.
+        // One refused (the account full, say) stops the pushing: what
+        // wasn't sent goes again next time.
         let answer = match account::call("PUT", "/v1/settings", Some(&token), Some(json!({ "changes": changes }))) {
             Ok(answer) => answer,
             Err(e) => {
@@ -324,9 +340,6 @@ fn sync_once() -> Result<Vec<String>, String> {
                 break;
             }
         };
-        for (key, _) in &batch {
-            unsent.remove(*key);
-        }
         for remote in remotes(&answer) {
             let ours = sent.get(&remote.key);
             if ours == Some(&remote.value) && remote.updated >= now {
@@ -343,10 +356,6 @@ fn sync_once() -> Result<Vec<String>, String> {
         }
     }
 
-    // Pull what changed elsewhere.
-    let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
-    apply(&mut state, remotes(&answer).into_iter().filter(|r| !unsent.contains(&r.key)).collect());
-    state.since = answer["now"].as_i64().unwrap_or(state.since);
     // The account had no layout: this device's goes up next time.
     state.base.entry(LAYOUT.to_string()).or_default();
 

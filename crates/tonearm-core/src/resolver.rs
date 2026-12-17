@@ -52,6 +52,10 @@ pub fn kbps(url: &str) -> Option<u64> {
 /// and light on data.
 pub const VIDEO_HEIGHT: u32 = 720;
 
+/// The tallest picture over the whole screen: 1080 lines, the tallest
+/// YouTube gives as H.264, which both builds play.
+pub const FULLSCREEN_HEIGHT: u32 = 1080;
+
 pub trait Resolver: Send + Sync {
     fn resolve(&self, video_id: &str) -> Result<Stream, String>;
 
@@ -61,6 +65,12 @@ pub trait Resolver: Send + Sync {
     /// Windows' own MP4 reader opens. Blocks.
     fn resolve_video(&self, _video_id: &str, _plain: bool) -> Result<Stream, String> {
         Err("No video here".into())
+    }
+
+    /// As `resolve_video`'s picture alone, up to `max_height` lines: taller
+    /// for fullscreen. Blocks.
+    fn resolve_video_up_to(&self, video_id: &str, _max_height: u32) -> Result<Stream, String> {
+        self.resolve_video(video_id, false)
     }
 
     /// Gets a track ready ahead of time. Blocks, so run it on a worker.
@@ -174,8 +184,14 @@ impl Resolver for Native {
     }
 
     fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
-        let want = if plain { Want::Plain } else { Want::Video { max_height: VIDEO_HEIGHT } };
-        self.attempt(video_id, want).map_err(|miss| format!("No video for this track: {miss}"))
+        if !plain {
+            return self.resolve_video_up_to(video_id, VIDEO_HEIGHT);
+        }
+        self.attempt(video_id, Want::Plain).map_err(|miss| format!("No video for this track: {miss}"))
+    }
+
+    fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
+        self.attempt(video_id, Want::Video { max_height }).map_err(|miss| format!("No video for this track: {miss}"))
     }
 
     fn set_cookie(&self, cookie: Option<String>) {
@@ -287,8 +303,15 @@ impl Resolver for Cached {
     }
 
     fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
-        let key = format!("{}:{video_id}", if plain { "plain" } else { "video" });
-        self.fetch_as(&key, video_id, |id| self.inner.resolve_video(id, plain))
+        if !plain {
+            return self.resolve_video_up_to(video_id, VIDEO_HEIGHT);
+        }
+        self.fetch_as(&format!("plain:{video_id}"), video_id, |id| self.inner.resolve_video(id, true))
+    }
+
+    fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
+        let key = format!("video{max_height}:{video_id}");
+        self.fetch_as(&key, video_id, |id| self.inner.resolve_video_up_to(id, max_height))
     }
 
     fn set_cookie(&self, cookie: Option<String>) {

@@ -90,6 +90,10 @@ fun NowPlayingScreen(
     /** Whether it is meant to be showing: opened again, it comes back
      *  from wherever the last swipe left it. */
     open: Boolean = true,
+    /** A developer account's Auto mix just heard: its one-tap rating
+     *  takes the panel buttons' row until answered. */
+    rateMix: Boolean = false,
+    onRated: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     // A panel's button shows it, and pressed again goes back to the cover.
@@ -271,17 +275,26 @@ fun NowPlayingScreen(
                 val context = androidx.compose.ui.platform.LocalContext.current
                 var videoFailed by remember(now.id) { mutableStateOf(false) }
                 var videoShown by remember(now.id) { mutableStateOf(false) }
+                var videoLooked by remember(now.id) { mutableStateOf(false) }
                 val video by produceState<uniffi.tonearm_android.VideoStream?>(null, now.id, Prefs.version) {
                     value = null
+                    videoLooked = false
                     val id = now.id ?: return@produceState
                     value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         if (!core.musicVideosNow(isMetered(context))) null
                         else runCatching { core.musicVideo(id) }.getOrNull()
                     }
+                    videoLooked = true
+                }
+                // A music video on its way: the cover takes its shape at once,
+                // before the first frame, and goes back only if none comes.
+                val videoComing = remember(now.id, Prefs.version) {
+                    runCatching { core.playingIsVideo() && core.musicVideosNow(isMetered(context)) }.getOrDefault(false)
                 }
                 val showVideo = video?.takeIf { !videoFailed }
+                val wide = !videoFailed && ((videoComing && !(videoLooked && video == null)) || (showVideo != null && videoShown))
                 val wideT by animateFloatAsState(
-                    if (showVideo != null && videoShown) 1f else 0f,
+                    if (wide) 1f else 0f,
                     tween(450, easing = FastOutSlowInEasing),
                     label = "video shape",
                 )
@@ -430,8 +443,15 @@ fun NowPlayingScreen(
             Controls(now, controller, core)
             Spacer(Modifier.height(10.dp))
             // The panels: lyrics on the left, the queue on the right. Lit
-            // while shown; lyrics dim when the song has none.
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // while shown; lyrics dim when the song has none. A mix's rating
+            // takes the same 48 dp, so nothing above or below moves.
+            // The two fade into each other, in the same 48 dp.
+            androidx.compose.animation.Crossfade(rateMix, animationSpec = tween(250), label = "rate") { rating ->
+            if (rating) {
+                Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                    RateMixStrip(core, onRated)
+                }
+            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 PanelButton(
                     Icons.lyrics,
                     when {
@@ -466,6 +486,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.weight(1f))
                 // The queue rises over all of this as its own sheet.
                 PanelButton(Icons.queue, Tonearm.dim, onQueue)
+            }
             }
             Spacer(Modifier.height(12.dp))
         }

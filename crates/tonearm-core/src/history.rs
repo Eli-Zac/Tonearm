@@ -283,6 +283,16 @@ impl History {
         entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
     }
 
+    /// Each playlist, album and artist page's id, and when it was last
+    /// played or opened.
+    pub fn pages_at(&self) -> Vec<(String, u64)> {
+        self.entries
+            .values()
+            .filter(|e| e.item.video_id.is_none())
+            .filter_map(|e| Some((e.item.browse_id.clone().or_else(|| e.item.playlist_id.clone())?, e.at)))
+            .collect()
+    }
+
     /// Songs played in the last `days`, newest first.
     pub fn songs_since(&self, days: u64) -> Vec<Item> {
         let from = now().saturating_sub(days * 86_400);
@@ -465,9 +475,15 @@ pub fn tailor_results(history: &History, query: &str, page: &mut Page, first: bo
     if !first {
         return;
     }
-    // A title match on something you play often, roughly: the title
-    // starts with what you typed and you have listened a few times.
-    let Some((best, rank)) = history.matches(query, 1).into_iter().next() else {
+    // Something you play often whose title starts with what you typed.
+    // A word further in isn't enough: "you" took the top result for a
+    // much-played song with "you" in the middle of its name.
+    let words: Vec<String> = fold(query).split_whitespace().map(str::to_string).collect();
+    let Some((best, rank)) = history
+        .matches(query, 8)
+        .into_iter()
+        .find(|(item, _)| match_quality(&words, item) == Some(3.0))
+    else {
         return;
     };
     if rank < 4.5 {
@@ -534,6 +550,25 @@ mod tests {
         let mut items = vec![song("1", "A", "Stranger"), song("2", "B", "Loved")];
         rerank(&h, &mut items);
         assert_eq!(items[0].title, "B");
+    }
+
+    #[test]
+    fn only_a_title_starting_with_the_search_takes_the_top_result() {
+        let mut h = History::default();
+        for _ in 0..30 {
+            h.record(&song("a", "if you wanna party", "Fcukers"), 1.0);
+        }
+        let theirs = song("b", "You", "Don Toliver");
+        let page = |h: &History, query: &str| {
+            let mut page = Page {
+                shelves: vec![Shelf { title: "Top result".into(), items: vec![theirs.clone()], ..Default::default() }],
+                ..Default::default()
+            };
+            tailor_results(h, query, &mut page, true);
+            page.shelves[0].items[0].title.clone()
+        };
+        assert_eq!(page(&h, "you"), "You");
+        assert_eq!(page(&h, "if you"), "if you wanna party");
     }
 
     #[test]

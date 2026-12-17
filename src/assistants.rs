@@ -1181,6 +1181,7 @@ impl Tools {
                 let told = format!("Made {title} with {} songs. Its id is {id}.", ids.len());
                 ask(move |app| {
                     app.toast_icon(ToastIcon::Playlist, format!("Made {title}"));
+                    crate::forget_library_page();
                     if app.on_library_page() {
                         app.reload_page();
                     }
@@ -1206,6 +1207,7 @@ impl Tools {
                 ask(move |app| {
                     app.toast_icon(ToastIcon::Playlist, if count == 1 { "Added a song to a playlist".to_string() } else { format!("Added {count} songs to a playlist") });
                     app.sync_soon(&list);
+                    crate::page_keep::changed();
                     if app.is_open(&format!("VL{list}")) {
                         app.reload_page();
                     }

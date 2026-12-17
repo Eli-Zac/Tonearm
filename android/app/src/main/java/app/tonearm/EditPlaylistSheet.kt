@@ -196,7 +196,7 @@ private fun VotingSheet(
         },
     ) {
         Title("Voting", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        SheetLine()
         Column(Modifier.padding(vertical = 8.dp)) {
             choices.forEach { choice ->
                 Row(

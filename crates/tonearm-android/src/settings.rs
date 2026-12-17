@@ -226,7 +226,20 @@ impl Tonearm {
         // Only a music video's own entry: a song's video is its cover,
         // still, in the video's shape.
         self.now_playing().filter(|s| s.video_id == video_id && s.is_video)?;
-        let stream = self.resolver.resolve_video(&video_id, false).ok()?;
+        self.video_stream(&video_id, tonearm_core::resolver::VIDEO_HEIGHT)
+    }
+
+    /// The playing music video's picture up to 1080 lines, for fullscreen.
+    /// None when no music video plays. Blocks on the network.
+    pub fn music_video_full(&self) -> Option<VideoStream> {
+        let song = self.now_playing().filter(|s| s.is_video)?;
+        self.video_stream(&song.video_id, tonearm_core::resolver::FULLSCREEN_HEIGHT)
+    }
+}
+
+impl Tonearm {
+    fn video_stream(&self, video_id: &str, max_height: u32) -> Option<VideoStream> {
+        let stream = self.resolver.resolve_video_up_to(video_id, max_height).ok()?;
         let user_agent = stream
             .headers
             .iter()
@@ -235,7 +248,10 @@ impl Tonearm {
             .unwrap_or_default();
         Some(VideoStream { url: stream.url, user_agent })
     }
+}
 
+#[uniffi::export]
+impl Tonearm {
     // ---------------------------------------------------------- cast screen
 
     /// Whether a part of the cast screen shows: 0 lyrics, 1 album cover,
@@ -565,7 +581,37 @@ impl Tonearm {
         self.forget_spotify();
         self.apply_services();
     }
+
+    /// The setup screen's pages still due (docs/onboarding.md), as numbers:
+    /// 0 Welcome, 1 the Tonearm account, 2 YouTube Music, 3 Spotify, 4 the
+    /// mix choices, 5 done. Empty when the phone is ready.
+    pub fn onboarding_steps(&self) -> Vec<u32> {
+        use tonearm_core::onboarding::{steps, State};
+        let state = State {
+            account: tonearm_core::account::current().is_some(),
+            youtube: self.signed_in(),
+            spotify: !self.service_settings.lock().unwrap().spotify_cookie.is_empty(),
+        };
+        steps(state).into_iter().map(|step| ONBOARDING.iter().position(|s| *s == step).unwrap_or(0) as u32).collect()
+    }
+
+    /// Notes Spotify (3) or the mix choices (4) as done.
+    pub fn onboarding_finish(&self, step: u32) {
+        if let Some(step) = ONBOARDING.get(step as usize) {
+            tonearm_core::onboarding::finish(*step);
+        }
+    }
+
+    pub fn spotify_linked(&self) -> bool {
+        !self.service_settings.lock().unwrap().spotify_cookie.is_empty()
+    }
 }
+
+/// The setup screen's pages, by the numbers the app knows them by.
+const ONBOARDING: [tonearm_core::onboarding::Step; 6] = {
+    use tonearm_core::onboarding::Step::*;
+    [Welcome, Account, YouTube, Spotify, Setup, Finished]
+};
 
 impl Tonearm {
     /// Saves the services' settings and hands them to the services thread.

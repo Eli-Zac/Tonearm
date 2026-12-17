@@ -149,19 +149,45 @@ fun VideoCover(
             SharedVideo.give(player)
         }
     }
-    // Kept to the song: playing while it plays, and back at its place when
-    // the two drift more than a few frames apart (a seek, a stall, a
-    // buffering video).
+    // Kept to the song: playing while it plays. A small drift is closed by
+    // playing a little faster or slower; a big one (a seek, a stall) by a
+    // jump aimed ahead by as long as the last jump took to land, so it
+    // lands where the song is by then instead of chasing it jump after jump.
     LaunchedEffect(player) {
+        var lead = 400L
+        var jumpedAt = 0L
+        var landing = false
+        var speed = 1f
         while (true) {
             val playback = runCatching { core.playback() }.getOrNull()
             if (playback != null) {
                 val playing = playback.state == uniffi.tonearm_android.PlayState.PLAYING
                 if (player.playWhenReady != playing) player.playWhenReady = playing
                 val song = playback.positionMs.toLong()
-                if (kotlin.math.abs(player.currentPosition - song) > 350) player.seekTo(song)
+                if (player.playbackState == Player.STATE_READY) {
+                    val drift = player.currentPosition - song
+                    if (landing) {
+                        if (playing) lead = (lead - drift).coerceIn(0L, 3000L)
+                        landing = false
+                    }
+                    val now = android.os.SystemClock.uptimeMillis()
+                    var want = 1f
+                    if (kotlin.math.abs(drift) > 1500 || (!playing && kotlin.math.abs(drift) > 100)) {
+                        if (now - jumpedAt > 1500) {
+                            player.seekTo(song + if (playing) lead else 0L)
+                            jumpedAt = now
+                            landing = true
+                        }
+                    } else if (playing && kotlin.math.abs(drift) > 60) {
+                        want = (1f - drift / 1000f).coerceIn(0.75f, 1.33f)
+                    }
+                    if (want != speed) {
+                        speed = want
+                        player.setPlaybackSpeed(want)
+                    }
+                }
             }
-            kotlinx.coroutines.delay(500)
+            kotlinx.coroutines.delay(250)
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle

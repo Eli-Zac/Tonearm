@@ -229,6 +229,7 @@ fn cast_event(me: &Weak<Tonearm>, generation: u64, event: cast::Event) {
         cast::Event::Paused(true) => tonearm.pause(),
         cast::Event::Paused(false) => tonearm.clone().resume(),
         cast::Event::Next => {
+            crate::playing::log("song change: Next from the Cast device");
             let _ = tonearm.next();
         }
         cast::Event::Previous => {

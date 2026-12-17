@@ -45,7 +45,7 @@ pub fn fetch(client: &Client, query: &str) -> Result<Suggested, String> {
     let (queries, page) = std::thread::scope(|scope| {
         let queries = scope.spawn(|| client.suggest(query));
         // Your playlists with the name typed lead the results.
-        let yours = scope.spawn(|| crate::library_search::cards(client));
+        let yours = scope.spawn(|| crate::my_playlists::cards(client));
         let page = crate::youtube_songs::search_in(client, query, 0);
         let queries = queries.join().unwrap_or_else(|_| Err(String::new()));
         let page = page.map(|mut page| {

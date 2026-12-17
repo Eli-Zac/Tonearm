@@ -190,6 +190,23 @@ class PlaybackService : MediaLibraryService() {
                 .build()
         }
 
+        /** Which app asked for a skip, in logcat: the earbuds, the
+         *  notification, a watch, the car or this app. */
+        override fun onPlayerInteractionFinished(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommands: androidx.media3.common.Player.Commands,
+        ) {
+            val skips = listOf(
+                androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT,
+                androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                androidx.media3.common.Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+            )
+            if (skips.any { playerCommands.contains(it) }) {
+                android.util.Log.i("Tonearm", "song change: skip asked by ${controller.packageName}")
+            }
+        }
+
         override fun onCustomCommand(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,

@@ -137,6 +137,9 @@ fun App(core: Core, controller: MediaController?) {
     // the core has it: read every second with the cast, saying once when
     // it has stopped the music.
     var sleepOpen by remember { mutableStateOf(false) }
+    // A song waiting for the playlist New playlist is making, from Add to
+    // playlist (the sheet's song is SaveTo.open).
+    var saveIntoNew by remember { mutableStateOf<Item?>(null) }
     // Library's New sheet, and the name it asks for.
     var newOpen by remember { mutableStateOf(false) }
     var namingPlaylist by remember { mutableStateOf(false) }
@@ -343,6 +346,14 @@ fun App(core: Core, controller: MediaController?) {
     LaunchedEffect(playingId) {
         val id = playingId ?: return@LaunchedEffect
         withContext(Dispatchers.IO) { LikeState.load(core, id) }
+    }
+    // Whether it is in any of the user's playlists, for the mini player's
+    // tick: read for each song, and again once Add to playlist closes.
+    var listed by remember(playingId) { mutableStateOf(false) }
+    val picking = SaveTo.open != null
+    LaunchedEffect(playingId, picking) {
+        val id = playingId ?: return@LaunchedEffect
+        if (!picking) listed = withContext(Dispatchers.IO) { core.inAPlaylist(id) }
     }
     // The heart: fills at once, and goes back if YouTube Music says no.
     fun flipLike() {
@@ -622,7 +633,7 @@ fun App(core: Core, controller: MediaController?) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || sleepOpen || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || sleepOpen || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
@@ -631,6 +642,7 @@ fun App(core: Core, controller: MediaController?) {
             collabOpen != null -> collabOpen = null
             editOpen != null -> editOpen = null
             castOpen -> castOpen = false
+            SaveTo.open != null -> SaveTo.open = null
             MixReport.open != null -> MixReport.open = null
             sleepOpen -> sleepOpen = false
             menuItem != null -> menuItem = null
@@ -714,10 +726,12 @@ fun App(core: Core, controller: MediaController?) {
                 }
                 if (now != null && controller != null) {
                     Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { playerHeight = it.height }) {
-                        AnimatedVisibility(visible = rateMix != null) {
-                            RateMixStrip(core) { rateMix = null }
-                        }
-                        MiniPlayer(now, controller, cast, connect, onDevices = { castOpen = true }) { nowPlayingOpen = true }
+                        MiniPlayer(
+                            now, controller, cast, connect,
+                            onDevices = { castOpen = true },
+                            saved = liked == true || listed,
+                            onSave = { SaveTo.open = core.nowPlaying()?.takeIf { it.videoId == now.id }?.asItem() },
+                        ) { nowPlayingOpen = true }
                     }
                 } else if (playerHeight != 0) {
                     SideEffect { playerHeight = 0 }
@@ -754,6 +768,8 @@ fun App(core: Core, controller: MediaController?) {
                     onOpenArtist = { id, name -> host.open(id, name) },
                     onSwipedAway = { swipedAway = true },
                     open = nowPlayingOpen,
+                    rateMix = rateMix != null,
+                    onRated = { rateMix = null },
                 ) { nowPlayingOpen = false }
             }
         }
@@ -824,14 +840,22 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         if (namingPlaylist) {
-            NewPlaylistDialog(namingCollab, onDismiss = { namingPlaylist = false }) { name, privacy, collaborate ->
+            NewPlaylistDialog(namingCollab, onDismiss = { namingPlaylist = false; saveIntoNew = null }) { name, privacy, collaborate ->
                 namingPlaylist = false
+                val song = saveIntoNew
+                saveIntoNew = null
                 scope.launch {
                     try {
                         val id = withContext(Dispatchers.IO) {
                             if (collaborate) core.createCollaborative(name, privacy) else core.createPlaylist(name, privacy)
                         }
                         libraryEpoch++
+                        // From Add to playlist: the song goes in, and the page stays put.
+                        if (song != null) {
+                            withContext(Dispatchers.IO) { PlaylistAdds.added(id, song, core.addToPlaylist(id, song)) }
+                            toast = "Added to $name"
+                            return@launch
+                        }
                         toast = "Made $name"
                         stacks.getValue(Tab.Library).add(Route("VL$id", null, name))
                     } catch (e: Exception) {
@@ -991,6 +1015,23 @@ fun App(core: Core, controller: MediaController?) {
                 onSettings = { go(Route(SettingsPages.root, null, "Settings")) },
                 onToast = { toast = it },
             )
+        }
+        // Add to playlist, from the player bar's plus.
+        var saveShown by remember { mutableStateOf<Item?>(null) }
+        SaveTo.open?.let { saveShown = it }
+        Sheet(SaveTo.open != null, { SaveTo.open = null }) {
+            saveShown?.let { item ->
+                SaveToSheet(
+                    item, core,
+                    onNew = {
+                        SaveTo.open = null
+                        saveIntoNew = item
+                        namingCollab = false
+                        namingPlaylist = true
+                    },
+                    onToast = { toast = it },
+                ) { SaveTo.open = null }
+            }
         }
         // The sleep timer's sheet, the same way.
         Sheet(sleepOpen, { sleepOpen = false }) {
@@ -1248,7 +1289,7 @@ fun StatusBar(scrolled: Boolean) {
 @Composable
 fun TabBar(tab: Tab, onPick: (Tab) -> Unit) {
     Column(Modifier.fillMaxWidth().background(Tonearm.bg)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        SheetLine()
         Row(Modifier.fillMaxWidth().navigationBarsPadding().height(62.dp)) {
             Tab.entries.forEach { t ->
                 val on = t == tab

@@ -681,6 +681,10 @@
       "description": "Plays the transition between two songs, from a few seconds before it. It stops what is playing; the queue goes on after the two songs.",
       "inputSchema": {
         "properties": {
+          "auto": {
+            "description": "Plays the mix Tonearm makes on its own for the two, whatever is saved for them, which stays as it is.",
+            "type": "boolean"
+          },
           "from_id": {
             "description": "The song going out.",
             "type": "string"
