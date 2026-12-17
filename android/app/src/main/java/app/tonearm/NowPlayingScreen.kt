@@ -80,9 +80,10 @@ fun NowPlayingScreen(
     onSleep: () -> Unit = {},
     /** The queue button: the queue sheet. */
     onQueue: () -> Unit = {},
-    /** Whether the song is liked; null while unknown or signed out. */
-    liked: Boolean?,
-    onLike: () -> Unit,
+    /** Add to playlist, signed in; [saved] while the song is liked or in a playlist. */
+    canSave: Boolean,
+    saved: Boolean,
+    onSave: () -> Unit,
     /** An artist's name tapped: their page. */
     onOpenArtist: (id: String, name: String) -> Unit,
     /** Swiped off the bottom: already gone, so no closing slide after. */
@@ -211,7 +212,7 @@ fun NowPlayingScreen(
                 Box(
                     Modifier.size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.down, size = 24.sp) }
+                ) { Icon(Icons.down, role = IconRole.Nav) }
                 // Where the queue came from, as Spotify's top line: "PLAYING
                 // FROM PLAYLIST" over its name. Read now and then, so a new
                 // play shows its own while this is open. The row's height is
@@ -254,7 +255,7 @@ fun NowPlayingScreen(
                 ) {
                     Box(Modifier.graphicsLayer { alpha = showX }) { CloseMark() }
                     Box(Modifier.graphicsLayer { alpha = 1f - showX }) {
-                        Icon(Icons.dots, size = 24.sp, filled = true)
+                        Icon(Icons.dots, role = IconRole.Nav, filled = true)
                     }
                 }
             }
@@ -360,8 +361,8 @@ fun NowPlayingScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
-            // The name, with the heart beside it as on the desktop: filled
-            // in the accent once liked.
+            // The name, with Add to playlist beside it as on the desktop: a
+            // tick once the song is liked or in a playlist.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     // From the core's queue, known the moment the song
@@ -395,10 +396,9 @@ fun NowPlayingScreen(
                         }
                     }
                 }
-                // The heart's room is kept while it loads, so the title
-                // never wraps differently when it appears.
+                // Its room is kept signed out too, so the title never wraps differently.
                 Box(Modifier.padding(start = 12.dp).size(48.dp)) {
-                    if (liked != null) LikeButton(liked, onLike)
+                    if (canSave) SaveButton(saved, onSave)
                 }
             }
             // A guest's "In Eli's Party", in the room that is always kept
@@ -455,9 +455,9 @@ fun NowPlayingScreen(
                 PanelButton(
                     Icons.lyrics,
                     when {
-                        panel == Panel.Lyrics -> Tonearm.accent
-                        lyrics == LyricsState.None -> Tonearm.faint
-                        else -> Tonearm.dim
+                        panel == Panel.Lyrics -> IconTone.On
+                        lyrics == LyricsState.None -> IconTone.Off
+                        else -> IconTone.Idle
                     },
                 ) { toggle(Panel.Lyrics) }
                 Spacer(Modifier.weight(1f))
@@ -466,7 +466,7 @@ fun NowPlayingScreen(
                     Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onSleep),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.moon, size = 22.sp, color = if (sleeping) Tonearm.accent else Tonearm.dim)
+                    Icon(Icons.moon, role = IconRole.Secondary, tone = if (sleeping) IconTone.On else IconTone.Idle)
                     if (sleeping) {
                         Box(
                             Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).size(5.dp)
@@ -481,11 +481,11 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     val away = !connect?.remote.isNullOrEmpty() || (cast != null && (cast.active >= 0 || cast.connecting))
-                    DeviceIcon(DeviceKind.playing(cast, connect, rememberOutputDevice()), if (away) Tonearm.accent else Tonearm.dim)
+                    DeviceIcon(DeviceKind.playing(cast, connect, rememberOutputDevice()), if (away) IconTone.On else IconTone.Idle, IconRole.Secondary)
                 }
                 Spacer(Modifier.weight(1f))
                 // The queue rises over all of this as its own sheet.
-                PanelButton(Icons.queue, Tonearm.dim, onQueue)
+                PanelButton(Icons.queue, IconTone.Idle, onQueue)
             }
             }
             Spacer(Modifier.height(12.dp))
@@ -522,24 +522,18 @@ private fun LyricsSkeleton(height: androidx.compose.ui.unit.Dp) {
     }
 }
 
-/** The app's one X: two strokes, the weight of the icon font's down arrow
- *  (the font is cut down to the glyphs the app uses, and has none). Every
- *  close button draws this, at this size, through `CloseButton`. */
+/** The app's one X, drawn by every close button through `CloseButton`. */
 @Composable
-internal fun CloseMark(color: Color = Tonearm.text) {
-    androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
-        val w = 2.dp.toPx()
-        drawLine(color, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
-        drawLine(color, androidx.compose.ui.geometry.Offset(size.width, 0f), androidx.compose.ui.geometry.Offset(0f, size.height), w, androidx.compose.ui.graphics.StrokeCap.Round)
-    }
+internal fun CloseMark(tone: IconTone = IconTone.Strong) {
+    Icon(Icons.close, tone = tone)
 }
 
 /** The app's one close button: `CloseMark` in a round 44 dp tap target.
- *  `color` is the X's, dim where the close is secondary to a card. */
+ *  `tone` is the X's, idle where the close is secondary to a card. */
 @Composable
-internal fun CloseButton(onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Tonearm.text) {
+internal fun CloseButton(onClick: () -> Unit, modifier: Modifier = Modifier, tone: IconTone = IconTone.Strong) {
     Box(modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        CloseMark(color)
+        CloseMark(tone)
     }
 }
 
@@ -574,34 +568,6 @@ private fun ArtistLine(artists: List<Link>, fallback: String, onOpen: (String, S
     Text(text, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** The heart. A like gives a small pop, as the press lands. */
-@Composable
-private fun LikeButton(liked: Boolean, onClick: () -> Unit) {
-    val scale = remember { Animatable(1f) }
-    var pressed by remember { mutableIntStateOf(0) }
-    LaunchedEffect(pressed) {
-        if (pressed > 0 && liked) {
-            scale.snapTo(0.8f)
-            scale.animateTo(1f, spring(dampingRatio = 0.4f, stiffness = 600f))
-        }
-    }
-    Box(
-        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable {
-            pressed++
-            onClick()
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            Icons.heart,
-            modifier = Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
-            size = 26.sp,
-            filled = liked,
-            color = if (liked) Tonearm.accent else Tonearm.text,
-        )
-    }
-}
-
 /** What Now Playing shows above the song's name. The queue is a sheet of
  *  its own over the whole screen (QueueSheet). */
 enum class Panel { Cover, Lyrics }
@@ -610,11 +576,11 @@ enum class Panel { Cover, Lyrics }
 private val panelEasing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
-private fun PanelButton(glyph: String, color: Color, onClick: () -> Unit) {
+private fun PanelButton(glyph: String, tone: IconTone, onClick: () -> Unit) {
     Box(
         Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(glyph, size = 22.sp, color = color) }
+    ) { Icon(glyph, role = IconRole.Secondary, tone = tone) }
 }
 
 /** A thin bar to drag or tap, with the times under it. */
@@ -870,7 +836,7 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
             modifier = Modifier.graphicsLayer { this.alpha = alpha.value },
         ) {
         if (downloaded) {
-            Icon(Icons.download, size = 13.sp, color = Tonearm.dim, filled = true)
+            Icon(Icons.download, role = IconRole.Mark, tone = IconTone.Idle, filled = true)
             if (words.isNotEmpty()) Spacer(Modifier.width(5.dp))
         }
         if (words.isNotEmpty()) Text(
@@ -972,14 +938,14 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
             core.cycleShuffle()
         }
         Spacer(Modifier.weight(1f))
-        IconButton(Icons.rewind, size = 36) { controller.seekToPrevious() }
+        IconButton(Icons.rewind, IconRole.Transport) { controller.seekToPrevious() }
         Spacer(Modifier.width(18.dp))
         // Plain white glyphs, no disc behind play, as on the desktop.
-        IconButton(if (now.playing) Icons.pause else Icons.play, size = 52) {
+        IconButton(if (now.playing) Icons.pause else Icons.play, IconRole.Play) {
             if (now.playing) controller.pause() else controller.play()
         }
         Spacer(Modifier.width(18.dp))
-        IconButton(Icons.fastForward, size = 36) { controller.seekToNext() }
+        IconButton(Icons.fastForward, IconRole.Transport) { controller.seekToNext() }
         Spacer(Modifier.weight(1f))
         val repeat = controller.repeatMode
         ModeButton(if (repeat == Player.REPEAT_MODE_ONE) Icons.repeatOne else Icons.repeat, repeat != Player.REPEAT_MODE_OFF && !guest, faint = guest) {
@@ -996,7 +962,7 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
 @Composable
 private fun ModeButton(glyph: String, on: Boolean, faint: Boolean = false, onClick: () -> Unit) {
     Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(enabled = !faint, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(glyph, size = 22.sp, color = if (faint) Tonearm.faint else if (on) Tonearm.accent else Tonearm.dim)
+        Icon(glyph, role = IconRole.Transport, tone = if (faint) IconTone.Off else if (on) IconTone.On else IconTone.Idle)
         if (on) {
             Box(
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).size(5.dp)

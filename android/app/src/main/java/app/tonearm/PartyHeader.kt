@@ -234,7 +234,7 @@ fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
             Title(p.name, size = 16.sp, weight = FontWeight.Bold)
             Dim(partyLine(p), 13.sp)
         }
-        Icon(Icons.right, size = 18.sp, color = Tonearm.dim)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 
@@ -340,7 +340,7 @@ fun PartySheet(core: Core, ui: PartyUi) {
                     // Just the icon, as the queue's Party button.
                     Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = true }, // round: settings
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.settings, size = 22.sp) }
+                ) { Icon(Icons.settings, role = IconRole.Control) }
                 Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier.height(36.dp).clip(Tonearm.iconShape).background(Tonearm.hover)
@@ -406,7 +406,7 @@ private fun PartySettings(core: Core, ui: PartyUi, p: PartyView) {
         Box(
             Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = false }, // round: the back arrow
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.back, size = 20.sp) }
+        ) { Icon(Icons.back, role = IconRole.Nav) }
         Title("Party settings", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
     }
     val row = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
@@ -481,7 +481,7 @@ private fun InviteCard(p: PartyView, qr: QrMatrix?, onCopy: () -> Unit, onClose:
                 Spacer(Modifier.height(4.dp))
                 Dim("Copy and share the link, or ask them to scan the QR code with their phone's camera.", 13.sp, lines = 3)
             }
-            CloseButton(onClose, color = Tonearm.dim)
+            CloseButton(onClose, tone = IconTone.Idle)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -752,7 +752,7 @@ private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: (
             Text(title, color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
         }
-        Icon(Icons.right, size = 18.sp, color = Tonearm.dim)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 

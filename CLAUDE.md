@@ -18,6 +18,14 @@
   start exactly on it, and only a hover fill reaches past. On Windows, place
   page rows from the `Edge` global in ui/app.slint, never with a number of
   their own; the UI crate's build refuses a row placed by hand.
+- An overlay has two edges: its filled boxes (fields, rows' hovers,
+  buttons) start on `Edge.overlay`, and its words and pictures a box's room
+  further in, on `Edge.overlay-text`, in line with the words inside the
+  boxes. Loose words go in `OverlayWords`; the UI crate's build refuses an
+  overlay with an edge of its own or words outside one.
+- Slint centres an element given a width but no `x`, or a height but no
+  `y`. Give each its place, or mark one meant to be centred `// centred` on
+  its size line; the UI crate's build refuses any other.
 - Tappable text keeps its normal look.
 - Settings' first page shows each page's icon and name alone, never a line
   under it: its rows are `SettingsPageRow`, which has no subtitle, and both

@@ -21,6 +21,11 @@ pub struct PlayingFrom {
     pub label: String,
     /// "Chill mix", say.
     pub name: String,
+    /// The card or page it came from (a playlist, album or artist id,
+    /// without "VL"), so that one's play button pauses it rather than
+    /// starting it over. Empty for a search's or a song's radio.
+    #[uniffi(default = "")]
+    pub key: String,
 }
 
 #[uniffi::export]
@@ -72,7 +77,7 @@ impl Tonearm {
     fn keep_playing_from(&self, from: Option<PlayingFrom>) {
         // A new list: nothing of it came from a radio yet.
         self.topped.lock().unwrap().clear();
-        let saved = from.as_ref().map(|f| serde_json::json!({ "label": f.label, "name": f.name }).to_string());
+        let saved = from.as_ref().map(|f| serde_json::json!({ "label": f.label, "name": f.name, "key": f.key }).to_string());
         *self.from.lock().unwrap() = from;
         let _ = match saved {
             Some(json) => store::save(KEY, &json),
@@ -85,6 +90,7 @@ impl Tonearm {
         let Some(json) = store::load(KEY).filter(|s| !s.is_empty()) else { return };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return };
         let (Some(label), Some(name)) = (v["label"].as_str(), v["name"].as_str()) else { return };
-        *self.from.lock().unwrap() = Some(PlayingFrom { label: label.into(), name: name.into() });
+        let key = v["key"].as_str().unwrap_or_default().into();
+        *self.from.lock().unwrap() = Some(PlayingFrom { label: label.into(), name: name.into(), key });
     }
 }

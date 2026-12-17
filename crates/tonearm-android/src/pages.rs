@@ -76,6 +76,14 @@ pub struct Item {
     /// under a daily discover card. Empty when there is nothing to say.
     #[uniffi(default = "")]
     pub because: String,
+    /// A playlist with mix mode on, on the account or as a Tonearm DJ mix:
+    /// its row shows the mixed mark before its line.
+    #[uniffi(default = false)]
+    pub mixed: bool,
+    /// A mixed playlist's own line ("Playlist • Eli"), for a card, which
+    /// has the mark alone: the words take too much room there.
+    #[uniffi(default = "")]
+    pub card_line: String,
 }
 
 /// A chart song's move, marked beside its rank.
@@ -251,6 +259,7 @@ pub fn item(i: &model::Item) -> Item {
     } else {
         i.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
     };
+    let mixed = tonearm_core::dj::mixed_subtitle(i);
     Item {
         kind: match i.kind {
             model::Kind::Song => ItemKind::Song,
@@ -260,7 +269,9 @@ pub fn item(i: &model::Item) -> Item {
             model::Kind::Other => ItemKind::Other,
         },
         title: i.title.clone(),
-        subtitle: i.subtitle.clone(),
+        mixed: mixed.is_some(),
+        card_line: if mixed.is_some() { i.subtitle.clone() } else { String::new() },
+        subtitle: mixed.unwrap_or_else(|| i.subtitle.clone()),
         thumb: art(&i.thumb, 544),
         duration: i.duration.clone(),
         video_id: i.video_id.clone(),

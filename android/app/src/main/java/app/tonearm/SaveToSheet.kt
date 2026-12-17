@@ -51,23 +51,11 @@ object SaveTo {
  * leaves the empty circle plain).
  */
 @Composable
-fun SaveCircle(on: Boolean, size: Dp, plus: Boolean = true, color: Color = Tonearm.text) {
-    Canvas(Modifier.size(size)) {
-        val stroke = size.toPx() * 0.075f
-        val r = this.size.minDimension / 2f
-        val c = Offset(r, r)
-        if (on) {
-            drawCircle(Tonearm.accent, r, c)
-            val dark = Color(0xFF131316)
-            drawLine(dark, Offset(r * 0.52f, r * 1.02f), Offset(r * 0.86f, r * 1.36f), stroke * 1.2f, StrokeCap.Round)
-            drawLine(dark, Offset(r * 0.86f, r * 1.36f), Offset(r * 1.5f, r * 0.68f), stroke * 1.2f, StrokeCap.Round)
-        } else {
-            drawCircle(color, r - stroke / 2f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-            if (plus) {
-                drawLine(color, Offset(r, r * 0.52f), Offset(r, r * 1.48f), stroke, StrokeCap.Round)
-                drawLine(color, Offset(r * 0.52f, r), Offset(r * 1.48f, r), stroke, StrokeCap.Round)
-            }
-        }
+fun SaveCircle(on: Boolean, role: IconRole = IconRole.Control, plus: Boolean = true, tone: IconTone = IconTone.Strong) {
+    when {
+        on -> Icon(Icons.checkCircle, role = role, tone = IconTone.On, filled = true)
+        plus -> Icon(Icons.addCircle, role = role, tone = tone)
+        else -> Icon(Icons.circle, role = role, tone = tone)
     }
 }
 
@@ -198,7 +186,7 @@ fun SaveToSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(44.dp).clip(Tonearm.artShape(44.dp)).background(Color(0x14FFFFFF)), contentAlignment = Alignment.Center) {
-                SaveCircle(false, 22.dp, color = Tonearm.dim)
+                SaveCircle(false, tone = IconTone.Idle)
             }
             Title("New playlist", size = 15.sp, modifier = Modifier.padding(start = 14.dp))
         }
@@ -239,7 +227,7 @@ fun SaveToSheet(
                                     )
                                 }
                             }
-                            SaveCircle(ticked, 24.dp, plus = false, color = Tonearm.dim)
+                            SaveCircle(ticked, plus = false, tone = IconTone.Idle)
                         }
                     }
                 }

@@ -191,6 +191,10 @@ impl App {
             page.places.extend(places);
         }
         self.show_mix_rows();
+        // Add songs was clicked before they were here.
+        if self.page.borrow().add_asked {
+            self.add_songs();
+        }
     }
 
     /// The Add button on a suggestion: into the playlist, and out of the

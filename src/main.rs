@@ -16,6 +16,7 @@ mod cover_fade;
 mod home_fade;
 mod friends;
 mod images;
+mod list_page;
 mod local_files;
 #[cfg(windows)]
 mod media_keys;
@@ -23,6 +24,7 @@ mod menu;
 mod mixing;
 mod party;
 mod play_status;
+mod presses;
 mod recommend;
 mod reorder;
 mod save_file;
@@ -73,7 +75,7 @@ pub use tonearm_ui::*;
 
 use innertube::model::{Header, Item, Kind, Layout, Page, PageKind, Trend};
 use innertube::Client;
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -332,14 +334,44 @@ struct PinnedRows {
     /// Counts up each time the list is built, so art for an older one is
     /// dropped.
     generation: u64,
+    /// Every pin, those in closed folders too, so opening or closing one
+    /// only moves rows (their `PinRow::slot`) and the menu can ease them
+    /// there: the rows stay the same rows.
     model: Rc<VecModel<ItemData>>,
-    /// Beside `model`, row for row: which rows are folders, and which pins
-    /// sit inside an open one.
+    /// Beside `model`, row for row: which rows are folders, which pins sit
+    /// inside one, and where each is shown.
     kinds: Rc<VecModel<PinRow>>,
-    /// What each row shown is.
+    /// For each place shown, top to bottom, its row in `model`.
+    at: Rc<VecModel<i32>>,
+    /// What each place shown is. The menu speaks in these places.
     shown: Vec<Shown>,
     /// The folders opened in the side menu.
     open: std::collections::HashSet<String>,
+}
+
+/// Quick access's rows for the side menu, built top to bottom: every row,
+/// and which of them show where.
+#[derive(Default)]
+struct PinsBuilt {
+    data: Vec<ItemData>,
+    kinds: Vec<PinRow>,
+    at: Vec<i32>,
+    shown: Vec<Shown>,
+}
+
+impl PinsBuilt {
+    /// A row, shown as `what`, or with none a pin tucked under its closed
+    /// folder, in the folder's place.
+    fn add(&mut self, row: ItemData, mut kind: PinRow, what: Option<Shown>) {
+        kind.shown = what.is_some();
+        kind.slot = self.shown.len() as i32 - i32::from(what.is_none());
+        if let Some(what) = what {
+            self.at.push(self.data.len() as i32);
+            self.shown.push(what);
+        }
+        self.data.push(row);
+        self.kinds.push(kind);
+    }
 }
 
 /// A row of Quick access in the side menu.
@@ -431,9 +463,16 @@ struct PageState {
     chips: Vec<innertube::model::Chip>,
     /// Tracks numbered so far, so a playlist's next page counts on.
     numbered: usize,
-    /// What the track list is sorted by, from its column titles: 0 its own
-    /// order, 1 title, 2 album; and whether it runs backwards.
+    /// What the track list is sorted by, from its column titles or its sort
+    /// menu: 0 its own order, 1 title, 2 album, 5 length, 6 artist; and
+    /// whether it runs backwards.
     sort: (i32, bool),
+    /// What the search in the page looks for, lowercase; empty for all.
+    find: String,
+    /// What that search reads of each item, and whether it leaves it out.
+    found: Vec<list_page::Found>,
+    /// Add songs was clicked before the whole playlist was in.
+    add_asked: bool,
     /// "Recommended" under a playlist of the user's own.
     recommend: Option<recommend::Recommend>,
 }
@@ -1229,13 +1268,20 @@ impl App {
                             if data.kind == 7 {
                                 data.backdrop = backdrop_of(&image);
                             }
-                            data.item.art = image;
+                            data.item.art = image.clone();
                             data.item.has_art = true;
                             page.rows.set_row_data(*row, data);
                         }
                     }
                     Some(Place::Card(model, index)) => set(model, *index),
                     Some(Place::Gone) | None => {}
+                }
+                // An artist's latest release is shown again in their column.
+                let mut aside = self.ui.get_artist_aside();
+                if aside.has_latest && aside.latest.id == id as i32 {
+                    aside.latest.art = image;
+                    aside.latest.has_art = true;
+                    self.ui.set_artist_aside(aside);
                 }
             }
             Target::Queue { generation, index } => {
@@ -1362,13 +1408,20 @@ impl App {
 
     fn item_data(self: &Rc<Self>, item: &Item, id: usize, px: u32, target: Target) -> ItemData {
         let art = self.thumb(&item.thumb, px, target);
-        let (runs, short) = detail::link_runs(&item.subtitle, item);
+        let mixed = tonearm_core::dj::mixed_subtitle(item);
+        let subtitle = mixed.clone().unwrap_or_else(|| item.subtitle.clone());
+        let (runs, short) = detail::link_runs(&subtitle, item);
+        // A card shows a mixed playlist's own line, the mark alone saying it mixes.
+        let card_runs = if mixed.is_some() { detail::link_runs(&item.subtitle, item).0 } else { Vec::new() };
         let (album, album_browse) = item.album.clone().unwrap_or_default();
         let mut data = ItemData {
             id: id as i32,
             key: history::key_of(item).unwrap_or_default().into(),
             title: item.title.as_str().into(),
-            subtitle: item.subtitle.as_str().into(),
+            subtitle: subtitle.as_str().into(),
+            mixed: mixed.is_some(),
+            card_line: if mixed.is_some() { item.subtitle.as_str().into() } else { Default::default() },
+            card_runs: ModelRc::new(VecModel::from(card_runs)),
             because: item.because.as_str().into(),
             runs: ModelRc::new(VecModel::from(runs)),
             short_runs: ModelRc::new(VecModel::from(short)),
@@ -1483,12 +1536,20 @@ impl App {
                 },
                 ..PageState::default()
             };
-            self.ui.set_rows(ModelRc::from(page.rows.clone()));
+            // Without the songs the search in the page leaves out: the list
+            // makes rows until they fill the window, so rows of no height
+            // would all be made, hundreds at a time.
+            self.ui.set_rows(ModelRc::new(FilterModel::new(page.rows.clone(), |row: &RowData| !row.hidden)));
             self.ui.set_pages_opened(self.ui.get_pages_opened().wrapping_add(1));
             self.ui.set_sort_column(0);
             self.ui.set_sort_descending(false);
             page.generation
         };
+        // A list page's tools and an artist's column start over.
+        self.ui.set_page_find("".into());
+        self.ui.set_list_dense(false);
+        self.ui.set_aside_row(-1);
+        self.ui.set_artist_aside(ArtistAside::default());
         // The last album's moving cover stops with its page.
         self.page_motion.borrow_mut().take();
         self.ui.set_page_motion_on(false);
@@ -2722,26 +2783,44 @@ impl App {
     /// Call whenever rows come or go, or a song's transition chip does.
     fn tally_rows(&self) {
         let rows = self.page.borrow().rows.clone();
-        let mut t = RowTally { rows: rows.row_count() as i32, ..RowTally::default() };
+        let mut t = RowTally::default();
+        // The list's own songs are a line each in the Compact view.
+        let dense = self.ui.get_list_dense();
+        // Where Popular's heading starts, for how tall it is beside an
+        // artist's column.
+        let aside_row = usize::try_from(self.ui.get_aside_row()).ok();
+        let mut aside_top = 0.0f32;
         // Each row's place down the page, for the exact scroll
         // (`row-top`): the fixed heights above it, as `row-height` gives
         // them, and the rows above whose heights vary.
         let mut top = 0.0f32;
         for (index, row) in rows.iter().enumerate() {
+            // Left out by the search in the page: not in the list at all.
+            if row.hidden {
+                continue;
+            }
+            t.rows += 1;
             if row.top != top
                 || row.heroes_before != t.heroes
                 || row.mixed_before != t.mixed
                 || row.wrapped_cards_before != t.wrapped_cards
+                || row.asides_before != t.asides
             {
                 let mut placed = row.clone();
                 placed.top = top;
                 placed.heroes_before = t.heroes;
                 placed.mixed_before = t.mixed;
                 placed.wrapped_cards_before = t.wrapped_cards;
+                placed.asides_before = t.asides;
                 rows.set_row_data(index, placed);
             }
+            if Some(index) == aside_row {
+                aside_top = top;
+            }
+            let dense_song = dense && row.kind == 1 && (row.style == 1 || row.style == 2);
             top += match row.kind {
                 0 => 56.0,
+                1 if dense_song => 32.0,
                 1 if row.style == 1 => 48.0,
                 1 => 56.0,
                 2 | 11 => 236.0,
@@ -2756,17 +2835,23 @@ impl App {
                 // Tonearm DJ's card, shrunk to its strip once made.
                 18 if row.style >= 2 => 72.0,
                 12 => 52.0,
-                // The hero and wrapped cards vary; counted below.
-                4 | 13 => 0.0,
+                // The hero, wrapped cards and an artist's column vary;
+                // counted below.
+                4 | 13 | 20 => 0.0,
                 // A row taken off in place, as Tonearm DJ's old mixes.
                 19 => 0.0,
                 _ => 120.0,
             };
             match row.kind {
                 0 => t.headings += 1,
-                1 if row.style == 1 => t.short_songs += 1,
                 1 => {
-                    t.songs += 1;
+                    if dense_song {
+                        t.dense_songs += 1;
+                    } else if row.style == 1 {
+                        t.short_songs += 1;
+                    } else {
+                        t.songs += 1;
+                    }
                     if row.style == 2 && !row.mix.is_empty() {
                         t.mixed += 1;
                     }
@@ -2784,6 +2869,11 @@ impl App {
                     t.wrapped += 1;
                     t.wrapped_cards += row.cards.row_count() as i32;
                     t.wrapped_wide |= row.style == 1;
+                }
+                20 => {
+                    t.asides += 1;
+                    // Popular's height, from its heading to here.
+                    self.ui.set_aside_beside(top - aside_top);
                 }
                 19 => {}
                 _ => t.others += 1,
@@ -2845,6 +2935,11 @@ impl App {
                     style: track_style,
                     ..RowData::default()
                 });
+                let mut data = self.ui.get_header();
+                data.has_list = true;
+                self.ui.set_header(data);
+                self.show_sort();
+                self.show_list_view(tonearm_core::settings::list_compact());
             }
         }
         // Home's picture from YouTube Music, a new one for each chip.
@@ -2866,14 +2961,21 @@ impl App {
         let about = new
             .continuation
             .is_none()
-            .then(|| self.page.borrow().header.as_ref().map(|h| h.about.clone()))
+            .then(|| self.page.borrow().header.as_ref().filter(|h| h.kind == PageKind::Artist).map(|h| h.about.clone()))
             .flatten()
             .filter(|a| first && !a.is_empty());
+        // An artist's column beside Popular: their latest release.
+        let latest = (first && kind == Some(PageKind::Artist))
+            .then(|| innertube::latest_release(&new.shelves).map(|(item, year)| (item.browse_id.clone().unwrap_or_default(), year)))
+            .flatten();
         // A page that is one row of cards, as "Show all" opens: the cards
         // wrap onto as many lines as they need instead of scrolling sideways.
         let wrap = first && new.shelves.len() == 1;
         let searching = self.page.borrow().query.is_some();
         for shelf in new.shelves {
+            // Where its heading goes: an artist's Popular has their column
+            // beside it from there.
+            let heading = rows.row_count();
             // Library's sign in cards (Connect Spotify, Sign in to YouTube
             // Music) are a short strip each, under no heading: the card
             // names the service itself.
@@ -3046,6 +3148,13 @@ impl App {
                     items.push(item);
                     next_id += 1;
                 }
+                // The artist's column stands beside their Popular songs, and
+                // under them on a narrow page, in this row.
+                if kind == Some(PageKind::Artist) && style == 2 && heading < rows.row_count() {
+                    self.ui.set_aside_row(heading as i32);
+                    self.ui.set_aside_rows((rows.row_count() - heading) as i32);
+                    rows.push(RowData { kind: 20, ..RowData::default() });
+                }
             }
         }
         if let Some(about) = about {
@@ -3085,10 +3194,14 @@ impl App {
         let artist_shuffle = page.header.as_ref().is_some_and(|h| h.shuffle.is_some());
         let artist = kind == Some(PageKind::Artist);
         let sorted = page.sort != (0, false);
+        let finding = !page.find.is_empty();
         drop(page);
-        if sorted {
-            // A sorted list is only right once all of it is here.
-            self.apply_sort();
+        if sorted || finding {
+            // A sorted or searched list is only right once all of it is here.
+            if sorted {
+                self.apply_sort();
+            }
+            self.apply_find();
             self.load_more();
         } else if kind.is_some() && !searching {
             // A playlist or album doesn't wait for its end to scroll into
@@ -3106,6 +3219,9 @@ impl App {
                     }
                 }
             });
+        }
+        if latest.is_some() || (first && artist) {
+            self.show_artist_column(latest);
         }
         self.show_mix_rows();
         self.offer_recommended();
@@ -3253,23 +3369,30 @@ impl App {
 
     /// A click on a track list's column title. A first click sorts by
     /// the column, a second turns it around, and a third goes back to the
-    /// list's own order. "#" just turns the list's own order around.
+    /// list's own order. "#" just turns the list's own order around. In
+    /// the List view the title goes on to the artist (6) before the list's
+    /// own order, as Spotify's does; the Compact view has the artist's own
+    /// column. A list that mixes keeps the mix's order.
     fn sort_by(self: &Rc<Self>, column: i32) {
+        if self.sort_locked() {
+            return;
+        }
         let (current, descending) = self.page.borrow().sort;
+        let title_pair = !self.ui.get_list_dense();
         let next = match (column, current == column, descending) {
+            (1, ..) if title_pair => match (current, descending) {
+                (1, false) => (1, true),
+                (1, true) => (6, false),
+                (6, false) => (6, true),
+                (6, true) => (0, false),
+                _ => (1, false),
+            },
             (0, true, false) => (0, true),
             (0, ..) | (_, true, true) => (0, false),
             (_, true, false) => (column, true),
             (_, false, _) => (column, false),
         };
-        self.page.borrow_mut().sort = next;
-        self.ui.set_sort_column(next.0);
-        self.ui.set_sort_descending(next.1);
-        self.apply_sort();
-        self.show_mix_rows();
-        if next != (0, false) {
-            self.load_more();
-        }
+        self.set_sort(next);
     }
 
     /// Puts the songs under the column titles in the order picked.
@@ -3303,9 +3426,8 @@ impl App {
             };
             let key = match column {
                 1 => data.item.title.to_lowercase(),
+                6 => data.item.subtitle.to_lowercase(),
                 2 => data.item.album.to_lowercase(),
-                3 => mixing::bpm_sort_key(&data.bpm),
-                4 => mixing::key_sort_key(&data.camelot),
                 // "3:08" or "1:02:10" as seconds, padded so they sort as
                 // numbers.
                 5 => tonearm_core::words::clock_parse(&data.item.duration)
@@ -3410,6 +3532,13 @@ impl App {
     /// pinned: each folder where its first pin is, its pins under it while
     /// it is open.
     fn show_quick_access(self: &Rc<Self>) {
+        self.build_quick_access(false);
+    }
+
+    /// Builds Quick access in the side menu. With `fold`, a folder was just
+    /// opened or closed by hand, and the rows ease to their new places; any
+    /// other change (a pin added, moved, taken out) puts them there at once.
+    fn build_quick_access(self: &Rc<Self>, fold: bool) {
         let (items, rows, folders, generation, open) = {
             let mut shown = self.pinned_rows.borrow_mut();
             shown.generation += 1;
@@ -3420,40 +3549,37 @@ impl App {
             shown.open.retain(|f| folders.contains_key(f));
             (pins.items().to_vec(), pins.rows(), folders, shown.generation, shown.open.clone())
         };
-        let mut shown = Vec::new();
-        let mut data = Vec::new();
-        let mut kinds = Vec::new();
-        let pin = |i: usize, depth: i32, shown: &mut Vec<Shown>, data: &mut Vec<ItemData>, kinds: &mut Vec<PinRow>| {
-            let target = Target::Pinned { generation, index: data.len() };
-            data.push(self.item_data(&items[i], i, 64, target));
-            kinds.push(PinRow { folder: false, open: false, depth, count: 0 });
-            shown.push(Shown::Pin(i));
-        };
+        let mut built = PinsBuilt::default();
+        let pin = |i: usize, index: usize| self.item_data(&items[i], i, 64, Target::Pinned { generation, index });
         for row in rows {
             match row {
-                quick_access::Row::Pin(i) => pin(i, 0, &mut shown, &mut data, &mut kinds),
+                quick_access::Row::Pin(i) => {
+                    let data = pin(i, built.data.len());
+                    built.add(data, PinRow::default(), Some(Shown::Pin(i)));
+                }
                 quick_access::Row::Folder(name) => {
                     let inside = folders.get(&name).cloned().unwrap_or_default();
                     let is_open = open.contains(&name);
-                    data.push(ItemData { title: name.clone().into(), ..ItemData::default() });
-                    kinds.push(PinRow { folder: true, open: is_open, depth: 0, count: inside.len() as i32 });
-                    shown.push(Shown::Folder(name));
-                    if is_open {
-                        for i in inside {
-                            pin(i, 1, &mut shown, &mut data, &mut kinds);
-                        }
+                    let folder = PinRow { folder: true, open: is_open, count: inside.len() as i32, ..PinRow::default() };
+                    built.add(ItemData { title: name.clone().into(), ..ItemData::default() }, folder, Some(Shown::Folder(name)));
+                    for i in inside {
+                        let data = pin(i, built.data.len());
+                        built.add(data, PinRow { depth: 1, ..PinRow::default() }, is_open.then_some(Shown::Pin(i)));
                     }
                 }
             }
         }
-        let (model, kinds_model) = {
+        let PinsBuilt { data, kinds, at, shown } = built;
+        let (model, kinds_model, at_model) = {
             let mut rows = self.pinned_rows.borrow_mut();
             rows.shown = shown;
-            (rows.model.clone(), rows.kinds.clone())
+            (rows.model.clone(), rows.kinds.clone(), rows.at.clone())
         };
+        self.ui.set_pins_folding(fold);
         // Kinds first, so no row is drawn with another row's kind.
         kinds_model.set_vec(kinds);
         model.set_vec(data);
+        at_model.set_vec(at);
     }
 
     /// What the side menu's Quick access row `index` is.
@@ -3478,7 +3604,7 @@ impl App {
                         rows.open.insert(name);
                     }
                 }
-                self.show_quick_access();
+                self.build_quick_access(true);
             }
             None => {}
         }
@@ -3883,6 +4009,7 @@ impl App {
             .filter(|h| h.kind == PageKind::Artist)
             .and_then(|h| h.shuffle.clone());
         if let Some(endpoint) = artist_shuffle.filter(|_| shuffle || songs.is_empty()) {
+            self.set_starting(&self.page_key());
             self.play_endpoint(endpoint);
             return;
         }
@@ -3890,6 +4017,7 @@ impl App {
             return;
         }
         let from = self.page_key();
+        self.set_starting(&from);
         self.set_queue_from(if shuffle { shuffled(songs) } else { songs }, 0, from);
     }
 
@@ -3926,18 +4054,77 @@ impl App {
         let Some(item) = self.page.borrow().items.get(id).cloned() else {
             return;
         };
-        let key = history::key_of(&item).unwrap_or_default();
-        // While a mix on the page plays, its row has the bars, not this song,
-        // so this song's button plays it rather than pausing.
+        if item.video_id.is_some() {
+            if !self.toggle_if_current(&item) {
+                self.activate(id);
+            }
+            return;
+        }
+        self.play_card(item);
+    }
+
+    /// The play sign on a Quick access row in the side menu: plays the pin
+    /// where it is, as a card's play button, without opening it.
+    fn play_pinned(self: &Rc<Self>, index: usize) {
+        let Some(Shown::Pin(i)) = self.pinned_row(index) else {
+            return;
+        };
+        let Some(item) = self.quick_access.borrow().items().get(i).cloned() else {
+            return;
+        };
+        if item.video_id.is_some() {
+            if !self.toggle_if_current(&item) {
+                let key = history::key_of(&item).unwrap_or_default();
+                self.set_starting(&key);
+                self.remember(&item, 0.5);
+                self.set_queue_from(vec![item], 0, key);
+            }
+            return;
+        }
+        self.play_card(item);
+    }
+
+    /// Marks `key` as asked to play: its play signs spin until the sound
+    /// starts. Empty clears it.
+    fn set_starting(self: &Rc<Self>, key: &str) {
+        self.ui.global::<Now>().set_starting(key.into());
+        // Something that starts under another key (an artist's shuffle) would
+        // spin for ever; a play that slow has stalled anyway.
+        if !key.is_empty() {
+            let weak = Rc::downgrade(self);
+            let key = key.to_string();
+            slint::Timer::single_shot(Duration::from_secs(20), move || {
+                if let Some(app) = weak.upgrade() {
+                    let now = app.ui.global::<Now>();
+                    if now.get_starting() == key.as_str() {
+                        now.set_starting("".into());
+                    }
+                }
+            });
+        }
+    }
+
+    /// Pauses or resumes `item` when it is what plays now. While a mix on
+    /// the page plays, its row has the bars, not this item, so it plays
+    /// afresh rather than pausing.
+    fn toggle_if_current(self: &Rc<Self>, item: &Item) -> bool {
+        let key = history::key_of(item).unwrap_or_default();
         let mixing = self.ui.get_mix_playing_row() >= 0;
         if self.is_current(&key) && self.player.borrow().resume_at.is_none() && !mixing {
             self.toggle_play();
+            return true;
+        }
+        false
+    }
+
+    /// Plays a card's album, playlist or mix from the start, without opening
+    /// it, or pauses it when it is what plays now.
+    fn play_card(self: &Rc<Self>, item: Item) {
+        if self.toggle_if_current(&item) {
             return;
         }
-        if item.video_id.is_some() {
-            self.activate(id);
-            return;
-        }
+        let key = history::key_of(&item).unwrap_or_default();
+        self.set_starting(&key);
         // A Spotify playlist's card: plays where it is, without opening it.
         if let Some(browse) = item.browse_id.clone().filter(|b| b.starts_with(spotify::PREFIX)) {
             self.remember(&item, 0.5);
@@ -3966,8 +4153,14 @@ impl App {
             let result = tonearm_core::menu::card_songs(&client, &item);
             on_ui(move |app| match result {
                 Ok(items) if !items.is_empty() => app.set_queue_from(items, 0, key),
-                Ok(_) => app.toast("Nothing to play"),
-                Err(message) => app.toast_problem(message),
+                Ok(_) => {
+                    app.set_starting("");
+                    app.toast("Nothing to play");
+                }
+                Err(message) => {
+                    app.set_starting("");
+                    app.toast_problem(message);
+                }
             });
         });
     }
@@ -6834,6 +7027,15 @@ impl App {
             let duration = if stated > 0.0 { stated } else { duration };
             let playing = state == audio::PLAYING;
             self.beat(playing && seen);
+            // What was starting is heard: its own sound, not the song
+            // before it still playing out while its songs were fetched.
+            if playing {
+                let now = ui.global::<Now>();
+                let starting = now.get_starting();
+                if !starting.is_empty() && (starting == now.get_from() || starting == now.get_song()) {
+                    now.set_starting("".into());
+                }
+            }
             if ui.get_playing() != playing {
                 ui.set_playing(playing);
                 ui.global::<Now>().set_playing(playing);
@@ -7110,6 +7312,14 @@ impl App {
             if std::env::var_os("TONEARM_NO_DM").is_none() && !touchpad::attach(self.ui.window()) {
                 eprintln!("touchpad: scrolling by wheel messages");
             }
+            // Each press in the window, for what closes when clicked off.
+            let ui = self.ui.as_weak();
+            presses::watch(self.ui.window(), move || {
+                if let Some(ui) = ui.upgrade() {
+                    let presses = ui.global::<Presses>();
+                    presses.set_count(presses.get_count().wrapping_add(1));
+                }
+            });
             taskbar::set_playing(self.ui.get_playing());
             let player = self.player.borrow();
             if let Some(item) = player.queue.current() {
@@ -9527,6 +9737,10 @@ translate: Cell::new(load_translate()),
     on!(on_load_more, |app| app.load_more());
     on!(on_load_more_again, |app| app.load_more_again());
     on!(on_sort_by, |app, column| app.sort_by(column));
+    on!(on_page_find_edited, |app, text| app.find_in_page(&text));
+    on!(on_add_songs, |app| app.add_songs());
+    on!(on_edit_details, |app| app.edit_playlist_show());
+    on!(on_your_songs, |app| app.your_songs());
     on!(on_recommend_add, |app, id| app.add_recommended(id as usize));
     on!(on_recommend_refresh, |app| app.refresh_recommended());
     on!(on_play_page, |app, shuffle| app.play_page(shuffle));
@@ -9548,7 +9762,6 @@ translate: Cell::new(load_translate()),
                 .is_some_and(|app| app.hotkey(&text, control, shift, alt))
         });
     }
-    on!(on_sleep_chosen, |app, choice| app.set_sleep(choice));
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
     on!(on_video_full_asked, |app, full| app.set_video_full(full));
@@ -9661,6 +9874,13 @@ translate: Cell::new(load_translate()),
     on!(on_vote, |app, id, up| app.vote_on(id.max(0) as usize, up));
     on!(on_song_people, |app, id| app.show_song_people(id.max(0) as usize));
     on!(on_panel_changed, |app, panel| {
+        // Kept for the next start; the other panels (Friends, Devices…) are
+        // passing visits, never left open.
+        if (0..=3).contains(&panel) {
+            app.disk.run(move || {
+                let _ = store::save("side-panel", &panel.to_string());
+            });
+        }
         // Now playing previews the lyrics, so it needs them too.
         if panel == 2 || panel == 3 {
             app.load_lyrics();
@@ -9813,12 +10033,14 @@ translate: Cell::new(load_translate()),
     on!(on_item_menu, |app, source, id| app.item_menu(source, id));
     on!(on_menu_picked, |app, index| app.menu_picked(index as usize));
     on!(on_pinned_clicked, |app, index| app.open_pinned(index.max(0) as usize));
+    on!(on_pinned_play, |app, index| app.play_pinned(index.max(0) as usize));
     on!(on_pinned_moved, |app, from, to| app.move_pinned(from.max(0) as usize, to.max(0) as usize));
     on!(on_pinned_into, |app, from, onto| app.drop_pinned_into(from.max(0) as usize, onto.max(0) as usize));
     app.ui
         .set_pinned(ModelRc::from(app.pinned_rows.borrow().model.clone()));
     app.ui
         .set_pinned_kinds(ModelRc::from(app.pinned_rows.borrow().kinds.clone()));
+    app.ui.set_pinned_at(ModelRc::from(app.pinned_rows.borrow().at.clone()));
     app.show_quick_access();
     app.show_services();
     app.start_settings_sync();
@@ -9850,6 +10072,11 @@ translate: Cell::new(load_translate()),
     app.ui.set_close_choice(if app.close_to_tray.get() { 0 } else { 1 });
     // The side menu as it was left: folded to its icons, or open.
     app.ui.set_menu_collapsed(store::load("menu-collapsed").is_some_and(|v| v.trim() == "1"));
+    // The side panel as it was left: closed, Queue, Lyrics or Now playing.
+    if let Some(panel) = store::load("side-panel").and_then(|v| v.trim().parse::<i32>().ok()).filter(|p| (1..=3).contains(p)) {
+        app.ui.invoke_restore_panel(panel);
+        app.ui.invoke_panel_changed(panel);
+    }
     // The side menu's and side panel's widths, as last dragged.
     let width = |key: &str| store::load(key).and_then(|v| v.trim().parse::<f32>().ok());
     if let Some(w) = width("menu-width") {

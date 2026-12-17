@@ -389,7 +389,7 @@ impl App {
             .map(|f| {
                 let (picture, has_picture, letter) = face(self, &f.profile, generation);
                 let activity = f.activity.as_ref();
-                let (art, has_art) = match activity.and_then(|a| self.thumb(&a.song.art, 40, Target::Friends { generation })) {
+                let (art, has_art) = match activity.and_then(|a| self.thumb(&a.song.thumb, 40, Target::Friends { generation })) {
                     Some(image) => (image, true),
                     None => (Image::default(), false),
                 };
@@ -401,7 +401,7 @@ impl App {
                     picture,
                     has_picture,
                     song: activity.map(|a| a.song.title.clone()).unwrap_or_default().into(),
-                    artist: activity.map(|a| a.song.artists.join(", ")).unwrap_or_default().into(),
+                    artist: activity.map(|a| a.song.subtitle.clone()).unwrap_or_default().into(),
                     art,
                     has_art,
                     when: activity.map(|a| friends::ago(a, now)).unwrap_or_default().into(),
@@ -713,7 +713,7 @@ impl App {
 
     /// A friend's song clicked: it plays here (or where this computer is a remote for).
     pub(crate) fn friends_play(self: &Rc<Self>, account_id: &str) {
-        let item = self.friends.borrow().book.friend(account_id).and_then(|f| f.activity.as_ref()).map(|a| a.song.to_item());
+        let item = self.friends.borrow().book.friend(account_id).and_then(|f| f.activity.as_ref()).map(|a| a.song.clone());
         let Some(item) = item else { return };
         if !self.connect_play_list(std::slice::from_ref(&item), 0, None, false) {
             self.set_queue(vec![item], 0);

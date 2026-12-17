@@ -99,7 +99,7 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
                     .then(if (canGoBack) Modifier.clickable { back() } else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                if (canGoBack) Icon(Icons.back, size = 22.sp)
+                if (canGoBack) Icon(Icons.back, role = IconRole.Nav)
             }
             Spacer(Modifier.weight(1f))
             Text(

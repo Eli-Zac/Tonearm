@@ -307,16 +307,16 @@ private fun FullscreenControls(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OverButton(onClick = { shown.poke(); controller?.seekToPrevious() }) {
-                    Icon(Icons.prev, size = 20.sp, color = Color.White, filled = true)
+                    Icon(Icons.prev, role = IconRole.Control, tone = IconTone.Art, filled = true)
                 }
                 OverButton(size = 48.dp, onClick = {
                     shown.poke()
                     if (playing) controller?.pause() else controller?.play()
                 }) {
-                    Icon(if (playing) Icons.pause else Icons.play, size = 24.sp, color = Color.White, filled = true)
+                    Icon(if (playing) Icons.pause else Icons.play, role = IconRole.Nav, tone = IconTone.Art, filled = true)
                 }
                 OverButton(onClick = { shown.poke(); controller?.seekToNext() }) {
-                    Icon(Icons.next, size = 20.sp, color = Color.White, filled = true)
+                    Icon(Icons.next, role = IconRole.Control, tone = IconTone.Art, filled = true)
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
                 Text(clock(at), color = Color.White, fontSize = 13.sp)
@@ -341,11 +341,11 @@ private fun FullscreenControls(
                 OverButton(onClick = { shown.poke(); if (lyricsTimed) onLyrics() }) {
                     Icon(
                         Icons.lyrics,
-                        size = 20.sp,
-                        color = when {
-                            !lyricsTimed -> Color(0x40FFFFFF)
-                            lyricsOn -> Tonearm.accent
-                            else -> Color.White
+                        role = IconRole.Control,
+                        tone = when {
+                            !lyricsTimed -> IconTone.Off
+                            lyricsOn -> IconTone.On
+                            else -> IconTone.Art
                         },
                     )
                 }

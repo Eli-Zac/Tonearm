@@ -10,6 +10,28 @@
 import { DurableObject } from "cloudflare:workers";
 import { recordActivity } from "./friends";
 
+/**
+ * A song as the apps pass songs about (`party::song_json`), trimmed for
+ * friends to see. The artists' and album's pages go along, so the song's menu
+ * links them on the friend's device too.
+ */
+function friendSong(song: any): Record<string, unknown> {
+  const text = (value: unknown, most: number) => (typeof value === "string" ? value.slice(0, most) : "");
+  const names: unknown[] = Array.isArray(song?.artists) ? song.artists.slice(0, 10) : [];
+  const ids: unknown[] = Array.isArray(song?.artist_ids) ? song.artist_ids : [];
+  const album = { name: text(song?.album?.name, 200), id: text(song?.album?.id, 64) };
+  return {
+    video_id: text(song?.video_id, 32),
+    title: text(song?.title, 200),
+    artists: names.map((name) => text(name, 100)),
+    artist_ids: names.map((_, i) => text(ids[i], 64)),
+    album: album.name && album.id ? album : null,
+    art: text(song?.art, 1000),
+    duration: text(song?.duration, 16),
+    explicit: song?.explicit === true,
+  };
+}
+
 const MAX_MESSAGE = 64 * 1024;
 const MESSAGES_PER_10S = 50;
 const TRANSFER_MS = 10_000; // each step of a move gets this long
@@ -255,15 +277,7 @@ export class ConnectHub extends DurableObject {
     const key = best ? `${best.song.video_id}|${playing}` : "";
     if (key === ((await storage.get("activity")) ?? "")) return;
     await storage.put("activity", key);
-    const song = best
-      ? {
-          video_id: String(best.song.video_id).slice(0, 32),
-          title: String(best.song.title ?? "").slice(0, 200),
-          artists: (Array.isArray(best.song.artists) ? best.song.artists : []).slice(0, 10).map((a: unknown) => String(a).slice(0, 100)),
-          art: String(best.song.art ?? "").slice(0, 1000),
-          duration_ms: typeof best.duration_ms === "number" ? best.duration_ms : null,
-        }
-      : null;
+    const song = best ? { ...friendSong(best.song), duration_ms: typeof best.duration_ms === "number" ? best.duration_ms : null } : null;
     const work = recordActivity(this.env, account, song ? { song, playing } : null).catch((e) =>
       console.error("recording activity failed:", e),
     );

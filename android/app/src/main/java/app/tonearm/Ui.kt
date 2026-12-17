@@ -31,6 +31,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -367,7 +369,7 @@ fun playingFromPage(id: String, title: String): uniffi.tonearm_android.PlayingFr
             id.startsWith("spotify:") || id == "LM" -> "PLAYING FROM PLAYLIST"
         else -> "PLAYING FROM"
     }
-    return uniffi.tonearm_android.PlayingFrom(label, title)
+    return uniffi.tonearm_android.PlayingFrom(label, title, listKey(id))
 }
 
 /** Now playing's top line for a card played on its own: the album,
@@ -383,7 +385,7 @@ fun playingFromItem(item: Item): uniffi.tonearm_android.PlayingFrom? {
             return uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "${item.title} Radio")
         } else "PLAYING FROM"
     }
-    return uniffi.tonearm_android.PlayingFrom(label, item.title)
+    return uniffi.tonearm_android.PlayingFrom(label, item.title, listKey(item.browseId ?: item.playlistId))
 }
 
 /** Now playing's top line for a search's results. */
@@ -391,6 +393,41 @@ fun playingFromSearch(words: String) =
     uniffi.tonearm_android.PlayingFrom("PLAYING FROM SEARCH", "“$words” in Search")
 
 // ------------------------------------------------------------------ rows
+
+/**
+ * A row of a list: art, then a title over one dim line, then whatever the
+ * list adds at its end. The one layout every list's rows share, as the
+ * desktop's `ArtRow`: [ItemRow] builds on it, and so do the queue's and the
+ * friends' rows. [lineStart] goes before the line's words (marks, the E),
+ * [under] below the line (a friend's Party line), [end] after the words.
+ */
+@Composable
+fun ArtRow(
+    title: String,
+    line: String,
+    art: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    /** What is playing: its title in the accent colour. */
+    current: Boolean = false,
+    lineStart: @Composable RowScope.() -> Unit = {},
+    under: @Composable ColumnScope.() -> Unit = {},
+    end: @Composable RowScope.() -> Unit = {},
+) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        art()
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Title(title, color = if (current) Tonearm.accent else Tonearm.text)
+            if (line.isNotEmpty()) {
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    lineStart()
+                    Dim(line)
+                }
+            }
+            under()
+        }
+        end()
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -407,42 +444,55 @@ fun ItemRow(
         PlaylistSongRow(item, playing, onClick, onPlay, onMenu, rank, showAlbum, voting)
         return
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
+    ArtRow(
+        item.title,
+        LocalSongLine.current?.invoke(item) ?: item.line(showAlbum),
+        art = {
+            if (rank > 0) Rank(rank, item.trend, playing)
+            ItemArt(item, playing)
+        },
+        modifier = Modifier
             .combinedClickable(onClick = onClick, onLongClick = onPlay)
             // A song not out yet: greyed, as Apple Music's pre-release
             // tracks.
             .graphicsLayer { alpha = if (item.unreleased) 0.4f else 1f }
             .padding(horizontal = 16.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (rank > 0) Rank(rank, item.trend, playing)
-        // A video in search results keeps its own 16:9 shape.
-        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
-            playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // On a collaborative playlist: who added it, as YouTube
-                // Music's small avatar before the line.
-                item.addedBy.firstOrNull()?.let {
-                    Art(it, 16.dp, CircleShape, Modifier.padding(end = 6.dp))
-                }
-                if (item.explicit) Explicit()
-                Dim(LocalSongLine.current?.invoke(item) ?: item.line(showAlbum))
+        current = playing,
+        lineStart = {
+            // On a collaborative playlist: who added it, as YouTube
+            // Music's small avatar before the line.
+            item.addedBy.firstOrNull()?.let {
+                Art(it, 16.dp, CircleShape, Modifier.padding(end = 6.dp))
             }
-        }
-        // A song's download slot, kept whether or not it is saved, as the
-        // desktop's rows: saved, downloading, or empty.
-        item.videoId?.let { DownloadMark(it) }
-        val vote = item.vote
-        if (vote != null && voting != null) {
-            VoteArrows(vote, voting)
-        } else if (item.duration.isNotEmpty()) {
-            Dim(item.duration, 13.sp, modifier = Modifier.padding(start = 8.dp))
-        }
-    }
+            ItemMarks(item)
+        },
+        end = {
+            // A song's download slot, kept whether or not it is saved, as the
+            // desktop's rows: saved, downloading, or empty.
+            item.videoId?.let { DownloadMark(it) }
+            val vote = item.vote
+            if (vote != null && voting != null) {
+                VoteArrows(vote, voting)
+            } else if (item.duration.isNotEmpty()) {
+                Dim(item.duration, 13.sp, modifier = Modifier.padding(start = 8.dp))
+            }
+        },
+    )
+}
+
+/** An item's art in a row: round for an artist, 16:9 for a video in
+ *  search, with the bars over it while its song plays. */
+@Composable
+private fun ItemArt(item: Item, playing: Boolean) {
+    PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
+        playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
+}
+
+/** The marks before an item's line: mixed, then explicit. */
+@Composable
+private fun ItemMarks(item: Item) {
+    if (item.mixed) MixedMark()
+    if (item.explicit) Explicit()
 }
 
 /** A playlist's song as Spotify lays it out (see [ItemRow]'s `onMenu`). */
@@ -452,25 +502,23 @@ private fun PlaylistSongRow(
     item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)?, onMenu: () -> Unit,
     rank: Int, showAlbum: Boolean, voting: Actions?,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
+    ArtRow(
+        item.title,
+        LocalSongLine.current?.invoke(item) ?: item.line(showAlbum),
+        art = {
+            if (rank > 0) Rank(rank, item.trend, playing)
+            ItemArt(item, playing)
+        },
+        modifier = Modifier
             .combinedClickable(onClick = onClick, onLongClick = onPlay)
             .graphicsLayer { alpha = if (item.unreleased) 0.4f else 1f }
             .padding(start = 16.dp, top = 7.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        current = playing,
+        lineStart = {
+            item.videoId?.let { InlineDownloadMark(it) }
+            ItemMarks(item)
+        },
     ) {
-        if (rank > 0) Rank(rank, item.trend, playing)
-        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
-            playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                item.videoId?.let { InlineDownloadMark(it) }
-                if (item.explicit) Explicit()
-                Dim(LocalSongLine.current?.invoke(item) ?: item.line(showAlbum))
-            }
-        }
         val vote = item.vote
         if (vote != null && voting != null) {
             VoteArrows(vote, voting)
@@ -489,7 +537,7 @@ private fun PlaylistSongRow(
             contentAlignment = Alignment.Center,
         ) {
             // Spotify's ⋮: the three dots stood upright.
-            Icon(Icons.dots, size = 20.sp, color = Tonearm.dim, filled = true, modifier = Modifier.rotate(90f))
+            Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
         }
         Spacer(Modifier.width(4.dp))
     }
@@ -560,7 +608,7 @@ private fun InlineDownloadMark(videoId: String) {
     val busy = downloads.busy[videoId]
     when {
         downloads.isSaved(videoId) -> Box(Modifier.padding(end = 6.dp)) {
-            Icon(Icons.download, size = 15.sp, filled = true, color = Tonearm.accent)
+            Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
         }
         busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, 14.dp) }
     }
@@ -726,7 +774,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
         ) {
             // The three dots stood upright, as YouTube Music's ⋮. Only the
             // filled icon font has them.
-            Icon(Icons.dots, size = 20.sp, color = Tonearm.dim, filled = true, modifier = Modifier.rotate(90f))
+            Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
         }
     }
 }
@@ -758,7 +806,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Title(item.title, size = 18.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
-                if (!song) Icon(Icons.right, size = 16.sp, modifier = Modifier.padding(start = 6.dp))
+                if (!song) Icon(Icons.right, role = IconRole.Small, modifier = Modifier.padding(start = 6.dp))
             }
             Spacer(Modifier.height(2.dp))
             Text(
@@ -787,7 +835,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
                     .background(Color(0xCC08080A)).clickable { actions.playItem(item) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.play, size = 22.sp, filled = true)
+                Icon(Icons.play, role = IconRole.Control, filled = true)
             }
         }
     }
@@ -821,10 +869,12 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(Color(0xCC08080A))
-                        .clickable { actions.playItem(item) },
+                        .clickable {
+                            if (isPlayingList(item.browseId, item.playlistId)) actions.togglePlay() else actions.playItem(item)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.play, size = 18.sp, filled = true)
+                    PlaySign(playFace(item.browseId, item.playlistId), IconTone.Art, IconRole.Small)
                 }
             }
         }
@@ -845,7 +895,12 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         } else item.title
         Title(title, size = 14.sp, lines = 1,
             modifier = if (item.round()) Modifier.fillMaxWidth() else Modifier)
-        Dim(item.line(), 13.sp, lines = 1)
+        // A mixed playlist: the mark before its own line, as in rows, the
+        // words "Mixed playlist" taking too much room on a card.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (item.mixed) MixedMark()
+            Dim(if (item.mixed) item.copy(subtitle = item.cardLine).line() else item.line(), 13.sp, lines = 1)
+        }
     }
 }
 
@@ -953,7 +1008,7 @@ fun ShowAllArrow(onClick: () -> Unit) {
     Box(
         Modifier.size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onClick).semantics { contentDescription = "Show all" },
         contentAlignment = Alignment.Center,
-    ) { Icon(Icons.right, size = 22.sp) }
+    ) { Icon(Icons.right, role = IconRole.Control) }
 }
 
 /** "Play all" outlined, beside a section's title. */
@@ -1251,6 +1306,8 @@ class PinnedHeader {
      *  menu to offer the right way. */
     var saved by mutableStateOf<Boolean?>(null)
     var mixed by mutableStateOf(false)
+    /** The page's ids, for the play button's sign (`playFace`). */
+    var ids by mutableStateOf(emptyList<String?>())
     /** The bar's bottom edge, once it is laid out. */
     var barBottom by mutableFloatStateOf(0f)
     /** The play button's place in the bar. */
@@ -1312,7 +1369,7 @@ fun PinnedBar(pin: PinnedHeader) {
                     translationY = top + (pin.slotTop - top) * t - origin.y
                 },
             ) {
-                PlayDisc(mixed = pin.mixed, size = 56.dp, onClick = play)
+                PlayDisc(mixed = pin.mixed, size = 56.dp, face = playFace(*pin.ids.toTypedArray()), onClick = play)
             }
         }
         if (pin.edit != null || pin.menu != null) CornerButtons(pin, fade)
@@ -1364,7 +1421,7 @@ val LocalUnderPlayer = androidx.compose.runtime.compositionLocalOf { 0.dp }
 /** A page's big play button: what it plays. */
 fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Actions): (() -> Unit)? {
     val spotify = pageId?.takeIf { it.startsWith("spotify:") }
-    return when {
+    val start: () -> Unit = when {
         spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
         header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
         // A Tonearm DJ mix is Tonearm's own, not a YouTube Music
@@ -1372,8 +1429,9 @@ fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Action
         header.mixLocked && songs.isNotEmpty() -> { { actions.playListFromPlaylist(songs, 0, header.playlistId!!) } }
         header.playlistId != null -> { { actions.playItem(playlistItem(header.playlistId!!, header.title)) } }
         songs.isNotEmpty() -> { { actions.playList(songs, 0) } }
-        else -> null
+        else -> return null
     }
+    return { if (isPlayingList(pageId, header.playlistId)) actions.togglePlay() else start() }
 }
 
 /** The line between a sheet's parts: under its title, and over its buttons
@@ -1401,7 +1459,7 @@ private fun Modifier.cornerSurface() =
 @Composable
 private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false) {
     Box(Modifier.size(40.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(glyph, size = 20.sp, filled = filled)
+        Icon(glyph, role = IconRole.Nav, filled = filled)
     }
 }
 
@@ -1597,7 +1655,7 @@ fun PageHeader(
             val playlist = header.playlistId
             val isSaved = saved
             if (!header.banner && playlist != null && isSaved != null) {
-                HeroIcon(Icons.heart, filled = isSaved, color = if (isSaved) Tonearm.accent else null) {
+                SaveButton(isSaved) {
                     saved = !isSaved
                     actions.setSaved(playlist, !isSaved, header.title)
                 }
@@ -1668,7 +1726,7 @@ fun PageHeader(
                         // Gone once it is pinned in the bar, not seen twice.
                         .graphicsLayer { alpha = if (pin?.playPinned == true) 0f else 1f },
                 ) {
-                    PlayDisc(mixed = mixing == true, size = 56.dp, onClick = it)
+                    PlayDisc(mixed = mixing == true, size = 56.dp, face = playFace(pageId, header.playlistId), onClick = it)
                 }
             }
         }
@@ -1706,13 +1764,40 @@ fun MemberStack(avatars: List<String>, onClick: () -> Unit) {
 
 /** An icon on its own in the row under a page's title, as the desktop's
  *  `HeroIcon`: soft white, 28 tall, in a 48dp touch target. */
+/** Add to playlist's mark in a 48 dp button, as the desktop's `SaveButton`:
+ *  a plus in a ring, or a tick in a filled circle once saved, with a small
+ *  bounce when pressed. Now playing's opens Add to playlist; a page's saves
+ *  it to the library straight away. */
 @Composable
-fun HeroIcon(glyph: String, filled: Boolean = false, color: Color? = null, onClick: () -> Unit) {
+fun SaveButton(saved: Boolean, onClick: () -> Unit) {
+    val scale = remember { androidx.compose.animation.core.Animatable(1f) }
+    var pressed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pressed) {
+        if (pressed > 0) {
+            scale.snapTo(0.8f)
+            scale.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 600f))
+        }
+    }
+    Box(
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable {
+            pressed++
+            onClick()
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }) {
+            SaveCircle(saved, IconRole.Page, tone = IconTone.Idle)
+        }
+    }
+}
+
+@Composable
+fun HeroIcon(glyph: String, filled: Boolean = false, tone: IconTone = IconTone.Idle, onClick: () -> Unit) {
     Box(
         Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, size = 26.sp, filled = filled, color = color ?: Color(0xB3FFFFFF))
+        Icon(glyph, role = IconRole.Page, filled = filled, tone = tone)
     }
 }
 
@@ -1726,20 +1811,7 @@ private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
         ),
         contentAlignment = Alignment.Center,
     ) {
-        SlidersMark(if (mixing) Tonearm.accent else Color(0xB3FFFFFF))
-    }
-}
-
-@Composable
-private fun SlidersMark(color: Color) {
-    Canvas(Modifier.size(18.dp)) {
-        val stroke = 1.5.dp.toPx()
-        val centers = listOf(size.width * 0.18f, size.width * 0.5f, size.width * 0.82f)
-        val knobs = listOf(size.height * 0.35f, size.height * 0.68f, size.height * 0.46f)
-        centers.forEachIndexed { index, x ->
-            drawLine(color, Offset(x, size.height * 0.08f), Offset(x, size.height * 0.92f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-            drawLine(color, Offset(x - stroke * 1.5f, knobs[index]), Offset(x + stroke * 1.5f, knobs[index]), stroke * 1.4f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-        }
+        MixedMark(Modifier, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
     }
 }
 
@@ -1771,7 +1843,7 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                     if (starting) {
                         CircularProgressIndicator(color = Tonearm.text, strokeWidth = 1.5.dp, modifier = Modifier.size(13.dp))
                     } else {
-                        Icon(Icons.play, size = 13.sp, filled = true, color = Tonearm.text)
+                        Icon(Icons.play, role = IconRole.Mark, filled = true, tone = IconTone.Strong)
                     }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -1786,7 +1858,7 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                         .padding(start = 10.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (row.transition == "Auto") Icon(Icons.sparkle, size = 13.sp, color = Tonearm.accent)
+                    if (row.transition == "Auto") Icon(Icons.sparkle, role = IconRole.Mark, tone = IconTone.On)
                     else WaveMark(Tonearm.text)
                     Spacer(Modifier.width(6.dp))
                     Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
@@ -1993,6 +2065,76 @@ fun playlistItem(playlistId: String, title: String) = Item(
  *  over its art in lists and the queue. Set by the app as it changes. */
 object PlayState {
     var running by mutableStateOf(false)
+    /** The card or page the queue playing came from (`PlayingFrom.key`):
+     *  its play button pauses rather than starting it over. */
+    var from by mutableStateOf("")
+    /** The card or page just asked to play, until it is heard: its play
+     *  button spins meanwhile. */
+    var starting by mutableStateOf("")
+}
+
+/** A card's or page's id as `PlayingFrom.key` keeps it: without "VL". */
+fun listKey(id: String?): String = id?.removePrefix("VL").orEmpty()
+
+/** Whether the queue playing came from the card or page with these ids. */
+fun isPlayingList(vararg ids: String?): Boolean =
+    PlayState.from.isNotEmpty() && ids.any { listKey(it) == PlayState.from }
+
+/** The sign on a card's or page's play button (`PlaySign`): spinning while
+ *  it starts, pause while its list plays, otherwise play. */
+fun playFace(vararg ids: String?): Int = when {
+    PlayState.starting.isNotEmpty() && ids.any { listKey(it) == PlayState.starting } -> 1
+    PlayState.running && isPlayingList(*ids) -> 3
+    else -> 0
+}
+
+/**
+ * Every play button's sign, as the desktop's `PlayFace`: 0 play, 1 a
+ * spinner while what it plays starts, 3 pause while it plays. Each change
+ * grows and fades in.
+ */
+@Composable
+fun PlaySign(face: Int, tone: IconTone, role: IconRole = IconRole.Control) {
+    androidx.compose.animation.AnimatedContent(
+        face,
+        transitionSpec = {
+            (androidx.compose.animation.fadeIn(tween(150)) + androidx.compose.animation.scaleIn(tween(150), 0.6f))
+                .togetherWith(androidx.compose.animation.fadeOut(tween(100)))
+        },
+        label = "play sign",
+    ) { f ->
+        Box(Modifier.size(role.size), contentAlignment = Alignment.Center) {
+            when (f) {
+                1 -> CircularProgressIndicator(color = tone.color, strokeWidth = 2.dp, modifier = Modifier.size(role.size * 0.8f))
+                3 -> Icon(Icons.pause, role = role, filled = true, tone = tone)
+                else -> Icon(Icons.play, role = role, filled = true, tone = tone)
+            }
+        }
+    }
+}
+
+/** The mark of a playlist with mix mode on, as the desktop's `MixedMark`
+ *  and Spotify's: a rounded square with two mixer sliders cut out, the
+ *  left knob low, the right one high. Grey before a row's line; the page's
+ *  Mix button draws the two sliders alone, bigger, lit while on. */
+@Composable
+fun MixedMark(
+    modifier: Modifier = Modifier.padding(end = 5.dp),
+    role: IconRole = IconRole.Mark,
+    tone: IconTone = IconTone.Idle,
+    /** The two sliders alone, with no square: the page's Mix button. */
+    sliders: Boolean = false,
+) {
+    val mark = remember(sliders) {
+        androidx.compose.ui.graphics.vector.PathParser()
+            .parsePathString(if (sliders) Shapes.mix else Shapes.mixed)
+            .toPath()
+            .apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd }
+    }
+    val box = if (sliders) Shapes.mixBox else Shapes.mixedBox
+    Canvas(modifier.size(role.size)) {
+        scale(size.width / box, pivot = Offset.Zero) { drawPath(mark, tone.color) }
+    }
 }
 
 /** A row's art, with the playing song's moving bars over it (still while
@@ -2097,7 +2239,7 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, size = (size.value * 0.42f).sp, filled = true, color = if (accent) Tonearm.text else Tonearm.bg)
+        Icon(glyph, role = IconRole.Control, filled = true, tone = IconTone.Dark)
     }
 }
 
@@ -2108,12 +2250,17 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
  * silver rim. The two fade into each other as mix mode turns on or off.
  */
 @Composable
-fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
+fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, face: Int = 0, onClick: () -> Unit) {
     val level by animateFloatAsState(if (mixed) 1f else 0f, tween(300, easing = FastOutSlowInEasing), label = "mix")
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         if (level < 0.99f) {
-            Box(Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.ModulateAlpha; alpha = 1f - level }) {
-                RoundButton(Icons.play, accent = true, size = size, onClick = onClick)
+            Box(
+                Modifier.size(size)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.ModulateAlpha; alpha = 1f - level }
+                    .clip(CircleShape).background(Tonearm.accent).clickable(onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlaySign(face, IconTone.Dark)
             }
         }
         if (level > 0.01f) {
@@ -2165,7 +2312,7 @@ fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.play, size = (size.value * 0.46f).sp, filled = true, color = Color.White)
+                PlaySign(face, IconTone.Art)
             }
         }
     }
@@ -2388,7 +2535,7 @@ fun RateMixStrip(core: uniffi.tonearm_android.Tonearm, onDone: () -> Unit) {
             PillButton(label, small = true) { rate(key) }
         }
         Spacer(Modifier.weight(1f))
-        CloseButton({ rate(null) }, color = Tonearm.dim)
+        CloseButton({ rate(null) }, tone = IconTone.Idle)
     }
 }
 
@@ -2887,6 +3034,7 @@ private fun PageViewBody(
                     val play = pagePlay(h, songs, pageId, actions)
                     pin.play = play
                     pin.mixed = mixing == true
+                    pin.ids = listOf(pageId, h.playlistId)
                     if (play == null) pin.playTop = Float.NEGATIVE_INFINITY
                     val own = h.editable && h.playlistId != null && !h.banner
                     pin.edit = if (own) {

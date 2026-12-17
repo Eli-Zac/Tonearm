@@ -53,7 +53,7 @@ fun MixReportSheet(mix: LastMix, reasons: List<ReportReason>, busy: Boolean, onC
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ReportEnd(mix.from, Modifier.weight(1f))
-                Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+                Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
                 ReportEnd(mix.to, Modifier.weight(1f))
             }
             Title("What was off?", size = 15.sp, weight = FontWeight.Bold)

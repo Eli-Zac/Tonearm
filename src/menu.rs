@@ -92,8 +92,6 @@ pub enum Action {
     PinTo(Item, Option<String>),
     /// Asks a name, then pins into a new folder of that name.
     NewPinFolder(Item),
-    /// Opens something pinned, from a folder's menu.
-    Open(Item),
     /// Asks a new name for a Quick access folder.
     RenamePinFolder(String),
     /// Takes a Quick access folder away, keeping its pins.
@@ -115,6 +113,14 @@ pub enum Action {
     /// One of the hero's buttons, folded into the dots menu for want of
     /// room: 1 shuffle, 2 mix, 3 follow, 4 save, 5 download.
     Hero(u8),
+    /// Sorts the list on the page by a column (`PageState.sort`'s).
+    Sort(i32),
+    /// Shows list pages in the Compact view (true) or the List.
+    View(bool),
+    /// A sleep timer choice, as `tonearm_core::sleep::OPTIONS` numbers them.
+    Sleep(i32),
+    /// A heading or a greyed line, which does nothing.
+    Inert,
 }
 
 /// What the name prompt is asking for.
@@ -135,6 +141,10 @@ const PAGE: i32 = 3;
 const QUICK_ACCESS: i32 = 4;
 const SUGGESTION: i32 = 5;
 const MIX_BAND: i32 = 6;
+/// The sort button at the right of a list page's actions.
+const SORT: i32 = 7;
+/// The player's sleep timer button.
+const SLEEP: i32 = 8;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -147,8 +157,32 @@ impl Lines<'_> {
         self.entries.push(MenuEntry {
             label: label.into(),
             icon,
+            ..MenuEntry::default()
         });
         self.actions.push(action);
+    }
+
+    /// A group's name over the lines after it.
+    fn heading(&mut self, label: &str) {
+        self.entries.push(MenuEntry {
+            label: label.into(),
+            heading: true,
+            ..MenuEntry::default()
+        });
+        self.actions.push(Action::Inert);
+    }
+
+    /// One of a group of choices: `chosen` the one in force, `greyed` one
+    /// not open now, which does nothing.
+    fn choice(&mut self, label: &str, icon: slint::SharedString, chosen: bool, greyed: bool, action: Action) {
+        self.entries.push(MenuEntry {
+            label: label.into(),
+            icon,
+            chosen,
+            greyed,
+            heading: false,
+        });
+        self.actions.push(if greyed { Action::Inert } else { action });
     }
 
     /// The window's glyph for one of the core's line icons.
@@ -230,17 +264,8 @@ impl App {
                         self.item_lines(&mut lines, &item, false);
                     }
                 }
-                // A folder: what is in it (all a folded side menu shows of
-                // it), then Rename and Delete.
+                // A folder: Rename and Delete only.
                 Some(crate::Shown::Folder(name)) => {
-                    let inside: Vec<Item> = {
-                        let pins = self.quick_access.borrow();
-                        pins.in_folder(&name).into_iter().filter_map(|i| pins.items().get(i).cloned()).collect()
-                    };
-                    let library = lines.icons.get_library();
-                    for item in inside {
-                        lines.glyph(item.title.clone(), library.clone(), Action::Open(item));
-                    }
                     let (edit, trash) = (lines.icons.get_edit(), lines.icons.get_trash());
                     lines.glyph("Rename folder", edit, Action::RenamePinFolder(name.clone()));
                     lines.glyph("Delete folder", trash, Action::RemovePinFolder(name));
@@ -260,6 +285,8 @@ impl App {
                 let edit = lines.icons.get_edit();
                 lines.glyph("Edit transition", edit, Action::EditNextMix);
             }
+            SORT => self.sort_lines(&mut lines),
+            SLEEP => self.sleep_lines(&mut lines),
             _ => {}
         }
         let Lines { entries, actions, .. } = lines;
@@ -492,6 +519,42 @@ impl App {
         }
     }
 
+    /// The list's sorts, then its views. While the list mixes its order
+    /// is the mix's, so only its own order stays open.
+    fn sort_lines(&self, lines: &mut Lines) {
+        let (column, _) = self.page.borrow().sort;
+        let locked = self.sort_locked();
+        let own = self.own_order_name();
+        lines.heading("Sort by");
+        for (sort, name) in crate::list_page::SORTS {
+            let name = if sort == 0 { own } else { name };
+            lines.choice(name, "".into(), sort == column, locked && sort != column, Action::Sort(sort));
+        }
+        lines.heading("View as");
+        let compact = tonearm_core::settings::list_compact();
+        let (list, rows) = (lines.icons.get_view_list(), lines.icons.get_view_compact());
+        lines.choice("List", list, !compact, false, Action::View(false));
+        lines.choice("Compact", rows, compact, false, Action::View(true));
+    }
+
+    /// The sleep timer's choices, the one running marked, under the time
+    /// it has left.
+    fn sleep_lines(&self, lines: &mut Lines) {
+        let left = self.ui.get_sleep_text();
+        let chosen = self.ui.get_sleep_choice();
+        // "End of song" says itself in its own line.
+        let timed = chosen > 0 && chosen as usize != tonearm_core::sleep::END_OF_SONG;
+        if timed {
+            lines.heading(&format!("Sleep timer \u{b7} {left}"));
+        } else {
+            lines.heading("Sleep timer");
+        }
+        for (choice, name) in tonearm_core::sleep::OPTIONS.iter().enumerate() {
+            let choice = choice as i32;
+            lines.choice(name, "".into(), choice == chosen, false, Action::Sleep(choice));
+        }
+    }
+
     /// The hero's buttons that its row had no room for, which the dots
     /// menu offers instead, in the row's order.
     fn folded_lines(&self, lines: &mut Lines) {
@@ -674,6 +737,10 @@ impl App {
                 });
             }
             Action::EditPlaylist => self.edit_playlist_show(),
+            Action::Sort(column) => self.pick_sort(column),
+            Action::View(compact) => self.set_list_view(compact),
+            Action::Sleep(choice) => self.set_sleep(choice),
+            Action::Inert => {}
             Action::EditPlaylistOf(id) => self.edit_playlist_of(id),
             Action::FindAlbum(item) => {
                 // Home's cards and search rows name no album: the song's
@@ -692,7 +759,6 @@ impl App {
             Action::PinPlaces(item) => self.pin_places(item),
             Action::PinTo(item, folder) => self.pin_to(&item, folder.as_deref()),
             Action::NewPinFolder(item) => self.ask(Prompt::NewFolder(item), "New folder", "Pin", "", false),
-            Action::Open(item) => self.open_item(item),
             Action::RenamePinFolder(name) => {
                 self.ask(Prompt::RenameFolder(name.clone()), "Rename folder", "Rename", &name, false)
             }

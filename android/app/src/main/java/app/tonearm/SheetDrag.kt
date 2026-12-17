@@ -1,5 +1,7 @@
 package app.tonearm
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -50,24 +52,32 @@ import kotlinx.coroutines.launch
  *  bottom, and dragged down to close (`DragToClose`). */
 @Composable
 fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
-    androidx.compose.animation.AnimatedVisibility(
-        open,
-        enter = androidx.compose.animation.fadeIn(),
-        exit = androidx.compose.animation.fadeOut(),
-    ) {
-        Box(
-            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)).clickable(
+    // How far off the bottom it is, 1 all the way. Read only while drawing,
+    // it moves by parts of a pixel: slid in layout, it went in whole pixels
+    // and juddered as it slowed to a stop.
+    val off = remember { Animatable(if (open) 0f else 1f) }
+    LaunchedEffect(open) {
+        if (open) {
+            off.animateTo(0f, tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+        } else {
+            off.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
+    }
+    val showing by remember { derivedStateOf { off.value < 1f } }
+    if (!open && !showing) return
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { alpha = 1f - off.value }
+            .background(androidx.compose.ui.graphics.Color(0x99000000))
+            .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null,
                 onClick = onClose,
             ),
-        )
-    }
-    androidx.compose.animation.AnimatedVisibility(
-        open,
-        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
-        enter = androidx.compose.animation.slideInVertically { it },
-        exit = androidx.compose.animation.slideOutVertically { it },
+    )
+    Box(
+        Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+            .graphicsLayer { translationY = off.value * size.height },
     ) {
         DragToClose(open, onClose, content)
     }

@@ -44,9 +44,10 @@ pub fn sort(items: &mut [Item], order: Order) {
     }
 }
 
-/// Puts playlists to pick from in order: Liked Music, then as `Order::Recent`.
-pub fn sort_choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str) {
-    choices(lists, id, &times());
+/// Puts playlists to pick from in order: Liked Music, then those `has`
+/// says already hold the song, then the rest, each part as `Order::Recent`.
+pub fn sort_choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str, has: impl Fn(&T) -> bool) {
+    choices(lists, id, has, &times());
 }
 
 /// Notes a queue started from `from` (a page's id or its playlist's). From
@@ -98,8 +99,8 @@ fn recent(items: &mut [Item], played: &HashMap<String, i64>) {
     });
 }
 
-fn choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str, played: &HashMap<String, i64>) {
-    lists.sort_by_key(|list| (id(list) != "LM", Reverse(last(id(list), played))));
+fn choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str, has: impl Fn(&T) -> bool, played: &HashMap<String, i64>) {
+    lists.sort_by_key(|list| (id(list) != "LM", !has(list), Reverse(last(id(list), played))));
 }
 
 /// The artist, else the part of the line under the title after its kind
@@ -165,8 +166,17 @@ mod tests {
         let spotify = crate::spotify::playlist_key("s");
         let played = HashMap::from([(B.to_string(), 10), (spotify.clone(), 20)]);
         let mut lists = vec![A, B, "LM", spotify.as_str()];
-        choices(&mut lists, |id| id, &played);
+        choices(&mut lists, |id| id, |_| false, &played);
         assert_eq!(lists, ["LM", spotify.as_str(), B, A]);
+    }
+
+    #[test]
+    fn playlists_holding_the_song_come_first_still_by_last_played() {
+        let spotify = crate::spotify::playlist_key("s");
+        let played = HashMap::from([(B.to_string(), 10), (spotify.clone(), 20)]);
+        let mut lists = vec![A, B, "LM", spotify.as_str()];
+        choices(&mut lists, |id| id, |id| *id == A || *id == B, &played);
+        assert_eq!(lists, ["LM", B, A, spotify.as_str()]);
     }
 
     #[test]

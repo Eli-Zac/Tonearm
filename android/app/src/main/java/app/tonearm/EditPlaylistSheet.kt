@@ -136,7 +136,7 @@ fun EditPlaylistSheet(
                             13.sp,
                         )
                     }
-                    Icon(Icons.open, size = 20.sp, color = Tonearm.dim)
+                    Icon(Icons.open, role = IconRole.Control, tone = IconTone.Idle)
                 }
             }
             Spacer(Modifier.height(14.dp))

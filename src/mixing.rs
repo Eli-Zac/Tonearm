@@ -61,25 +61,6 @@ pub fn key_color(camelot: &str) -> slint::Color {
     slint::Color::from_rgb_u8((color >> 16) as u8, (color >> 8) as u8, color as u8)
 }
 
-/// Sorts tempos as numbers, a rough one by its number too. Unknown is
-/// empty, which sorts last.
-pub fn bpm_sort_key(bpm: &str) -> String {
-    bpm.trim_start_matches('~')
-        .parse::<f32>()
-        .map(|b| format!("{:08.2}", b))
-        .unwrap_or_default()
-}
-
-/// Sorts keys round the Camelot wheel: 1A, 1B, 2A and on, so keys that mix
-/// sit together.
-pub fn key_sort_key(camelot: &str) -> String {
-    let number: u32 = camelot.trim_end_matches(['A', 'B']).parse().unwrap_or(0);
-    if number == 0 {
-        return String::new();
-    }
-    format!("{number:02}{}", camelot.chars().last().unwrap_or('A'))
-}
-
 /// The Camelot name of a key number, as `Analysis::camelot` gives it.
 pub(crate) fn camelot_of(key: u8) -> String {
     let (tonic, minor) = (key as usize % 12, key >= 12);
@@ -123,10 +104,13 @@ impl App {
         } else {
             self.mixed_playlists.borrow_mut().remove(&key);
         }
+        library::note_mixed(&key, on);
         {
             let key = key.clone();
             self.disk.run(move || library::set_playlist_mix(&key, on));
         }
+        // The sidebar's mark and "Mixed playlist" line follow at once.
+        self.show_quick_access();
         // To the Tonearm account, for the other devices.
         self.sync_settings_soon();
         let open = self.page_key() == key;
@@ -135,12 +119,11 @@ impl App {
             header.mixing = on;
             self.ui.set_header(header);
         }
-        // Sorted by tempo or key, which only show in mix mode: back to the
-        // playlist's own order.
-        if open && !on && self.page.borrow().sort.0 >= 3 {
+        // A mixed list plays in the mix's order, from its own: sorted, it
+        // goes back to that, and stays there until the mix is off.
+        if open && on && self.page.borrow().sort != (0, false) {
             self.page.borrow_mut().sort = (0, false);
-            self.ui.set_sort_column(0);
-            self.ui.set_sort_descending(false);
+            self.show_sort();
             self.apply_sort();
         }
         if *self.playing_from.borrow() == key {
@@ -1332,22 +1315,6 @@ mod tests {
                 assert!(on_edge || on_arc, "({x}, {y}) is off the outline");
             }
         }
-    }
-
-    #[test]
-    fn tempos_and_keys_sort_in_order() {
-        let mut tempos = vec!["128", "~90", "", "100"];
-        tempos.sort_by_key(|b| {
-            let key = bpm_sort_key(b);
-            (key.is_empty(), key)
-        });
-        assert_eq!(tempos, ["~90", "100", "128", ""]);
-        let mut keys = vec!["12A", "1B", "2A", "1A", ""];
-        keys.sort_by_key(|k| {
-            let key = key_sort_key(k);
-            (key.is_empty(), key)
-        });
-        assert_eq!(keys, ["1A", "1B", "2A", "12A", ""]);
     }
 
     #[test]

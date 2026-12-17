@@ -459,6 +459,35 @@ pub fn wide_art(item: &Item) -> bool {
     is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi") && !song_line)
 }
 
+/// An artist page's latest release: the newest of its albums, singles and
+/// EPs by the year their line gives ("Single • 2025"), and of one year the
+/// first listed, as each shelf lists its newest first. None when no release
+/// on the page gives its year.
+pub fn latest_release(shelves: &[Shelf]) -> Option<(&Item, i32)> {
+    let year = |item: &Item| {
+        item.subtitle
+            .split(" • ")
+            .filter_map(|part| part.trim().parse::<i32>().ok())
+            .find(|year| (1900..=2200).contains(year))
+    };
+    shelves
+        .iter()
+        .flat_map(|shelf| &shelf.items)
+        .filter(|item| item.browse_id.as_deref().is_some_and(|id| id.starts_with("MPREb_")))
+        .filter_map(|item| Some((item, year(item)?)))
+        // The first of the newest, where `max_by_key` would keep the last.
+        .fold(None, |best: Option<(&Item, i32)>, (item, year)| match best {
+            Some((_, newest)) if newest >= year => best,
+            _ => Some((item, year)),
+        })
+}
+
+/// Whether a release of this year is out this year, here: new.
+pub fn out_this_year(year: i32) -> bool {
+    use chrono::Datelike;
+    chrono::Local::now().year() == year
+}
+
 /// The kinds YouTube Music names at the start of a subtitle.
 const KIND_LABELS: [&str; 10] = [
     "Song", "Video", "Album", "Single", "EP", "Artist", "Playlist", "Episode", "Podcast", "Profile",
@@ -1335,7 +1364,7 @@ impl Client {
         if let Ok(Ok(more)) = spotify.join() {
             lists.extend(more);
         }
-        crate::list_order::sort_choices(&mut lists, |(_, id)| id);
+        crate::list_order::sort_choices(&mut lists, |(_, id)| id, |_| false);
         Ok(lists)
     }
 
@@ -1568,7 +1597,7 @@ impl Client {
                 contains: false,
             }));
         }
-        crate::list_order::sort_choices(&mut list, |t| &t.id);
+        crate::list_order::sort_choices(&mut list, |t| &t.id, |t| t.contains);
         Ok(list)
     }
 
@@ -1712,6 +1741,25 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_latest_release_is_the_first_of_the_newest_year() {
+        let release = |title: &str, subtitle: &str| Item {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            browse_id: Some(format!("MPREb_{title}")),
+            ..Item::default()
+        };
+        let shelf = |items: Vec<Item>| Shelf { items, carousel: true, ..Shelf::default() };
+        let shelves = vec![
+            shelf(vec![Item { title: "Song".into(), subtitle: "Song • 2026".into(), ..Item::default() }]),
+            shelf(vec![release("Old", "Album • 2019"), release("New", "Album • 2025")]),
+            shelf(vec![release("Single", "Single • 2025"), release("Undated", "Single")]),
+        ];
+        let (item, year) = latest_release(&shelves).expect("a release");
+        assert_eq!((item.title.as_str(), year), ("New", 2025));
+        assert!(latest_release(&shelves[..1]).is_none());
+    }
 
     #[test]
     fn all_tab_rows_say_what_they_are() {

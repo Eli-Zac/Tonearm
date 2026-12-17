@@ -267,7 +267,7 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
                 list.forEach { d ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         LogoTile(Color(0x14FFFFFF)) {
-                            Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, size = 20.sp, filled = true)
+                            Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, role = IconRole.Control, filled = true)
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Title(if (d.current) "${d.name} (this phone)" else d.name, size = 16.sp, lines = 2)

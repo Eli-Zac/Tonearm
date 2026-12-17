@@ -339,6 +339,24 @@ fun App(core: Core, controller: MediaController?) {
     }
     // For the bars over the playing song's art in every list (`PlayingArt`).
     PlayState.running = now?.playing == true
+    // Which card or page the queue came from, for their play buttons.
+    LaunchedEffect(now?.queueVersion, now?.id) {
+        PlayState.from = withContext(Dispatchers.IO) { core.playingFrom()?.key.orEmpty() }
+    }
+    // A play button spins until its list is heard, or a new song is (a
+    // play that went to a Party or another device), or for 20 s at most.
+    LaunchedEffect(PlayState.starting) {
+        val key = PlayState.starting
+        if (key.isEmpty()) return@LaunchedEffect
+        val tapped = SystemClock.elapsedRealtime()
+        val before = nowRef.value?.id
+        while (PlayState.starting == key) {
+            delay(150)
+            val n = nowRef.value
+            val heard = n != null && n.playing && !n.loading && (PlayState.from == key || n.id != before)
+            if (heard || SystemClock.elapsedRealtime() - tapped > 20_000) PlayState.starting = ""
+        }
+    }
     val playingId = now?.let { controller?.currentMediaItem?.mediaId }
     // Whether the song playing is liked: null until YouTube Music says.
     // Shared with the notification's, the car's and the watch's heart.
@@ -422,6 +440,7 @@ fun App(core: Core, controller: MediaController?) {
     // Every play runs the core off the main thread, and says why if it fails.
     // `from` is the "Playing from" line it brings, said just before.
     fun runPlay(from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(), call: () -> Unit) {
+        PlayState.starting = from?.key.orEmpty()
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -429,6 +448,7 @@ fun App(core: Core, controller: MediaController?) {
                     call()
                 }
             } catch (e: Exception) {
+                PlayState.starting = ""
                 toast = e.message ?: "Couldn't play that"
             }
         }
@@ -763,8 +783,9 @@ fun App(core: Core, controller: MediaController?) {
                     sleeping = (sleep?.choice ?: 0u) != 0u,
                     onSleep = { sleepOpen = true },
                     onQueue = { queueOpen = true },
-                    liked = liked,
-                    onLike = { flipLike() },
+                    canSave = liked != null,
+                    saved = liked == true || listed,
+                    onSave = { SaveTo.open = core.nowPlaying()?.takeIf { it.videoId == now.id }?.asItem() },
                     onOpenArtist = { id, name -> host.open(id, name) },
                     onSwipedAway = { swipedAway = true },
                     open = nowPlayingOpen,
@@ -791,52 +812,24 @@ fun App(core: Core, controller: MediaController?) {
         }
         // A song's menu over everything, Now Playing too: the screen dims
         // and the menu rises from the bottom. Tap outside to close it.
-        AnimatedVisibility(menuItem != null, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { menuItem = null },
-            )
-        }
         // The last song shown stays while the menu slides away.
         var shown by remember { mutableStateOf<MenuRequest?>(null) }
         if (menuItem != null) shown = menuItem
-        AnimatedVisibility(
-            menuItem != null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
-            shown?.let { DragToClose(menuItem != null, { menuItem = null }) { ItemMenu(it, core, host) { menuItem = null } } }
+        Sheet(menuItem != null, { menuItem = null }) {
+            shown?.let { ItemMenu(it, core, host) { menuItem = null } }
         }
         // Library's New sheet, the same way.
-        AnimatedVisibility(newOpen, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { newOpen = false },
-            )
-        }
-        AnimatedVisibility(
-            newOpen,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
-            DragToClose(newOpen, { newOpen = false }) {
-                NewSheet(
-                    signedIn = remember { core.signedIn() },
-                    onMix = {
-                        newOpen = false
-                        artistMixOpen = true
-                    },
-                ) { collaborative ->
+        Sheet(newOpen, { newOpen = false }) {
+            NewSheet(
+                signedIn = remember { core.signedIn() },
+                onMix = {
                     newOpen = false
-                    namingCollab = collaborative
-                    namingPlaylist = true
-                }
+                    artistMixOpen = true
+                },
+            ) { collaborative ->
+                newOpen = false
+                namingCollab = collaborative
+                namingPlaylist = true
             }
         }
         if (namingPlaylist) {
@@ -876,106 +869,76 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         // Edit playlist, the same way as New.
-        AnimatedVisibility(editOpen != null, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { editOpen = null },
-            )
-        }
         var editShown by remember { mutableStateOf<uniffi.tonearm_android.Header?>(null) }
         if (editOpen != null) editShown = editOpen
-        AnimatedVisibility(
-            editOpen != null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
+        Sheet(editOpen != null, { editOpen = null }) {
             editShown?.let { header ->
-                DragToClose(editOpen != null, { editOpen = null }) {
-                    EditPlaylistSheet(
-                        header,
-                        onCollaborate = {
-                            editOpen = null
-                            header.playlistId?.let { collabOpen = CollabRequest(it, header.title) }
-                        },
-                        onCancel = { editOpen = null },
-                        onDelete = {
-                            editOpen = null
-                            val id = header.playlistId ?: return@EditPlaylistSheet
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) { core.deletePlaylist(id) }
-                                    toast = "Deleted ${header.title}"
-                                    PageCache.forgetPlaylist(id)
-                                    libraryEpoch++
-                                    // The page of a deleted playlist has nothing
-                                    // left to show: back to where it was opened.
-                                    val pages = stacks.getValue(tab)
-                                    if (pages.lastOrNull()?.id?.removePrefix("VL") == id.removePrefix("VL")) {
-                                        pages.removeAt(pages.lastIndex)
-                                    }
-                                } catch (e: Exception) {
-                                    toast = e.message ?: "Couldn't delete the playlist"
-                                }
-                            }
-                        },
-                    ) { edit ->
+                EditPlaylistSheet(
+                    header,
+                    onCollaborate = {
                         editOpen = null
-                        if (edit.newTitle == null && edit.description == null && edit.privacy == null && edit.vote == null) {
-                            return@EditPlaylistSheet
-                        }
+                        header.playlistId?.let { collabOpen = CollabRequest(it, header.title) }
+                    },
+                    onCancel = { editOpen = null },
+                    onDelete = {
+                        editOpen = null
+                        val id = header.playlistId ?: return@EditPlaylistSheet
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) {
-                                    core.editPlaylistDetails(edit.playlistId, edit.newTitle, edit.description, edit.privacy)
-                                    edit.vote?.let { core.setVotePermission(edit.playlistId, it) }
+                                withContext(Dispatchers.IO) { core.deletePlaylist(id) }
+                                toast = "Deleted ${header.title}"
+                                PageCache.forgetPlaylist(id)
+                                libraryEpoch++
+                                // The page of a deleted playlist has nothing
+                                // left to show: back to where it was opened.
+                                val pages = stacks.getValue(tab)
+                                if (pages.lastOrNull()?.id?.removePrefix("VL") == id.removePrefix("VL")) {
+                                    pages.removeAt(pages.lastIndex)
                                 }
-                                toast = "Saved ${edit.title}"
                             } catch (e: Exception) {
-                                toast = e.message ?: "Couldn't save the playlist"
+                                toast = e.message ?: "Couldn't delete the playlist"
                             }
-                            // The page and the library show it as it now is.
-                            PageCache.forgetPlaylist(edit.playlistId)
-                            CollabChanges.count++
-                            libraryEpoch++
                         }
+                    },
+                ) { edit ->
+                    editOpen = null
+                    if (edit.newTitle == null && edit.description == null && edit.privacy == null && edit.vote == null) {
+                        return@EditPlaylistSheet
+                    }
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                core.editPlaylistDetails(edit.playlistId, edit.newTitle, edit.description, edit.privacy)
+                                edit.vote?.let { core.setVotePermission(edit.playlistId, it) }
+                            }
+                            toast = "Saved ${edit.title}"
+                        } catch (e: Exception) {
+                            toast = e.message ?: "Couldn't save the playlist"
+                        }
+                        // The page and the library show it as it now is.
+                        PageCache.forgetPlaylist(edit.playlistId)
+                        CollabChanges.count++
+                        libraryEpoch++
                     }
                 }
             }
         }
         // A collaborative playlist's Collaborate sheet, the same way as New.
-        AnimatedVisibility(collabOpen != null, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { collabOpen = null },
-            )
-        }
         // The last one shown stays while the sheet slides away.
         var collabShown by remember { mutableStateOf<CollabRequest?>(null) }
         if (collabOpen != null) collabShown = collabOpen
-        AnimatedVisibility(
-            collabOpen != null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
+        Sheet(collabOpen != null, { collabOpen = null }) {
             collabShown?.let { request ->
-                DragToClose(collabOpen != null, { collabOpen = null }) {
-                    CollabSheet(
-                        request, core,
-                        onToast = { toast = it },
-                        onOpen = { id, name ->
-                            collabOpen = null
-                            nowPlayingOpen = false
-                            stacks.getValue(tab).add(Route(id, null, name))
-                        },
-                        onChanged = { libraryEpoch++ },
-                    )
-                }
+                CollabSheet(
+                    request, core,
+                    onToast = { toast = it },
+                    onOpen = { id, name ->
+                        collabOpen = null
+                        nowPlayingOpen = false
+                        stacks.getValue(tab).add(Route(id, null, name))
+                    },
+                    onChanged = { libraryEpoch++ },
+                )
             }
         }
         invite?.let { (asked, opened) ->
@@ -1142,23 +1105,8 @@ fun App(core: Core, controller: MediaController?) {
             }
         }
         // The Party's sheet, the same way, from the Party bar over the queue.
-        AnimatedVisibility(partyUi.sheet, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { partyUi.sheet = false },
-            )
-        }
-        AnimatedVisibility(
-            partyUi.sheet,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-        ) {
-            DragToClose(partyUi.sheet, { partyUi.sheet = false }) {
-                PartySheet(core, partyUi)
-            }
+        Sheet(partyUi.sheet, { partyUi.sheet = false }) {
+            PartySheet(core, partyUi)
         }
         androidx.activity.compose.BackHandler(partyUi.sheet) { partyUi.sheet = false }
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
@@ -1299,7 +1247,7 @@ fun TabBar(tab: Tab, onPick: (Tab) -> Unit) {
                     verticalArrangement = Arrangement.Center,
                 ) {
                     // The page open shows the icon filled, as the desktop's menu.
-                    Icon(t.glyph, size = 24.sp, filled = on && t != Tab.Search, color = if (on) Tonearm.text else Tonearm.dim)
+                    Icon(t.glyph, role = IconRole.Nav, filled = on && t != Tab.Search, tone = if (on) IconTone.Strong else IconTone.Idle)
                     Spacer(Modifier.height(3.dp))
                     Text(t.label, color = if (on) Tonearm.text else Tonearm.dim, fontFamily = Tonearm.font,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, fontSize = 11.sp)
@@ -1311,22 +1259,22 @@ fun TabBar(tab: Tab, onPick: (Tab) -> Unit) {
 
 /** The icon a toast's words call for, and its colour: as the desktop's,
  *  where each place says which. Here the words tell. */
-private fun toastIcon(text: String): Pair<String, Color>? {
+private fun toastIcon(text: String): Pair<String, IconTone>? {
     val t = text.lowercase()
     return when {
         t.startsWith("couldn't") || t.startsWith("could not") || t.startsWith("you're offline") ||
-            t.contains("didn't work") || t.contains("failed") -> Icons.warningCircle to Color(0xFFD93036)
-        t.startsWith("liked") || t.contains("liked songs") -> Icons.heart to Color(0xFF12A150)
-        t.contains("plays next") -> Icons.playNext to Color(0xFF08080A)
-        t.contains("to the queue") || t.contains("to queue") -> Icons.addQueue to Color(0xFF08080A)
-        t.startsWith("download") -> Icons.download to Color(0xFF08080A)
-        t.startsWith("removed") || t.startsWith("deleted") -> Icons.trash to Color(0xFF08080A)
-        t.contains("copied") -> Icons.link to Color(0xFF08080A)
-        t.startsWith("mix mode") -> Icons.sparkle to Color(0xFF7C4DFF)
-        t.startsWith("undid") -> Icons.undo to Color(0xFF08080A)
+            t.contains("didn't work") || t.contains("failed") -> Icons.warningCircle to IconTone.Bad
+        t.startsWith("liked") || t.contains("liked songs") -> Icons.heart to IconTone.Good
+        t.contains("plays next") -> Icons.playNext to IconTone.Dark
+        t.contains("to the queue") || t.contains("to queue") -> Icons.addQueue to IconTone.Dark
+        t.startsWith("download") -> Icons.download to IconTone.Dark
+        t.startsWith("removed") || t.startsWith("deleted") -> Icons.trash to IconTone.Dark
+        t.contains("copied") -> Icons.link to IconTone.Dark
+        t.startsWith("mix mode") -> Icons.sparkle to IconTone.Mix
+        t.startsWith("undid") -> Icons.undo to IconTone.Dark
         t.startsWith("added") || t.startsWith("saved") || t.startsWith("made") ||
             t.startsWith("invited") || t.contains("request sent") || t.contains("cleared") ->
-            Icons.checkCircle to Color(0xFF12A150)
+            Icons.checkCircle to IconTone.Good
         else -> null
     }
 }
@@ -1346,7 +1294,7 @@ fun Toast(text: String, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(icon.first, size = 20.sp, filled = icon.first == Icons.heart, color = icon.second)
+            Icon(icon.first, role = IconRole.Control, filled = icon.first == Icons.heart, tone = icon.second)
             Spacer(Modifier.width(10.dp))
         }
         Title(text, size = 14.sp, weight = FontWeight.SemiBold, lines = 3, color = Color(0xFF08080A))
@@ -1753,7 +1701,7 @@ fun SearchBox(
             .padding(start = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.search, color = Tonearm.dim, size = 20.sp)
+        Icon(Icons.search, tone = IconTone.Idle, role = IconRole.Small)
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
@@ -1883,7 +1831,7 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
                 }
             },
         )
-        CornerButton(Icons.chevronLeft, onBack)
+        CornerButton(Icons.left, onBack)
     }
     }
 }

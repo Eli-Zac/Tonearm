@@ -161,14 +161,18 @@ impl App {
                 if page.generation == generation {
                     if let Some(Place::Row(row) | Place::Extra(row)) = page.places.get(id) {
                         if let Some(mut data) = page.rows.row_data(*row) {
-                            if index < data.item.faces.row_count() {
-                                data.item.faces.set_row_data(index, image.clone());
+                            // A new list of faces, not a change to the old one: a row
+                            // on screen kept drawing grey circles until scrolled away.
+                            let mut faces: Vec<Image> = data.item.faces.iter().collect();
+                            if let Some(face) = faces.get_mut(index) {
+                                *face = image.clone();
                             }
+                            data.item.faces = ModelRc::new(VecModel::from(faces));
                             if index == 0 {
                                 data.item.added_by = image;
                                 data.item.has_added_by = true;
-                                page.rows.set_row_data(*row, data);
                             }
+                            page.rows.set_row_data(*row, data);
                         }
                     }
                 }

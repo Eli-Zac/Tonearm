@@ -508,17 +508,17 @@ fun MiniPlayer(
             ) {
                 val away = now.connect || (cast != null && (cast.active >= 0 || cast.connecting))
                 // A little larger than the play button beside it, as Spotify's pair.
-                DeviceIcon(DeviceKind.playing(cast, connect, output), if (away) Tonearm.accent else Tonearm.text, size = 28.dp)
+                DeviceIcon(DeviceKind.playing(cast, connect, output), if (away) IconTone.On else IconTone.Strong)
             }
             // Add to playlist, as tall as the device icon, as Spotify's.
             Box(
                 Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSave),
                 contentAlignment = Alignment.Center,
             ) {
-                SaveCircle(saved, 23.dp)
+                SaveCircle(saved)
             }
             // As tall as Spotify's play button.
-            IconButton(if (now.playing) Icons.pause else Icons.play, size = 23) {
+            IconButton(if (now.playing) Icons.pause else Icons.play) {
                 if (now.playing) controller.pause() else controller.play()
             }
         }
@@ -610,7 +610,7 @@ private fun miniLine(
         casting != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DeviceIcon(DeviceKind.of(casting.kind), Tonearm.accent, size = 13.dp, weight = 2f)
+                    DeviceIcon(DeviceKind.of(casting.kind), IconTone.On, IconRole.Mark, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText((if (cast.connecting) "Connecting to " else "") + casting.name)
                 }
@@ -632,7 +632,7 @@ private fun miniLine(
         output != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DeviceIcon(DeviceKind.HEADPHONES, Tonearm.accent, size = 13.dp, weight = 2f)
+                    DeviceIcon(DeviceKind.HEADPHONES, IconTone.On, IconRole.Mark, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText(output.name)
                 }
@@ -661,11 +661,11 @@ fun PlayerLine(now: NowPlaying) {
 }
 
 @Composable
-fun IconButton(glyph: String, size: Int = 22, onClick: () -> Unit) {
+fun IconButton(glyph: String, role: IconRole = IconRole.Control, onClick: () -> Unit) {
     Box(
-        Modifier.size((size * 1.5f).coerceAtLeast(44f).dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
+        Modifier.size((role.size * 1.5f).coerceAtLeast(44.dp)).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, size = size.sp, filled = true)
+        Icon(glyph, role = role, filled = true)
     }
 }

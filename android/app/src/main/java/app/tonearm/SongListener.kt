@@ -464,7 +464,7 @@ private fun Pill(label: String, primary: Boolean, glyph: String? = null, onClick
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (glyph != null) {
-            Icon(glyph, size = 20.sp, color = Color.White)
+            Icon(glyph, role = IconRole.Small, tone = IconTone.Strong)
             Spacer(Modifier.width(8.dp))
         }
         Text(label, color = Color.White, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp)

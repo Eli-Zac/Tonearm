@@ -182,7 +182,7 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
                     if (art != null) {
                         Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     } else {
-                        Icon(Icons.nowPlaying, size = 26.sp, color = Tonearm.dim)
+                        ArtGlyph(Icons.nowPlaying, box = 64.dp, tone = IconTone.Idle)
                     }
                 }
                 Spacer(Modifier.width(14.dp))

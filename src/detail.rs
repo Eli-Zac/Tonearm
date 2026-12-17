@@ -68,6 +68,10 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
         followed: header.subscribed == Some(true),
         can_like: signed_in && header.liked.is_some() && header.playlist_id.is_some(),
         liked: header.liked == Some(true),
+        // An artist's words have their own About further down.
+        description: if artist { "".into() } else { header.about.as_str().into() },
+        // Liked Music is the user's, but songs come into it by liking them.
+        own: header.editable && header.playlist_id.as_deref().is_some_and(|id| id != "LM"),
         ..PageHeader::default()
     }
 }

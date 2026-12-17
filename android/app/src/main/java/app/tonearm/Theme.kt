@@ -6,33 +6,34 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 
-/** The desktop app's look, from `Theme` in ui/app.slint. Keep the two the
- *  same: change a colour there, change it here. */
+/** The desktop app's look, from `Theme` in ui/app.slint. The base colours
+ *  come from assets/icons/icons.json (Palette), which both apps read; keep
+ *  the rest the same as the desktop's. */
 object Tonearm {
     /** Every button's shape, with words or an icon, and every chip: corners
      *  a quarter of its height, as the desktop's, so short and tall ones
      *  look the same. Circles only for what is round itself (a profile
      *  picture, a filled round button). */
     val iconShape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 25)
-    val bg = Color(0xFF08080A)
+    val bg = Palette.bg
     val island = Color(0xFF131316)
     val raised = Color(0xFF1C1C21)
     val hover = Color(0x12FFFFFF)
     val line = Color(0x14FFFFFF)
-    val text = Color(0xFFF5F5F7)
-    val dim = Color(0xFF9C9CA6)
-    val faint = Color(0x59FFFFFF)
-    val accent = Color(0xFFFF4F6D)
+    val text = Palette.text
+    val dim = Palette.dim
+    val faint = Palette.faint
+    val accent = Palette.accent
     val radius = 14.dp
     /** Every button with words on it, as the desktop's Theme.button-radius.
      *  Icon-only buttons stay round. */
@@ -85,82 +86,41 @@ object Tonearm {
     )
 }
 
-/** Phosphor icons, the desktop's own font files and code points (`Icons`
- *  in ui/app.slint). Only the glyphs the desktop uses are in the fonts. */
-object Icons {
-    val regular = FontFamily(Font(R.font.phosphor))
-    val fill = FontFamily(Font(R.font.phosphor_fill))
-
-    const val play = ""
-    const val pause = ""
-    const val prev = ""
-    const val next = ""
-    const val shuffle = ""
-    const val repeat = ""
-    const val repeatOne = ""
-    const val heart = ""
-    const val home = ""
-    const val explore = ""
-    const val library = ""
-    const val search = ""
-    const val back = ""
-    const val down = ""
-    const val queue = ""
-    const val lyrics = ""
-    const val dots = ""
-    const val radio = ""
-    const val nowPlaying = ""
-    const val playNext = ""
-    const val addQueue = ""
-    const val artist = ""
-    const val album = ""
-    /** Filled only: the transport's skip buttons, two triangles each way. */
-    const val rewind = ""
-    const val fastForward = ""
-    const val open = ""
-    const val trash = ""
-    const val download = ""
-    const val recent = ""
-    const val settings = "\ue270"
-    /** Edit playlist: Phosphor's pencil-simple, added to the cut-down font. */
-    const val edit = "\ue3b4"
-    const val right = "\ue13a"
-    /** A page's back button: a thin chevron. */
-    const val chevronLeft = "\ue138"
-    const val speakerHigh = "\ue44a"
-    // A puzzle piece: the apps Tonearm plugs into.
-    const val connections = "\ue596"
-    const val sparkle = "\ue6a2"
-    /** For the toasts: done, a problem, a copied link, undone. */
-    const val checkCircle = "\ue184"
-    const val warningCircle = "\ue4e2"
-    const val link = "\ue2e2"
-    const val undo = "\ue038"
-    /** The sleep timer. */
-    const val moon = "\ue330"
-    /** Quick access: pin and unpin. */
-    const val pin = "\ue3e2"
-    /** Fill only: a phone and a computer, for the Tonearm account's devices. */
-    const val mobile = "\ue1e0"
-    const val desktop = "\ue560"
-}
-
+/** One of the Icons glyphs at its role's size and in its tone's colour
+ *  (assets/icons/icons.json): the one place the icon font is set, so an
+ *  icon looks the same wherever it shows. Sized in dp, so the phone's font
+ *  size leaves icons as they are. */
 @Composable
 fun Icon(
     glyph: String,
     modifier: Modifier = Modifier,
-    size: TextUnit = 22.sp,
-    color: Color = Tonearm.text,
+    role: IconRole = IconRole.Control,
+    tone: IconTone = IconTone.Strong,
     filled: Boolean = false,
+    shadow: Shadow? = null,
 ) {
+    Glyph(glyph, role.size, modifier, tone.color, filled, shadow)
+}
+
+/** A glyph drawn as part of a picture, as a placeholder's: sized from the
+ *  picture, `box` across, rather than by a role. */
+@Composable
+fun ArtGlyph(glyph: String, box: Dp, modifier: Modifier = Modifier, tone: IconTone = IconTone.Strong, filled: Boolean = false) {
+    Glyph(glyph, box * 0.4f, modifier, tone.color, filled, null)
+}
+
+@Composable
+private fun Glyph(glyph: String, size: Dp, modifier: Modifier, color: Color, filled: Boolean, shadow: Shadow?) {
+    val sp = with(LocalDensity.current) { size.toSp() }
     Text(
         glyph,
         modifier = modifier,
         style = TextStyle(
             fontFamily = if (filled) Icons.fill else Icons.regular,
-            fontSize = size,
+            fontSize = sp,
             color = color,
-            lineHeight = size,
+            lineHeight = sp,
+            shadow = shadow,
         ),
     )
 }

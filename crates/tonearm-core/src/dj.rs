@@ -1416,6 +1416,35 @@ pub fn mixed_playlists() -> HashSet<String> {
     all
 }
 
+/// Whether a playlist mixes as it plays: mix mode on, or a Tonearm DJ mix.
+pub fn is_mixed(id: &str) -> bool {
+    is_dj(id) || library::is_mixed(id)
+}
+
+/// A playlist's line under its name once it mixes, as Spotify words a
+/// mixed playlist: "Playlist • Eli" becomes "Mixed playlist • Eli". None
+/// for anything that isn't a playlist with mix mode on, so every list,
+/// the library and the side menu can say it the same way.
+pub fn mixed_subtitle(item: &crate::innertube::model::Item) -> Option<String> {
+    if item.video_id.is_some() {
+        return None;
+    }
+    let id = item.browse_id.as_deref().or(item.playlist_id.as_deref())?;
+    let playlist = item.kind == crate::innertube::model::Kind::Playlist
+        || id.starts_with("VL")
+        || id.starts_with(crate::spotify::PREFIX)
+        || is_dj(id);
+    if !playlist || !is_mixed(id) {
+        return None;
+    }
+    let line = item.subtitle.trim();
+    Some(match line.strip_prefix("Playlist") {
+        Some(rest) => format!("Mixed playlist{rest}"),
+        None if line.is_empty() => "Mixed playlist".to_string(),
+        None => format!("Mixed playlist • {line}"),
+    })
+}
+
 /// "Wisp, beabadoobee, Clairo and more": the mix's first artists.
 fn artists(mix: &Mix) -> String {
     let mut names: Vec<String> = Vec::new();

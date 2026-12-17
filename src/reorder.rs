@@ -45,6 +45,8 @@ impl App {
         }
         let Some(header) = self.page.borrow().header.clone() else { return };
         let Some(playlist_id) = header.playlist_id.clone() else { return };
+        // The order is of all the songs, so all of them show.
+        self.clear_find();
         if self.page.borrow().continuation.is_some() {
             self.toast("The rest of the playlist is still loading. Try again in a moment.");
             return;

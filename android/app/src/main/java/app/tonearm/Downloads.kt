@@ -105,7 +105,7 @@ fun DownloadMark(videoId: String) {
     Box(Modifier.padding(start = 8.dp).width(18.dp), contentAlignment = Alignment.Center) {
         val busy = downloads.busy[videoId]
         when {
-            downloads.isSaved(videoId) -> Icon(Icons.download, size = 16.sp, filled = true, color = Tonearm.accent)
+            downloads.isSaved(videoId) -> Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
             busy != null -> DownloadRing(busy, 15.dp)
         }
     }
@@ -129,14 +129,14 @@ fun HeaderDownload(songs: List<Item>, onDownload: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         when {
-            saved == ids.size -> Icon(Icons.download, size = 26.sp, filled = true, color = Tonearm.accent)
+            saved == ids.size -> Icon(Icons.download, role = IconRole.Page, filled = true, tone = IconTone.On)
             busy -> {
                 // Counts the song on its way as part done, so the ring moves
                 // while each one downloads, not only as each lands.
                 val partial = ids.sumOf { (downloads.busy[it] ?: 0f).toDouble() }.toFloat()
                 DownloadRing((saved + partial) / ids.size, 24.dp, 2.5.dp)
             }
-            else -> Icon(Icons.download, size = 26.sp, color = Color(0xB3FFFFFF))
+            else -> Icon(Icons.download, role = IconRole.Page, tone = IconTone.Idle)
         }
     }
 }
@@ -151,7 +151,7 @@ fun DownloadsTile(size: Dp, shape: Shape = Tonearm.artShape(size)) {
         ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.download, size = (size.value * 0.46f).sp, filled = true, color = Tonearm.text)
+        ArtGlyph(Icons.download, box = size, filled = true, tone = IconTone.Art)
     }
 }
 
@@ -247,7 +247,7 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
                 .background(Color(0x9908080A)).clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.back, size = 20.sp)
+            Icon(Icons.back, role = IconRole.Nav)
         }
     }
 }

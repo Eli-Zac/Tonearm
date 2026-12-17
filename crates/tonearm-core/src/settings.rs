@@ -307,6 +307,17 @@ pub fn set_cover_pulse(on: bool) {
     let _ = store::save("cover-pulse", if on { "1" } else { "0" });
 }
 
+/// Whether list pages show their songs in the Compact view, a line each,
+/// rather than the List, with their art.
+pub fn list_compact() -> bool {
+    store::load("list-compact").is_some_and(|text| text.trim() == "1")
+}
+
+/// Saves the view list pages show their songs in.
+pub fn set_list_compact(on: bool) {
+    let _ = store::save("list-compact", if on { "1" } else { "0" });
+}
+
 /// Whether to show a music video now, under `choice`, on a connection that
 /// is (`metered`) or isn't paid by the amount.
 pub fn videos_now(choice: i32, metered: bool) -> bool {

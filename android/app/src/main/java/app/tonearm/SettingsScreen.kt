@@ -247,7 +247,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable
                     Modifier.offset(x = (-8).dp).size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.back, size = 20.sp)
+                    Icon(Icons.back, role = IconRole.Nav)
                 }
                 // One line always: a title too long for it shrinks (to 20sp at
                 // most) rather than wrapping, then ends in an ellipsis.
@@ -277,7 +277,7 @@ fun BackButton(onBack: () -> Unit) {
             .background(Color(0x9908080A)).clickable(onClick = onBack),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.back, size = 20.sp)
+        Icon(Icons.back, role = IconRole.Nav)
     }
 }
 
@@ -461,7 +461,7 @@ internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.
         account is AccountState.Loading -> Bone(Modifier.size(size), shape)
         a != null && a.photo.isNotEmpty() -> Art(a.photo, size, shape)
         else -> Box(Modifier.size(size).clip(shape).background(Color(0x14FFFFFF)), contentAlignment = Alignment.Center) {
-            Icon(Icons.artist, size = (size.value * 0.43f).sp, color = Tonearm.dim)
+            ArtGlyph(Icons.artist, box = size, tone = IconTone.Idle)
         }
     }
 }
@@ -1147,7 +1147,7 @@ internal fun SubpageRow(
             } else if (logo != null) {
                 LogoImage(logo)
             } else if (icon != null) {
-                Icon(icon, size = 20.sp)
+                Icon(icon, role = IconRole.Control)
             }
         }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
@@ -1162,7 +1162,7 @@ internal fun SubpageRow(
                 if (subtitle == null) TextSkeleton(0.55f, 14.dp) else Dim(subtitle, 14.sp)
             }
         }
-        if (trailing != null) trailing() else Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+        if (trailing != null) trailing() else Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 
@@ -1518,7 +1518,7 @@ internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex:
                 modifier = Modifier.widthIn(max = 150.dp),
             )
             Spacer(Modifier.width(10.dp))
-            Icon(Icons.down, size = 14.sp, color = Tonearm.dim)
+            Icon(Icons.down, role = IconRole.Small, tone = IconTone.Idle)
         }
         if (open) {
             ChoicePicker(title, null, options, selected, onDismiss = { open = false }) {
@@ -1573,7 +1573,7 @@ private fun ChoiceSetting(
                 color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
             )
         }
-        Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
     if (open) {
         ChoicePicker(title, about, options, selected, onDismiss = { open = false }) {

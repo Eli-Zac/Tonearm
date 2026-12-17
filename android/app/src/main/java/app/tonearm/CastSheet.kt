@@ -81,15 +81,15 @@ object DeviceKind {
     }
 }
 
-/** A device's icon, at the icon font's line weight (1.5 units of 24) unless
- *  `weight` says otherwise. */
+/** A device's icon, at its role's size like a glyph and the icon font's line
+ *  weight (1.5 units of 24) unless `weight` says otherwise. */
 @Composable
-fun DeviceIcon(kind: Int, color: Color, size: Dp = 22.dp, weight: Float = 1.5f, modifier: Modifier = Modifier) {
+fun DeviceIcon(kind: Int, tone: IconTone, role: IconRole = IconRole.Control, weight: Float = 1.5f, modifier: Modifier = Modifier) {
     val path = remember(kind) { PathParser().parsePathString(DeviceKind.shape(kind)).toPath() }
-    Canvas(modifier.size(size)) {
+    Canvas(modifier.size(role.size)) {
         val s = this.size.width / 24f
         scale(s, pivot = Offset.Zero) {
-            drawPath(path, color, style = Stroke(weight, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, tone.color, style = Stroke(weight, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -244,7 +244,7 @@ private fun CastLine(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DeviceIcon(kind, if (active) Tonearm.accent else Tonearm.dim, weight = 1.6f)
+        DeviceIcon(kind, if (active) IconTone.On else IconTone.Idle, weight = 1.6f)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(
                 title, size = 14.sp,
@@ -276,7 +276,7 @@ private fun Volume(level: Float, onChange: (Float) -> Unit) {
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.speakerHigh, size = 20.sp, color = Tonearm.dim)
+        Icon(Icons.speakerHigh, role = IconRole.Control, tone = IconTone.Idle)
         Box(
             Modifier
                 .weight(1f)

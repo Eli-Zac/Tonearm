@@ -26,7 +26,6 @@ import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -62,8 +61,13 @@ private class RubberOverscroll : OverscrollEffect {
     // at its end, rather than scrolling it.
     private var stretching = false
 
+    private val pulled get() = pullX.floatValue != 0f || pullY.floatValue != 0f
+
+    // Only a stretch the finger holds counts. While this is true the list
+    // takes every touch to catch itself, so a tap during the ease back
+    // never reached the row under it. A drag still catches the list.
     override val isInProgress: Boolean
-        get() = pullX.floatValue != 0f || pullY.floatValue != 0f
+        get() = pulled && settling.none { it.isActive }
 
     override fun applyToScroll(
         delta: Offset,
@@ -92,29 +96,36 @@ private class RubberOverscroll : OverscrollEffect {
     override suspend fun applyToFling(velocity: Velocity, performFling: suspend (Velocity) -> Velocity) {
         val back = (pullX.floatValue != 0f && velocity.x * pullX.floatValue < 0f) ||
             (pullY.floatValue != 0f && velocity.y * pullY.floatValue < 0f)
-        coroutineScope {
-            // Let go of a stretch, unless flicked back into the list, it
-            // springs back at once: handed to the list's fling first, it stood
-            // still a frame while the fling found it could go no further.
-            // Otherwise the list flings, and a stretch left from a bounce the
-            // finger caught eases away meanwhile.
-            val left = if (stretching && isInProgress && !back) {
-                velocity
-            } else {
-                if (isInProgress) {
-                    val now = System.nanoTime()
-                    settling = listOf(launch { settle(pullX, 0f, now) }, launch { settle(pullY, 0f, now) })
-                }
-                velocity - performFling(velocity)
-            }
-            val since = System.nanoTime()
-            stop()
-            if (!isInProgress && left == Velocity.Zero) return@coroutineScope
-            val jobs = listOf(launch { settle(pullX, left.x, since) }, launch { settle(pullY, left.y, since) })
-            settling = jobs
-            jobs.forEach { it.join() }
-            if (settling === jobs) settling = emptyList()
+        // Let go of a stretch, unless flicked back into the list, it
+        // springs back at once: handed to the list's fling first, it stood
+        // still a frame while the fling found it could go no further.
+        // Otherwise the list flings, and a stretch left from a bounce the
+        // finger caught eases away meanwhile.
+        val left = if (stretching && pulled && !back) {
+            velocity
+        } else {
+            if (pulled) springHome(Velocity.Zero)
+            velocity - performFling(velocity)
         }
+        // Not waited for: the list counts as scrolling until this returns.
+        if (pulled || left != Velocity.Zero) springHome(left)
+    }
+
+    private fun springHome(speed: Velocity) {
+        stop()
+        if (!rubber.isAttached) return letGo()
+        val since = System.nanoTime()
+        settling = listOf(
+            rubber.coroutineScope.launch { settle(pullX, speed.x, since) },
+            rubber.coroutineScope.launch { settle(pullY, speed.y, since) },
+        )
+    }
+
+    /** Back in place at once, when the list leaves the screen mid-ease. */
+    private fun letGo() {
+        stop()
+        pullX.floatValue = 0f
+        pullY.floatValue = 0f
     }
 
     private fun stop() {
@@ -158,18 +169,23 @@ private class RubberOverscroll : OverscrollEffect {
         if (job?.isActive != false) pull.floatValue = 0f
     }
 
-    override val node: DelegatableNode = RubberNode(
+    private val rubber = RubberNode(
         x = { band(pullX.floatValue, width) },
         y = { band(pullY.floatValue, height) },
         measured = { w, h -> width = w; height = h },
+        gone = ::letGo,
     )
+    override val node: DelegatableNode get() = rubber
 }
 
 private class RubberNode(
     private val x: () -> Float,
     private val y: () -> Float,
     private val measured: (Float, Float) -> Unit,
+    private val gone: () -> Unit,
 ) : Modifier.Node(), LayoutModifierNode {
+    override fun onDetach() = gone()
+
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
         val placeable = measurable.measure(constraints)
         measured(

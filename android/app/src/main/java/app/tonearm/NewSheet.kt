@@ -66,7 +66,7 @@ fun NewSheet(signedIn: Boolean, onMix: () -> Unit = {}, onPlaylist: (Boolean) ->
             if (signedIn) "Pick artists and get a mix" else "Sign in to YouTube Music first",
             ready = signedIn,
             onPick = onMix,
-        ) { Icon(Icons.radio, size = 26.sp) },
+        ) { Icon(Icons.radio, role = IconRole.Control) },
     )
     Column(
         Modifier
@@ -205,7 +205,7 @@ internal fun PickerField(label: String, value: String, wrong: Boolean = false, o
             Dim(label, 12.sp)
             Title(value, size = 16.sp, weight = FontWeight.Normal)
         }
-        Icon(Icons.down, size = 20.sp)
+        Icon(Icons.down, role = IconRole.Small)
     }
 }
 

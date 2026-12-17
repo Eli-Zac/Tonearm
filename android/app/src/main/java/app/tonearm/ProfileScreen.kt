@@ -331,7 +331,7 @@ private fun ArtistRank(rank: Int, artist: TopArtist, onClick: () -> Unit) {
             Modifier.padding(start = 12.dp).size(32.dp).clip(CircleShape).background(Color(0x14FFFFFF)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.artist, size = 14.sp, color = Tonearm.dim)
+            Icon(Icons.artist, role = IconRole.Mark, tone = IconTone.Idle)
         }
         Title(artist.name, size = 15.sp, modifier = Modifier.weight(1f).padding(start = 12.dp))
     }

@@ -742,7 +742,46 @@ pub fn mixed_playlists() -> std::collections::HashSet<String> {
         .unwrap_or_default()
 }
 
+/// The playlists with mix mode on, read once and kept until one changes,
+/// for [`is_mixed`] to answer every row of a page without the database.
+fn mixed_kept() -> &'static std::sync::Mutex<Option<std::collections::HashSet<String>>> {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Option<std::collections::HashSet<String>>>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(Default::default)
+}
+
+/// Whether a playlist has mix mode on, by any form of its id: its page
+/// ("VLPL…"), the playlist ("PL…"), or a Spotify playlist's. The setting
+/// syncs with the account, so this is the same on every device signed in.
+pub fn is_mixed(id: &str) -> bool {
+    let bare = id.strip_prefix("VL").unwrap_or(id);
+    let mut kept = mixed_kept().lock().unwrap();
+    let set = kept.get_or_insert_with(mixed_playlists);
+    set.contains(bare) || set.contains(&format!("VL{bare}"))
+}
+
+/// Mix mode on or off for a playlist in [`is_mixed`]'s answers at once,
+/// before [`set_playlist_mix`] has written it, so rows drawn meanwhile
+/// already say so.
+pub fn note_mixed(playlist_id: &str, on: bool) {
+    let bare = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    if let Some(set) = mixed_kept().lock().unwrap().as_mut() {
+        if on {
+            set.insert(playlist_id.to_string());
+        } else {
+            set.remove(bare);
+            set.remove(&format!("VL{bare}"));
+        }
+    }
+}
+
 pub fn set_playlist_mix(playlist_id: &str, on: bool) {
+    write_playlist_mix(playlist_id, on);
+    // Read afresh next time, now the database has it: cleared any earlier,
+    // a read in between kept the old answer.
+    *mixed_kept().lock().unwrap() = None;
+}
+
+fn write_playlist_mix(playlist_id: &str, on: bool) {
     let guard = db();
     let Some(db) = guard.as_ref() else {
         return;

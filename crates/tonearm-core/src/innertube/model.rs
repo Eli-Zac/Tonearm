@@ -12,7 +12,7 @@ pub enum Kind {
     Other,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub kind: Kind,
     pub title: String,

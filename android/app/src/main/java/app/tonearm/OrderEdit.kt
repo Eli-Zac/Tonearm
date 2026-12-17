@@ -143,7 +143,7 @@ fun OrderBar(edit: OrderEdit, bottom: Dp, modifier: Modifier = Modifier, onDisca
                 .clickable(enabled = canUndo) { edit.drags.removeAt(edit.drags.lastIndex) }
                 .alpha(if (canUndo) 1f else 0.35f),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.undo, size = 20.sp) }
+        ) { Icon(Icons.undo, role = IconRole.Control) }
         Spacer(Modifier.width(4.dp))
         PillButton(if (edit.moved == 0) "Close" else "Discard", modifier = Modifier.alpha(if (edit.saving) 0.35f else 1f)) {
             if (!edit.saving) onDiscard()

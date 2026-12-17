@@ -124,7 +124,7 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
                 Title(now.meta?.title?.toString() ?: "", size = 15.sp)
                 PlayerLine(now)
             }
-            IconButton(if (now.playing) Icons.pause else Icons.play, size = 26) {
+            IconButton(if (now.playing) Icons.pause else Icons.play) {
                 if (now.playing) controller.pause() else controller.play()
             }
         }
@@ -310,9 +310,13 @@ private fun QueueRow(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
-    Row(
-        modifier
-            .fillMaxWidth()
+    // A video shows its frame 16:9, as in search.
+    val wide = song.isVideo || song.cover.contains("i.ytimg.com/vi")
+    ArtRow(
+        song.title,
+        song.artist,
+        art = { PlayingArt(song.cover, 48.dp, Tonearm.artShape(48.dp), playing = current, width = if (wide) 85.dp else 48.dp) },
+        modifier = modifier
             .height(ROW)
             .raisedRow(lifted)
             .then(
@@ -321,18 +325,8 @@ private fun QueueRow(
                 } else Modifier,
             )
             .padding(start = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        current = current,
     ) {
-        // A video shows its frame 16:9, as in search.
-        val wide = song.isVideo || song.cover.contains("i.ytimg.com/vi")
-        PlayingArt(song.cover, 44.dp, Tonearm.artShape(44.dp), playing = current, width = if (wide) 78.dp else 44.dp)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Title(song.title, size = 16.sp, weight = FontWeight.Medium, color = if (current) Tonearm.accent else Tonearm.text)
-            if (song.artist.isNotEmpty()) {
-                Spacer(Modifier.height(3.dp))
-                Dim(song.artist, 14.sp)
-            }
-        }
         // Who added it, as Spotify's Jam marks a guest's song.
         if (adder != null) {
             Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder, 22.dp) }

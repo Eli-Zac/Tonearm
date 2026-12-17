@@ -366,4 +366,4 @@ internal fun MenuEntry(
 /** A menu's row with an icon from the icon font. */
 @Composable
 internal fun MenuEntry(glyph: String, label: String, onClick: () -> Unit) =
-    MenuEntry(label, onClick) { Icon(glyph, size = 22.sp, color = Tonearm.dim) }
+    MenuEntry(label, onClick) { Icon(glyph, role = IconRole.Control, tone = IconTone.Idle) }

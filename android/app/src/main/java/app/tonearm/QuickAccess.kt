@@ -515,7 +515,7 @@ private fun FolderPanel(
             Box(
                 Modifier.size(40.dp).clip(CircleShape).combinedClickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.chevronLeft, size = 20.sp, color = Tonearm.text) }
+            ) { Icon(Icons.left, role = IconRole.Nav, tone = IconTone.Strong) }
             if (renaming) {
                 var name by remember(folder.name) { mutableStateOf(folder.name) }
                 val requester = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -600,7 +600,7 @@ private fun FolderCard(folder: QuickFolder, modifier: Modifier, onOpen: () -> Un
             Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.library, size = 14.sp, color = Color.White)
+            Icon(Icons.library, role = IconRole.Mark, tone = IconTone.Art)
             Spacer(Modifier.width(5.dp))
             Title(folder.name, size = 14.sp, color = Color.White, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
         }
@@ -683,15 +683,14 @@ private fun QuickCard(
             ),
         )
         if (tile.pinned) {
-            // Regular: the fill font is cut down and has no pin. A soft
-            // shadow keeps it seen on a pale cover.
-            Text(
+            // A soft shadow keeps it seen on a pale cover.
+            Icon(
                 Icons.pin,
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                style = TextStyle(
-                    fontFamily = Icons.regular, fontSize = 18.sp, lineHeight = 18.sp, color = Color.White,
-                    shadow = Shadow(Color(0x99000000), blurRadius = 6f),
-                ),
+                Modifier.align(Alignment.TopEnd).padding(8.dp),
+                role = IconRole.Small,
+                tone = IconTone.Art,
+                filled = true,
+                shadow = Shadow(Color(0x99000000), blurRadius = 6f),
             )
         }
         Row(
@@ -700,7 +699,7 @@ private fun QuickCard(
         ) {
             Title(item.title, size = 14.sp, color = Color.White, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
             // The arrow says it opens a list; a song plays, so has none.
-            if (item.videoId == null) Icon(Icons.right, size = 16.sp, color = Color.White)
+            if (item.videoId == null) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Art)
         }
     }
 }

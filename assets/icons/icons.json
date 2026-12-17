@@ -1,0 +1,599 @@
+{
+  "about": [
+    "Every icon both apps draw, the sizes they draw them at (sizes) and the",
+    "colours (palette, tones). The Windows build's crates/tonearm-ui/build.rs",
+    "makes ui/icons.slint from this file, and the Android build's generateIcons",
+    "task makes IconTable.kt; an icon takes a role and a tone, never a size or",
+    "colour of its own, and both builds refuse one that does. The icon fonts",
+    "are cut from Phosphor 2.1 (Phosphor.ttf, Phosphor-Fill.ttf here) by",
+    "tools/icon-pass/build_fonts.py, so each holds the glyphs listed here in",
+    "the weights listed. After changing glyphs, run that script."
+  ],
+  "sizes": {
+    "about": [
+      "The font size of each role, in px on Windows and dp on Android.",
+      "Phosphor inks about 81% of its size, Spotify's icons about 90% of",
+      "their box, so each size is the ink Spotify's icon has there (measured",
+      "on its phone and desktop apps, December 2026) divided by 0.81.",
+      "Spotify's desktop app keeps its controls at 16 px in every window",
+      "size and in full screen, where its phone app draws them at 24 dp."
+    ],
+    "mark": {
+      "windows": 15,
+      "android": 15,
+      "use": "a glyph in a line of text: the pin, download and sort marks; ink 12"
+    },
+    "small": {
+      "windows": 18,
+      "android": 18,
+      "use": "chips, column headers, menu rows on Windows, a field's glyph, a row's chevron; ink 14.6"
+    },
+    "secondary": {
+      "windows": 20,
+      "android": 21,
+      "use": "a button beside or under bigger ones: Now playing's row under the controls (lyrics, sleep timer, device, queue); ink 17 on Android, as Spotify's"
+    },
+    "control": {
+      "windows": 20,
+      "android": 26,
+      "use": "buttons: the player's, a row's, a sheet's or dialog's, play in a disc, the side menu on Windows; ink 16 on Windows, 21 on Android"
+    },
+    "nav": {
+      "windows": 26,
+      "android": 26,
+      "use": "navigation: the phone's tab bar and a page's actions there, search, the side menu's step up, like beside Now playing's title on Windows; ink 21"
+    },
+    "page": {
+      "windows": 35,
+      "android": 26,
+      "use": "a page's own actions, the row beside its play disc: shuffle, Mix, save, download, more; ink 28 on Windows as Spotify's desktop app, the phone's as nav"
+    },
+    "transport": {
+      "windows": 20,
+      "android": 30,
+      "use": "Now playing's skip and mode buttons: as big as the phone's screen allows, the player bar's size on Windows; ink 24 on Android"
+    },
+    "play": {
+      "windows": 20,
+      "android": 52,
+      "use": "Now playing's play and pause, bare and bigger than the buttons beside it on the phone; the player bar's on Windows"
+    }
+  },
+  "metrics": {
+    "about": [
+      "Where each font draws, as parts of its size, from the font files: the icon",
+      "font's baseline and the middle of its glyphs, and the text font's line",
+      "(Figtree) and its capitals. An icon beside a label is placed from these,",
+      "so the middle of its glyph meets the middle of the label's capitals."
+    ],
+    "icon": {
+      "ascent": 0.9375,
+      "descent": 0.0625,
+      "middle": 0.4375
+    },
+    "text": {
+      "ascent": 0.95,
+      "descent": 0.25,
+      "cap": 0.7
+    }
+  },
+  "palette": {
+    "about": [
+      "Both apps' base colours: the Windows build's Theme and the Android build's Tonearm",
+      "read these, and the icon tones below are made of them."
+    ],
+    "bg": "#08080a",
+    "text": "#f5f5f7",
+    "dim": "#9c9ca6",
+    "faint": "#ffffff59",
+    "accent": "#ff4f6d",
+    "white": "#ffffff",
+    "good": "#12a150",
+    "bad": "#d93036",
+    "mix": "#7c4dff"
+  },
+  "tones": {
+    "about": [
+      "The colour an icon takes, by what it is showing, as a role sets its size: an icon",
+      "never takes a colour of its own, so the same state looks the same everywhere."
+    ],
+    "idle": {
+      "color": "dim",
+      "use": "a button or mark at rest; on Windows it lights to strong under the mouse"
+    },
+    "strong": {
+      "color": "text",
+      "use": "the main action, the page or tab you are on, an icon beside white words"
+    },
+    "on": {
+      "color": "accent",
+      "use": "a mode or panel that is on, a song saved, a device playing"
+    },
+    "off": {
+      "color": "faint",
+      "use": "not available right now, or a column not sorted by"
+    },
+    "art": {
+      "color": "white",
+      "use": "on a cover, picture or video"
+    },
+    "dark": {
+      "color": "bg",
+      "use": "on an accent or light fill: the play disc, a chosen chip, a toast"
+    },
+    "good": {
+      "color": "good",
+      "use": "a toast's mark for something done, such as a like"
+    },
+    "bad": {
+      "color": "bad",
+      "use": "a toast's mark for something that failed"
+    },
+    "mix": {
+      "color": "mix",
+      "use": "a toast's mark for mix mode"
+    }
+  },
+  "glyphs": [
+    {
+      "name": "play",
+      "code": "e3d0",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "shift": {
+        "fill": -16
+      },
+      "note": "fill moved left a little, so the triangle looks centred in a disc"
+    },
+    {
+      "name": "pause",
+      "code": "e39e",
+      "weights": [
+        "fill"
+      ]
+    },
+    {
+      "name": "prev",
+      "code": "e5a4",
+      "weights": [
+        "fill"
+      ]
+    },
+    {
+      "name": "next",
+      "code": "e5a6",
+      "weights": [
+        "fill"
+      ]
+    },
+    {
+      "name": "rewind",
+      "code": "e6a8",
+      "weights": [
+        "fill"
+      ],
+      "shift": {
+        "fill": 8
+      },
+      "note": "two triangles each way, the transport's skip buttons; moved to look centred"
+    },
+    {
+      "name": "fast-forward",
+      "code": "e6a6",
+      "weights": [
+        "fill"
+      ],
+      "shift": {
+        "fill": -16
+      }
+    },
+    {
+      "name": "shuffle",
+      "code": "e422",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "repeat",
+      "code": "e3f6",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "repeat-one",
+      "code": "e3f8",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "heart",
+      "code": "e2a8",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "pin",
+      "code": "e3e2",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "shift": {
+        "fill": -32
+      },
+      "note": "pins to Quick access"
+    },
+    {
+      "name": "home",
+      "code": "e2c2",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "note": "navigation has both weights, so the page open shows fill"
+    },
+    {
+      "name": "explore",
+      "code": "e1c8",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "library",
+      "code": "e758",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "download",
+      "code": "e028",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "settings",
+      "code": "e270",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "edit",
+      "code": "e3b4",
+      "weights": [
+        "regular"
+      ],
+      "note": "pencil-simple"
+    },
+    {
+      "name": "search",
+      "code": "e30c",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "back",
+      "code": "e058",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "left",
+      "code": "e138",
+      "weights": [
+        "regular"
+      ],
+      "note": "a thin chevron: a page's back button"
+    },
+    {
+      "name": "right",
+      "code": "e13a",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "down",
+      "code": "e136",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "arrow-up",
+      "code": "e08e",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "arrow-down",
+      "code": "e03e",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "queue",
+      "code": "e6ac",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "lyrics",
+      "code": "e75c",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "now-playing",
+      "code": "e64c",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "expand",
+      "code": "e0a6",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "collapse",
+      "code": "e09e",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "speaker-high",
+      "code": "e44a",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "speaker-low",
+      "code": "e44c",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "muted",
+      "code": "e45c",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "play-next",
+      "code": "ea1e",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "add-queue",
+      "code": "e2f8",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "artist",
+      "code": "e4c2",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "album",
+      "code": "ecac",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "radio",
+      "code": "e77e",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "trash",
+      "code": "e4a6",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "open",
+      "code": "e092",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "connections",
+      "code": "e596",
+      "weights": [
+        "regular"
+      ],
+      "shift": {
+        "regular": -8
+      },
+      "note": "a puzzle piece: the apps Tonearm plugs into"
+    },
+    {
+      "name": "moon",
+      "code": "e330",
+      "weights": [
+        "regular"
+      ],
+      "note": "the sleep timer"
+    },
+    {
+      "name": "sparkle",
+      "code": "e6a2",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "check-circle",
+      "code": "e184",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "note": "fill: saved, as Add to playlist's tick"
+    },
+    {
+      "name": "check",
+      "code": "e182",
+      "weights": [
+        "regular"
+      ],
+      "note": "the choice made, in a menu of choices"
+    },
+    {
+      "name": "plus",
+      "code": "e3d4",
+      "weights": [
+        "regular"
+      ],
+      "note": "Add songs, on a playlist of the user's own"
+    },
+    {
+      "name": "view-list",
+      "code": "e2f2",
+      "weights": [
+        "regular"
+      ],
+      "note": "list-bullets: a list page's songs as rows with their art"
+    },
+    {
+      "name": "view-compact",
+      "code": "e2f0",
+      "weights": [
+        "regular"
+      ],
+      "note": "list: a list page's songs one line each"
+    },
+    {
+      "name": "circle",
+      "code": "e18a",
+      "weights": [
+        "regular"
+      ],
+      "note": "a playlist not ticked in Add to playlist"
+    },
+    {
+      "name": "add-circle",
+      "code": "e3d6",
+      "weights": [
+        "regular"
+      ],
+      "note": "Add to playlist, before the song is saved"
+    },
+    {
+      "name": "close",
+      "code": "e4f6",
+      "weights": [
+        "regular"
+      ],
+      "scale": {
+        "regular": 1.2
+      },
+      "note": "every close button; Phosphor draws its X at 62% of the size, against 81% for most icons, so it is grown to read as big as the icons beside it"
+    },
+    {
+      "name": "warning-circle",
+      "code": "e4e2",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "link",
+      "code": "e2e2",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "undo",
+      "code": "e038",
+      "weights": [
+        "regular",
+        "fill"
+      ]
+    },
+    {
+      "name": "recent",
+      "code": "e1a0",
+      "weights": [
+        "regular"
+      ]
+    },
+    {
+      "name": "dots",
+      "code": "e204",
+      "weights": [
+        "fill"
+      ],
+      "note": "three solid dots: more"
+    },
+    {
+      "name": "mobile",
+      "code": "e1e0",
+      "weights": [
+        "fill"
+      ],
+      "note": "the Tonearm account's devices"
+    },
+    {
+      "name": "desktop",
+      "code": "e560",
+      "weights": [
+        "fill"
+      ]
+    }
+  ],
+  "shapes": {
+    "about": "Marks Phosphor has none of: SVG paths, filled even-odd, in a box `box` units across that their ink fills 81% of, as a glyph fills its size, so each is drawn at its role size like a glyph.",
+    "mixed": {
+      "box": 14.81,
+      "note": "a playlist with mix mode on, as Spotify's: a rounded square with two mixer sliders cut out, the left knob low, the right one high; the sliders wind against the square so they cut out under either fill rule",
+      "path": "M 3.405 1.405 L 11.405 1.405 A 2 2 0 0 1 13.405 3.405 L 13.405 11.405 A 2 2 0 0 1 11.405 13.405 L 3.405 13.405 A 2 2 0 0 1 1.405 11.405 L 1.405 3.405 A 2 2 0 0 1 3.405 1.405 Z M 5.005 3.905 L 5.005 7.805 L 4.005 7.805 L 4.005 9.405 L 5.005 9.405 L 5.005 10.905 L 6.005 10.905 L 6.005 9.405 L 7.005 9.405 L 7.005 7.805 L 6.005 7.805 L 6.005 3.905 Z M 8.805 3.905 L 8.805 5.405 L 7.805 5.405 L 7.805 7.005 L 8.805 7.005 L 8.805 10.905 L 9.805 10.905 L 9.805 7.005 L 10.805 7.005 L 10.805 5.405 L 9.805 5.405 L 9.805 3.905 Z"
+    },
+    "mix": {
+      "box": 8.64,
+      "note": "the two sliders alone: a page's Mix button",
+      "path": "M 1.92 0.82 L 2.92 0.82 L 2.92 4.72 L 3.92 4.72 L 3.92 6.32 L 2.92 6.32 L 2.92 7.82 L 1.92 7.82 L 1.92 6.32 L 0.92 6.32 L 0.92 4.72 L 1.92 4.72 Z M 5.72 0.82 L 6.72 0.82 L 6.72 2.32 L 7.72 2.32 L 7.72 3.92 L 6.72 3.92 L 6.72 7.82 L 5.72 7.82 L 5.72 3.92 L 4.72 3.92 L 4.72 2.32 L 5.72 2.32 Z"
+    }
+  }
+}

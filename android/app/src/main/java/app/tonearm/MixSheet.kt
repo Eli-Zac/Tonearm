@@ -478,7 +478,7 @@ fun MixSheet(
                         ) {
                             // Auto carries the sparkle, as on the desktop.
                             if (index == 0) {
-                                Icon(Icons.sparkle, size = 14.sp, color = if (selected) Color(0xFF08080A) else Tonearm.accent)
+                                Icon(Icons.sparkle, role = IconRole.Mark, tone = if (selected) IconTone.Dark else IconTone.On)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Title(
@@ -552,7 +552,7 @@ private fun PreviewButton(previewing: Boolean, starting: Boolean, loading: Boole
             contentAlignment = Alignment.Center,
         ) {
             if (previewing) Box(Modifier.size(11.dp).clip(Tonearm.tagShape).background(Color.White))
-            else Icon(Icons.play, size = 16.sp, filled = true, color = Color.White)
+            else Icon(Icons.play, role = IconRole.Small, filled = true, tone = IconTone.Strong)
         }
     }
 }
