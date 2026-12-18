@@ -149,6 +149,46 @@ pub fn drag_step(
     if beat > 0.0 { beat } else { FREE_STEP }
 }
 
+/// Seconds of the song going out a transition's preview plays before the mix.
+pub const PREVIEW_LEAD: f64 = 5.0;
+
+/// Where a transition's preview starts and what the editor's picture of it
+/// holds, the same on both apps.
+pub struct PreviewRun {
+    /// Where the mix starts in the song going out, in seconds.
+    pub out_start: f64,
+    /// Where the preview starts in it, `PREVIEW_LEAD` earlier.
+    pub start: f64,
+    pub in_from: f64,
+    pub in_speed: f64,
+    /// The picture's span, in seconds of the transition.
+    pub left: f64,
+    pub right: f64,
+}
+
+/// Plans `chosen` as the player will, voices and all, so the preview
+/// starts just before the mix it plays.
+pub fn preview_run(
+    chosen: Settings,
+    out: Option<&Analysis>,
+    length: f64,
+    inn: Option<&Analysis>,
+    mix_length: f64,
+    voices: Option<&transition::Voices>,
+) -> PreviewRun {
+    let plan = transition::plan_with(chosen, out, length, inn, mix_length, voices);
+    let out_start = plan.out_at.unwrap_or(length - plan.length);
+    let picture = picture_data(&plan, length, out, inn, drag_step(&chosen, out, length, inn, mix_length, false));
+    PreviewRun {
+        out_start,
+        start: (out_start - PREVIEW_LEAD).max(0.0),
+        in_from: plan.in_from,
+        in_speed: picture.in_speed,
+        left: picture.left,
+        right: picture.right,
+    }
+}
+
 pub fn editor_data(
     settings: Settings,
     saved: Settings,

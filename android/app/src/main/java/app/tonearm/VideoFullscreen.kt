@@ -17,7 +17,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -446,9 +445,10 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
     // the connection and the decoder.
     var sharperShown by remember(sharper) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        val picture = Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = landscape)
-        if (!sharperShown) VideoCover(stream, core, picture)
-        sharper?.let { VideoCover(it, core, picture, onShown = { sharperShown = true }) }
+        // Whole on the black, in the video's own shape.
+        val picture = Modifier.fillMaxSize()
+        if (!sharperShown) VideoCover(stream, core, picture, fit = true)
+        sharper?.let { VideoCover(it, core, picture, onShown = { sharperShown = true }, fit = true) }
         // The line being sung, centred along the foot, as on the desktop:
         // no box, the foot of the picture darkens behind it instead. It
         // rises over the controls while they show.

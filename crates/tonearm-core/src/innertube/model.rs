@@ -55,6 +55,25 @@ pub struct Item {
     /// Why it was picked for you, as YouTube Music's app words it under a
     /// daily discover card: "Sounds like Rendezvous by Don Toliver".
     pub because: String,
+    /// A podcast episode on its show's page, drawn as Spotify draws one:
+    /// its description under the title, then its date and length.
+    pub episode: bool,
+    /// The episode's description, on one line (the rows cut it to two).
+    pub about: String,
+}
+
+impl Item {
+    /// An episode's line under its description: "1.9K views • Aug 31,
+    /// 2019 • 44 min".
+    pub fn episode_line(&self) -> String {
+        self.subtitle
+            .split(" • ")
+            .filter(|p| *p != "Episode")
+            .chain(Some(self.duration.as_str()))
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" • ")
+    }
 }
 
 /// A song's vote on a collaborative playlist: its count, how this user

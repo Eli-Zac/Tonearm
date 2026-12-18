@@ -84,6 +84,18 @@ pub struct Item {
     /// has the mark alone: the words take too much room there.
     #[uniffi(default = "")]
     pub card_line: String,
+    /// A podcast episode on its show's page, drawn as Spotify draws one.
+    #[uniffi(default = None)]
+    pub episode: Option<Episode>,
+}
+
+/// What an episode's row shows under its title.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct Episode {
+    /// Its description, cut to two lines by the row.
+    pub about: String,
+    /// "1.9K views • Aug 31, 2019 • 44 min".
+    pub line: String,
 }
 
 /// A chart song's move, marked beside its rank.
@@ -288,6 +300,7 @@ pub fn item(i: &model::Item) -> Item {
         title: i.title.clone(),
         mixed: mixed.is_some(),
         card_line: if mixed.is_some() { i.subtitle.clone() } else { String::new() },
+        episode: i.episode.then(|| Episode { about: i.about.clone(), line: i.episode_line() }),
         subtitle: mixed.unwrap_or_else(|| i.subtitle.clone()),
         thumb: art(&i.thumb, 544),
         duration: i.duration.clone(),

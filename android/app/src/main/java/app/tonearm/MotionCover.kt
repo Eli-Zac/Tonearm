@@ -4,8 +4,10 @@ import android.net.Uri
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -121,6 +123,8 @@ fun VideoCover(
     failed: () -> Unit = {},
     /** Its first frame is drawn: the cover can take the video's shape. */
     onShown: () -> Unit = {},
+    /** Whole in the box (fullscreen), not filling it and cropped (the cover). */
+    fit: Boolean = false,
 ) {
     val context = LocalContext.current
     var attempt by remember(stream.url) { mutableStateOf(0) }
@@ -203,12 +207,38 @@ fun VideoCover(
         tween(450, easing = FastOutSlowInEasing),
         label = "video",
     )
-    PlayerSurface(
-        player,
-        modifier = modifier.graphicsLayer { this.alpha = alpha },
-        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-    )
+    // The picture keeps the video's own shape in the box it is given: it
+    // fills the box and crops what overflows (the cover), or sits whole
+    // inside it (fullscreen). A surface alone stretches to the box.
+    var aspect by remember(player) { mutableFloatStateOf(aspectOf(player.videoSize) ?: (16f / 9f)) }
+    DisposableEffect(player) {
+        val sized = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                aspectOf(videoSize)?.let { aspect = it }
+            }
+        }
+        player.addListener(sized)
+        onDispose { player.removeListener(sized) }
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier.clipToBounds().graphicsLayer { this.alpha = alpha },
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        val boxAspect = maxWidth / maxHeight
+        val wider = if (fit) aspect > boxAspect else aspect < boxAspect
+        val width = if (wider) maxWidth else maxHeight * aspect
+        val height = if (wider) maxWidth / aspect else maxHeight
+        PlayerSurface(
+            player,
+            modifier = Modifier.requiredSize(width, height),
+            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+        )
+    }
 }
+
+/** A decoded picture's width over its height, or None before the size is known. */
+private fun aspectOf(size: androidx.media3.common.VideoSize): Float? =
+    if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else null
 
 /**
  * The music video's player, shared by the cover and the fullscreen view so

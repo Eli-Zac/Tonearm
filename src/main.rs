@@ -326,6 +326,8 @@ enum Target {
     FixCover { video_id: [u8; 11] },
     /// A playlist's picture in Add to playlist: the list is drawn again.
     SaveTo { generation: u64 },
+    /// The song's cover in a fullscreen video's info card.
+    VideoInfo { generation: u64 },
 }
 
 /// The entries Quick access shows in the side menu.
@@ -534,6 +536,8 @@ struct LyricsState {
     synced: bool,
     /// Start, end, vertical offset and line number of every focusable row.
     rows: Vec<(i32, i32, f32, i32)>,
+    /// Start and end of each long wait between lines, which gets the dots.
+    gaps: Vec<(i32, i32)>,
     /// The lyrics as found, to break into rows again when the space for
     /// them changes width.
     found: Option<lyrics::Lyrics>,
@@ -730,6 +734,10 @@ struct App {
     /// Counts songs picked to play, so a music video's song found late only
     /// starts if nothing else was picked meanwhile.
     picks: Cell<u64>,
+    /// Set once a music video has played here and till the Song | Video
+    /// switch goes back to audio: songs that follow play as their music
+    /// video, where a sure one is found, so the video carries on.
+    video_mode: Cell<bool>,
     /// While a Party guest or a Tonearm Connect remote: the other device's
     /// time into the song, whether it plays, and when that was read, for a
     /// music video to keep to. Set each tick; None otherwise.
@@ -1317,6 +1325,12 @@ impl App {
                 }
             }
             Target::Warm => {}
+            Target::VideoInfo { generation } => {
+                if self.player.borrow().generation == generation {
+                    self.ui.set_video_info_art(image);
+                    self.ui.set_video_info_has_art(true);
+                }
+            }
             Target::Hero { generation } => {
                 if self.page.borrow().generation == generation {
                     self.set_hero_art(image);
@@ -1462,6 +1476,8 @@ impl App {
             // one once it is matched.
             pending: item.kind == Kind::Song && item.video_id.is_none(),
             service: service_of(item.browse_id.as_deref(), item.kind == Kind::Playlist),
+            about: item.about.as_str().into(),
+            episode_line: if item.episode { item.episode_line().into() } else { Default::default() },
             ..ItemData::default()
         };
         self.collab_row(&mut data, item, Some(target));
@@ -2832,6 +2848,8 @@ impl App {
                 10 => 248.0,
                 // Library's sign in strip.
                 17 => 104.0,
+                // A podcast's episode.
+                21 => 206.0,
                 // Tonearm DJ's card, shrunk to its strip once made.
                 18 if row.style >= 2 => 72.0,
                 12 => 52.0,
@@ -2857,6 +2875,7 @@ impl App {
                     }
                 }
                 2 | 11 => t.cards += 1,
+                21 => t.episodes += 1,
                 4 => t.heroes += 1,
                 5 => t.abouts += 1,
                 6 => t.columns += 1,
@@ -3102,6 +3121,22 @@ impl App {
                 // picture tells. Numbered album rows draw no art.
                 let videos = searching && shelf.title == "Videos";
                 for (index, item) in shelf.items.into_iter().enumerate() {
+                    // A podcast's episode: a row of its own, its picture 16:9.
+                    if item.episode {
+                        let target = Target::Page { generation, id: next_id };
+                        let mut data = self.item_data(&item, next_id, 0, target.clone());
+                        data.has_art = false;
+                        data.art = Image::default();
+                        if let Some(art) = self.wide_thumb(&item.thumb, 128, target) {
+                            data.art = art;
+                            data.has_art = true;
+                        }
+                        places.push(Place::Row(rows.row_count()));
+                        rows.push(RowData { kind: 21, item: data, ..RowData::default() });
+                        items.push(item);
+                        next_id += 1;
+                        continue;
+                    }
                     // YouTube Music's pick gets a card of its own, with big art.
                     let top = shelf.title == search_results::TOP && index == 0;
                     let wide = item.video_id.is_some()
@@ -4264,6 +4299,9 @@ impl App {
             }
         }
         *self.playing_from.borrow_mut() = from;
+        // A song picked by hand sets the mode for what follows: a video
+        // carries on as videos, a song as songs.
+        self.video_mode.set(items.get(index).is_some_and(innertube::wide_art));
         let first = items.get(index).and_then(|i| i.video_id.clone());
         // Only songs with something to play go in; the place moves with them.
         let index = items.iter().take(index).filter(|i| i.video_id.is_some()).count();
@@ -4421,7 +4459,10 @@ impl App {
         };
         let Some(video_id) = item.video_id.clone() else { return false };
         // A downloaded video plays as it is, with no network.
-        if !innertube::is_video(&item) || offline::local_file(&video_id).is_some() {
+        if !innertube::wide_art(&item) {
+            return self.swap_for_video(index, item, then);
+        }
+        if offline::local_file(&video_id).is_some() {
             return false;
         }
         tonearm_core::song_version::set_metered(music_video::metered());
@@ -4447,8 +4488,37 @@ impl App {
         true
     }
 
+    /// In video mode, puts a song's music video in its place at `index` as
+    /// `swap_for_song` puts a song in a video's: at once when known, else
+    /// looked up on a worker with `then` run after. True only while it looks.
+    fn swap_for_video(self: &Rc<Self>, index: usize, item: Item, then: impl FnOnce(&Rc<App>) + Send + 'static) -> bool {
+        let Some(song_id) = item.video_id.clone() else { return false };
+        tonearm_core::song_version::set_metered(music_video::metered());
+        // Downloaded songs play as they are, with no network.
+        if !self.video_mode.get() || !tonearm_core::song_version::videos_show() || offline::local_file(&song_id).is_some() {
+            return false;
+        }
+        if let Some(known) = tonearm_core::song_version::known_counterpart(&item) {
+            if let Some(video) = known {
+                self.put_song_in(index, &song_id, video);
+            }
+            return false;
+        }
+        let client = self.client.clone();
+        self.api.run(move || {
+            let found = tonearm_core::song_version::counterpart(&client, &item);
+            on_ui(move |app| {
+                if let Some(video) = found {
+                    app.put_song_in(index, &song_id, video);
+                }
+                then(app);
+            });
+        });
+        true
+    }
+
     /// Puts `song` in place of the video `video_id` at `index`, if it is
-    /// still there.
+    /// still there (or a video in place of a song, in video mode).
     fn put_song_in(self: &Rc<Self>, index: usize, video_id: &str, song: Item) {
         let swapped = {
             let mut player = self.player.borrow_mut();
@@ -5797,7 +5867,10 @@ impl App {
         ui.set_fade_artist(ui.get_track_artist());
         ui.set_fade_art(ui.get_track_art());
         ui.set_fade_has_art(ui.get_track_has_art());
-        ui.set_fade_motion(ui.get_track_motion());
+        // Shown as it is now, whole on black or filling the cover.
+        ui.set_fade_square(ui.get_video_square() && ui.get_track_video());
+        // Fullscreen draws only the expanded view's picture.
+        ui.set_fade_motion(if ui.get_video_full() { ui.get_wide_motion() } else { ui.get_track_motion() });
         let motion_on = ui.get_track_motion_on();
         let cover = self.cover.borrow_mut().take();
         let canvas = self.canvas.borrow_mut().take();
@@ -5971,7 +6044,7 @@ impl App {
         // Canvas or moving cover as before.
         let video = {
             let player = self.player.borrow();
-            player.queue.current().filter(|i| innertube::is_video(i)).and_then(|i| i.video_id.clone())
+            player.queue.current().filter(|i| innertube::wide_art(i)).and_then(|i| i.video_id.clone())
         };
         let videos = tonearm_core::settings::videos();
         if let (Some(video_id), Some(resolver)) = (video, self.resolver.clone()) {
@@ -6032,7 +6105,8 @@ impl App {
                 let apple_in_panel = panel == PANEL_ANIMATED && apple.is_some();
                 let apple_in_wide = wide == WIDE_ANIMATED && apple.is_some();
                 if let Some(path) = apple.filter(|_| apple_in_panel || apple_in_wide) {
-                    let motion = app.start_clip(path, animated_art::WIDTH, apple_in_panel, apple_in_wide);
+                    let width = app.cover_width(animated_art::WIDTH, animated_art::MAX_SIDE);
+                    let motion = app.start_clip(path, width, apple_in_panel, apple_in_wide);
                     if apple_in_panel {
                         *app.canvas.borrow_mut() = Some(motion);
                     } else {
@@ -6040,7 +6114,8 @@ impl App {
                     }
                 }
                 if let Some(path) = spotify.filter(|_| panel == PANEL_CANVAS) {
-                    let motion = app.start_clip(path, canvas::WIDTH, true, false);
+                    let width = app.cover_width(canvas::WIDTH, 720);
+                    let motion = app.start_clip(path, width, true, false);
                     *app.canvas.borrow_mut() = Some(motion);
                 }
             });
@@ -6136,17 +6211,34 @@ impl App {
         self.restart_canvas();
     }
 
+    /// How wide to decode a moving cover for the size it is drawn at, in
+    /// pixels: the expanded Now playing's cover is about four fifths of the
+    /// window's short side, the side panel's a fixed share of the screen's
+    /// scale. Never under `floor` (small views keep their cost), never over
+    /// `ceil` (the source's own size). Fixed once a clip starts.
+    fn cover_width(&self, floor: u32, ceil: u32) -> u32 {
+        let window = self.ui.window();
+        let size = window.size();
+        let drawn = if self.ui.get_np_expanded() {
+            size.width.min(size.height) as f32 * 0.8
+        } else {
+            360.0 * window.scale_factor()
+        };
+        (drawn as u32).clamp(floor, ceil.max(floor)) & !1
+    }
+
     /// Plays a music video in the cover's place in both views, in step
     /// with the song of `generation`, and gives the cover the video's shape
     /// once its first frame is in.
     fn start_video(self: &Rc<Self>, stream: resolver::Stream, generation: u64) {
         *self.video.borrow_mut() = Some((stream.clone(), generation));
         // The cover's size, or as big as the stream goes over the whole screen.
-        let width = if self.ui.get_video_full() { 1920 } else { 640 };
+        let width = if self.ui.get_video_full() { 1920 } else { self.cover_width(640, 1280) };
         let id = self.clips.get() + 1;
         self.clips.set(id);
         let status = self.audio.status.clone();
         let remote_time = self.remote_time.clone();
+        let last_heard: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
         // What is heard: the mixer's place, less a Cast's delay. While a
         // Party guest or a Tonearm Connect remote, the other device's place,
         // run on from the last tick (a stale one, over 2 s, counts as none).
@@ -6155,10 +6247,16 @@ impl App {
                 let since = at.elapsed().as_millis() as u64;
                 return (since < 2000).then(|| (if playing { ms + since } else { ms }, playing));
             }
-            (status.generation.load(Ordering::SeqCst) == generation).then(|| {
+            if status.generation.load(Ordering::SeqCst) == generation {
                 let heard = status.position_now_ms().saturating_sub(status.lag_ms.load(Ordering::SeqCst));
-                (heard, status.state.load(Ordering::SeqCst) == audio::PLAYING)
-            })
+                *last_heard.lock().unwrap() = Some((heard, Instant::now()));
+                return Some((heard, status.state.load(Ordering::SeqCst) == audio::PLAYING));
+            }
+            // The engine has moved on to the next song, as at a mix: this
+            // one is still heard fading out, at its own pace, until the
+            // player lets the video go.
+            let (heard, at) = (*last_heard.lock().unwrap())?;
+            Some((heard + at.elapsed().as_millis() as u64, true))
         });
         // Known from the last time it played: the cover takes the video's
         // look at once.
@@ -6195,6 +6293,12 @@ impl App {
                         // Here: the one it took over from can stop.
                         app.handover.borrow_mut().take();
                     } else if !app.handover.borrow().as_ref().is_some_and(|m| m.id == id) {
+                        // The song going out under a mix keeps playing in its
+                        // cover until it has faded.
+                        let fading = app.outgoing.borrow().as_ref().and_then(|o| o.canvas.as_ref()).is_some_and(|m| m.id == id);
+                        if fading {
+                            app.ui.set_fade_motion(Image::from_rgba8(pixels));
+                        }
                         return;
                     }
                     if let Some(square) = square {
@@ -6206,7 +6310,8 @@ impl App {
                     let image = Image::from_rgba8(pixels);
                     // Under fullscreen the side panel's cover can't be seen;
                     // leaving it saves drawing every frame twice.
-                    if !app.ui.get_video_full() {
+                    // Except through a mix, whose pair the screen draws too.
+                    if !app.ui.get_video_full() || app.outgoing.borrow().is_some() {
                         app.ui.set_track_motion(image.clone());
                     }
                     app.ui.set_track_motion_on(true);
@@ -6236,6 +6341,7 @@ impl App {
     fn find_other_version(self: &Rc<Self>, generation: u64) {
         let Some(item) = self.player.borrow().queue.current().cloned() else { return };
         self.ui.set_track_is_video(innertube::wide_art(&item));
+        self.show_video_info(&item, generation);
         if let Some(known) = tonearm_core::song_version::known_counterpart(&item) {
             self.ui.set_track_other(known.is_some());
             return;
@@ -6247,9 +6353,20 @@ impl App {
             on_ui(move |app| {
                 if app.player.borrow().generation == generation {
                     app.ui.set_track_other(found);
+                    app.show_video_info(&item, generation);
                 }
             });
         });
+    }
+
+    /// The cover for a fullscreen video's info card: the song version's, as
+    /// the album has it, once that is known; the playing cover meanwhile.
+    fn show_video_info(self: &Rc<Self>, item: &Item, generation: u64) {
+        let song = tonearm_core::song_version::known_counterpart(item).flatten();
+        let url = song.as_ref().map_or(item.thumb.as_str(), |song| song.thumb.as_str());
+        let art = self.thumb(url, 400, Target::VideoInfo { generation });
+        self.ui.set_video_info_has_art(art.is_some());
+        self.ui.set_video_info_art(art.unwrap_or_default());
     }
 
     /// Song | Video: plays the playing song's other version in its place in
@@ -6266,6 +6383,8 @@ impl App {
         };
         let Some(Some(other)) = tonearm_core::song_version::known_counterpart(&item) else { return };
         let Some(other_id) = other.video_id.clone() else { return };
+        // Choosing a version is choosing the mode for what follows.
+        self.video_mode.set(innertube::wide_art(&other));
         let position = self.audio.status.position_now_ms() as f32 / 1000.0;
         let swapped = {
             let mut player = self.player.borrow_mut();
@@ -6281,6 +6400,12 @@ impl App {
         }
     }
 
+    /// Hides the mouse pointer over the window, or shows it again.
+    fn hide_pointer(&self, hidden: bool) {
+        use slint::winit_030::WinitWindowAccessor;
+        self.ui.window().with_winit_window(|w| w.set_cursor_visible(!hidden));
+    }
+
     /// Puts the music video over the whole screen, or back in the cover's
     /// place: the window goes fullscreen with it, and the video starts
     /// again at the size it is now shown, where it was.
@@ -6289,6 +6414,9 @@ impl App {
             return;
         }
         self.ui.set_video_full(full);
+        if !full {
+            self.hide_pointer(false);
+        }
         #[cfg(windows)]
         fullscreen::set(self.ui.window(), full);
         #[cfg(not(windows))]
@@ -6755,6 +6883,7 @@ impl App {
                 if let Some((start, end)) = gap {
                     let (start, end) = (start as i32, end as i32);
                     state.rows.push((start, end, y, number - 1));
+                    state.gaps.push((start, end));
                     rows.push(LyricRow {
                         kind: 2,
                         start,
@@ -6878,6 +7007,7 @@ impl App {
         self.ui.set_lyrics_source(found.source.into());
         self.ui.set_lyrics_focus(0.0);
         self.ui.set_lyrics_line(-1);
+        self.ui.set_lyrics_gap(-1.0);
         self.ui.set_lyrics_state(2);
 
         // Synced lines blur with distance from the sung one. Draw each
@@ -7143,6 +7273,13 @@ impl App {
             ui.set_lyrics_time(time as i32);
             let lyrics = self.lyrics.borrow();
             let now = time as i32;
+            // How far through a long wait between lines, for the video's dots.
+            let gap = lyrics
+                .gaps
+                .iter()
+                .find(|(start, end)| (*start..*end).contains(&now))
+                .map_or(-1.0, |(start, end)| (now - start) as f32 / (end - start).max(1) as f32);
+            ui.set_lyrics_gap(gap);
             // The focus is the latest row that has started. Rows are in
             // time order, apart from wrapped rows that share one start.
             let started = lyrics
@@ -9596,6 +9733,7 @@ fn main() -> Result<(), slint::PlatformError> {
         video: RefCell::new(None),
         clips: Cell::new(0),
         picks: Cell::new(0),
+        video_mode: Cell::new(false),
         remote_time: Arc::new(Mutex::new(None)),
         page_motion: RefCell::new(None),
         cover_choices: Cell::new(load_cover_choices()),
@@ -9718,6 +9856,19 @@ translate: Cell::new(load_translate()),
     on!(on_item_activated, |app, id| app.activate(id as usize));
     on!(on_item_rested, |app, id| app.item_rested(id as usize));
     on!(on_item_play, |app, id| app.item_play(id as usize));
+    on!(on_episode_download, |app, id| {
+        let item = app.page.borrow().items.get(id as usize).cloned();
+        if let Some(item) = item {
+            app.toggle_download(item);
+        }
+    });
+    on!(on_episode_add, |app, id| {
+        let item = app.page.borrow().items.get(id as usize).cloned();
+        if let Some(item) = item {
+            app.ui.set_save_anchored(false);
+            app.save_to_open(item);
+        }
+    });
     on!(on_lyrics_width_changed, |app| app.rewrap_lyrics());
     on!(on_queue_activated, |app, index| {
         if !app.party_remote_pick(index as usize) && !app.connect_remote_pick(index as usize) {
@@ -9755,6 +9906,7 @@ translate: Cell::new(load_translate()),
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
     on!(on_video_full_asked, |app, full| app.set_video_full(full));
+    on!(on_video_cursor_hidden, |app, hidden| app.hide_pointer(hidden));
     on!(on_switch_version, |app| app.switch_version());
     on!(on_performance_choice_changed, |app, choice| app.set_performance_choice(choice));
     on!(on_backdrop_style_changed, |app, style| app.set_backdrop_style(style));
@@ -10007,6 +10159,10 @@ translate: Cell::new(load_translate()),
         app.disk.run(move || tonearm_core::settings::set_cover_pulse(on));
         app.sync_settings_soon();
     });
+    on!(on_video_info_changed, |app, on| {
+        app.ui.set_video_info(on);
+        app.disk.run(move || tonearm_core::settings::set_video_info(on));
+    });
     on!(on_video_lyrics_changed, |app, on| {
         app.ui.set_video_lyrics(on);
         app.disk.run(move || tonearm_core::settings::set_video_lyrics(on));
@@ -10045,6 +10201,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_crossfade_type_choice(tonearm_core::settings::crossfade_type() as i32);
     app.ui.set_translate_choice(app.translate.get() as i32);
     app.ui.set_video_lyrics(tonearm_core::settings::video_lyrics());
+    app.ui.set_video_info(tonearm_core::settings::video_info());
     app.ui.set_cover_pulse(tonearm_core::settings::cover_pulse());
     app.show_cast_parts();
     app.ui.set_levelling_choice(app.levelling.get());

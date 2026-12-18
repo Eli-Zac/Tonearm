@@ -780,10 +780,33 @@ fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Mo
         tween(300, easing = EaseOut),
         label = "window",
     )
+    // Through a long wait between lines the line gives way to the three
+    // dots, as in the full lyrics.
+    val gaps = remember(lyrics) { rowsOf(lyrics).filterIsInstance<LyricRow.Gap>() }
+    val gap by remember(lyrics) { derivedStateOf { gaps.firstOrNull { time.longValue >= it.start && time.longValue < it.end } } }
+    val linesAlpha by animateFloatAsState(if (gap == null) 1f else 0f, tween(300), label = "linesAlpha")
     Box(modifier.fillMaxWidth().height(window).clipToBounds()) {
+        gap?.let { wait ->
+            Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (n in 0 until 3) {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .graphicsLayer {
+                                val progress = ((time.longValue - wait.start).toFloat() / (wait.end - wait.start).coerceAtLeast(1))
+                                    .coerceIn(0f, 1f)
+                                alpha = 0.25f + 0.75f * (progress * 3 - n).coerceIn(0f, 1f)
+                            }
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                }
+            }
+        }
         Column(
             Modifier
                 .fillMaxWidth()
+                .graphicsLayer { alpha = linesAlpha }
                 .wrapContentHeight(Alignment.Top, unbounded = true)
                 .offset { IntOffset(0, -(tops[current] ?: 0)) },
             verticalArrangement = Arrangement.spacedBy(8.dp),

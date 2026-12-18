@@ -165,6 +165,9 @@ export struct ItemData {
     can-vote: bool,
     votes: int,
     vote-mine: int,
+    // A podcast episode (EpisodeRow): its description, and its date and length.
+    about: string,
+    episode-line: string,
 }
 
 // What a row of Quick access in the side menu is, beside its ItemData: a
@@ -233,7 +236,7 @@ export struct MixPick {
 //       the text), 6 column header for a track list, 7 the top result
 //       of a search, 10 a grid of songs four to a column, 11 a row of
 //       music videos, 12 Home's mood chips, 13 a page's only row of
-//       cards, wrapped
+//       cards, wrapped, 21 a podcast's episode (EpisodeRow)
 // style (kind 1 only): 0 art, 1 numbered with no art, 2 numbered with art
 export struct RowData {
     kind: int,
@@ -299,6 +302,8 @@ export struct RowTally {
     mixed: int,
     // kinds 2 and 11
     cards: int,
+    // kind 21
+    episodes: int,
     heroes: int,
     abouts: int,
     columns: int,
@@ -828,36 +833,42 @@ component Spinner inherits Rectangle {
 }
 
 // A ring that fills clockwise as a song downloads. Empty while it waits.
+// The ring where a download's icon was, drawn as the icon font's own circle
+// at the role's size: Phosphor's circle has a 96-unit radius and a 16-unit
+// line in its 256-unit box, so it is as big and as heavy as the glyph it
+// stands in for, at any role.
 component DownloadRing inherits Rectangle {
     in property <float> progress;
-    width: 14px;
-    height: 14px;
+    in property <IconRole> role: IconRole.mark;
+    width: IconSize.of(root.role);
+    height: IconSize.of(root.role);
     // Short of a full turn, as an arc that ends where it starts draws nothing.
     property <angle> sweep: clamp(root.progress, 0, 0.999) * 360deg;
+    property <length> line: IconSize.of(root.role) / 16;
     Path {
         width: 100%;
         height: 100%;
-        viewbox-width: 24;
-        viewbox-height: 24;
+        viewbox-width: 256;
+        viewbox-height: 256;
         stroke: Theme.faint;
-        stroke-width: 2.5px;
-        MoveTo { x: 12; y: 2.5; }
-        ArcTo { x: 12; y: 21.5; radius-x: 9.5; radius-y: 9.5; sweep: true; }
-        ArcTo { x: 12; y: 2.5; radius-x: 9.5; radius-y: 9.5; sweep: true; }
+        stroke-width: root.line;
+        MoveTo { x: 128; y: 32; }
+        ArcTo { x: 128; y: 224; radius-x: 96; radius-y: 96; sweep: true; }
+        ArcTo { x: 128; y: 32; radius-x: 96; radius-y: 96; sweep: true; }
     }
     if root.progress > 0: Path {
         width: 100%;
         height: 100%;
-        viewbox-width: 24;
-        viewbox-height: 24;
+        viewbox-width: 256;
+        viewbox-height: 256;
         stroke: Theme.accent;
-        stroke-width: 2.5px;
-        MoveTo { x: 12; y: 2.5; }
+        stroke-width: root.line;
+        MoveTo { x: 128; y: 32; }
         ArcTo {
-            x: 12 + 9.5 * sin(root.sweep);
-            y: 12 - 9.5 * cos(root.sweep);
-            radius-x: 9.5;
-            radius-y: 9.5;
+            x: 128 + 96 * sin(root.sweep);
+            y: 128 - 96 * cos(root.sweep);
+            radius-x: 96;
+            radius-y: 96;
             large-arc: root.sweep > 180deg;
             sweep: true;
         }
@@ -6063,31 +6074,39 @@ component FullGlyph inherits Rectangle {
     }
 }
 
-// The fullscreen button in a corner of a music video.
-component FullButton inherits Rectangle {
-    in property <bool> exit;
-    out property <bool> has-hover: full-touch.has-hover;
+// A button over a music video: the fullscreen one in a corner and the
+// lyrics one on the controls share this box, its glyph their own.
+component VideoButton inherits Rectangle {
+    in property <string> tip;
+    out property <bool> has-hover: video-touch.has-hover;
     callback clicked;
     width: 40px;
     height: 40px;
     border-radius: self.height / 4;
     // A see-through grey: lighter than a dark picture, as the chips are on
     // a page, and still there on a white one.
-    background: full-touch.has-hover ? #747474b3 : #5c5c5c99;
+    background: video-touch.has-hover ? #747474b3 : #5c5c5c99;
     border-width: 1px;
     border-color: #ffffff1a;
     animate background { duration: 120ms; }
-    FullGlyph {
-        exit: root.exit;
-    }
+    @children
     TipSource {
-        tip: root.exit ? "Exit full screen" : "Full screen";
-        hovered: full-touch.has-hover;
-        pressed: full-touch.pressed;
+        tip: root.tip;
+        hovered: video-touch.has-hover;
+        pressed: video-touch.pressed;
     }
-    full-touch := TouchArea {
+    video-touch := TouchArea {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// The fullscreen button in a corner of a music video.
+component FullButton inherits VideoButton {
+    in property <bool> exit;
+    tip: root.exit ? "Exit full screen" : "Full screen";
+    FullGlyph {
+        exit: root.exit;
     }
 }
 
@@ -6159,6 +6178,11 @@ component MixCovers inherits Rectangle {
     in property <bool> track-has-art;
     in property <image> track-motion;
     in property <float> motion-t;
+    // How much each still is shown whole on black, as a music video that is
+    // only its square cover is when settled, so the covers keep that look
+    // through the mix instead of changing shape as it starts and ends.
+    in property <float> fade-whole;
+    in property <float> track-whole;
     // Corners at full size (the cover's place) and as the small pair.
     in property <length> corner-full;
     in property <length> corner: 8px;
@@ -6251,11 +6275,13 @@ component MixCovers inherits Rectangle {
         clip: true;
         // Fading as it slides off the left edge, rather than cut there.
         opacity: (1 - clamp(parent.ol, 0, 1)) * clamp(1 + self.x / max(self.width, 1px), 0, 1);
-        if root.fade-has-art: Image {
-            width: 100%;
-            height: 100%;
+        Rectangle {
+            background: black;
+            opacity: root.fade-whole;
+        }
+        if root.fade-has-art: FitImage {
             source: root.fade-art;
-            image-fit: cover;
+            whole: root.fade-whole;
         }
         // Its moving cover keeps going right through the
         // mix, as on the phone.
@@ -6288,11 +6314,13 @@ component MixCovers inherits Rectangle {
         drop-shadow-blur: 26px * root.hold;
         drop-shadow-offset-y: 8px * root.hold;
         drop-shadow-color: #000000.with-alpha(0.35 * root.hold);
-        if root.track-has-art: Image {
-            width: 100%;
-            height: 100%;
+        Rectangle {
+            background: black;
+            opacity: root.track-whole;
+        }
+        if root.track-has-art: FitImage {
             source: root.track-art;
-            image-fit: cover;
+            whole: root.track-whole;
         }
         // Its moving cover, fading in over the still
         // one once its frames arrive, and playing on.
@@ -6927,6 +6955,140 @@ component TopResult inherits Rectangle {
             mouse-cursor: Scroll.active ? default : pointer;
             clicked => { root.play(); }
         }
+    }
+}
+
+// A podcast's episode on its show's page, as Spotify lays one out: its
+// picture and title, two lines of its description, its date and length,
+// then ⋮, download, Add to playlist and play at the bottom right, parted
+// from the next by a line. `EpisodeRow.height` tall.
+component EpisodeRow inherits Rectangle {
+    in property <ItemData> item;
+    callback activated;
+    callback play;
+    callback menu(length, length);
+    callback download;
+    callback add;
+    property <bool> is-now: Now.is-current(item.key);
+    border-radius: 8px;
+    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    Art {
+        x: Edge.row;
+        y: 14px;
+        width: 128px;
+        height: 72px;
+        corner: 8px;
+        source: root.item.art;
+        has: root.item.has-art;
+    }
+    Text {
+        x: Edge.row + 128px + 16px;
+        y: 14px;
+        width: parent.width - self.x - Edge.row;
+        height: 72px;
+        text: root.item.title;
+        color: root.is-now ? Theme.accent : Theme.text;
+        font-size: 16px;
+        font-weight: 700;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Text {
+        x: Edge.row;
+        y: 98px;
+        width: parent.width - 2 * Edge.row;
+        height: 40px;
+        text: root.item.about;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Text {
+        x: Edge.row;
+        y: 140px;
+        width: parent.width - 2 * Edge.row;
+        height: 18px;
+        text: root.item.episode-line;
+        color: Theme.text;
+        font-size: 13px;
+        overflow: elide;
+    }
+    IconButton {
+        x: parent.width - Edge.row - 3 * 44px - 36px;
+        y: 158px;
+        icon: Icons.dots;
+        // Only the fill weight has the dots.
+        fill: true;
+        tone: IconTone.idle;
+        tip: "More";
+        clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+    }
+    IconButton {
+        x: parent.width - Edge.row - 2 * 44px - 36px;
+        y: 158px;
+        icon: root.item.downloading ? "" : Icons.download;
+        fill: root.item.downloaded;
+        tone: root.item.downloaded ? IconTone.on : IconTone.idle;
+        tip: root.item.downloaded ? "Remove download" : root.item.downloading ? "Downloading" : "Download";
+        if root.item.downloading: DownloadRing {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            role: IconRole.control;
+            progress: root.item.progress;
+        }
+        clicked => { root.download(); }
+    }
+    SaveButton {
+        x: parent.width - Edge.row - 44px - 36px;
+        y: 158px;
+        clicked => { root.add(); }
+    }
+    // White, as Spotify's: the bars while this episode plays, pause under the mouse.
+    Rectangle {
+        x: parent.width - Edge.row - self.width;
+        y: 158px;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: (play-touch.has-hover && !Scroll.active) ? #ffffff : #f0f0f3;
+        if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
+            tint: IconColor.dark;
+            running: Now.playing;
+        }
+        if !root.is-now || (play-touch.has-hover && !Scroll.active): Icon {
+            text: root.is-now && Now.playing ? Icons.pause : Icons.play;
+            fill: true;
+            tone: IconTone.dark;
+            role: IconRole.control;
+        }
+        TipSource {
+            tip: root.is-now && Now.playing ? "Pause" : "Play";
+            hovered: (play-touch.has-hover && !Scroll.active);
+            pressed: play-touch.pressed;
+        }
+        play-touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.play(); }
+        }
+    }
+    Rectangle {
+        x: Edge.row;
+        y: parent.height - 1px;
+        width: parent.width - 2 * Edge.row;
+        height: 1px;
+        background: Theme.line;
     }
 }
 
@@ -9000,8 +9162,9 @@ component DetailHeader inherits Rectangle {
                 on: root.data.download == 3;
                 tip: root.data.download == 3 ? "Downloaded" : root.data.download == 2 ? "Downloading" : "Download all";
                 if root.data.download == 2: DownloadRing {
-                    width: IconSize.page * 0.8; // centred
-                    height: self.width; // centred
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    role: IconRole.page;
                     progress: root.data.download-progress;
                 }
                 clicked => { root.download(); }
@@ -10782,6 +10945,12 @@ export component AppWindow inherits Window {
     // Customization, and the lyrics button there).
     in-out property <bool> video-lyrics: true;
     callback video-lyrics-changed(bool);
+    // The song's cover, title and artist over a fullscreen video, above its
+    // controls; the cover is the song version's once that is known.
+    in-out property <bool> video-info: true;
+    callback video-info-changed(bool);
+    in property <image> video-info-art;
+    in property <bool> video-info-has-art;
     // The full screen cover pulses with the bass (Customization).
     in-out property <bool> cover-pulse;
     callback cover-pulse-changed(bool);
@@ -10815,6 +10984,15 @@ export component AppWindow inherits Window {
     in property <bool> video-square;
     property <float> square-t: root.video-square && root.video-shape ? 1 : 0;
     animate square-t { duration: 450ms; easing: ease-in-out; }
+    // Through a mix the pair draws each still as its own video does: the one
+    // going out as it was shown when the mix began, the one coming in as its
+    // video turns out to be.
+    in property <bool> fade-square;
+    property <float> fade-whole: root.fade-square ? 1 : 0;
+    property <float> track-whole: root.video-square ? 1 : 0;
+    animate track-whole { duration: 450ms; easing: ease-in-out; }
+    // The pointer hides or shows with the controls over a fullscreen video.
+    callback video-cursor-hidden(bool);
     // The song going out during a crossfade. Its cover and name stay on
     // show and fade out over the crossfade, as its sound does, while the new
     // song's fade in.
@@ -10999,6 +11177,9 @@ export component AppWindow inherits Window {
     in property <int> lyrics-time;
     in property <length> lyrics-focus;
     in property <int> lyrics-line: -1;
+    // How far through a long wait between lines the song is, 0 to 1, or -1
+    // outside one.
+    in property <float> lyrics-gap: -1;
     // Every lyric line whole, by line number, for the Now playing preview.
     in property <[string]> lyrics-preview;
     // How far the preview has scrolled: the top of the line being sung.
@@ -11021,6 +11202,9 @@ export component AppWindow inherits Window {
     callback item-activated(int);
     callback item-rested(int);
     callback item-play(int);
+    // An episode row's download and Add to playlist buttons, by page item id.
+    callback episode-download(int);
+    callback episode-add(int);
     callback queue-activated(int);
     callback load-more();
     // Try again, on a list whose rest would not load.
@@ -11049,7 +11233,14 @@ export component AppWindow inherits Window {
         || root.new-open || root.nav-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0;
+        || root.onboarding-step >= 0 || root.video-menu-open;
+    // The fullscreen video's settings menu. It closes with the fullscreen.
+    in-out property <bool> video-menu-open;
+    changed video-full => {
+        if !root.video-full {
+            root.video-menu-open = false;
+        }
+    }
     // The setup screen (docs/onboarding.md): the step shown, -1 when none
     // is due. 0 Welcome, 1 the Tonearm account, 2 YouTube Music, 3 Spotify,
     // 4 the mix choices, 5 done. Its place among the steps due, and how
@@ -11698,6 +11889,7 @@ export component AppWindow inherits Window {
             + root.row-tally.mixed * 34px * mix-level
             + root.row-tally.asides * root.aside-room
             + root.row-tally.cards * 236px
+            + root.row-tally.episodes * 206px
             + root.row-tally.heroes * (hero-height + 12px)
             + root.row-tally.abouts * 84px
             + root.row-tally.columns * 32px
@@ -11745,6 +11937,7 @@ export component AppWindow inherits Window {
             // A row taken off in place, as Tonearm DJ's old mixes.
             : kind == 19 ? 0px
             : kind == 20 ? root.aside-room
+            : kind == 21 ? 206px
             : 120px;
     }
 
@@ -12467,6 +12660,18 @@ export component AppWindow inherits Window {
                                     people => { root.song-people(row.item.id); }
                                     open(b) => { root.open-browse(b); }
                                     menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                }
+                                if row.kind == 21: EpisodeRow {
+                                    x: Edge.page - Edge.row;
+                                    y: 0;
+                                    width: parent.width - 2 * (Edge.page - Edge.row);
+                                    height: parent.height;
+                                    item: row.item;
+                                    activated => { root.item-activated(row.item.id); }
+                                    play => { root.item-play(row.item.id); }
+                                    menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                    download => { root.episode-download(row.item.id); }
+                                    add => { root.episode-add(row.item.id); }
                                 }
                                 if row.kind == 7: TopResult {
                                     y: 0;
@@ -14943,6 +15148,8 @@ export component AppWindow inherits Window {
                     if root.mix-anim: MixCovers {
                         back: root.panel-color;
                         corner-full: Theme.radius;
+                        fade-whole: root.fade-whole;
+                        track-whole: root.track-whole;
                         video-t: root.video-t;
                         fade-art: root.fade-art;
                         fade-has-art: root.fade-has-art;
@@ -15314,7 +15521,8 @@ export component AppWindow inherits Window {
             // Hidden, not faded, while the moving copy stands in: the
             // button's own fade would blink as it took over.
             visible: root.expand-t <= 0;
-            opacity: self.hovered ? 1 : 0.7;
+            opacity: root.panel-hovered ? (self.hovered ? 1 : 0.7) : 0;
+            animate opacity { duration: 150ms; }
             clicked => { root.np-expanded = true; }
         }
         // The playing song's menu, beside it, as the expanded view has.
@@ -15327,7 +15535,8 @@ export component AppWindow inherits Window {
             tip: "More";
             tone: IconTone.strong;
             visible: root.expand-t <= 0;
-            opacity: self.hovered ? 1 : 0.7;
+            opacity: root.panel-hovered ? (self.hovered ? 1 : 0.7) : 0;
+            animate opacity { duration: 150ms; }
             clicked => { root.show-menu(2, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
         // Drawn over the cover, so it comes after it. Moves over for the hide
@@ -17364,6 +17573,8 @@ export component AppWindow inherits Window {
                 back: root.panel-color.transparentize(root.flight-t);
                 corner-full: 12px;
                 corner: 12px;
+                fade-whole: root.fade-whole;
+                track-whole: root.track-whole;
                 video-t: root.video-t;
                 fade-art: root.fade-art;
                 fade-has-art: root.fade-has-art;
@@ -20831,16 +21042,45 @@ export component AppWindow inherits Window {
     if root.video-full: Rectangle {
         background: #000000;
         property <bool> shown: true;
+        // Slint only re-reads the pointer's look on a mouse event, so a still
+        // mouse would keep it: the window is told to hide or show it.
+        changed shown => { root.video-cursor-hidden(!self.shown); }
         // Between videos, or on a song with none, its cover.
         Image {
             width: 100%;
             height: 100%;
             source: root.track-video ? root.wide-motion : root.track-art;
             image-fit: contain;
+            visible: !root.mix-anim;
+        }
+        // Through a mix, the pair as in Now playing, over the black.
+        if root.mix-anim: MixCovers {
+            width: 100%;
+            height: 100%;
+            back: #000000;
+            corner-full: 0px;
+            corner: 12px;
+            fade-whole: root.fade-whole;
+            track-whole: root.track-whole;
+            video-t: root.video-t;
+            fade-art: root.fade-art;
+            fade-has-art: root.fade-has-art;
+            fade-motion: root.fade-motion;
+            fade-motion-on: root.fade-motion-on;
+            track-art: root.track-art;
+            track-has-art: root.track-has-art;
+            track-motion: root.track-motion;
+            motion-t: root.motion-t;
+            oe: root.mix-out-e;
+            ol: root.mix-out-l;
+            ie: root.mix-in-e;
+            il: root.mix-in-l;
+            t: root.xfade-elapsed / 1s;
         }
         hide := Timer {
             interval: 3s;
-            running: parent.shown;
+            // Not while the settings menu is open: the controls stay for it.
+            running: parent.shown && !root.video-menu-open;
             triggered => { parent.shown = false; }
         }
         TouchArea {
@@ -20878,6 +21118,10 @@ export component AppWindow inherits Window {
             // As Now playing's preview-offset.
             property <length> offset: max(0, root.lyrics-line) * self.line-height;
             animate offset { duration: 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            // Through a long wait between lines the line gives way to the
+            // three dots, as in the full lyrics.
+            property <float> gap-shown: root.lyrics-gap >= 0 ? 1 : 0;
+            animate gap-shown { duration: 300ms; easing: ease-out; }
             x: 40px;
             width: parent.width - 80px;
             y: parent.height - (parent.shown || foot.has-hover ? 100px : 44px) - self.height;
@@ -20889,7 +21133,7 @@ export component AppWindow inherits Window {
                 height: caption.line-height;
                 // Gone by two thirds of a line away, so a line fades as it
                 // scrolls off instead of being cut along an edge.
-                opacity: max(0, 1 - abs(self.y / caption.line-height) * 1.5);
+                opacity: max(0, 1 - abs(self.y / caption.line-height) * 1.5) * (1 - caption.gap-shown);
                 visible: self.opacity > 0;
                 text: line;
                 color: i == root.lyrics-line ? #ffffff : #ffffff80;
@@ -20900,6 +21144,17 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+            HorizontalLayout {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 46px;
+                height: 10px;
+                spacing: 8px;
+                opacity: caption.gap-shown;
+                Dot { level: max(0, root.lyrics-gap) * 3; }
+                Dot { level: max(0, root.lyrics-gap) * 3 - 1; }
+                Dot { level: max(0, root.lyrics-gap) * 3 - 2; }
             }
         }
         // Along the foot, as YouTube's player: back, play, next, the seek
@@ -20921,6 +21176,70 @@ export component AppWindow inherits Window {
                 hide.restart();
             }
             moved => { hide.restart(); }
+        }
+        // The song's cover and names, bottom left, rising with the controls.
+        // With the lyrics showing, the card sits above their line, so the two
+        // never meet whatever the width.
+        if root.video-info && root.track-title != "": Rectangle {
+            property <length> lyrics-room: root.video-lyrics && root.video-captions ? clamp(parent.width / 42, 22px, 40px) * 1.5 + 16px : 0px;
+            x: 24px;
+            width: min(380px, parent.width - 48px);
+            height: 72px;
+            y: parent.height - (parent.shown || foot.has-hover ? 100px : 44px) - self.lyrics-room - self.height;
+            animate y { duration: 250ms; easing: ease-out; }
+            border-radius: 12px;
+            background: #0000008c;
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 56px;
+                height: 56px;
+                border-radius: 8px;
+                clip: true;
+                background: #ffffff1a;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.video-info-has-art ? root.video-info-art : root.track-art;
+                    image-fit: cover;
+                }
+            }
+            VerticalLayout {
+                x: 76px;
+                y: 0px;
+                width: parent.width - 76px - 14px;
+                height: parent.height;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.track-title;
+                    color: #ffffff;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.track-artist;
+                    color: #ffffffb0;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+        }
+        // Settings for the video, top right, with the controls.
+        settings-button := VideoButton {
+            x: parent.width - 24px - self.width;
+            y: 24px;
+            opacity: parent.shown || root.video-menu-open || foot.has-hover ? 1 : 0;
+            animate opacity { duration: 200ms; }
+            visible: self.opacity > 0;
+            tip: "Settings";
+            clicked => { root.video-menu-open = true; }
+            Icon {
+                text: Icons.settings;
+                role: IconRole.transport;
+                tone: IconTone.art;
+            }
         }
         HorizontalLayout {
             x: 24px;
@@ -20987,22 +21306,58 @@ export component AppWindow inherits Window {
             }
             // The sung line over the video, on or off; greyed when the
             // video has no timed captions to show.
-            IconButton {
-                width: 40px;
-                icon: Icons.lyrics;
-                role: IconRole.transport;
-                tone: !root.video-captions ? IconTone.off : root.video-lyrics ? IconTone.on : IconTone.art;
-                dot: root.video-captions && root.video-lyrics;
+            VideoButton {
                 tip: !root.video-captions ? "No lyrics timed to this video" : root.video-lyrics ? "Hide lyrics" : "Show lyrics";
                 clicked => {
                     if root.video-captions {
                         root.video-lyrics-changed(!root.video-lyrics);
                     }
                 }
+                Icon {
+                    text: Icons.lyrics;
+                    role: IconRole.transport;
+                    tone: !root.video-captions ? IconTone.off : root.video-lyrics ? IconTone.on : IconTone.art;
+                }
+                if root.video-captions && root.video-lyrics: Rectangle {
+                    x: (parent.width - 4px) / 2;
+                    y: parent.height - 6px;
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: IconColor.of(IconTone.on);
+                }
             }
             FullButton {
                 exit: true;
                 clicked => { root.video-full-asked(false); }
+            }
+        }
+        // Last, so it is over everything, and a click off it closes it.
+        if root.video-menu-open: Overlay {
+            width: parent.width;
+            height: parent.height;
+            anchored: true;
+            drop: true;
+            anchor-x: settings-button.absolute-position.x;
+            anchor-y: settings-button.absolute-position.y + settings-button.height;
+            card-width: 340px;
+            closed => { root.video-menu-open = false; }
+            ChoiceRow {
+                stroke: "M5 6 H19 A2 2 0 0 1 21 8 V16 A2 2 0 0 1 19 18 H5 A2 2 0 0 1 3 16 V8 A2 2 0 0 1 5 6 Z M7 10 H10 M7 14 H13";
+                title: "Song info";
+                line: "The cover, title and artist above the controls";
+                switch: true;
+                on: root.video-info;
+                clicked => { root.video-info-changed(!root.video-info); }
+            }
+            ChoiceRow {
+                icon: Icons.lyrics;
+                title: "Lyrics";
+                line: root.video-captions ? "The sung line along the bottom" : "None timed to this video";
+                enabled: root.video-captions;
+                switch: true;
+                on: root.video-lyrics && root.video-captions;
+                clicked => { root.video-lyrics-changed(!root.video-lyrics); }
             }
         }
     }

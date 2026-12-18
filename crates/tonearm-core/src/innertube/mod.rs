@@ -440,23 +440,26 @@ pub(crate) fn sapisid(cookie: &str) -> Option<&str> {
 }
 
 /// A music video rather than a song: search labels it, and its subtitle
-/// counts views where a song names its album or plays.
+/// counts views where a song names its album or plays; or its picture is a
+/// YouTube video frame, as a video in a playlist whose line names only the
+/// artist. A song's cover comes from googleusercontent instead, except a
+/// song YouTube's own search found: its frame holds the cover in the middle,
+/// and its line counts plays as only a song's does, so it is no video.
 pub fn is_video(item: &Item) -> bool {
-    item.video_id.is_some()
-        && item
-            .subtitle
-            .split(" • ")
-            .any(|p| p == "Video" || p.ends_with(" views"))
+    if item.video_id.is_none() {
+        return false;
+    }
+    let mut parts = item.subtitle.split(" • ");
+    if parts.clone().any(|p| p == "Video" || p.ends_with(" views")) {
+        return true;
+    }
+    item.thumb.contains("i.ytimg.com/vi") && !parts.any(|p| p.ends_with(" plays"))
 }
 
-/// A video for drawing: `is_video`, or its picture is a YouTube video frame,
-/// as a video in a playlist whose line names only the artist. A song's
-/// cover comes from googleusercontent instead, except a song YouTube's own
-/// search found: its frame holds the cover in the middle, and its line
-/// counts plays as only a song's does, so it is drawn square.
+/// A video for drawing: the same as `is_video`, so the list, the player and
+/// the Song | Video switch agree on what is one.
 pub fn wide_art(item: &Item) -> bool {
-    let song_line = item.subtitle.split(" • ").any(|p| p.ends_with(" plays"));
-    is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi") && !song_line)
+    is_video(item)
 }
 
 /// An artist page's latest release: the newest of its albums, singles and
@@ -1846,6 +1849,17 @@ mod tests {
         };
         assert!(is_video(&video));
         assert!(!is_video(&song));
+        // A video in a playlist names only the artist, but its picture is a frame.
+        let in_playlist = Item {
+            video_id: Some("c".into()),
+            subtitle: "kuala".into(),
+            thumb: "https://i.ytimg.com/vi/c/sddefault.jpg".into(),
+            ..Item::default()
+        };
+        assert!(is_video(&in_playlist));
+        // A song YouTube's own search found has the frame, and counts plays.
+        let found = Item { thumb: in_playlist.thumb.clone(), ..song.clone() };
+        assert!(!is_video(&found));
     }
 }
 

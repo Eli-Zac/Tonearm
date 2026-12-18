@@ -642,6 +642,7 @@ impl Tonearm {
         from: pages::Item,
         to: pages::Item,
         settings: MixSettings,
+        rest: Vec<pages::Item>,
     ) -> Result<(), TonearmError> {
         let current = Settings::try_from(&settings)?;
         let (Some(from_id), Some(to_id)) = (from.video_id.clone(), to.video_id.clone()) else {
@@ -652,36 +653,28 @@ impl Tonearm {
         let inn = analysis(&to);
         let duration = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
         let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
-        // As the player will plan it, voices and all, so the preview starts
-        // just before the mix it plays.
         let voices = transition::Voices::of(&from_id, &to_id);
-        let plan = transition::plan_with(current, out.as_ref(), duration, inn.as_ref(), mix_length, Some(&voices));
-        let start = (plan.out_at.unwrap_or(duration - plan.length) - 5.0).max(0.0);
-        let picture = tonearm_core::mix_editor::picture_data(
-            &plan,
-            duration,
-            out.as_ref(),
-            inn.as_ref(),
-            tonearm_core::mix_editor::drag_step(&current, out.as_ref(), duration, inn.as_ref(), mix_length, false),
-        );
+        let run = tonearm_core::mix_editor::preview_run(current, out.as_ref(), duration, inn.as_ref(), mix_length, Some(&voices));
+        // `rest` is what follows the pair in the list it was heard from.
         let songs = [from, to]
             .into_iter()
+            .chain(rest)
             .map(|item| pages::core_item(&item))
             .filter_map(|item| song(&item))
             .collect::<Vec<_>>();
-        if songs.len() != 2 {
+        if songs.len() < 2 {
             return Err("Both songs need a video id".to_string().into());
         }
-        let start_ms = (start * 1000.0) as u64;
+        let start_ms = (run.start * 1000.0) as u64;
         let preview = crate::PreviewMix {
             from: from_id.clone(),
             to: to_id,
             settings: current,
-            out_start: plan.out_at.unwrap_or(duration - plan.length),
-            in_from: plan.in_from,
-            speed: picture.in_speed,
-            left: picture.left,
-            right: picture.right,
+            out_start: run.out_start,
+            in_from: run.in_from,
+            speed: run.in_speed,
+            left: run.left,
+            right: run.right,
         };
         // A remote: the active device plays it, from the same place, mixed.
         // Kept here too, so the editor's playhead follows that device.

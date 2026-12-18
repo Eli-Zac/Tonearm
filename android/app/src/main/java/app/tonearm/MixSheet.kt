@@ -257,7 +257,7 @@ fun MixSheet(
         settings = next
         data = withContext(Dispatchers.IO) { core.mixEditorView(from, to, next) }
         if (previewing) {
-            withContext(Dispatchers.IO) { core.previewTransition(from, to, next) }
+            withContext(Dispatchers.IO) { core.previewTransition(from, to, next, emptyList()) }
         }
     }
 
@@ -425,7 +425,7 @@ fun MixSheet(
                                     previewing = false
                                 } else {
                                     starting = true
-                                    withContext(Dispatchers.IO) { core.previewTransition(from, to, current) }
+                                    withContext(Dispatchers.IO) { core.previewTransition(from, to, current, emptyList()) }
                                     previewing = true
                                 }
                             } catch (e: Exception) {

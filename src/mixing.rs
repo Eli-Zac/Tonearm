@@ -15,14 +15,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-/// A preview starts this long before the mix, so the song going out is
-/// heard first, and the next song has time to open.
-const PREVIEW_LEAD: f64 = 5.0;
+use tonearm_core::mix_editor::PREVIEW_LEAD;
+
 /// How long after a preview starts its lead-in still follows the plan.
 const REALIGN_FOR: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// The grid, and what drags snap to, between songs that do not beat match.
-const FREE_STEP: f64 = 0.5;
 
 /// A preview under way: how to find its place on the editor's picture.
 pub struct PreviewTrack {
@@ -683,24 +679,19 @@ impl App {
         let out = self.analysis_of(&a);
         let inn = self.analysis_of(&b);
         let length = out.as_ref().map_or(credits(from).1 as f64, |x| x.length as f64);
-        // As the player will plan it, voices and all, so the preview starts
-        // just before the mix it plays.
         let voices = transition::Voices::of(&a, &b);
-        let plan = transition::plan_with(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
-        let out_start = plan.out_at.unwrap_or(length - plan.length);
-        let start = out_start - PREVIEW_LEAD;
-        let picture = tonearm_core::mix_editor::picture_data(&plan, length, out.as_deref(), inn.as_deref(), FREE_STEP);
+        let run = tonearm_core::mix_editor::preview_run(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
         *self.preview_track.borrow_mut() = Some(PreviewTrack {
             from: a.clone(),
             to: b.clone(),
-            out_start,
-            in_from: plan.in_from,
-            speed: picture.in_speed,
-            left: picture.left,
-            right: picture.right,
+            out_start: run.out_start,
+            in_from: run.in_from,
+            speed: run.in_speed,
+            left: run.left,
+            right: run.right,
             began: Instant::now(),
         });
-        self.start_queue(items, 0, key, false, Some(start.max(0.0) as f32));
+        self.start_queue(items, 0, key, false, Some(run.start as f32));
     }
 
     /// Each tick of a preview's lead-in: if the player has since planned the
@@ -1135,8 +1126,7 @@ impl App {
         let (out, inn) = (self.analysis_of(&a), self.analysis_of(&b));
         let length = out.as_ref().map_or(credits(&from).1 as f64, |x| x.length as f64);
         let voices = transition::Voices::of(&a, &b);
-        let plan = transition::plan_with(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
-        let start = plan.out_at.unwrap_or(length - plan.length) - PREVIEW_LEAD;
+        let start = tonearm_core::mix_editor::preview_run(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices)).start;
         *self.previewing.borrow_mut() = Some((a.clone(), b.clone(), chosen));
         self.forget_plan();
         let rest: Vec<Item> = {
@@ -1147,7 +1137,7 @@ impl App {
             ahead.skip_while(pair).cloned().collect()
         };
         let items = [from, to].into_iter().chain(rest).collect();
-        self.start_queue(items, 0, crate::tonearm_connect::CONNECT_MIX_KEY.to_string(), false, Some(start.max(0.0) as f32));
+        self.start_queue(items, 0, crate::tonearm_connect::CONNECT_MIX_KEY.to_string(), false, Some(start as f32));
     }
 
     /// The editor picture took a new shape on screen (the panel, full

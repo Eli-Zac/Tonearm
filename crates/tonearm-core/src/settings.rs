@@ -297,6 +297,17 @@ pub fn set_video_lyrics(on: bool) {
     let _ = store::save("video-lyrics", if on { "1" } else { "0" });
 }
 
+/// Whether a fullscreen music video shows the song's cover, title and
+/// artist above its controls. On unless turned off.
+pub fn video_info() -> bool {
+    store::load("video-info").is_none_or(|text| text.trim() != "0")
+}
+
+/// Saves whether a fullscreen music video shows the song's cover and names.
+pub fn set_video_info(on: bool) {
+    let _ = store::save("video-info", if on { "1" } else { "0" });
+}
+
 /// Whether the full screen cover pulses with the bass. Off unless turned on.
 pub fn cover_pulse() -> bool {
     store::load("cover-pulse").is_some_and(|text| text.trim() == "1")

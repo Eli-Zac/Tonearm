@@ -92,6 +92,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
 import uniffi.tonearm_android.DjHeader
+import uniffi.tonearm_android.Episode
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -171,7 +172,7 @@ interface Actions {
     fun editMix(from: Item, to: Item) {}
     /** Plays the transition from one song into the next, from just before
      *  it starts, as the desktop's play button beside the chip does. */
-    fun previewMix(from: Item, to: Item) {}
+    fun previewMix(from: Item, to: Item, rest: List<Item>) {}
     /** Follows an artist, or stops. */
     fun follow(channelId: String, follow: Boolean, name: String) {}
     /** Tells the user something, in a toast. */
@@ -549,6 +550,64 @@ private fun PlaylistSongRow(
         }
         Spacer(Modifier.width(4.dp))
     }
+}
+
+/** A podcast's episode on its show's page, as Spotify lays one out: its
+ *  picture and title, two lines of its description, its date and length,
+ *  then ⋮, download, Add to playlist and play along the bottom, parted
+ *  from the next by a line. */
+@Composable
+fun EpisodeRow(item: Item, episode: Episode, actions: Actions, onClick: () -> Unit) {
+    val playing = item.videoId != null && item.videoId == actions.playing
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PlayingArt(item.thumb, 63.dp, Tonearm.artShape(63.dp), playing = playing, width = 112.dp)
+            Title(
+                item.title, color = if (playing) Tonearm.accent else Tonearm.text, lines = 2,
+                modifier = Modifier.weight(1f).padding(start = 14.dp),
+            )
+        }
+        if (episode.about.isNotEmpty()) Dim(episode.about, lines = 2, modifier = Modifier.padding(top = 10.dp))
+        if (episode.line.isNotEmpty()) {
+            Text(episode.line, color = Tonearm.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            EpisodeButton({ actions.menu(item) }) {
+                Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
+            }
+            item.videoId?.let { id ->
+                val downloads = LocalDownloads.current
+                val saved = downloads.isSaved(id)
+                EpisodeButton({ if (saved) actions.removeDownloads(listOf(id)) else actions.download(listOf(item)) }) {
+                    val busy = downloads.busy[id]
+                    when {
+                        saved -> Icon(Icons.download, role = IconRole.Control, filled = true, tone = IconTone.On)
+                        busy != null -> DownloadRing(busy, 20.dp)
+                        else -> Icon(Icons.download, role = IconRole.Control, tone = IconTone.Idle)
+                    }
+                }
+                EpisodeButton({ SaveTo.open = item }) { SaveCircle(false, tone = IconTone.Idle) }
+            }
+            Spacer(Modifier.width(8.dp))
+            if (playing) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(Tonearm.text).clickable { actions.togglePlay() },
+                    contentAlignment = Alignment.Center,
+                ) { PlayingBars(actions.playingNow, color = Tonearm.bg) }
+            } else {
+                RoundButton(Icons.play, size = 44.dp, onClick = onClick)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+    }
+}
+
+/** One of an episode row's buttons, a thumb's size. */
+@Composable
+private fun EpisodeButton(onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Box(Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) { icon() }
 }
 
 /** Who a playlist's song is from, as Spotify's card over a dimmed page:
@@ -1101,6 +1160,11 @@ fun LazyListScope.shelf(
                     }
                 },
             ) {
+                val episode = item.episode
+                if (episode != null) {
+                    EpisodeRow(item, episode, actions) { actions.playList(shelf.items, i) }
+                    return@Column
+                }
                 // A Spotify song not matched yet has no menu to offer.
                 val viewOnly = item.videoId == null && item.browseId == null && item.playlistId == null
                 // A song swipes right into the queue, and on the user's
@@ -1142,7 +1206,11 @@ fun LazyListScope.shelf(
                             row.toVideoId?.let { next ->
                                 val from = mixItems[row.fromVideoId]
                                 val to = mixItems[next]
-                                if (from != null && to != null) actions.previewMix(from, to)
+                                if (from != null && to != null) {
+                                    // The list plays on after the pair, as it does on the Windows build.
+                                    val after = shelf.items.drop(shelf.items.indexOfFirst { it.videoId == next } + 1)
+                                    actions.previewMix(from, to, after.filter { it.videoId != null })
+                                }
                             }
                         },
                     ) { row ->

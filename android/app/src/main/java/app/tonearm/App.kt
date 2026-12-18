@@ -557,7 +557,7 @@ fun App(core: Core, controller: MediaController?) {
         override fun analysisVersion() = core.analysisVersion()
         override fun editMix(from: Item, to: Item) { mixEdit = from to to }
         override val mixStarting: String? get() = mixStarting
-        override fun previewMix(from: Item, to: Item) {
+        override fun previewMix(from: Item, to: Item, rest: List<Item>) {
             mixStarting = from.videoId
             mixStartedAt = 0L
             scope.launch {
@@ -567,7 +567,7 @@ fun App(core: Core, controller: MediaController?) {
                     }
                     withContext(Dispatchers.IO) {
                         val editor = core.mixEditor(from, to)
-                        core.previewTransition(from, to, editor.settings)
+                        core.previewTransition(from, to, editor.settings, rest)
                     }
                     if (mixStarting == from.videoId) mixStartedAt = SystemClock.elapsedRealtime()
                 } catch (e: Exception) {
