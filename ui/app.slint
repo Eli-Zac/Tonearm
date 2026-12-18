@@ -10951,6 +10951,10 @@ export component AppWindow inherits Window {
     callback video-info-changed(bool);
     in property <image> video-info-art;
     in property <bool> video-info-has-art;
+    // The small line under each lyric line, by line number: its backing
+    // vocal, its translation, or both; and whether any line has one.
+    in property <[string]> lyrics-sub;
+    in property <bool> lyrics-has-sub;
     // The full screen cover pulses with the bass (Customization).
     in-out property <bool> cover-pulse;
     callback cover-pulse-changed(bool);
@@ -21124,9 +21128,27 @@ export component AppWindow inherits Window {
             animate gap-shown { duration: 300ms; easing: ease-out; }
             x: 40px;
             width: parent.width - 80px;
-            y: parent.height - (parent.shown || foot.has-hover ? 100px : 44px) - self.height;
+            // Room for the small line under the sung one (a backing vocal or
+            // a translation), kept whenever the song has any, so the sung
+            // line holds still as lines come and go.
+            property <length> sub-room: root.lyrics-has-sub ? self.font * 0.62 * 1.4 + 4px : 0px;
+            y: parent.height - (parent.shown || foot.has-hover ? 100px : 44px) - self.sub-room - self.height;
             animate y { duration: 250ms; easing: ease-out; }
             height: self.line-height;
+            Text {
+                y: parent.height;
+                width: parent.width;
+                height: parent.sub-room;
+                text: root.lyrics-line >= 0 && root.lyrics-line < root.lyrics-sub.length ? root.lyrics-sub[root.lyrics-line] : "";
+                color: #ffffffb0;
+                font-size: parent.font * 0.62;
+                font-family: "Figtree";
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+                overflow: elide;
+                opacity: 1 - parent.gap-shown;
+            }
             for line[i] in root.lyrics-preview: Text {
                 y: i * caption.line-height - caption.offset;
                 width: parent.width;
@@ -21177,16 +21199,19 @@ export component AppWindow inherits Window {
             }
             moved => { hide.restart(); }
         }
-        // The song's cover and names, bottom left, rising with the controls.
-        // With the lyrics showing, the card sits above their line, so the two
-        // never meet whatever the width.
+        // The song's cover and names, top left, as the settings button is
+        // top right: away from the lyrics and the controls along the bottom.
+        // They come and go with the controls, and go out as a mix animation
+        // starts and back in as it ends. They keep the going-out song's names
+        // while they fade, so the new song's don't show in the card first.
         if root.video-info && root.track-title != "": Rectangle {
-            property <length> lyrics-room: root.video-lyrics && root.video-captions ? clamp(parent.width / 42, 22px, 40px) * 1.5 + 16px : 0px;
             x: 24px;
-            width: min(380px, parent.width - 48px);
+            y: 24px;
+            width: min(380px, parent.width - 48px - 56px);
             height: 72px;
-            y: parent.height - (parent.shown || foot.has-hover ? 100px : 44px) - self.lyrics-room - self.height;
-            animate y { duration: 250ms; easing: ease-out; }
+            opacity: !root.mix-anim && (parent.shown || root.video-menu-open || foot.has-hover) ? 1 : 0;
+            animate opacity { duration: 200ms; }
+            visible: self.opacity > 0;
             border-radius: 12px;
             background: #0000008c;
             Rectangle {
@@ -21212,14 +21237,14 @@ export component AppWindow inherits Window {
                 alignment: center;
                 spacing: 2px;
                 Text {
-                    text: root.track-title;
+                    text: root.mix-anim ? root.fade-title : root.track-title;
                     color: #ffffff;
                     font-size: 15px;
                     font-weight: 700;
                     overflow: elide;
                 }
                 Text {
-                    text: root.track-artist;
+                    text: root.mix-anim ? root.fade-artist : root.track-artist;
                     color: #ffffffb0;
                     font-size: 13px;
                     overflow: elide;

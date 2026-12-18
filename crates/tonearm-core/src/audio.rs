@@ -1237,7 +1237,25 @@ struct Buffer {
     total: Option<u64>,
     done: bool,
     error: Option<String>,
+    /// A stretch fetched from the middle of the file for a seek past what
+    /// the download in order has reached, so the song carries on from there
+    /// at once instead of after everything before it has come.
+    ahead: Option<Ahead>,
 }
+
+/// Bytes downloaded from `start` on, for a seek ahead of the download.
+struct Ahead {
+    start: u64,
+    data: Vec<u8>,
+    /// Which seek asked for it: the thread fetching it stops when another
+    /// has, or when the download in order has joined it.
+    id: u64,
+    /// It has reached the end of the file.
+    done: bool,
+}
+
+/// A seek this far past the bytes in hand starts a stretch of its own.
+const AHEAD_GAP: u64 = 256 * 1024;
 
 #[derive(Default)]
 struct Shared {
@@ -1257,6 +1275,13 @@ struct Shared {
     /// Set from outside to stop the download, as for a song fetched ahead
     /// that is no longer next.
     stop: Option<Arc<AtomicBool>>,
+    /// Where the file is, for a stretch fetched on a seek.
+    source: Option<(String, Vec<(String, String)>)>,
+    /// Where the reader is in the file, so the download in order waits
+    /// while the song plays from a stretch past it.
+    reading: std::sync::atomic::AtomicU64,
+    /// The last seek that asked for a stretch of its own.
+    ahead_ids: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -1323,6 +1348,7 @@ impl HttpSource {
             // gone from the home network (out the door mid song), it fails,
             // and plays on from where it got to as streamed.
             patient: !crate::library_share::is_home(&url),
+            source: Some((url.clone(), headers.clone())),
             ..Shared::default()
         });
         let worker = shared.clone();
@@ -1355,6 +1381,33 @@ impl HttpSource {
         }
     }
 
+    /// A seek to `target`. Past what has come and what a stretch already has
+    /// by more than a little, the file is fetched from there too, so the
+    /// song plays from the seek as soon as that first piece lands, on a slow
+    /// connection too, and not once everything before it has come.
+    fn fetch_from(&self, target: u64) {
+        let id = {
+            let mut buffer = self.shared.buffer.lock().unwrap();
+            let Some(total) = buffer.total else { return };
+            let have = buffer.data.len() as u64;
+            if target >= total || target <= have + AHEAD_GAP {
+                return;
+            }
+            // Covered by the stretch already coming, or about to be.
+            if buffer.ahead.as_ref().is_some_and(|a| target >= a.start && target <= a.start + a.data.len() as u64 + AHEAD_GAP) {
+                return;
+            }
+            let id = self.shared.ahead_ids.fetch_add(1, Ordering::SeqCst) + 1;
+            buffer.ahead = Some(Ahead { start: target, data: Vec::new(), id, done: false });
+            id
+        };
+        self.shared.ready.notify_all();
+        let shared = self.shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("download-ahead".into())
+            .spawn(move || download_ahead(&shared, id, target));
+    }
+
     /// A second reader over the same download, from the start.
     fn reader(&self) -> Self {
         HttpSource {
@@ -1373,6 +1426,19 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
     loop {
         if shared.stopped() {
             return Ok(());
+        }
+        // While the song plays from a stretch fetched for a seek, that
+        // stretch has the connection to itself.
+        {
+            let mut buffer = shared.buffer.lock().unwrap();
+            while buffer
+                .ahead
+                .as_ref()
+                .is_some_and(|a| !a.done && shared.reading.load(Ordering::SeqCst) >= a.start)
+                && !shared.stopped()
+            {
+                buffer = shared.ready.wait_timeout(buffer, Duration::from_millis(250)).unwrap().0;
+            }
         }
         // The bytes are kept in order from the start, so what is there says
         // where to carry on, after a dropped connection too.
@@ -1417,6 +1483,8 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         let mut chunk = [0u8; 16 * 1024];
         let mut received = 0u64;
         let mut dropped = false;
+        // The stretch from a seek has been joined: carry on past it.
+        let mut joined = false;
         loop {
             let n = match reader.read(&mut chunk) {
                 Ok(n) => n,
@@ -1440,12 +1508,30 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
             }
             buffer.data.extend_from_slice(&chunk[..n]);
             received += n as u64;
+            // Up to a stretch fetched for a seek: it joins on, and this
+            // answer, which would only repeat it, is dropped.
+            let len = buffer.data.len() as u64;
+            if buffer.ahead.as_ref().is_some_and(|a| len >= a.start) {
+                if let Some(a) = buffer.ahead.take() {
+                    let end = a.start + a.data.len() as u64;
+                    if end > len {
+                        buffer.data.extend_from_slice(&a.data[(len - a.start) as usize..]);
+                    }
+                }
+                joined = true;
+            }
             let (so_far, whole) = (buffer.data.len() as u64, buffer.total);
             drop(buffer);
             shared.ready.notify_all();
             if let (Some(report), Some(whole)) = (&shared.progress, whole) {
                 report(so_far, whole);
             }
+            if joined {
+                break;
+            }
+        }
+        if joined {
+            continue;
         }
         if dropped {
             note(&format!("audio download: the connection dropped at {} bytes, asking again", offset + received));
@@ -1470,6 +1556,91 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
             Some(_) => short = 0,
             None if whole_file || received == 0 => return Ok(()),
             None => {}
+        }
+    }
+}
+
+/// Fetches from `start` on, in ranged pieces, for a seek past the download in
+/// order (see `HttpSource::fetch_from`), until the end of the file, until
+/// another seek has asked for a stretch of its own, or until the download in
+/// order has met it and taken it over.
+fn download_ahead(shared: &Shared, id: u64, start: u64) {
+    let Some((url, headers)) = &shared.source else { return };
+    let http = crate::innertube::agent(Duration::from_secs(20));
+    // Gives the stretch up: the seek then waits for the download in order,
+    // as it did before.
+    let give_up = || {
+        let mut buffer = shared.buffer.lock().unwrap();
+        if buffer.ahead.as_ref().is_some_and(|a| a.id == id) {
+            buffer.ahead = None;
+        }
+        drop(buffer);
+        shared.ready.notify_all();
+    };
+    let mut at = start;
+    let mut failures = 0;
+    loop {
+        if shared.stopped() {
+            return;
+        }
+        {
+            let mut buffer = shared.buffer.lock().unwrap();
+            let total = buffer.total.unwrap_or(u64::MAX);
+            let Some(a) = buffer.ahead.as_mut().filter(|a| a.id == id) else { return };
+            if at >= total {
+                a.done = true;
+                drop(buffer);
+                shared.ready.notify_all();
+                return;
+            }
+        }
+        let range = format!("bytes={at}-{}", at + CHUNK - 1);
+        let mut request = http.get(url).set("Range", &range);
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("User-Agent")) {
+            request = request.set("User-Agent", crate::innertube::USER_AGENT);
+        }
+        for (key, value) in headers {
+            request = request.set(key, value);
+        }
+        let response = match request.call() {
+            // Only a ranged answer is from where it was asked for.
+            Ok(r) if r.status() == 206 => r,
+            Ok(_) => return give_up(),
+            Err(_) if failures < 3 => {
+                failures += 1;
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            Err(_) => return give_up(),
+        };
+        let mut reader = response.into_reader();
+        let mut chunk = [0u8; 16 * 1024];
+        let mut got = 0u64;
+        loop {
+            let n = match reader.read(&mut chunk) {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            if n == 0 || shared.stopped() {
+                break;
+            }
+            let mut buffer = shared.buffer.lock().unwrap();
+            // Another seek's, or taken over by the download in order.
+            let Some(a) = buffer.ahead.as_mut().filter(|a| a.id == id) else { return };
+            a.data.extend_from_slice(&chunk[..n]);
+            drop(buffer);
+            got += n as u64;
+            at += n as u64;
+            shared.ready.notify_all();
+        }
+        if got == 0 {
+            failures += 1;
+            if failures > 3 {
+                return give_up();
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        } else {
+            failures = 0;
         }
     }
 }
@@ -1508,6 +1679,7 @@ impl Read for HttpSource {
                 }
             }
             let available = buffer.data.len() as u64;
+            self.shared.reading.store(self.position, Ordering::SeqCst);
             if self.position < available {
                 let start = self.position as usize;
                 let n = out.len().min(buffer.data.len() - start);
@@ -1515,10 +1687,18 @@ impl Read for HttpSource {
                 self.position += n as u64;
                 return Ok(n);
             }
+            // Past the download in order, in a stretch fetched for a seek.
+            if let Some(a) = buffer.ahead.as_ref().filter(|a| self.position >= a.start && self.position < a.start + a.data.len() as u64) {
+                let start = (self.position - a.start) as usize;
+                let n = out.len().min(a.data.len() - start);
+                out[..n].copy_from_slice(&a.data[start..start + n]);
+                self.position += n as u64;
+                return Ok(n);
+            }
             if let Some(e) = &buffer.error {
                 return Err(io::Error::other(e.clone()));
             }
-            if buffer.done {
+            if buffer.done || buffer.total.is_some_and(|t| self.position >= t) {
                 return Ok(0);
             }
             buffer = self.shared.ready.wait(buffer).unwrap();
@@ -1631,6 +1811,7 @@ impl Seek for HttpSource {
             ));
         }
         self.position = target as u64;
+        self.fetch_from(self.position);
         Ok(self.position)
     }
 }

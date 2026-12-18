@@ -6741,6 +6741,8 @@ impl App {
         }
         self.ui.set_lyrics(ModelRc::default());
         self.ui.set_lyrics_preview(ModelRc::default());
+        self.ui.set_lyrics_sub(ModelRc::default());
+        self.ui.set_lyrics_has_sub(false);
         self.ui.set_lyrics_state(1);
         self.ui.set_lyrics_synced(false);
         let client = self.client.clone();
@@ -6998,6 +7000,19 @@ impl App {
         // Kept when only the width changed: made again, it starts over from
         // the top and glides back down, jumping about while a panel is resized.
         let texts: Vec<SharedString> = found.lines.iter().map(|l| l.text.as_str().into()).collect();
+        // The small line under each, for the fullscreen video's one line.
+        let subs: Vec<SharedString> = found
+            .lines
+            .iter()
+            .map(|l| match (l.background_text.is_empty(), l.translation.is_empty()) {
+                (false, false) => format!("{} · {}", l.background_text, l.translation).into(),
+                (false, true) => l.background_text.as_str().into(),
+                (true, false) => l.translation.as_str().into(),
+                (true, true) => SharedString::default(),
+            })
+            .collect();
+        self.ui.set_lyrics_has_sub(subs.iter().any(|s| !s.is_empty()));
+        self.ui.set_lyrics_sub(ModelRc::new(VecModel::from(subs)));
         let shown = self.ui.get_lyrics_preview();
         if shown.row_count() != texts.len() || texts.iter().enumerate().any(|(i, t)| shown.row_data(i).as_ref() != Some(t)) {
             self.ui.set_lyrics_preview(ModelRc::new(VecModel::from(texts)));
