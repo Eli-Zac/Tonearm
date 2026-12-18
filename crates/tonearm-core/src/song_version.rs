@@ -159,6 +159,15 @@ const NOISE: [&str; 13] = [
     "official", "video", "lyric", "audio", "visualizer", "visualiser", "hd", "4k", "mv", "m/v", "clip", "hq", "explicit",
 ];
 
+/// Whether an upload's title says it is the song over a still picture
+/// ("Audio", "Lyric Video", "Visualizer"), not a music video.
+pub fn is_still_upload(title: &str) -> bool {
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "audio" | "lyric" | "lyrics" | "visualizer" | "visualiser"))
+}
+
 /// A title as both a video and its song would have it: brackets that only
 /// describe the upload and any "feat." part gone, a leading "Artist - "
 /// gone, in lower case with only letters, digits and single spaces.
@@ -305,6 +314,15 @@ mod tests {
         // Tags list artists with semicolons.
         assert!(same_artist("Ariana Grande; Big Sean", "Ariana Grande"));
         assert!(same_artist("Ariana Grande; Big Sean", "Ariana Grande & Big Sean"));
+    }
+
+    #[test]
+    fn audio_and_lyric_uploads_are_not_music_videos() {
+        assert!(is_still_upload("Wisp - Guide Light (Official Audio)"));
+        assert!(is_still_upload("Song [Lyric Video]"));
+        assert!(is_still_upload("Song (Visualizer)"));
+        assert!(!is_still_upload("Wisp - Guide Light (Official Video)"));
+        assert!(!is_still_upload("Audioslave"));
     }
 
     #[test]

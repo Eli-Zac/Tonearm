@@ -1093,7 +1093,7 @@ impl Client {
     /// can open or end with a scene of its own. None when no video is that
     /// sure.
     pub fn video_version(&self, song: &Item) -> Result<Option<Item>, String> {
-        use crate::song_version::{clean_title, same_artist, same_title, VIDEO_SLACK};
+        use crate::song_version::{clean_title, is_still_upload, same_artist, same_title, VIDEO_SLACK};
         let artist = crate::history::artist_of(song);
         let title = clean_title(&song.title, &artist);
         if title.is_empty() || artist.is_empty() {
@@ -1101,6 +1101,8 @@ impl Client {
         }
         let page = self.search_in(&format!("{title} {artist}"), 2)?;
         let mut song_seconds = None;
+        // A still-picture upload is kept only when no real video matches.
+        let mut still = None;
         for video in page.shelves.iter().flat_map(|s| s.items.iter()).take(5) {
             if video.video_id.is_none() || video.video_id == song.video_id {
                 continue;
@@ -1120,10 +1122,14 @@ impl Client {
                 if !is_video(&video) {
                     video.subtitle = format!("Video • {}", video.subtitle);
                 }
+                if is_still_upload(&video.title) {
+                    still.get_or_insert(video);
+                    continue;
+                }
                 return Ok(Some(video));
             }
         }
-        Ok(None)
+        Ok(still)
     }
 
     /// The YouTube Music song a file on this computer is (its tags' title,

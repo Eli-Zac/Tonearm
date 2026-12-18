@@ -119,7 +119,8 @@ impl App {
         self.hear_sides(&r.from, &r.to);
     }
 
-    /// Plays the mix of two songs known by name and id alone. Their picture
+    /// Plays the mix Auto makes of two songs known by name and id alone,
+    /// whatever is saved for them: it is Auto's that is being judged. Their picture
     /// is left out: a report's stand-in is a video frame, which would have
     /// the player open as a video and shrink to a song once it knows better.
     fn hear_sides(self: &Rc<Self>, from: &mix_report::Side, to: &mix_report::Side) {
@@ -130,7 +131,7 @@ impl App {
             })
         };
         match (song(from), song(to)) {
-            (Some(from), Some(to)) => self.hear_mix(from, to),
+            (Some(from), Some(to)) => self.hear_mix_as(from, to, true),
             _ => self.toast_problem("Couldn't open the mix: a song is missing"),
         }
     }

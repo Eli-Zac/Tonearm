@@ -53,6 +53,10 @@ pub fn install(ui: &AppWindow) {
 pub fn frame(ui: &AppWindow, frame: &SharedPixelBuffer<Rgba8Pixel>) {
     FRAME.with(|f| *f.borrow_mut() = Some(frame.clone()));
     for slot in 0..2 {
+        // Slot 1 is Now playing's, which leaves its place and strength behind.
+        if slot == 1 && !ui.get_now_playing_expanded() {
+            continue;
+        }
         draw(ui, slot, frame);
     }
 }

@@ -1096,14 +1096,9 @@ impl App {
         Ok(())
     }
 
-    /// Plays `from` into `to` from a little before their mix, for an
-    /// assistant. The queue goes on after them.
-    pub(crate) fn hear_mix(self: &Rc<Self>, from: Item, to: Item) {
-        self.hear_mix_as(from, to, false);
-    }
-
-    /// `hear_mix`, or with `auto` the mix Auto makes for the two, whatever
-    /// is saved for them, which stays as it is.
+    /// Plays `from` into `to` from a little before their mix, the queue going
+    /// on after them: the mix saved for them, or with `auto` the one Auto
+    /// makes, whatever is saved, which stays as it is.
     pub(crate) fn hear_mix_as(self: &Rc<Self>, from: Item, to: Item, auto: bool) {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
@@ -1236,6 +1231,7 @@ impl App {
         ui.set_mix_in_marks(marks(&picture.in_marks));
         ui.set_mix_bars_path(picture.bars.into());
         ui.set_mix_beats_path(picture.beats.into());
+        ui.set_mix_centre_path(picture.centre.into());
 
     }
 }

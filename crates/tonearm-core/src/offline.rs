@@ -190,6 +190,12 @@ pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
     Some(format!("{level} quality · AAC {rate} kbps"))
 }
 
+/// Whether the song is the user's to keep here: downloaded, or a file in
+/// their lossless folder. A cached copy fetched ahead is not.
+pub fn is_kept(video_id: &str) -> bool {
+    is_downloaded(video_id) || crate::local_library::file_for(video_id).is_some()
+}
+
 pub fn is_downloaded(video_id: &str) -> bool {
     state().downloads.contains_key(video_id)
 }

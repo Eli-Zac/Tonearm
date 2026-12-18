@@ -4462,11 +4462,12 @@ impl App {
         if !innertube::wide_art(&item) {
             return self.swap_for_video(index, item, then);
         }
-        if offline::local_file(&video_id).is_some() {
+        if offline::is_kept(&video_id) {
             return false;
         }
         tonearm_core::song_version::set_metered(music_video::metered());
-        if tonearm_core::song_version::videos_show() {
+        // Full screen video stays video, as in `swap_for_video`.
+        if tonearm_core::song_version::videos_show() || self.ui.get_video_full() {
             return false;
         }
         if let Some(known) = tonearm_core::song_version::known(&video_id) {
@@ -4494,8 +4495,11 @@ impl App {
     fn swap_for_video(self: &Rc<Self>, index: usize, item: Item, then: impl FnOnce(&Rc<App>) + Send + 'static) -> bool {
         let Some(song_id) = item.video_id.clone() else { return false };
         tonearm_core::song_version::set_metered(music_video::metered());
-        // Downloaded songs play as they are, with no network.
-        if !self.video_mode.get() || !tonearm_core::song_version::videos_show() || offline::local_file(&song_id).is_some() {
+        // Downloaded songs play as they are, with no network; one only
+        // cached ahead still swaps. Full screen video carries on as video
+        // whatever the Music videos setting says: it was chosen by being there.
+        let shown = tonearm_core::song_version::videos_show() || self.ui.get_video_full();
+        if !self.video_mode.get() || !shown || offline::is_kept(&song_id) {
             return false;
         }
         if let Some(known) = tonearm_core::song_version::known_counterpart(&item) {
@@ -6050,9 +6054,18 @@ impl App {
         if let (Some(video_id), Some(resolver)) = (video, self.resolver.clone()) {
             if videos != tonearm_core::settings::VIDEOS_OFF {
                 self.ui.set_video_coming(true);
+                // A song reached in full screen starts as tall as the view,
+                // as `set_video_full` makes it when full screen is entered.
+                let full = self.ui.get_video_full();
                 self.api.run(move || {
                     let allowed = tonearm_core::settings::videos_now(videos, music_video::metered());
-                    let stream = if allowed { Some(resolver.resolve_video(&video_id, false)) } else { None };
+                    let stream = if !allowed {
+                        None
+                    } else if full {
+                        Some(resolver.resolve_video_up_to(&video_id, resolver::FULLSCREEN_HEIGHT))
+                    } else {
+                        Some(resolver.resolve_video(&video_id, false))
+                    };
                     on_ui(move |app| {
                         if app.player.borrow().generation != generation {
                             return;
@@ -6614,6 +6627,10 @@ impl App {
             let since = if expanded != was { Some(Instant::now()) } else { since };
             EXPANDED.set((expanded, since));
             if since.is_some_and(|at| at.elapsed() < Duration::from_millis(340)) {
+                return;
+            }
+            // The same for the panel sliding and the editor growing.
+            if app.ui.get_animating() {
                 return;
             }
             ui_timing::time("backdrop", || app.show_backdrop());

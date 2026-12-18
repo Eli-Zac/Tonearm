@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1490,9 +1491,17 @@ internal fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = M
 }
 
 /** A pill with the choice and a chevron, for the mix editor; a tap opens
- *  [ChoicePicker]. */
+ *  [ChoicePicker]. Plain, it is just the choice and chevron, filling the row
+ *  it is laid over so a tap anywhere on the row opens it. */
 @Composable
-internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex: Int, onPick: (Int) -> Unit) {
+internal fun ChoiceDropdown(
+    title: String, options: List<String>, selectedIndex: Int, onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier, plain: Boolean = false,
+    /** The button is at least this wide. */
+    least: Dp = 140.dp,
+    /** Opaque, for over a picture: the same lift as the see-through grey, on the surface. */
+    solid: Boolean = false,
+) {
     var selected by remember(title, options) { mutableIntStateOf(selectedIndex) }
     LaunchedEffect(selectedIndex) { selected = selectedIndex }
     var open by remember { mutableStateOf(false) }
@@ -1500,20 +1509,23 @@ internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex:
     val pressed by press.collectIsPressedAsState()
     var buttonWidth by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    Box {
+    Box(modifier) {
         Row(
-            Modifier.height(34.dp).widthIn(min = 140.dp).clip(Tonearm.fieldShape)
-                .background(if (pressed || open) Color(0x24FFFFFF) else Color(0x14FFFFFF))
+            (if (plain) Modifier.fillMaxSize() else Modifier.height(36.dp).widthIn(min = least).clip(Tonearm.iconShape)
+                .background(
+                    if (solid) (if (pressed || open) Color(0xFF343437) else Color(0xFF262629))
+                    else if (pressed || open) Color(0x24FFFFFF) else Color(0x14FFFFFF),
+                ))
                 .clickable(interactionSource = press, indication = null) { open = true }
                 .onSizeChanged { buttonWidth = it.width }
-                .padding(start = 14.dp, end = 10.dp),
+                .padding(start = 14.dp, end = if (plain) 16.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             // As wide as its label, at least 140: the chevron at the end.
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = if (plain) Arrangement.End else Arrangement.SpaceBetween,
         ) {
             Text(
                 options.getOrElse(selected) { "" },
-                color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                color = if (plain) Tonearm.dim else Tonearm.text, fontFamily = Tonearm.font, fontWeight = if (plain) FontWeight.Normal else FontWeight.SemiBold, fontSize = 14.sp,
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 150.dp),
             )

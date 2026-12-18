@@ -53,6 +53,8 @@ pub struct Picture {
     pub effect: String,
     pub bars: String,
     pub beats: String,
+    /// The line down the middle, the mix's turning point.
+    pub centre: String,
     pub left: f64,
     pub right: f64,
     pub in_speed: f64,
@@ -515,7 +517,32 @@ pub fn toggle_key_lock(mut settings: Settings, can_beatmatch: bool) -> Settings 
 /// the transition fills nearly the whole picture (about 15 of 350 pixels
 /// each side), so its beat and bar lines sit where Spotify's do.
 fn margin(length: f64) -> f64 {
-    (length * 0.046).max(0.25)
+    // The same share of the picture whatever the length, so the card is as
+    // wide at two bars as at sixteen; a cut, hardly any length at all, keeps
+    // a margin of its own.
+    if length < 1.0 { 0.25 } else { length * 0.046 }
+}
+
+/// Seconds of the song going out that have played `t` seconds into the mix.
+/// The picture is drawn in them rather than in the clock's: where the tempo
+/// is ridden the old song plays faster or slower on the way, so its beats
+/// stay evenly spaced, the new song's beats sit on them, and the middle of
+/// the picture is the middle of the music, where the effects turn.
+pub(crate) fn song_time(plan: &Transition, t: f64) -> f64 {
+    let Some(speed) = plan.lanes.iter().find(|lane| lane.side == Side::Out && lane.param == Param::Speed) else {
+        return t;
+    };
+    const SLICES: usize = 64;
+    let slice = t / SLICES as f64;
+    let at = |i: usize| speed.value(i as f64 * slice).unwrap_or(1.0) as f64;
+    (0..SLICES).map(|i| (at(i) + at(i + 1)) / 2.0 * slice).sum()
+}
+
+/// The line down the middle of the picture: the turning point of the mix,
+/// which the effects turn on.
+fn centre(w: f64) -> String {
+    let x = w / 2.0;
+    format!("M {x:.1} 0 L {x:.1} {PICTURE_HEIGHT} ")
 }
 
 impl Picture {
@@ -527,9 +554,10 @@ impl Picture {
         snap_step: f64,
         w: f64,
     ) -> Self {
-        let pad = margin(plan.length);
+        let length = song_time(plan, plan.length);
+        let pad = margin(length);
         let from = -pad;
-        let to = plan.length + pad;
+        let to = length + pad;
         let x = |t: f64| (t - from) / (to - from) * w;
         let speed = in_speed(plan);
         let out_start = plan.out_at.unwrap_or(out_length - plan.length);
@@ -540,7 +568,7 @@ impl Picture {
         let (bars, beats) = grid(from, to, snap_step, w);
         Self {
             card_from: (x(0.0) / w) as f32,
-            card_to: (x(plan.length) / w) as f32,
+            card_to: (x(length) / w) as f32,
             span: (to - from) as f32,
             out_wave,
             out_low,
@@ -552,6 +580,7 @@ impl Picture {
             effect: lanes(plan, from, to, Param::Send, w),
             bars,
             beats,
+            centre: centre(w),
             left: from,
             right: to,
             in_speed: speed,
@@ -603,7 +632,7 @@ fn line(
     for i in 0..=STEPS {
         let t = plan.length * i as f64 / STEPS as f64;
         let Some(v) = value(t) else { return String::new() };
-        let x = (t - from) / (to - from) * w;
+        let x = (song_time(plan, t) - from) / (to - from) * w;
         path.push_str(&format!("{} {:.1} {:.1} ", if path.is_empty() { 'M' } else { 'L' }, x, y(side, v)));
     }
     path
@@ -661,15 +690,19 @@ pub fn grid_major(every: i64) -> i64 {
     major
 }
 
+/// The grid's lines, counted out from the picture's middle (the middle of the
+/// transition) both ways, so a mix of any length shows the same number of
+/// bars on each side of the centre line, the bright ones the bars from it.
 fn grid(from: f64, to: f64, step: f64, w: f64) -> (String, String) {
     let (mut bars, mut beats) = (String::new(), String::new());
     if step > 0.0 && to > from {
         let every = grid_every(step / (to - from) * w);
         let major = grid_major(every);
-        let first = (from / step).ceil() as i64;
-        let last = (to / step).floor() as i64;
+        let centre = (from + to) / 2.0;
+        let first = ((from - centre) / step).ceil() as i64;
+        let last = ((to - centre) / step).floor() as i64;
         for n in (first..=last).filter(|n| n.rem_euclid(every) == 0) {
-            let x = (n as f64 * step - from) / (to - from) * w;
+            let x = (centre + n as f64 * step - from) / (to - from) * w;
             let path = format!("M {x:.1} 0 L {x:.1} {PICTURE_HEIGHT} ");
             if n.rem_euclid(major) == 0 { bars.push_str(&path) } else { beats.push_str(&path) }
         }
@@ -810,6 +843,62 @@ mod tests {
             let n = lines(&bars) + lines(&beats);
             assert!((8..=19).contains(&n), "{beats_long} beats: {n} lines");
         }
+    }
+
+    /// Whatever its length or how far its grid is thinned, the picture shows
+    /// the same lines either side of its middle, the centre line drawn
+    /// brightest, as the transition is split in two.
+    #[test]
+    fn the_grid_is_the_same_either_side_of_the_centre_line() {
+        let xs = |path: &str| -> Vec<f64> {
+            let mut it = path.split_whitespace();
+            let mut found = Vec::new();
+            while let Some(word) = it.next() {
+                if word == "M" {
+                    found.push(it.next().and_then(|x| x.parse().ok()).unwrap_or(f64::NAN));
+                }
+            }
+            found
+        };
+        for (beats_long, width) in [(16.0, 340.0), (17.0, 340.0), (32.0, 340.0), (34.0, 340.0), (64.0, 340.0), (128.0, 340.0), (32.0, 120.0), (96.0, 120.0)] {
+            let length = beats_long * 0.5;
+            let pad = (length * 0.046_f64).max(0.25);
+            let (bars, beats) = grid(-pad, length + pad, 0.5, width);
+            let mut lines: Vec<f64> = xs(&bars).into_iter().chain(xs(&beats)).filter(|x| !x.is_nan() && *x != 0.0).collect();
+            lines.sort_by(f64::total_cmp);
+            for x in &lines {
+                assert!(lines.iter().any(|y| (x + y - width).abs() < 0.2), "{beats_long} beats, {width} wide: nothing opposite {x} in {lines:?}");
+            }
+            // The centre line is a bar line, the brightest.
+            assert!(xs(&bars).iter().any(|x| (x - width / 2.0).abs() < 0.1), "{beats_long} beats: no centre line");
+        }
+    }
+
+    /// A ridden mix lasts longer on the clock than its beats at the old
+    /// song's tempo, and the picture is in the old song's seconds, so its
+    /// card holds whole beats and the beats are evenly spaced; the card is as
+    /// wide at any length.
+    #[test]
+    fn a_ridden_mix_is_drawn_in_the_old_songs_seconds() {
+        use crate::mix::{Curve, Lane};
+        let lane = |keys: &[(f64, f32, Curve)]| Lane::new(Side::Out, Param::Speed, keys);
+        // Two bars at 140 bpm (8 beats of 0.4286 s) ridden to a song at 90
+        // bpm, the old song slowing to 0.643 of its speed: 4.17 s.
+        let beat = 60.0 / 140.0;
+        let plan = |length: f64, lanes: Vec<Lane>| Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop: None, key_lock: true };
+        let ridden = plan(4.17, vec![lane(&[(0.0, 1.0, Curve::Linear), (4.17, 0.643, Curve::Linear)])]);
+        assert!((song_time(&ridden, 4.17) / beat - 8.0).abs() < 0.01, "{} beats", song_time(&ridden, 4.17) / beat);
+        // Not ridden: the clock's.
+        assert_eq!(song_time(&plan(8.0 * beat, Vec::new()), 3.0), 3.0);
+        // The card as wide at any length.
+        let share = |length: f64| length / (length + 2.0 * margin(length));
+        assert!((share(3.4) - share(7.0)).abs() < 1e-9 && (share(7.0) - share(28.0)).abs() < 1e-9);
+        // Both of its ends on a line of the grid, and the line down the
+        // middle on the middle of the card.
+        let picture = Picture::new(&ridden, 200.0, None, None, beat, PICTURE_WIDTH);
+        let middle = (picture.card_from + picture.card_to) as f64 / 2.0 * PICTURE_WIDTH;
+        assert!((middle - PICTURE_WIDTH / 2.0).abs() < 0.01, "{middle}");
+        assert!(picture.centre.starts_with(&format!("M {:.1} 0", PICTURE_WIDTH / 2.0)), "{}", picture.centre);
     }
 
     #[test]
