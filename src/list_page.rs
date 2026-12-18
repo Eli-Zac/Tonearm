@@ -32,10 +32,9 @@ pub(crate) struct Found {
 }
 
 impl App {
-    /// Whether the list on the page mixes: it plays in the mix's order, so
-    /// it can't be sorted.
+    /// Whether the list on the page can't be sorted: Edit order has it open.
     pub(crate) fn sort_locked(&self) -> bool {
-        self.ui.get_header().mixing
+        self.reorder.borrow().is_some()
     }
 
     /// Whether the page is an album's, whose own order is the album's.

@@ -5,6 +5,7 @@
 use crate::{on_ui, App, FixMix, ReportReason, Target};
 use slint::{Image, Model, ModelRc, VecModel};
 use std::rc::Rc;
+use tonearm_core::innertube::model::Item;
 use tonearm_core::mix_report;
 use tonearm_core::transition::Settings;
 
@@ -120,20 +121,28 @@ impl App {
     }
 
     /// Plays the mix Auto makes of two songs known by name and id alone,
-    /// whatever is saved for them: it is Auto's that is being judged. Their picture
-    /// is left out: a report's stand-in is a video frame, which would have
-    /// the player open as a video and shrink to a song once it knows better.
+    /// whatever is saved for them: it is Auto's that is being judged. Each
+    /// song is looked up by its id for its own cover. A report's stand-in
+    /// picture is a video frame, which would have the player open as a video
+    /// and shrink to a song once it knows better, so a song not found, or
+    /// found as a video, plays with no picture.
     fn hear_sides(self: &Rc<Self>, from: &mix_report::Side, to: &mix_report::Side) {
-        let song = |side: &mix_report::Side| {
-            side.item().map(|mut item| {
-                item.thumb.clear();
-                item
-            })
+        let (Some(from), Some(to)) = (from.item(), to.item()) else {
+            self.toast_problem("Couldn't open the mix: a song is missing");
+            return;
         };
-        match (song(from), song(to)) {
-            (Some(from), Some(to)) => self.hear_mix_as(from, to, true),
-            _ => self.toast_problem("Couldn't open the mix: a song is missing"),
-        }
+        let client = self.client.clone();
+        self.api.run(move || {
+            let song = |named: Item| {
+                let id = named.video_id.clone().unwrap_or_default();
+                match client.song(&id).filter(|found| !tonearm_core::innertube::wide_art(found)) {
+                    Some(found) => found,
+                    None => Item { thumb: String::new(), ..named },
+                }
+            };
+            let (from, to) = (song(from), song(to));
+            on_ui(move |app| app.hear_mix_as(from, to, true));
+        });
     }
 }
 

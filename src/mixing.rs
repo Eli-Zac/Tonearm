@@ -115,13 +115,6 @@ impl App {
             header.mixing = on;
             self.ui.set_header(header);
         }
-        // A mixed list plays in the mix's order, from its own: sorted, it
-        // goes back to that, and stays there until the mix is off.
-        if open && on && self.page.borrow().sort != (0, false) {
-            self.page.borrow_mut().sort = (0, false);
-            self.show_sort();
-            self.apply_sort();
-        }
         if *self.playing_from.borrow() == key {
             self.forget_plan();
         }
@@ -1222,6 +1215,8 @@ impl App {
         ui.set_mix_bass_path(picture.bass.into());
         ui.set_mix_filter_path(picture.filter.into());
         ui.set_mix_fx_path(picture.effect.into());
+        ui.set_mix_loop_first_path(picture.loop_first.into());
+        ui.set_mix_loop_rest_path(picture.loop_rest.into());
         ui.set_mix_units(width as f32);
         let marks = |list: &[(f32, i32)]| {
             let width = width as f32;

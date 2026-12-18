@@ -1316,9 +1316,6 @@ class PinnedHeader {
     var search by mutableStateOf<(() -> Unit)?>(null)
     /** The list's Sort by, after the search. */
     var sort by mutableStateOf<(() -> Unit)?>(null)
-    /** Whether Sort by shows: not while the list mixes, which plays in
-     *  the mix's order. Null until the page knows whether it mixes. */
-    var sortShown by mutableStateOf<Boolean?>(true)
     /** Whether the page is saved, as its Save button has it now, for the
      *  menu to offer the right way. */
     var saved by mutableStateOf<Boolean?>(null)
@@ -1584,27 +1581,7 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             pin.search?.let { CornerIcon(Icons.search, it) }
-            pin.sort?.let { open ->
-                // Folds away while the list mixes and opens again after,
-                // the buttons beside it closing up. Shown as it is when the
-                // page first knows, so a page opening never animates it.
-                val known = pin.sortShown
-                val fold = remember { arrayOfNulls<androidx.compose.animation.core.MutableTransitionState<Boolean>>(1) }
-                if (fold[0] == null && known != null) fold[0] = androidx.compose.animation.core.MutableTransitionState(known)
-                val state = fold[0]
-                if (state == null) {
-                    CornerIcon(Icons.viewList, open)
-                } else {
-                    SideEffect { if (known != null) state.targetState = known }
-                    AnimatedVisibility(
-                        state,
-                        enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
-                        exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
-                    ) {
-                        CornerIcon(Icons.viewList, open)
-                    }
-                }
-            }
+            pin.sort?.let { CornerIcon(Icons.viewList, it) }
             pin.edit?.let { CornerIcon(Icons.edit, it) }
             pin.menu?.let { CornerIcon(Icons.dots, it, filled = true) }
         }
@@ -2915,12 +2892,22 @@ private fun PageViewBody(
             // The track list: the page's first list of songs.
             val tracks = shown.shelves.indexOfFirst { it.layout == ShelfLayout.LIST }
             // The track list in the sort picked, by the shared core's rules,
-            // sorted again only when the list or the sort changes.
-            val sorted = remember(shown, sortPick, tracks) {
+            // sorted again only when the list or the sort changes. The order
+            // that mixes best reads every song's analysis, so it is worked
+            // out off the main thread, the list as it was until it is.
+            val sortsByMix = remember(sortPick) { uniffi.tonearm_android.songSortIsMix(sortPick.toUInt()) }
+            val sortedNow = remember(shown, sortPick, tracks) {
                 val items = shown.shelves.getOrNull(tracks)?.items.orEmpty()
-                if (sortPick == 0) items
+                if (sortPick == 0 || sortsByMix) items
                 else uniffi.tonearm_android.songSortOrder(items, sortPick.toUInt()).map { items[it.toInt()] }
             }
+            val sortedByMix by produceState<List<Item>?>(null, shown, sortPick, tracks) {
+                val items = shown.shelves.getOrNull(tracks)?.items.orEmpty()
+                value = if (!sortsByMix) null else withContext(Dispatchers.Default) {
+                    uniffi.tonearm_android.songSortOrder(items, sortPick.toUInt()).map { items[it.toInt()] }
+                }
+            }
+            val sorted = sortedByMix ?: sortedNow
             // The page's shelves as shown: the track list sorted.
             val listed = remember(shown, sorted, sortPick, tracks) {
                 if (tracks < 0 || sortPick == 0) shown.shelves
@@ -3186,11 +3173,23 @@ private fun PageViewBody(
                         { actions.editPlaylist(h) }
                     } else null
                     if (own) h.playlistId?.let { OwnPlaylists.add(it) }
-                    // While the list mixes it plays in the mix's order.
-                    pin.sortShown = mixing?.not()
                     pin.search = if (findable) ({ find.open = true }) else null
                     pin.sort = if (findable) {
-                        { Choices.open = ChoiceRequest("Sort by", sortNames, sortPick) { sortPick = it } }
+                        {
+                            // Each sort has an icon of what it sorts by, as on the desktop,
+                            // and the order that mixes best the Mix mark.
+                            val marks = sortNames.indices.associateWith { i ->
+                                if (uniffi.tonearm_android.songSortIsMix(i.toUInt())) Icons.sparkle
+                                else when (sortNames[i]) {
+                                    "Title" -> Icons.text
+                                    "Artist" -> Icons.artist
+                                    "Album" -> Icons.album
+                                    "Duration" -> Icons.clock
+                                    else -> Icons.listNumbers
+                                }
+                            }
+                            Choices.open = ChoiceRequest("Sort by", sortNames, sortPick, marks) { sortPick = it }
+                        }
                     } else null
                     // A Spotify playlist has no menu; an artist's is in its row.
                     pin.menu = if (!h.banner && pageId?.startsWith("spotify:") != true) {
@@ -3267,8 +3266,6 @@ private fun PageViewBody(
                             onMixToggle = { on ->
                                 val id = mixId ?: return@PageHeader
                                 mixing = on
-                                // A mix plays the list in its own order.
-                                if (on) sortPick = 0
                                 actions.setPlaylistMix(id, on) { mixRefresh++ }
                             },
                             pageId = pageId,
@@ -3452,6 +3449,33 @@ private fun PageViewBody(
 fun Loading(modifier: Modifier = Modifier.fillMaxSize()) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(color = Tonearm.accent, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+    }
+}
+
+/** The Tonearm logo's five bars (as `logo_tonearm`), each breathing a little
+ *  after the one before it, so a wave runs along them: a loader for a black
+ *  page, such as fullscreen video before its picture is drawn. */
+@Composable
+fun LogoLoader(modifier: Modifier = Modifier, width: Dp = 56.dp) {
+    val phase by rememberInfiniteTransition(label = "logo loader").animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(1400, easing = LinearEasing)),
+        label = "phase",
+    )
+    // The logo's own units: bars 8 wide, 12 apart, 56 across, 64 tall.
+    val rest = floatArrayOf(12f, 30f, 48f, 30f, 12f)
+    Canvas(modifier.size(width, width * 64f / 56f)) {
+        val unit = size.width / 56f
+        for (i in rest.indices) {
+            val wave = 0.5f + 0.5f * kotlin.math.sin(2f * Math.PI.toFloat() * (phase - i * 0.12f))
+            val height = rest[i] * (0.7f + 0.5f * wave) * unit
+            drawRoundRect(
+                Color.White,
+                topLeft = Offset(i * 12f * unit, (size.height - height) / 2f),
+                size = androidx.compose.ui.geometry.Size(8f * unit, height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * unit),
+            )
+        }
     }
 }
 

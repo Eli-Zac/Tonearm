@@ -120,6 +120,9 @@ pub struct Status {
     /// Which `prepare` call has its song open and ready to fade in. Zero
     /// when none is.
     pub prepared: AtomicU64,
+    /// Length of the prepared song as its file states it, in milliseconds.
+    /// Set before `prepared`.
+    pub prepared_duration_ms: AtomicU64,
     /// The `follow` token of a song that just started gaplessly. The app
     /// takes it, moves the queue on, and reports the song's generation.
     pub followed: AtomicU64,
@@ -964,6 +967,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             }
             match opened {
                 Ok(track) => {
+                    status.prepared_duration_ms.store(length_ms(&track), Ordering::SeqCst);
                     next = Some((token, track));
                     status.prepared.store(token, Ordering::SeqCst);
                 }

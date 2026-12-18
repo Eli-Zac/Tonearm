@@ -636,8 +636,8 @@ export struct MenuEntry {
     heading: bool,
     // The choice made, in a menu of choices: in the accent, with a tick.
     chosen: bool,
-    // Offered but not open now, as sorting while a list mixes: faint, and
-    // a click does nothing.
+    // Offered but not open now, as sorting while Edit order is open: faint,
+    // and a click does nothing.
     greyed: bool,
 }
 
@@ -9836,6 +9836,19 @@ component MixPath inherits Path {
     stroke-width: 0px;
 }
 
+// The line or shape of one of the editor's settings. While the pointer is on
+// a setting (`hover` is its `key`) its own is drawn thicker and the others
+// dim, so it stands out; none is hovered, all show in full.
+component MixLine inherits MixPath {
+    in property <int> key;
+    in property <int> hover;
+    // How faint it goes while another setting is hovered.
+    in property <float> dim: 0.2;
+    stroke-width: self.hover == self.key ? 3px : 2px;
+    opacity: self.hover < 0 || self.hover == self.key ? 1 : self.dim;
+    animate opacity { duration: 150ms; }
+}
+
 // One end of a transition in the editor: art, name, tempo and key.
 component MixSongLine inherits HorizontalLayout {
     in property <MixSong> song;
@@ -10622,6 +10635,10 @@ export component AppWindow inherits Window {
     in property <string> mix-filter-path;
     // How much of the song going out feeds the effect.
     in property <string> mix-fx-path;
+    // The part of the song going out that loops, and the copies of it the
+    // mix repeats it through.
+    in property <string> mix-loop-first-path;
+    in property <string> mix-loop-rest-path;
 
     // Faint lines down the picture, fixed to the transition: bars, and the
     // beats between them.
@@ -10630,6 +10647,9 @@ export component AppWindow inherits Window {
     // The setting the pointer is on in the editor, to show only its line:
     // 0 Volume, 1 EQ, 2 Filter, 3 Effects, 4 Looping, 5 Beatmatching; -1 none.
     in-out property <int> mix-hover: -1;
+    // The songs' waveforms fade back while any setting with a line is
+    // hovered, so its line stands out; Beatmatching leaves them.
+    property <float> mix-wave-opacity: root.mix-hover >= 0 && root.mix-hover <= 4 ? 0.35 : 1;
     in property <string> mix-beats-path;
     // A preview's playhead: where it was, 0 to 1 across the picture, how
     // far it moves a second, and when. Below -5 when none plays.
@@ -11185,6 +11205,9 @@ export component AppWindow inherits Window {
     in property <float> lyrics-gap: -1;
     // Every lyric line whole, by line number, for the Now playing preview.
     in property <[string]> lyrics-preview;
+    // The sung line's timed syllables, for the fullscreen video's one line
+    // to fill as they are sung. Empty when the line has no word timing.
+    in property <[SyllableData]> lyrics-sung;
     // How far the preview has scrolled: the top of the line being sung.
     property <length> preview-offset;
     // At once while a column's edge is dragged, so the sung line stays put
@@ -12030,6 +12053,16 @@ export component AppWindow inherits Window {
     // with it without saying so.
     out property <bool> now-playing-expanded: root.expand-t > 0;
     animate expand-t { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // Back on the panel, whose buttons show while the pointer is over it: the
+    // pointer has not moved, so Rust places it again where it is.
+    callback pointer-replay();
+    changed expand-t => {
+        if root.expand-t == 0 {
+            // Settled before the next frame is drawn, so nothing shows.
+            root.panel-hovered = false;
+            root.pointer-replay();
+        }
+    }
     // Another panel open beside it, which the view makes room for.
     property <bool> np-beside: np-shown && panel != 3;
     property <float> beside-t: np-beside ? 1 : 0;
@@ -15101,7 +15134,14 @@ export component AppWindow inherits Window {
             x: 0;
             width: root.full-t > 0 ? root.island-width : root.panel-width;
             height: parent.height;
-            changed has-hover => { root.panel-hovered = self.has-hover; }
+            // The expanded view covers the panel without the pointer leaving
+            // it, so that loss of hover is ignored: the buttons keep showing
+            // through the collapse instead of blinking out and back.
+            changed has-hover => {
+                if root.expand-t == 0 || self.has-hover {
+                    root.panel-hovered = self.has-hover;
+                }
+            }
             Rectangle {
             x: 0;
             width: parent.width;
@@ -17042,7 +17082,7 @@ export component AppWindow inherits Window {
                             visible: root.mix-from.analysed;
                             // Dimmed while a setting with a line is hovered,
                             // so its line stands out.
-                            opacity: root.mix-hover >= 0 && root.mix-hover <= 3 ? 0.35 : 1;
+                            opacity: root.mix-wave-opacity;
                             animate opacity { duration: 150ms; }
                             transform-scale-x: picture.zoom;
                             transform-origin: { x: picture.width / 2 - self.x, y: self.height / 2 };
@@ -17054,7 +17094,7 @@ export component AppWindow inherits Window {
                         }
                         Rectangle {
                             visible: root.mix-to.analysed;
-                            opacity: root.mix-hover >= 0 && root.mix-hover <= 3 ? 0.35 : 1;
+                            opacity: root.mix-wave-opacity;
                             animate opacity { duration: 150ms; }
                             transform-scale-x: picture.zoom;
                             transform-origin: { x: picture.width / 2 - self.x, y: self.height / 2 };
@@ -17196,32 +17236,34 @@ export component AppWindow inherits Window {
                             shown: in-touch.has-hover && !in-touch.pressed;
                             clicked => { picture.nudge(1, 1); }
                         }
-                        // The lines, the one of the hovered setting drawn
-                        // thicker with the rest dimmed; all of them dimmed
-                        // for Beatmatching, which shows the beats instead.
-                        MixPath {
+                        // The loop: its box over the song going out, and the
+                        // faint copies of it through the rest of the mix.
+                        MixLine {
+                            key: 4; hover: root.mix-hover; dim: 0.35;
+                            units-x: root.mix-units; units-y: 230; commands: root.mix-loop-rest-path; fill: #4a361c99;
+                        }
+                        MixLine {
+                            key: 4; hover: root.mix-hover; dim: 0.35;
+                            units-x: root.mix-units; units-y: 230; commands: root.mix-loop-first-path; fill: #b8741a66; stroke: #ff9f43;
+                        }
+                        // The lines, a hovered setting's drawn thicker with
+                        // the rest dimmed; Beatmatching, which shows the
+                        // beats instead, dims all of them.
+                        MixLine {
+                            key: 3; hover: root.mix-hover;
                             units-x: root.mix-units; units-y: 230; commands: root.mix-fx-path; stroke: #e8e8ec;
-                            stroke-width: root.mix-hover == 3 ? 3px : 2px;
-                            opacity: root.mix-hover < 0 || root.mix-hover == 3 || root.mix-hover == 4 ? 1 : 0.2;
-                            animate opacity { duration: 150ms; }
                         }
-                        MixPath {
+                        MixLine {
+                            key: 2; hover: root.mix-hover;
                             units-x: root.mix-units; units-y: 230; commands: root.mix-filter-path; stroke: #c58af9;
-                            stroke-width: root.mix-hover == 2 ? 3px : 2px;
-                            opacity: root.mix-hover < 0 || root.mix-hover == 2 || root.mix-hover == 4 ? 1 : 0.2;
-                            animate opacity { duration: 150ms; }
                         }
-                        MixPath {
+                        MixLine {
+                            key: 1; hover: root.mix-hover;
                             units-x: root.mix-units; units-y: 230; commands: root.mix-bass-path; stroke: #f5c542;
-                            stroke-width: root.mix-hover == 1 ? 3px : 2px;
-                            opacity: root.mix-hover < 0 || root.mix-hover == 1 || root.mix-hover == 4 ? 1 : 0.2;
-                            animate opacity { duration: 150ms; }
                         }
-                        MixPath {
+                        MixLine {
+                            key: 0; hover: root.mix-hover;
                             units-x: root.mix-units; units-y: 230; commands: root.mix-volume-path; stroke: #4fb3ff;
-                            stroke-width: root.mix-hover == 0 ? 3px : 2px;
-                            opacity: root.mix-hover < 0 || root.mix-hover == 0 || root.mix-hover == 4 ? 1 : 0.2;
-                            animate opacity { duration: 150ms; }
                         }
                         // The middle of the mix, where its effects turn: a
                         // lighter line than the grid's, ending at the top of
@@ -21255,6 +21297,14 @@ export component AppWindow inherits Window {
             // As Now playing's preview-offset.
             property <length> offset: max(0, root.lyrics-line) * self.line-height;
             animate offset { duration: 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            // The sung line draws as timed syllables when it has them and
+            // they fit the width; a longer one stays whole and elided.
+            property <bool> timed: root.lyrics-sung.length > 0 && sung.preferred-width <= self.width;
+            // Before the first line is sung nothing shows but the waiting
+            // dots: the first line, dimmed as the next, flashed in and out
+            // as they took over.
+            property <float> lines-on: root.lyrics-line >= 0 ? 1 : 0;
+            animate lines-on { duration: 300ms; easing: ease-out; }
             // Through a long wait between lines the line gives way to the
             // three dots, as in the full lyrics.
             property <float> gap-shown: root.lyrics-gap >= 0 ? 1 : 0;
@@ -21288,7 +21338,8 @@ export component AppWindow inherits Window {
                 height: caption.line-height;
                 // Gone by two thirds of a line away, so a line fades as it
                 // scrolls off instead of being cut along an edge.
-                opacity: max(0, 1 - abs(self.y / caption.line-height) * 1.5) * (1 - caption.gap-shown);
+                opacity: max(0, 1 - abs(self.y / caption.line-height) * 1.5) * (1 - caption.gap-shown)
+                    * (i == root.lyrics-line && caption.timed ? 0 : 1) * caption.lines-on;
                 visible: self.opacity > 0;
                 text: line;
                 color: i == root.lyrics-line ? #ffffff : #ffffff80;
@@ -21299,6 +21350,22 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+            // Where the sung line sits as it scrolls into place.
+            sung := HorizontalLayout {
+                x: (parent.width - self.preferred-width) / 2;
+                y: max(0, root.lyrics-line) * caption.line-height - caption.offset;
+                width: self.preferred-width;
+                height: caption.line-height;
+                opacity: caption.timed ? (1 - caption.gap-shown) * caption.lines-on : 0;
+                visible: self.opacity > 0;
+                for syllable in root.lyrics-sung: SyllableView {
+                    syllable: syllable;
+                    time: root.lyrics-time;
+                    active: true;
+                    font-size: caption.font;
+                    unsung: 0.5;
+                }
             }
             HorizontalLayout {
                 x: (parent.width - self.width) / 2;

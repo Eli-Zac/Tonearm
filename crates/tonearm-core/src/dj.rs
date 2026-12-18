@@ -1020,22 +1020,25 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
     order
 }
 
-/// All of `items` in an order that mixes, starting with the first, or with
-/// `rising` the calmest of them, building up. Then the ones with no known
-/// beat, which can't be placed.
-pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
+/// The places of `items` in an order that mixes, starting with the first, or
+/// with `rising` the calmest of them, building up; and the places of those
+/// with no known beat, which can't be placed.
+pub fn order_places(items: &[Item], rising: bool) -> (Vec<usize>, Vec<usize>) {
     let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
     let feels = library::feels(&ids);
     let feel_of = |i: &Item| i.video_id.as_ref().and_then(|id| feels.get(id)).filter(|f| f.bpm > 0.0).copied();
-    let (known, unknown): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| feel_of(i).is_some());
-    let found = known
-        .into_iter()
-        .filter_map(|item| {
-            let feel = feel_of(&item)?;
-            let artist = history::fold(&first_artist(&item).0);
-            Some((item, feel, 0.0, artist, false))
-        })
-        .collect();
+    // Each known song with its place in `items`, in the same order as `all`.
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
+    for (place, item) in items.iter().enumerate() {
+        match feel_of(item) {
+            Some(feel) => {
+                known.push(place);
+                found.push((item.clone(), feel, 0.0, history::fold(&first_artist(item).0), false));
+            }
+            None => unknown.push(place),
+        }
+    }
     let all = compared(found);
     let mut candidates: Vec<(usize, f32)> = (0..all.len()).map(|n| (n, 0.0)).collect();
     if rising {
@@ -1044,8 +1047,15 @@ pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
     }
     let shape = if rising { Shape::Build } else { Shape::Level };
     let order = chain(&all, &candidates, shape, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None);
-    let mut songs: Vec<Option<Song>> = all.into_iter().map(Some).collect();
-    (order.into_iter().filter_map(|n| songs[n].take()).map(|s| s.item).collect(), unknown)
+    (order.into_iter().map(|n| known[n]).collect(), unknown)
+}
+
+/// All of `items` in an order that mixes, as `order_places` puts them, then
+/// the ones with no known beat.
+pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
+    let (order, unknown) = order_places(&items, rising);
+    let pick = |places: Vec<usize>| places.into_iter().map(|n| items[n].clone()).collect();
+    (pick(order), pick(unknown))
 }
 
 /// The best by the summary at each step that the planner checks.

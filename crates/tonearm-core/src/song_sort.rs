@@ -1,9 +1,28 @@
 //! A song list's sorts, both apps': a playlist or album's songs put in
 //! order by a column, or left in the list's own order.
 
+use crate::innertube::model::Item;
+
+/// The sort that puts the songs in the order that mixes best (`mix_places`),
+/// which `order` can't, as it takes the songs themselves, not a key each.
+pub const MIX: i32 = 7;
+
 /// The sorts, in their menu's order: the column number both apps keep and
-/// its name. 0 is the list's own order, named by `own_order_name`.
-pub const SORTS: [(i32, &str); 5] = [(0, ""), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration")];
+/// its name. 0 is the list's own order, named by `own_order_name`; the order
+/// that mixes best comes right after it.
+pub const SORTS: [(i32, &str); 6] =
+    [(0, ""), (MIX, "DJ order"), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration")];
+
+/// The places of a list's `songs` in the order that mixes best: each song
+/// the one that best follows the one before, by tempo, key and sound,
+/// starting with the list's first; then the songs not analysed yet, which
+/// can't be placed, in the list's own order. Reads each song's analysis, so
+/// not for the thread that draws.
+pub fn mix_places(songs: &[Item]) -> Vec<usize> {
+    let (mut order, unknown) = crate::dj::order_places(songs, false);
+    order.extend(unknown);
+    order
+}
 
 /// The list's own order by name: an album's, or a playlist's own.
 pub fn own_order_name(album: bool) -> &'static str {
@@ -77,9 +96,19 @@ mod tests {
     }
 
     #[test]
+    fn songs_that_cant_be_placed_stay_in_the_lists_order() {
+        let songs: Vec<Item> = ["a", "b", "c"].iter().map(|t| Item { title: t.to_string(), ..Item::default() }).collect();
+        assert_eq!(mix_places(&songs), vec![0, 1, 2]);
+        assert!(mix_places(&[]).is_empty());
+        // Sorted by its key like any other column it leaves the order alone.
+        assert_eq!(order(&[String::new(), String::new()], MIX, false), vec![0, 1]);
+    }
+
+    #[test]
     fn names() {
         assert_eq!(name(0, true), "Album order");
         assert_eq!(name(0, false), "Custom order");
         assert_eq!(name(6, false), "Artist");
+        assert_eq!(name(MIX, false), "DJ order");
     }
 }

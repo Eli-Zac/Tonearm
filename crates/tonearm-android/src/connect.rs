@@ -580,6 +580,13 @@ impl Tonearm {
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
     }
 
+    /// Whether the active device shows a video for its song, as the song's
+    /// own entry may not say (a song played as its video in full screen).
+    pub(crate) fn connect_remote_video(&self) -> bool {
+        let link = LINK.lock().unwrap();
+        link.as_ref().and_then(Link::remote).is_some_and(|remote| remote.state["video"].as_bool().unwrap_or(false))
+    }
+
     /// The user's Last.fm play count for the active device's song, from its
     /// state; -1 when it doesn't say.
     pub(crate) fn connect_remote_plays(&self) -> i64 {

@@ -255,8 +255,13 @@ impl Analysis {
     /// A live band's bass jumps between beats too, so moving more than half
     /// of a song's beats takes a kick that is clear nearly all the way
     /// through, and more than three quarters are never moved.
+    ///
+    /// A song tracked off for only a few beats at a time, as an intro of hats
+    /// before its kick can be, is put back too, which `straightened_by`
+    /// leaves: a slip is only its own when it covers 6% of the beats. Its
+    /// kicks must say so just the same.
     pub fn straightened(&self) -> Option<Analysis> {
-        self.straightened_by(true)
+        self.straighten(true, true)
     }
 
     /// `straightened`, reading the bass at each place by the analysis's
@@ -267,8 +272,16 @@ impl Analysis {
     /// bass blurs a kick with the bass line, and a song slipped for most of
     /// it was left on its off-beats. Mix timing ways before 10 keep the old.
     pub fn straightened_by(&self, exact: bool) -> Option<Analysis> {
+        self.straighten(exact, false)
+    }
+
+    /// `straightened_by`, and with `few` a slip of a few beats at a time,
+    /// however few of the song's they are, counting too.
+    fn straighten(&self, exact: bool, few: bool) -> Option<Analysis> {
         /// How far off its place a beat may be, as a share of a beat.
         const NEAR: f64 = 0.15;
+        /// The most beats in a row a slip may be, to count when few.
+        const RUN: i32 = 16;
         /// The share of beats that must be on the half beat grid.
         const ON: f64 = 0.9;
         /// The fewest beats on the other places that make a slip.
@@ -302,7 +315,21 @@ impl Analysis {
         let all = self.beats.len() as f64;
         let odd = placed.iter().filter(|p| p.1.rem_euclid(2) == 1).count() as f64;
         let even = placed.len() as f64 - odd;
-        if placed.len() as f64 / all < ON || odd.min(even) / all < SLIPPED {
+        // The beats on the places most of the song's are not, when they come
+        // in short stretches only: the tracker off for a few beats, as in an
+        // intro of hats before the kick, or a change of section.
+        let main = (usize::from(odd > even)) as i64;
+        let mut run = 0;
+        let longest = placed
+            .iter()
+            .map(|p| {
+                run = if p.1.rem_euclid(2) == main { 0 } else { run + 1 };
+                run
+            })
+            .max()
+            .unwrap_or(0);
+        let short_slips = few && odd.min(even) > 0.0 && longest <= RUN;
+        if placed.len() as f64 / all < ON || (odd.min(even) / all < SLIPPED && !short_slips) {
             return None;
         }
         // How much the bass jumps about a place.
@@ -334,7 +361,7 @@ impl Analysis {
         let staying = if real == 0 { even } else { odd } / placed.len() as f64;
         let (clear, most) = match staying {
             s if s >= 0.5 => (1.4, 0.6),
-            s if s >= 0.25 => (if exact { 1.5 } else { 2.0 }, 0.8),
+            s if s >= 0.25 => (if exact { 1.5 } else { 2.0 }, if few { 0.7 } else { 0.8 }),
             _ => return None,
         };
         if total[real] < total[other] * clear {
@@ -489,26 +516,7 @@ impl Analysis {
         if picked.len() < 8 {
             return None;
         }
-        // A straight line through them, then again without the ones far off it.
-        let fit = |points: &[(f64, f64)]| -> Option<(f64, f64)> {
-            let count = points.len() as f64;
-            let (mk, mt) = points.iter().fold((0.0, 0.0), |(a, b), (k, t)| (a + k / count, b + t / count));
-            let (mut kk, mut kt) = (0.0, 0.0);
-            for (k, t) in points {
-                kk += (k - mk) * (k - mk);
-                kt += (k - mk) * (t - mt);
-            }
-            (kk > 0.0).then(|| (mt - kt / kk * mk, kt / kk))
-        };
-        let (mut a, mut beat) = fit(&picked)?;
-        let near: Vec<(f64, f64)> = picked
-            .iter()
-            .copied()
-            .filter(|(k, t)| (t - (a + beat * k)).abs() < ON_GRID as f64 * 2.0)
-            .collect();
-        if near.len() >= 8 {
-            (a, beat) = fit(&near)?;
-        }
+        let (mut a, mut beat) = line_through(&picked)?;
         let on_grid = |a: f64, beat: f64| {
             picked.iter().filter(|(k, t)| (t - (a + beat * k)).abs() < ON_GRID as f64).count()
         };
@@ -552,6 +560,30 @@ impl Analysis {
             beats: picked.len(),
         })
     }
+}
+
+/// The straight line `y = start + slope * x` through points given as (x, y),
+/// fitted again without the ones more than twice `ON_GRID` off the first fit.
+/// Returns (start, slope): for beats given as (number, time), the first beat's
+/// time and the seconds between beats.
+pub(crate) fn line_through(picked: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let fit = |points: &[(f64, f64)]| -> Option<(f64, f64)> {
+        let count = points.len() as f64;
+        let (mk, mt) = points.iter().fold((0.0, 0.0), |(a, b), (k, t)| (a + k / count, b + t / count));
+        let (mut kk, mut kt) = (0.0, 0.0);
+        for (k, t) in points {
+            kk += (k - mk) * (k - mk);
+            kt += (k - mk) * (t - mt);
+        }
+        (kk > 0.0).then(|| (mt - kt / kk * mk, kt / kk))
+    };
+    let (mut a, mut beat) = fit(picked)?;
+    let near: Vec<(f64, f64)> =
+        picked.iter().copied().filter(|(k, t)| (t - (a + beat * k)).abs() < ON_GRID as f64 * 2.0).collect();
+    if near.len() >= 8 {
+        (a, beat) = fit(&near)?;
+    }
+    Some((a, beat))
 }
 
 /// A key number's name (`Analysis::key`), like A minor.
@@ -1808,9 +1840,63 @@ pub fn bass_pulse(hits: &[(f32, f32)], t: f32) -> f32 {
     strength * (-(t - at) / 0.09).exp()
 }
 
+/// How far, in seconds, the length an analysis was made of may differ from
+/// the length of the audio that plays and still be the same recording. The
+/// same file decoded two ways differs by encoder padding: at most 0.12 s over
+/// the 1700 saved songs of one library (half of them within 0.05 s). Another
+/// cut, edit or encoding, whose beats then sit at other times, differs by
+/// more.
+pub const SAME_AUDIO: f32 = 0.2;
+
+/// Whether an analysis made of `analysed` seconds of audio is of the audio
+/// that plays, `played` seconds. A mix is planned from an analysis's beats,
+/// so one of another recording would put a song off by the same amount for
+/// the whole mix.
+pub fn fits_audio(analysed: f32, played: f32) -> bool {
+    // A length not known yet can't say the analysis is wrong.
+    played <= 0.0 || analysed <= 0.0 || (analysed - played).abs() <= SAME_AUDIO
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_analysis_of_another_cut_does_not_fit_the_audio() {
+        assert!(fits_audio(211.02, 211.0));
+        assert!(fits_audio(211.0, 211.15));
+        assert!(!fits_audio(211.0, 211.4));
+        assert!(!fits_audio(180.0, 211.0));
+        // Nothing known of the played length yet: not doubted.
+        assert!(fits_audio(211.0, 0.0));
+        assert!(fits_audio(0.0, 211.0));
+    }
+
+    /// Prints how far the length an analysis was made of is from the length
+    /// the player gets from the same song's saved file, over the library.
+    #[test]
+    #[ignore]
+    fn probe_length_fit() {
+        let ids: Vec<String> = crate::library::analyses_after(0, (0, ""), 100_000).into_iter().map(|(id, _)| id).collect();
+        let mut gaps: Vec<(f32, String)> = Vec::new();
+        for id in &ids {
+            let (Some(a), Some(path)) = (crate::library::analysis(id), crate::offline::saved_file(id)) else { continue };
+            let Ok(file) = std::fs::File::open(&path) else { continue };
+            let Ok(track) = crate::decode::Track::open(Box::new(file), 48_000) else { continue };
+            let Some(total) = rodio::Source::total_duration(&track) else { continue };
+            gaps.push((a.length - total.as_secs_f32(), id.clone()));
+        }
+        gaps.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+        println!("{} songs with a saved file", gaps.len());
+        for q in [0.5, 0.9, 0.99, 1.0] {
+            let at = ((gaps.len() as f32 * q) as usize).min(gaps.len().saturating_sub(1));
+            if let Some((gap, id)) = gaps.get(at) {
+                println!("{:>5.1}% within {:.3} s ({id})", q * 100.0, gap.abs());
+            }
+        }
+        let over: Vec<_> = gaps.iter().filter(|(g, _)| g.abs() > SAME_AUDIO).collect();
+        println!("{} beyond {SAME_AUDIO} s: {:?}", over.len(), over.iter().take(10).collect::<Vec<_>>());
+    }
 
     const RATE: f32 = 11_025.0;
 
@@ -2189,6 +2275,25 @@ mod tests {
             assert!((part.nearest_downbeat(104.0) - 104.0).abs() < 0.01);
             // Nothing left to do.
             assert!(b.straightened().is_none());
+        }
+    }
+
+    #[test]
+    fn a_few_slipped_beats_go_back_to_the_kick_but_only_by_the_newest_way() {
+        let on_beat = |t: f32| (t / 0.5).fract() == 0.0;
+        // 7 beats of 240 tracked off, under the 6% that makes a slip of its
+        // own, at the start and in the middle.
+        for (from, to) in [(0.0, 3.5), (30.0, 33.5)] {
+            let a = slipped(from, to, on_beat);
+            assert!(a.straightened_by(true).is_none());
+            let b = a.straightened().expect("a few beats slipped");
+            for &t in &b.beats {
+                assert!(((t / 0.5).round() * 0.5 - t).abs() < 0.01, "{from}: beat at {t}");
+            }
+            assert!(b.straightened().is_none());
+            // Whose kick really is on those beats stays.
+            let moved = |t: f32| ((if (from..to).contains(&t) { t - 0.25 } else { t }) / 0.5).fract() == 0.0;
+            assert!(slipped(from, to, moved).straightened().is_none(), "{from}");
         }
     }
 

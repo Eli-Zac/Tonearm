@@ -45,8 +45,13 @@ impl App {
         }
         let Some(header) = self.page.borrow().header.clone() else { return };
         let Some(playlist_id) = header.playlist_id.clone() else { return };
-        // The order is of all the songs, so all of them show.
+        // The order is of all the songs, so all of them show, in the list's
+        // own order: sorted by a column, the rows are not the order YouTube
+        // Music has, and the moves sent would be worked out from the wrong one.
         self.clear_find();
+        if self.page.borrow().sort != (0, false) {
+            self.set_sort((0, false));
+        }
         if self.page.borrow().continuation.is_some() {
             self.toast("The rest of the playlist is still loading. Try again in a moment.");
             return;

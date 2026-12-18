@@ -281,9 +281,19 @@ fun NowPlayingScreen(
                     value = null
                     videoLooked = false
                     val id = now.id ?: return@produceState
-                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        if (!core.musicVideosNow(isMetered(context))) null
-                        else runCatching { core.musicVideo(id) }.getOrNull()
+                    val lookup = suspend {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            if (!core.musicVideosNow(isMetered(context))) null
+                            else runCatching { core.musicVideo(id) }.getOrNull()
+                        }
+                    }
+                    value = lookup()
+                    // Another device's video is told a few seconds after its
+                    // song starts, when it has found the picture: look again.
+                    var tries = 0
+                    while (value == null && tries++ < 10) {
+                        kotlinx.coroutines.delay(1000)
+                        if (core.playingIsVideo()) value = lookup()
                     }
                     videoLooked = true
                 }
@@ -293,6 +303,17 @@ fun NowPlayingScreen(
                     runCatching { core.playingIsVideo() && core.musicVideosNow(isMetered(context)) }.getOrDefault(false)
                 }
                 val showVideo = video?.takeIf { !videoFailed }
+                SideEffect {
+                    VideoScreen.pending = videoComing && !videoLooked && !videoFailed
+                    VideoScreen.cover = cover
+                    VideoScreen.open = true
+                }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        VideoScreen.pending = false
+                        VideoScreen.open = false
+                    }
+                }
                 val wide = !videoFailed && ((videoComing && !(videoLooked && video == null)) || (showVideo != null && videoShown))
                 val wideT by animateFloatAsState(
                     if (wide) 1f else 0f,

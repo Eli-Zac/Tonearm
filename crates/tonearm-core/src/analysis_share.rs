@@ -315,6 +315,12 @@ fn ask(ids: &[String], token: &str) -> Vec<String> {
     found
 }
 
+/// Never asks the community for this song again this run: what it sent was
+/// of other audio than plays here, and would only come back.
+pub fn distrust(video_id: &str) {
+    ASKED.lock().unwrap().get_or_insert_with(HashSet::new).insert(video_id.to_string());
+}
+
 /// Asks the community for one song's analysis before working it out here,
 /// waiting for the answer. Whether it came.
 pub(crate) fn fetch_now(video_id: &str) -> bool {

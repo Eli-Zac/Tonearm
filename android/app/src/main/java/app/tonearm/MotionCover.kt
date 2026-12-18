@@ -128,16 +128,27 @@ fun VideoCover(
 ) {
     val context = LocalContext.current
     var attempt by remember(stream.url) { mutableStateOf(0) }
-    val player = remember(stream.url, attempt) { SharedVideo.take(context, stream, attempt) }
+    val player = remember(stream.url, attempt) {
+        // Opened where the song is, ahead by about the time a picture takes
+        // to be ready; the sync below waits for the song if it is early and
+        // catches up if it is late, so it needs no jump of its own.
+        val start = runCatching { core.playback() }.getOrNull()?.let {
+            it.positionMs.toLong() + if (it.state == uniffi.tonearm_android.PlayState.PLAYING) OPEN_LEAD else 0L
+        } ?: 0L
+        SharedVideo.take(context, stream, attempt, start)
+    }
     // Already drawing when handed over from the cover to fullscreen or back.
     var shown by remember(player) { mutableStateOf(SharedVideo.hasFrame(player)) }
-    if (shown) LaunchedEffect(player) { onShown() }
+    // Seen once in step with the song: a picture still waiting for it, or
+    // catching up, would show a frozen frame.
+    var inStep by remember(player) { mutableStateOf(shown) }
+    val visible = shown && inStep
+    if (visible) LaunchedEffect(player) { onShown() }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 SharedVideo.framed(player)
                 shown = true
-                onShown()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -154,11 +165,13 @@ fun VideoCover(
         }
     }
     // Kept to the song: playing while it plays. A small drift is closed by
-    // playing a little faster or slower; a big one (a seek, a stall) by a
-    // jump aimed ahead by as long as the last jump took to land, so it
-    // lands where the song is by then instead of chasing it jump after jump.
+    // playing a little faster or slower; a picture ahead of the song waits
+    // for it; a big one (a seek, a stall) by a jump aimed ahead by as long as
+    // the last jump took to land, so it lands where the song is by then
+    // instead of chasing it jump after jump. Each jump fetches the file
+    // again, which is what froze a big picture for seconds.
     LaunchedEffect(player) {
-        var lead = 400L
+        var lead = OPEN_LEAD
         var jumpedAt = 0L
         var landing = false
         var speed = 1f
@@ -166,17 +179,22 @@ fun VideoCover(
             val playback = runCatching { core.playback() }.getOrNull()
             if (playback != null) {
                 val playing = playback.state == uniffi.tonearm_android.PlayState.PLAYING
-                if (player.playWhenReady != playing) player.playWhenReady = playing
+                if (player.playbackState != Player.STATE_READY && player.playWhenReady != playing) player.playWhenReady = playing
                 val song = playback.positionMs.toLong()
                 if (player.playbackState == Player.STATE_READY) {
                     val drift = player.currentPosition - song
+                    if (kotlin.math.abs(drift) <= 400) inStep = true
+                    // Ahead of the song: held where it is until the song gets there.
+                    val waiting = playing && drift in 150L..MOST_AHEAD
+                    val going = playing && !waiting
+                    if (player.playWhenReady != going) player.playWhenReady = going
                     if (landing) {
                         if (playing) lead = (lead - drift).coerceIn(0L, 3000L)
                         landing = false
                     }
                     val now = android.os.SystemClock.uptimeMillis()
                     var want = 1f
-                    if (kotlin.math.abs(drift) > 1500 || (!playing && kotlin.math.abs(drift) > 100)) {
+                    if (drift < -1500 || drift > MOST_AHEAD || (!playing && kotlin.math.abs(drift) > 100)) {
                         if (now - jumpedAt > 1500) {
                             player.seekTo(song + if (playing) lead else 0L)
                             jumpedAt = now
@@ -203,7 +221,7 @@ fun VideoCover(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val alpha by animateFloatAsState(
-        if (shown) 1f else 0f,
+        if (visible) 1f else 0f,
         tween(450, easing = FastOutSlowInEasing),
         label = "video",
     )
@@ -236,6 +254,14 @@ fun VideoCover(
     }
 }
 
+/** How far ahead of the song a picture opens: about the time it takes to be
+ *  ready, a big one's first load included. */
+private const val OPEN_LEAD = 3000L
+
+/** The most a picture may be ahead of the song and wait for it, before it
+ *  jumps back instead. */
+private const val MOST_AHEAD = 4000L
+
 /** A decoded picture's width over its height, or None before the size is known. */
 private fun aspectOf(size: androidx.media3.common.VideoSize): Float? =
     if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else null
@@ -252,7 +278,10 @@ private object SharedVideo {
     private val held = mutableListOf<Held>()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    fun take(context: android.content.Context, stream: uniffi.tonearm_android.VideoStream, attempt: Int): ExoPlayer {
+    /** [startMs] is where the song is: the picture opens there, instead of at
+     *  the file's start and then jumping, which fetched the file again and
+     *  stalled it for seconds while a bigger one took over from the cover. */
+    fun take(context: android.content.Context, stream: uniffi.tonearm_android.VideoStream, attempt: Int, startMs: Long): ExoPlayer {
         val key = "${stream.url}#$attempt"
         held.firstOrNull { it.key == key }?.let {
             it.users++
@@ -271,7 +300,7 @@ private object SharedVideo {
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                 .build()
             volume = 0f
-            setMediaItem(MediaItem.fromUri(stream.url))
+            setMediaItem(MediaItem.fromUri(stream.url), startMs)
             prepare()
         }
         held += Held(player, key, 1, false)

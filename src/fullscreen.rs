@@ -7,19 +7,19 @@
 //! cover all of it. Going in or out is then one move, frame and size at once.
 
 use std::cell::Cell;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
     FillRect, GdiFlush, GetMonitorInfoW, GetStockObject, GetWindowDC, MonitorFromRect,
-    ReleaseDC, BLACK_BRUSH, HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ReleaseDC, ScreenToClient, BLACK_BRUSH, HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{DefSubclassProc, ITaskbarList2, SetWindowSubclass, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, SetWindowLongPtrW, SetWindowPlacement,
+    GetCursorPos, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, SetWindowLongPtrW, SetWindowPlacement,
     SetWindowPos, GWL_STYLE, HTCLIENT, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SWP_FRAMECHANGED, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WINDOWPOS, WM_NCCALCSIZE,
     WM_NCHITTEST, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_MAXIMIZE,
@@ -36,6 +36,22 @@ thread_local! {
     /// Where the window was, while it is full screen, and whether it was
     /// maximised there.
     static BEFORE: Cell<Option<(RECT, WINDOWPLACEMENT)>> = const { Cell::new(None) };
+}
+
+/// Where the pointer is over the window, in its logical pixels; None when
+/// it is off the window.
+pub fn pointer_in(window: &slint::Window) -> Option<slint::LogicalPosition> {
+    let hwnd = crate::taskbar::hwnd_of(window)?;
+    let mut at = POINT::default();
+    unsafe {
+        GetCursorPos(&mut at).ok()?;
+        ScreenToClient(hwnd, &mut at).as_bool().then_some(())?;
+    }
+    let size = window.size();
+    if at.x < 0 || at.y < 0 || at.x >= size.width as i32 || at.y >= size.height as i32 {
+        return None;
+    }
+    Some(slint::PhysicalPosition::new(at.x, at.y).to_logical(window.scale_factor()))
 }
 
 /// Takes the window in or out of full screen, on the screen it is on.

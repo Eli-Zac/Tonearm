@@ -145,6 +145,18 @@ pub enum Ending {
 pub enum Looping {
     None,
     Beats(u8),
+    /// A loop roll: the first beats of the mix twice, then half of them
+    /// twice, and so on, tighter each step. How many beats it starts from
+    /// depends on the mix's length.
+    Roll,
+}
+
+/// The beats a loop roll starts from in a mix `beats` beats long: a quarter
+/// of it, rounded down to a power of two from 1 to 16, so the roll's first
+/// size played twice is half the mix and the tighter steps after it fill the
+/// rest.
+fn roll_beats(beats: f64) -> f64 {
+    (beats / 4.0).max(1.0).log2().floor().exp2().min(16.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,7 +319,16 @@ impl Fixed {
     }
 }
 
-/// The newest way of finding mix points: as 15, with a ridden mix's speed
+/// The newest way of finding mix points: as 16, with the new song's speed
+/// fitted to the beats the two songs have tracked through the mix itself, each
+/// old beat to the new song's nearest (`fitted_speed`), not to each song's
+/// tempo where it meets the other: by 16 two songs of the same tempo played
+/// at speed 1 drifted a tenth of a second apart over a long mix when their
+/// tracked beats differed by a few tenths of a percent. And a song whose
+/// first few beats alone were tracked half a beat off, an intro before its
+/// kick, has them put back on its kick (`Analysis::straightened`): by 16 a
+/// mix from its start had its first beats half a beat from the old song's.
+/// 16 was as 15, with a ridden mix's speed
 /// easing in and out, both songs by the one curve, rather than changing in a
 /// straight line, and a ridden mix whose old song's speed would change by
 /// more than `RIDDEN_RATE` a bar taking the longer length, where it changes
@@ -378,12 +399,13 @@ impl Fixed {
 /// group start. 3 was an Auto length mix as long as the songs let it be
 /// (`AUTO_LENGTHS`), on a phrase; 2 the same always `AUTO_BARS` long, and
 /// 1 the latest steady downbeat.
-pub const TIMING: u8 = 16;
+pub const TIMING: u8 = 17;
 
 /// The song as way `version` reads its beats.
 fn read_as(version: u8, a: &Analysis) -> Cow<'_, Analysis> {
     let straight = match version {
-        10.. => a.straightened(),
+        17.. => a.straightened(),
+        10..=16 => a.straightened_by(true),
         7..=9 => a.straightened_by(false),
         _ => None,
     };
@@ -545,12 +567,13 @@ pub const EFFECT_CHOICES: [(Fx, &str); 12] = [
     (Fx::Echo(Fraction::One, Ending::Out), "Echo 1 out end"),
     (Fx::None, "None"),
 ];
-pub const LOOP_CHOICES: [(Looping, &str); 6] = [
+pub const LOOP_CHOICES: [(Looping, &str); 7] = [
     (Looping::Beats(1), "1 beat loop"),
     (Looping::Beats(2), "2 beat loop"),
     (Looping::Beats(4), "4 beat loop"),
     (Looping::Beats(8), "8 beat loop"),
     (Looping::Beats(16), "16 beat loop"),
+    (Looping::Roll, "Loop roll"),
     (Looping::None, "None"),
 ];
 
@@ -920,7 +943,56 @@ fn timing_as(
     } else {
         t
     };
-    Ok(on_the_kicks(out, inn, t))
+    let t = on_the_kicks(out, inn, t);
+    Ok(if version >= 17 { fitted(out, inn, t) } else { t })
+}
+
+/// The most way 17 may change a speed by fitting the tracked beats: a few
+/// tenths of a percent is the tempo each song's grid was a little off, more
+/// is beats tracked wrongly somewhere in the mix.
+const FIT_REACH: f64 = 0.02;
+
+/// The fewest old song beats in a mix to fit a speed to.
+const FIT_BEATS: usize = 16;
+
+/// The speed that puts the new song's tracked beats on the old song's through
+/// the whole of `t`: the line through each old beat of the mix and the new
+/// song's tracked beat nearest where `t` plays it. That is the speed the beats
+/// themselves ask for, not the two songs' tempos where they meet, which for a
+/// steady song is its overall tempo and can sit a few tenths of a percent off
+/// them. None for a mix whose tempo is ridden or whose old song loops, where
+/// the speed is not one number, with too few old beats in it, or where the
+/// fit is far from the speed it had.
+fn fitted_speed(out: &Analysis, inn: &Analysis, t: &Timing) -> Option<f64> {
+    if t.out_loop.is_some() || tempo_ridden(t) {
+        return None;
+    }
+    let nearest = |at: f64| {
+        let next = inn.beats.partition_point(|&y| (y as f64) < at);
+        [next.checked_sub(1), Some(next)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| inn.beats.get(i))
+            .map(|&y| y as f64)
+            .min_by(|p, q| (p - at).abs().total_cmp(&(q - at).abs()))
+    };
+    let pairs: Vec<(f64, f64)> = out
+        .beats
+        .iter()
+        .map(|&x| x as f64 - t.out_at)
+        .filter(|x| (0.0..=t.length).contains(x))
+        .filter_map(|x| nearest(t.in_from + x * t.speed).map(|y| (x, y)))
+        .collect();
+    if pairs.len() < FIT_BEATS {
+        return None;
+    }
+    let (_, speed) = crate::analysis::line_through(&pairs)?;
+    ((speed / t.speed - 1.0).abs() <= FIT_REACH).then_some(speed)
+}
+
+/// `t` at the speed that fits the songs' tracked beats (`fitted_speed`).
+fn fitted(out: &Analysis, inn: &Analysis, t: Timing) -> Timing {
+    Timing { speed: fitted_speed(out, inn, &t).unwrap_or(t.speed), ..t }
 }
 
 /// How much louder a bar's bass must be than the one before for the new
@@ -2000,7 +2072,7 @@ fn matched_by(
         from += in_beat;
     }
     t.in_from = from.max(earliest);
-    Some(t)
+    Some(if way >= 17 { fitted(out, inn, t) } else { t })
 }
 
 /// The mix `settings` play, at the exact song times it plays at, keeping
@@ -2225,9 +2297,11 @@ pub fn plan_with(
     // outro.
     let out_loop = match settings.looping {
         Looping::Beats(n) if !cut => Some(n as f64 * beat),
+        Looping::Roll if !cut => Some(roll_beats(length / beat) * beat),
         _ if !cut => matched.and_then(|t| t.out_loop),
         _ => None,
     };
+    let loop_roll = settings.looping == Looping::Roll && out_loop.is_some();
     // Further apart than a plain match stretches: the tempo ridden. Both
     // songs change speed together, so their beats stay lined up all the
     // way, from the old song's tempo at the start (the new one sped up or
@@ -2272,7 +2346,7 @@ pub fn plan_with(
             key_lock = settings.key_lock;
         }
     }
-    Transition { out_at, in_from, length, lanes, effect, out_loop, key_lock }
+    Transition { out_at, in_from, length, lanes, effect, out_loop, loop_roll, key_lock }
 }
 
 /// When, in a ridden mix `real` seconds long, the old song reaches `at`
@@ -2526,15 +2600,40 @@ fn eq_lanes(style: Eq, length: f64, beat: f64) -> Vec<Lane> {
     }
 }
 
+/// The filters' cutoffs where they do nothing (open) and where they take the
+/// most from a song (closed). The editor draws a filter's line from them.
+pub(crate) const LOW_PASS_OPEN: f32 = 20_000.0;
+pub(crate) const LOW_PASS_CLOSED: f32 = 300.0;
+pub(crate) const HIGH_PASS_OPEN: f32 = 20.0;
+pub(crate) const HIGH_PASS_CLOSED: f32 = 2000.0;
+
+/// A cutoff moving from `from` Hz to `to` Hz between `start` and `end`
+/// seconds, held before and after. It moves by equal steps in pitch, which
+/// is how a sweep is heard to move evenly, and so is a straight line in the
+/// editor.
+fn sweep(side: Side, param: Param, start: f64, end: f64, from: f32, to: f32) -> Lane {
+    const STEPS: usize = 8;
+    let mut keys = vec![(0.0, from, Curve::Linear)];
+    if start > 0.0 {
+        keys.push((start, from, Curve::Linear));
+    }
+    for step in 1..=STEPS {
+        let along = step as f32 / STEPS as f32;
+        keys.push((start + (end - start) * along as f64, from * (to / from).powf(along), Curve::Linear));
+    }
+    lane(side, param, &keys)
+}
+
+/// Each song's filter takes its own half of the mix: the song coming in
+/// opens up over the first half, and the song going out closes over the
+/// second, so both are untouched at the middle.
 fn filter_lanes(style: Filter, length: f64) -> Vec<Lane> {
     use Curve::*;
-    let l = length;
-    // Rising in pitch sounds even, so the cutoffs move by curves: slow at
-    // the low end, quick at the high.
-    let low_out = || lane(Side::Out, Param::LowPass, &[(0.0, 20_000.0, Linear), (l, 300.0, EaseOut)]);
-    let low_in = || lane(Side::In, Param::LowPass, &[(0.0, 300.0, Linear), (l * 0.75, 20_000.0, EaseIn)]);
-    let high_out = || lane(Side::Out, Param::HighPass, &[(0.0, 20.0, Linear), (l, 2000.0, EaseIn)]);
-    let high_in = || lane(Side::In, Param::HighPass, &[(0.0, 2000.0, Linear), (l * 0.75, 20.0, EaseOut)]);
+    let (l, half) = (length, length / 2.0);
+    let low_out = || sweep(Side::Out, Param::LowPass, half, l, LOW_PASS_OPEN, LOW_PASS_CLOSED);
+    let low_in = || sweep(Side::In, Param::LowPass, 0.0, half, LOW_PASS_CLOSED, LOW_PASS_OPEN);
+    let high_out = || sweep(Side::Out, Param::HighPass, half, l, HIGH_PASS_OPEN, HIGH_PASS_CLOSED);
+    let high_in = || sweep(Side::In, Param::HighPass, 0.0, half, HIGH_PASS_CLOSED, HIGH_PASS_OPEN);
     match style {
         Filter::None => Vec::new(),
         Filter::LowOut => vec![low_out()],
@@ -2545,11 +2644,11 @@ fn filter_lanes(style: Filter, length: f64) -> Vec<Lane> {
         Filter::HighIn => vec![high_in()],
         Filter::HighInHighOut => vec![high_in(), high_out()],
         Filter::HighInLowOut => vec![high_in(), low_out()],
-        Filter::HighHalfOut => vec![lane(
-            Side::Out,
-            Param::HighPass,
-            &[(0.0, 20.0, Linear), (l / 2.0, 20.0, Linear), (l, 2000.0, EaseIn)],
-        )],
+        // Half as far as a high pass out goes, by pitch.
+        Filter::HighHalfOut => {
+            let midway = (HIGH_PASS_OPEN * HIGH_PASS_CLOSED).sqrt();
+            vec![sweep(Side::Out, Param::HighPass, half, l, HIGH_PASS_OPEN, midway)]
+        }
         Filter::NoiseOutEnd => vec![lane(
             Side::Out,
             Param::Noise,
@@ -2597,6 +2696,42 @@ fn effect_lanes(style: Fx, length: f64, beat: f64, lanes: &mut Vec<Lane>) -> Opt
 mod tests {
     use super::*;
 
+    /// A loop roll starts from a bigger loop in a longer mix.
+    #[test]
+    fn a_loop_roll_starts_from_a_quarter_of_the_mix() {
+        let starts: Vec<f64> = [2.0, 4.0, 8.0, 16.0, 24.0, 32.0, 64.0, 200.0].map(roll_beats).to_vec();
+        assert_eq!(starts, [1.0, 1.0, 2.0, 4.0, 4.0, 8.0, 16.0, 16.0]);
+    }
+
+    /// Each song's filter takes its own half of the mix, so both are untouched
+    /// at the middle, and a sweep moves evenly in pitch.
+    #[test]
+    fn each_songs_filter_takes_its_own_half_of_the_mix() {
+        let at = |lanes: &[Lane], side, param, t| lanes.iter().find(|l| l.side == side && l.param == param).and_then(|l| l.value(t)).unwrap();
+        let near = |a: f32, b: f32| (a - b).abs() <= b * 1e-3;
+        let lanes = filter_lanes(Filter::LowInLowOut, 16.0);
+        // Coming in: closed at the start, open by the middle, and so after.
+        assert!(near(at(&lanes, Side::In, Param::LowPass, 0.0), LOW_PASS_CLOSED));
+        assert!(near(at(&lanes, Side::In, Param::LowPass, 8.0), LOW_PASS_OPEN));
+        assert!(near(at(&lanes, Side::In, Param::LowPass, 16.0), LOW_PASS_OPEN));
+        // Going out: open until the middle, closed at the end.
+        assert!(near(at(&lanes, Side::Out, Param::LowPass, 0.0), LOW_PASS_OPEN));
+        assert!(near(at(&lanes, Side::Out, Param::LowPass, 8.0), LOW_PASS_OPEN));
+        assert!(near(at(&lanes, Side::Out, Param::LowPass, 16.0), LOW_PASS_CLOSED));
+        // A quarter of the way through its half it has gone a quarter of the
+        // way in pitch, not in Hz.
+        let quarter = (LOW_PASS_OPEN * (LOW_PASS_CLOSED / LOW_PASS_OPEN).powf(0.25)).max(0.0);
+        assert!(near(at(&lanes, Side::Out, Param::LowPass, 10.0), quarter));
+        // Half out goes half as far, by pitch.
+        let half = filter_lanes(Filter::HighHalfOut, 16.0);
+        assert!(near(at(&half, Side::Out, Param::HighPass, 8.0), HIGH_PASS_OPEN));
+        assert!(near(at(&half, Side::Out, Param::HighPass, 16.0), (HIGH_PASS_OPEN * HIGH_PASS_CLOSED).sqrt()));
+        // High pass in starts closed and is open by the middle.
+        let high_in = filter_lanes(Filter::HighIn, 16.0);
+        assert!(near(at(&high_in, Side::In, Param::HighPass, 0.0), HIGH_PASS_CLOSED));
+        assert!(near(at(&high_in, Side::In, Param::HighPass, 8.0), HIGH_PASS_OPEN));
+    }
+
     fn song(beats: Vec<f32>, bpm: f32, grid_start: f32, length: f32) -> Analysis {
         Analysis {
             length,
@@ -2615,6 +2750,28 @@ mod tests {
         let beat = 60.0 / bpm;
         let beats = (0..).map(|n| grid_start + n as f32 * beat).take_while(|&t| t < length - 10.0).collect();
         song(beats, bpm, grid_start, length)
+    }
+
+    /// Two songs of one tempo on paper whose tracked beats differ by half a
+    /// percent: by way 17 the new song's speed follows the beats, so they
+    /// stay together to the end of a 16 bar mix, not a tenth of a second apart.
+    #[test]
+    fn the_speed_follows_the_tracked_beats_through_the_mix() {
+        let (out, mut inn) = (steady(120.0, 0.0, 300.0), steady(120.0, 0.0, 300.0));
+        inn.beats = (0..600).map(|n| n as f32 * 0.5025).collect();
+        let t = Timing { out_at: 100.0, in_from: 100.0 * 0.5025 / 0.5, length: 32.0, speed: 1.0, beat: 0.5, out_loop: None };
+        let speed = fitted_speed(&out, &inn, &t).unwrap();
+        assert!((speed - 1.005).abs() < 1e-4, "{speed}");
+        // Its last beat meets the old song's, not a tenth of a second off.
+        let end = t.in_from + t.length * speed;
+        let nearest = inn.beats.iter().map(|&b| (b as f64 - end).abs()).fold(f64::MAX, f64::min);
+        assert!(nearest < 0.01, "{nearest}");
+        assert!(t.length * (speed - t.speed) > 0.1);
+        // A mix whose old song loops or whose tempo is ridden has no one speed.
+        assert!(fitted_speed(&out, &inn, &Timing { out_loop: Some(2.0), ..t }).is_none());
+        assert!(fitted_speed(&out, &inn, &Timing { speed: 1.1, ..t }).is_none());
+        // Nor does one with too few beats to fit.
+        assert!(fitted_speed(&out, &inn, &Timing { length: 4.0, ..t }).is_none());
     }
 
     /// Songs 13% apart in tempo, whose mix must ride it: by way 14 it is 8
@@ -4074,6 +4231,58 @@ mod tests {
         }
     }
 
+    /// How far the new song's tracked beats drift from the old song's through
+    /// each saved pair's Auto mix: the plan's speed, the speed that fits the
+    /// tracked beats best, and the offsets at the start and end of the mix.
+    #[test]
+    #[ignore]
+    fn probe_beat_drift() {
+        for (from, to, _) in crate::library::transitions() {
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else { continue };
+            let auto = Settings::auto(Some(&a), Some(&b), true);
+            let way = std::env::var("PROBE_WAY").ok().and_then(|w| w.parse().ok()).unwrap_or(TIMING);
+            let Some(t) = matched_by(&auto, way, &a, a.length as f64, &b, 8.0, None) else { continue };
+            // The songs as the timing read their beats.
+            let (a, b) = (read_as(way, &a).into_owned(), read_as(way, &b).into_owned());
+            // Each old beat in the mix with the new song's nearest tracked beat.
+            let pairs: Vec<(f64, f64)> = a
+                .beats
+                .iter()
+                .map(|&x| x as f64)
+                .filter(|x| (t.out_at..=t.out_at + t.length).contains(x))
+                .filter_map(|x| {
+                    let at = t.in_from + (x - t.out_at) * t.speed;
+                    b.beats.iter().map(|&y| y as f64).min_by(|p, q| (p - at).abs().total_cmp(&(q - at).abs())).map(|y| (x - t.out_at, y - at))
+                })
+                .collect();
+            if pairs.len() < 16 {
+                continue;
+            }
+            let mean = |s: &[(f64, f64)]| s.iter().map(|p| p.1).sum::<f64>() / s.len() as f64 * 1000.0;
+            if std::env::var("PROBE_OFFSETS").is_ok_and(|id| from.starts_with(&id)) {
+                println!("  offsets (ms) beat by beat: {:?}", pairs.iter().map(|p| (p.1 * 1000.0).round()).collect::<Vec<_>>());
+                let beat = b.beat();
+                let phase = |x: f32| ((x as f64 / (beat / 2.0)).fract() * 100.0).round() / 100.0;
+                println!("  new song in_from {:.2} beat {beat:.4} bpm {}; first beats: {:?}", t.in_from, b.bpm, b.beats.iter().take(24).map(|&x| (x * 100.0).round() / 100.0).collect::<Vec<_>>());
+                println!("  new song half-beat phases of its first 24 beats: {:?}", b.beats.iter().take(24).map(|&x| phase(x)).collect::<Vec<_>>());
+            }
+            let n = pairs.len() / 4;
+            // The offset grows linearly: its slope is the speed left to correct.
+            let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / pairs.len() as f64, pairs.iter().map(|p| p.1).sum::<f64>() / pairs.len() as f64);
+            let slope = pairs.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>() / pairs.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum::<f64>();
+            println!(
+                "{from}>{to} {:.1}>{:.1} bpm speed {:.4} fits {:.4} first {:+.0} ms last {:+.0} ms over {:.0} s",
+                a.bpm,
+                b.bpm,
+                t.speed,
+                t.speed * (1.0 + slope / t.speed),
+                mean(&pairs[..n]),
+                mean(&pairs[pairs.len() - n..]),
+                t.length
+            );
+        }
+    }
+
     /// Every mix saved by hand against Auto's, in beats on each song's grid,
     /// newest saved first. `PROBE_LATEST=<n>` shows only the newest n. Run
     /// with `cargo test -p tonearm-core --lib probe_saved -- --ignored --nocapture`.
@@ -4630,7 +4839,8 @@ mod tests {
     fn probe_slips() {
         for (id, _) in crate::library::analyses_after(0, (0, ""), 100_000) {
             if std::env::var("PROBE_ID").is_ok_and(|p| p != id) { continue; } let Some(a) = crate::library::analysis(&id) else { continue };
-            let Some(b) = a.straightened_by(std::env::var("PROBE_EXACT").is_ok()) else { continue };
+            let newest = std::env::var("PROBE_NEWEST").is_ok();
+            let Some(b) = (if newest { a.straightened() } else { a.straightened_by(std::env::var("PROBE_EXACT").is_ok()) }) else { continue };
             let some: Vec<String> = b.beats.iter().step_by(8).map(|t| format!("{t:.3}")).collect();
             println!("SLIP {id} {:.3} {:.2} {:.3} {:.3} {}", a.bpm, a.bpm_confidence, a.grid_start, b.grid_start, some.join(","));
         }

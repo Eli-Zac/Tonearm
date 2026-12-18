@@ -28,7 +28,7 @@ impl Tonearm {
     /// Whether the playing song is a music video, without reading the whole
     /// queue over.
     pub fn playing_is_video(&self) -> bool {
-        self.queue.lock().unwrap().current().is_some_and(|s| s.is_video)
+        self.now_playing().is_some_and(|s| s.is_video) || self.connect_remote_video()
     }
 
     /// Plays the playing song's other version in its place in the queue,

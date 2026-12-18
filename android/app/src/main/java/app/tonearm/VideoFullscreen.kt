@@ -60,6 +60,16 @@ object VideoScreen {
     /** Over the whole screen. */
     var full by mutableStateOf(false)
 
+    /** The next song's music video is on its way: the logo shows while it is
+     *  found, rather than its cover. */
+    var pending by mutableStateOf(false)
+
+    /** Now playing is on screen: fullscreen ends when it goes. */
+    var open by mutableStateOf(false)
+
+    /** The playing song's cover, shown when it has no video. */
+    var cover by mutableStateOf<String?>(null)
+
     /** Turned sideways by the button, so the screen is held there until the
      *  phone itself has been turned sideways and back upright. */
     var held by mutableStateOf(false)
@@ -380,9 +390,12 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
             VideoScreen.exit(activity, upright = true)
         }
     }
-    // No video any more (the song ended, Now playing closed): back.
-    LaunchedEffect(stream == null) {
-        if (stream == null && VideoScreen.full) VideoScreen.exit(activity, upright = !landscape)
+    // Fullscreen stays through songs with no video, showing their cover, as
+    // on the computer; only Now playing going away ends it.
+    val pending = VideoScreen.pending
+    val open = VideoScreen.open
+    LaunchedEffect(open) {
+        if (!open && VideoScreen.full) VideoScreen.exit(activity, upright = !landscape)
     }
 
     // The phone's own turning, while the screen is held one way: once a
@@ -428,7 +441,7 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
         }
     }
 
-    if (!full || stream == null) return
+    if (!full) return
     BackHandler { VideoScreen.exit(activity, upright = !landscape) }
     val shown = rememberTapShown()
     var lyricsOn by remember(Prefs.version) { mutableStateOf(core.videoLyrics()) }
@@ -437,18 +450,35 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
     // The picture up to 1080 lines, laid over the cover's 720 and fading
     // in once drawn.
     val sharper by androidx.compose.runtime.produceState<uniffi.tonearm_android.VideoStream?>(null, stream) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        value = if (stream == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { core.musicVideoFull() }.getOrNull()?.takeIf { it.url != stream.url }
         }
     }
     // Once the sharper one shows, the cover's stops, so the two don't share
     // the connection and the decoder.
     var sharperShown by remember(sharper) { mutableStateOf(false) }
+    var coverShown by remember(stream) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         // Whole on the black, in the video's own shape.
         val picture = Modifier.fillMaxSize()
-        if (!sharperShown) VideoCover(stream, core, picture, fit = true)
-        sharper?.let { VideoCover(it, core, picture, onShown = { sharperShown = true }, fit = true) }
+        if (stream != null) {
+            // The logo's wave until a picture is drawn over it.
+            if (!coverShown && !sharperShown) LogoLoader()
+            if (!sharperShown) VideoCover(stream, core, picture, onShown = { coverShown = true }, fit = true)
+            sharper?.let { VideoCover(it, core, picture, onShown = { sharperShown = true }, fit = true) }
+        } else if (pending) {
+            LogoLoader()
+        } else {
+            // A song with no video: its cover over the flowing background,
+            // as on Now playing.
+            FlowingBackdrop(VideoScreen.cover, Modifier.fillMaxSize())
+            coil3.compose.AsyncImage(
+                model = VideoScreen.cover,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = picture,
+            )
+        }
         // The line being sung, centred along the foot, as on the desktop:
         // no box, the foot of the picture darkens behind it instead. It
         // rises over the controls while they show.

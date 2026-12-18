@@ -1032,7 +1032,7 @@ fun App(core: Core, controller: MediaController?) {
         if (choice != null) choiceShown = choice
         Sheet(choice != null, { Choices.open = null }) {
             choiceShown?.let { c ->
-                ChoiceSheet(c.title, "", c.options, c.picked) { i ->
+                ChoiceSheet(c.title, "", c.options, c.picked, c.marks) { i ->
                     Choices.open = null
                     c.onPick(i)
                 }

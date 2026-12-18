@@ -36,6 +36,7 @@ pub struct Palette {
     pub bass: u32,
     pub filter: u32,
     pub effect: u32,
+    pub looping: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +52,10 @@ pub struct Picture {
     pub bass: String,
     pub filter: String,
     pub effect: String,
+    /// The box over the song going out for the part of it that loops, and
+    /// the faint copies of it the rest of the mix repeats it through.
+    pub loop_first: String,
+    pub loop_rest: String,
     pub bars: String,
     pub beats: String,
     /// The line down the middle, the mix's turning point.
@@ -561,11 +566,13 @@ impl Picture {
         let x = |t: f64| (t - from) / (to - from) * w;
         let speed = in_speed(plan);
         let out_start = plan.out_at.unwrap_or(out_length - plan.length);
-        let (out_wave, out_low) = wave(plan, out_length, from, to, speed, out, Side::Out, w);
-        let (in_wave, in_low) = wave(plan, out_length, from, to, speed, inn, Side::In, w);
+        let passes = loop_passes(plan);
+        let (out_wave, out_low) = wave(plan, out_length, from, to, speed, out, Side::Out, w, &passes);
+        let (in_wave, in_low) = wave(plan, out_length, from, to, speed, inn, Side::In, w, &passes);
         let out_marks = marks(plan, out_length, from, to, speed, out, Side::Out, w);
         let in_marks = marks(plan, out_length, from, to, speed, inn, Side::In, w);
         let (bars, beats) = grid(from, to, snap_step, w);
+        let (loop_first, loop_rest) = loops(plan, &passes, from, to, w);
         Self {
             card_from: (x(0.0) / w) as f32,
             card_to: (x(length) / w) as f32,
@@ -574,10 +581,12 @@ impl Picture {
             out_low,
             in_wave,
             in_low,
-            volume: lanes(plan, from, to, Param::Volume, w),
-            bass: lanes(plan, from, to, Param::Bass, w),
+            volume: lanes(plan, from, to, Param::Volume, y, w),
+            bass: lanes(plan, from, to, Param::Bass, bass_y, w),
             filter: filters(plan, from, to, w),
-            effect: lanes(plan, from, to, Param::Send, w),
+            effect: lanes(plan, from, to, Param::Send, y, w),
+            loop_first,
+            loop_rest,
             bars,
             beats,
             centre: centre(w),
@@ -597,6 +606,7 @@ impl Picture {
                 bass: 0xfff5_c542,
                 filter: 0xffc5_8af9,
                 effect: 0xffe8_e8ec,
+                looping: 0xffff_9f43,
             },
         }
     }
@@ -620,20 +630,44 @@ fn y(side: Side, value: f32) -> f64 {
     top + h * 0.16 + (1.0 - value.clamp(0.0, 1.0) as f64) * h * 0.68
 }
 
+/// The middle of a song's waveform, where a line sits while it takes
+/// nothing from the song.
+fn middle(side: Side) -> f64 {
+    let (top, h) = half(side);
+    top + h / 2.0
+}
+
+/// How far a line on a waveform's middle reaches either way at the most, as
+/// a share of the song's half of the picture.
+const LINE_REACH: f64 = 0.39;
+
+/// Where a line is that is `offset` above its song's middle: 1 the furthest
+/// up, -1 the furthest down.
+fn above_middle(side: Side, offset: f32) -> f64 {
+    middle(side) - offset.clamp(-1.0, 1.0) as f64 * half(side).1 * LINE_REACH
+}
+
+/// The bass line: on the middle while the song has all its bass, down by the
+/// furthest it reaches when it has none.
+fn bass_y(side: Side, value: f32) -> f64 {
+    above_middle(side, value - 1.0)
+}
+
+/// A line over the mix, `place` giving its height for what `value` says at
+/// each moment; nothing if it has no value.
 fn line(
     plan: &Transition,
     from: f64,
     to: f64,
-    side: Side,
-    value: impl Fn(f64) -> Option<f32>,
+    value: impl Fn(f64) -> Option<f64>,
     w: f64,
 ) -> String {
     let mut path = String::new();
     for i in 0..=STEPS {
         let t = plan.length * i as f64 / STEPS as f64;
-        let Some(v) = value(t) else { return String::new() };
+        let Some(y) = value(t) else { return String::new() };
         let x = (song_time(plan, t) - from) / (to - from) * w;
-        path.push_str(&format!("{} {:.1} {:.1} ", if path.is_empty() { 'M' } else { 'L' }, x, y(side, v)));
+        path.push_str(&format!("{} {:.1} {:.1} ", if path.is_empty() { 'M' } else { 'L' }, x, y));
     }
     path
 }
@@ -642,25 +676,95 @@ fn value(plan: &Transition, side: Side, param: Param, t: f64) -> Option<f32> {
     plan.lanes.iter().find(|lane| lane.side == side && lane.param == param)?.value(t)
 }
 
-fn lanes(plan: &Transition, from: f64, to: f64, param: Param, w: f64) -> String {
-    nonempty(format!(
-        "{}{}",
-        line(plan, from, to, Side::Out, |t| value(plan, Side::Out, param, t), w),
-        line(plan, from, to, Side::In, |t| value(plan, Side::In, param, t), w),
-    ))
+fn lanes(plan: &Transition, from: f64, to: f64, param: Param, place: fn(Side, f32) -> f64, w: f64) -> String {
+    let side_line = |side| line(plan, from, to, |t| value(plan, side, param, t).map(|v| place(side, v)), w);
+    nonempty(format!("{}{}", side_line(Side::Out), side_line(Side::In)))
 }
 
+/// How far a cutoff has moved from where it does nothing (`open`) towards
+/// where it takes the most (`closed`), 0 to 1, by pitch.
+fn depth(hz: f32, open: f32, closed: f32) -> f32 {
+    ((hz / open).ln() / (closed / open).ln()).clamp(0.0, 1.0)
+}
+
+/// How far a noise sweep reaches, against a filter at its furthest.
+const NOISE_REACH: f32 = 0.5;
+
+/// How far a song's filters have taken it from its middle at `t`: up for a
+/// high pass (and the noise that rises with it), down for a low pass, 1 the
+/// furthest. None when the song has no filter.
+fn filter_offset(plan: &Transition, side: Side, t: f64) -> Option<f32> {
+    let high = value(plan, side, Param::HighPass, t).map(|hz| depth(hz, transition::HIGH_PASS_OPEN, transition::HIGH_PASS_CLOSED));
+    let low = value(plan, side, Param::LowPass, t).map(|hz| depth(hz, transition::LOW_PASS_OPEN, transition::LOW_PASS_CLOSED));
+    let noise = value(plan, side, Param::Noise, t);
+    if high.is_none() && low.is_none() && noise.is_none() {
+        return None;
+    }
+    Some(high.unwrap_or(0.0) + noise.unwrap_or(0.0) * NOISE_REACH - low.unwrap_or(0.0))
+}
+
+/// Both songs' filter lines once either has a filter, the one without lying
+/// flat on its middle.
 fn filters(plan: &Transition, from: f64, to: f64, w: f64) -> String {
-    let span = (1000.0f32).ln();
-    let out = line(plan, from, to, Side::Out, |t| {
-        let hz = value(plan, Side::Out, Param::HighPass, t)?;
-        Some(1.0 - (hz.max(20.0) / 20.0).ln() / span)
-    }, w);
-    let inn = line(plan, from, to, Side::In, |t| {
-        let hz = value(plan, Side::In, Param::LowPass, t)?;
-        Some((hz.clamp(20.0, 20_000.0) / 20.0).ln() / span)
-    }, w);
-    nonempty(format!("{out}{inn}"))
+    let any = [Side::Out, Side::In].into_iter().any(|side| filter_offset(plan, side, 0.0).is_some());
+    let side_line = |side| {
+        line(plan, from, to, |t| filter_offset(plan, side, t).or(any.then_some(0.0)).map(|offset| above_middle(side, offset)), w)
+    };
+    nonempty(format!("{}{}", side_line(Side::Out), side_line(Side::In)))
+}
+
+/// The roundness of a loop's boxes' corners, in picture units.
+const LOOP_CORNER: f64 = 3.0;
+
+/// The part of the song going out that loops, as a box over its waveform
+/// from the start of the mix, and the rest of the mix it repeats through as
+/// a faint copy of the box each time round.
+fn loops(plan: &Transition, passes: &[(f64, f64)], from: f64, to: f64, w: f64) -> (String, String) {
+    let Some(&(_, each)) = passes.first() else { return (nonempty(String::new()), nonempty(String::new())) };
+    let length = song_time(plan, plan.length);
+    let x = |t: f64| (t - from) / (to - from) * w;
+    let reach = half(Side::Out).1 * 0.4;
+    let (top, bottom) = (middle(Side::Out) - reach, middle(Side::Out) + reach);
+    // With rounded corners, as far as the box is wide.
+    let square = |a: f64, b: f64| {
+        let r = LOOP_CORNER.min((b - a) / 2.0).max(0.0);
+        format!(
+            "M {:.1} {top:.1} L {:.1} {top:.1} A {r:.1} {r:.1} 0 0 1 {b:.1} {:.1} L {b:.1} {:.1} A {r:.1} {r:.1} 0 0 1 {:.1} {bottom:.1} L {:.1} {bottom:.1} A {r:.1} {r:.1} 0 0 1 {a:.1} {:.1} L {a:.1} {:.1} A {r:.1} {r:.1} 0 0 1 {:.1} {top:.1} Z ",
+            a + r, b - r, top + r, bottom - r, b - r, a + r, bottom - r, top + r, a + r
+        )
+    };
+    let first = square(x(0.0), x(each.min(length)));
+    // A copy each time round, a hair apart, unless they come too close to
+    // tell apart.
+    let mut rest = String::new();
+    let tightest = passes.iter().skip(1).map(|&(_, len)| x(len) - x(0.0)).fold(f64::MAX, f64::min);
+    if passes.len() > 1 && tightest >= 3.0 {
+        for &(start, len) in &passes[1..] {
+            rest.push_str(&square(x(start) + 0.75, x((start + len).min(length)) - 0.75));
+        }
+    } else if each < length {
+        rest = square(x(each), x(length));
+    }
+    (first, nonempty(rest))
+}
+
+/// The most times round a loop is drawn.
+const MOST_PASSES: usize = 512;
+
+/// Each time round the loop through the mix, as (seconds from the mix's
+/// start, seconds it lasts): the first, then every one after until the mix
+/// ends. A rolling loop gets tighter each time ([`crate::mix::roll_length`]).
+/// Empty when nothing loops.
+fn loop_passes(plan: &Transition) -> Vec<(f64, f64)> {
+    let Some(first) = plan.out_loop.filter(|each| *each > 0.0) else { return Vec::new() };
+    let mut passes = Vec::new();
+    let mut start = 0.0;
+    while start < plan.length - 1e-9 && passes.len() < MOST_PASSES {
+        let each = if plan.loop_roll { crate::mix::roll_length(first, passes.len() as u32) } else { first };
+        passes.push((start, each));
+        start += each;
+    }
+    passes
 }
 
 /// The closest the grid's lines come, in picture pixels, before it thins:
@@ -710,6 +814,22 @@ fn grid(from: f64, to: f64, step: f64, w: f64) -> (String, String) {
     (nonempty(bars), nonempty(beats))
 }
 
+/// The stretch of the song a column of its waveform shows, the song going out
+/// seconds `a0` to `a1` in: where it loops through the mix, the waveform of
+/// the loop it repeats, since that is what plays there.
+fn looped(passes: &[(f64, f64)], length: f64, side: Side, start: f64, a0: f64, a1: f64) -> (f64, f64) {
+    if side != Side::Out {
+        return (a0, a1);
+    }
+    let t = (a0 + a1) / 2.0 - start;
+    if t < 0.0 || t >= length {
+        return (a0, a1);
+    }
+    // Back to the top of the time round it is in.
+    let back = passes.iter().rev().find(|&&(from, _)| from <= t).map_or(0.0, |&(from, _)| from);
+    (a0 - back, a1 - back)
+}
+
 fn wave(
     plan: &Transition,
     out_length: f64,
@@ -719,6 +839,7 @@ fn wave(
     analysis: Option<&Analysis>,
     side: Side,
     w: f64,
+    passes: &[(f64, f64)],
 ) -> (String, String) {
     let nothing = || (nonempty(String::new()), nonempty(String::new()));
     let Some(a) = analysis.filter(|a| a.waveform.len() >= 3 && a.length > 0.0) else { return nothing() };
@@ -745,7 +866,8 @@ fn wave(
     let mut levels = Vec::with_capacity((last - first).max(0) as usize);
     for k in first..last {
         let (a0, a1) = (k as f64 * width, (k + 1) as f64 * width);
-        let (f0, f1) = ((a0 * rate).floor() as isize, (a1 * rate).ceil() as isize);
+        let (s0, s1) = looped(passes, plan.length, side, start, a0, a1);
+        let (f0, f1) = ((s0 * rate).floor() as isize, (s1 * rate).ceil() as isize);
         if f1 <= 0 || f0 >= frames as isize { continue; }
         let (mut all, mut low) = (0u8, 0u8);
         for f in f0.max(0) as usize..(f1.max(f0 + 1) as usize).min(frames) {
@@ -759,11 +881,10 @@ fn wave(
         levels.push((x, all as f64 / 255.0, low as f64 / 255.0));
     }
     if levels.is_empty() { return nothing(); }
-    let (top, h) = half(side);
-    let middle = top + h / 2.0;
+    let middle = middle(side);
     // Thin, as Spotify draws them: the loudest reaches a sixth of its half
     // either way.
-    let reach = h * 0.17;
+    let reach = half(side).1 * 0.17;
     let shape = |pick: fn(&(f64, f64, f64)) -> f64| {
         let mut path = String::new();
         for (i, level) in levels.iter().enumerate() {
@@ -885,7 +1006,7 @@ mod tests {
         // Two bars at 140 bpm (8 beats of 0.4286 s) ridden to a song at 90
         // bpm, the old song slowing to 0.643 of its speed: 4.17 s.
         let beat = 60.0 / 140.0;
-        let plan = |length: f64, lanes: Vec<Lane>| Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop: None, key_lock: true };
+        let plan = |length: f64, lanes: Vec<Lane>| Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop: None, loop_roll: false, key_lock: true };
         let ridden = plan(4.17, vec![lane(&[(0.0, 1.0, Curve::Linear), (4.17, 0.643, Curve::Linear)])]);
         assert!((song_time(&ridden, 4.17) / beat - 8.0).abs() < 0.01, "{} beats", song_time(&ridden, 4.17) / beat);
         // Not ridden: the clock's.
@@ -965,11 +1086,11 @@ mod tests {
         let plan = Transition::fade(8.0);
         let pad = margin(plan.length);
         let (from, to) = (-pad, plan.length + pad);
-        let path = lanes(&plan, from, to, Param::Volume, PICTURE_WIDTH);
+        let path = lanes(&plan, from, to, Param::Volume, y, PICTURE_WIDTH);
         for number in path.split_whitespace().filter_map(|w| w.parse::<f64>().ok()) {
             assert!((0.0..=PICTURE_WIDTH).contains(&number), "{number} in {path}");
         }
-        assert_eq!(lanes(&plan, from, to, Param::Bass, PICTURE_WIDTH), "M 0 0");
+        assert_eq!(lanes(&plan, from, to, Param::Bass, bass_y, PICTURE_WIDTH), "M 0 0");
     }
 
     #[test]
@@ -1078,7 +1199,7 @@ mod tests {
             let mut plan = Transition::fade(8.0);
             plan.out_at = Some(out_at);
             let pad = margin(plan.length);
-            let (path, _) = wave(&plan, 200.0, -pad, plan.length + pad, 1.0, Some(&song), Side::Out, PICTURE_WIDTH);
+            let (path, _) = wave(&plan, 200.0, -pad, plan.length + pad, 1.0, Some(&song), Side::Out, PICTURE_WIDTH, &[]);
             // The top edge's heights, in order, without where they are.
             path.split(['M', 'L']).filter_map(|p| p.split_whitespace().nth(1).map(str::to_string)).collect()
         };
@@ -1258,5 +1379,133 @@ mod tests {
         assert_eq!((played.out_at, played.in_from, played.length), (shown.out_at, shown.in_from, shown.length));
         // Already exact, it stays as it is.
         assert_eq!(transition::kept(saved, &out, 200.0, &inn, 8.0, None), saved);
+    }
+
+    use crate::mix::Lane;
+    use transition::{Eq, Filter};
+
+    /// A path's points, as (x, y).
+    fn points(path: &str) -> Vec<(f64, f64)> {
+        let mut words = path.split_whitespace();
+        let mut found = Vec::new();
+        while let Some(word) = words.next() {
+            // An arc's radii and flags come before the point it ends at.
+            if word == "A" {
+                words.nth(4);
+            }
+            if matches!(word, "M" | "L" | "A") {
+                let mut number = || words.next().and_then(|n| n.parse::<f64>().ok()).unwrap();
+                found.push((number(), number()));
+            }
+        }
+        found
+    }
+
+    fn mix(length: f64, lanes: Vec<Lane>, out_loop: Option<f64>) -> Transition {
+        Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop, loop_roll: false, key_lock: true }
+    }
+
+    /// The bass line sits on its song's middle while the song has its bass,
+    /// and drops below it when it has none: the old song's at the start and
+    /// the new song's at the end, with the swap at the middle of the picture.
+    #[test]
+    fn the_bass_line_drops_from_its_songs_middle() {
+        let settings = Settings { eq: Eq::BassSwap, ..Settings::preset(Preset::Blend) };
+        let plan = transition::plan(settings, None, 100.0, None, 16.0);
+        let bass = Picture::new(&plan, 100.0, None, None, 0.5, 340.0).bass;
+        let all = points(&bass);
+        let (out, inn) = all.split_at(all.len() / 2);
+        assert!((out[0].1 - middle(Side::Out)).abs() < 0.1, "old song's bass starts on its middle: {:?}", out[0]);
+        assert!(out.last().unwrap().1 > middle(Side::Out) + 10.0, "and ends below it");
+        assert!(inn[0].1 > middle(Side::In) + 10.0, "new song's bass starts below its middle");
+        assert!((inn.last().unwrap().1 - middle(Side::In)).abs() < 0.1, "and ends on it");
+    }
+
+    /// A filter draws both songs' lines, the one without a filter lying flat
+    /// on its middle, and a high pass reaches above the middle where a low
+    /// pass reaches below it.
+    #[test]
+    fn filters_draw_a_line_for_each_song_above_or_below_its_middle() {
+        let planned = |style| transition::plan(Settings { filter: style, ..Settings::preset(Preset::Blend) }, None, 100.0, None, 16.0);
+        let drawn = |style, side| {
+            let path = Picture::new(&planned(style), 100.0, None, None, 0.5, 340.0).filter;
+            let all = points(&path);
+            let (out, inn) = all.split_at(all.len() / 2);
+            if side == Side::Out { out.to_vec() } else { inn.to_vec() }
+        };
+        let out = drawn(Filter::HighOut, Side::Out);
+        assert!((out[0].1 - middle(Side::Out)).abs() < 0.1);
+        assert!(out.last().unwrap().1 < middle(Side::Out) - 10.0, "a high pass out rises above the middle");
+        let flat = drawn(Filter::HighOut, Side::In);
+        assert!(flat.iter().all(|p| (p.1 - middle(Side::In)).abs() < 0.1), "the new song's line is flat");
+        let low = drawn(Filter::LowOut, Side::Out);
+        assert!(low.last().unwrap().1 > middle(Side::Out) + 10.0, "a low pass out drops below the middle");
+        // None draws nothing.
+        let nothing = Picture::new(&planned(Filter::None), 100.0, None, None, 0.5, 340.0).filter;
+        assert_eq!(nothing, "M 0 0");
+    }
+
+    /// Through a loop the song going out's waveform is the loop's, again each
+    /// time round, and as it was before and after the mix.
+    #[test]
+    fn a_loops_waveform_repeats_through_the_mix() {
+        let plan = mix(8.0, Vec::new(), Some(2.0));
+        let passes = loop_passes(&plan);
+        let looped = |side, a0, a1| looped(&passes, plan.length, side, 0.0, a0, a1);
+        // 5.0 to 5.5 s of the song is 5.0 s into a mix starting at 0, in the
+        // third time round: it shows 1.0 to 1.5.
+        assert_eq!(looped(Side::Out, 5.0, 5.5), (1.0, 1.5));
+        // Not the first time round, nor outside the mix, nor the new song.
+        assert_eq!(looped(Side::Out, 0.5, 1.0), (0.5, 1.0));
+        assert_eq!(looped(Side::Out, 9.0, 9.5), (9.0, 9.5));
+        assert_eq!(looped(Side::In, 5.0, 5.5), (5.0, 5.5));
+    }
+
+    /// A loop roll gets tighter as a DJ rolls it, each step half as long and
+    /// played twice as often, holding at the tightest, and its waveform
+    /// follows, each time round showing the start of the first.
+    #[test]
+    fn a_loop_roll_tightens_each_time_round() {
+        // Beats of half a second: the roll starts from 2 s.
+        let plan = Transition { loop_roll: true, ..mix(8.0, Vec::new(), Some(2.0)) };
+        let passes = loop_passes(&plan);
+        let lengths: Vec<f64> = passes.iter().take(8).map(|p| p.1).collect();
+        assert_eq!(lengths, [2.0, 2.0, 1.0, 1.0, 0.5, 0.5, 0.25, 0.25]);
+        // Each begins where the one before ended, and they fill the mix.
+        assert!(passes.windows(2).all(|w| (w[0].0 + w[0].1 - w[1].0).abs() < 1e-9));
+        assert!(passes.last().map(|p| p.0 + p.1).unwrap() >= 8.0);
+        // 3.1 s in is in the second time round (2.0 to 4.0), 1.1 s into it.
+        let shown = looped(&passes, plan.length, Side::Out, 0.0, 3.1, 3.2);
+        assert!((shown.0 - 1.1).abs() < 1e-9, "{shown:?}");
+        // Drawn, the boxes get narrower.
+        let rest = points(&Picture::new(&plan, 100.0, None, None, 0.5, 340.0).loop_rest);
+        assert!(!rest.is_empty());
+    }
+
+    /// A loop is a box over the song going out from the start of the mix for
+    /// as many beats as it loops, with a faint copy of it for each time it
+    /// comes round again; none when it does not loop.
+    #[test]
+    fn a_loop_draws_its_box_and_the_copies_through_the_mix() {
+        let picture = |out_loop| Picture::new(&mix(8.0, Vec::new(), out_loop), 100.0, None, None, 0.5, 340.0);
+        let none = picture(None);
+        assert_eq!((none.loop_first.as_str(), none.loop_rest.as_str()), ("M 0 0", "M 0 0"));
+        // 2 seconds of a mix 8 long: the box covers a quarter of the card.
+        let looped = picture(Some(2.0));
+        let first = points(&looped.loop_first);
+        let (card_from, card_to) = (looped.card_from as f64 * 340.0, looped.card_to as f64 * 340.0);
+        let (left, right) = (first.iter().map(|p| p.0).fold(f64::MAX, f64::min), first.iter().map(|p| p.0).fold(0.0, f64::max));
+        assert!((left - card_from).abs() < 0.2);
+        assert!(((right - left) - (card_to - card_from) / 4.0).abs() < 0.2);
+        // Over the song going out only.
+        assert!(first.iter().all(|p| p.1 < PICTURE_HEIGHT / 2.0));
+        // Three copies after it, the last ending where the mix does.
+        let rest = points(&looped.loop_rest);
+        assert_eq!(looped.loop_rest.matches('M').count(), 3);
+        assert!((rest.iter().map(|p| p.0).fold(0.0, f64::max) - (card_to - 0.75)).abs() < 0.2);
+        // A loop longer than the mix fills it and has nothing to repeat.
+        let long = picture(Some(16.0));
+        assert!((points(&long.loop_first).iter().map(|p| p.0).fold(0.0, f64::max) - card_to).abs() < 0.2);
+        assert_eq!(long.loop_rest, "M 0 0");
     }
 }

@@ -812,6 +812,7 @@ private fun MixPictureView(
         listOf(
             picture.bars, picture.beats, picture.outWave, picture.outLow, picture.inWave, picture.inLow,
             picture.effect, picture.filter, picture.bass, picture.volume, picture.centre,
+            picture.loopFirst, picture.loopRest,
         ).map { command -> PathParser().parsePathString(command).toPath() }
     }
     Box {
@@ -924,6 +925,12 @@ private fun MixPictureView(
                     }
                 }
             }
+            // The loop: its box over the song going out, and the faint copies
+            // of it through the rest of the mix.
+            val loop = Color(color.looping.toInt())
+            drawPath(paths[12], Color(0x994A361C))
+            drawPath(paths[11], Color(0x66B8741A))
+            drawPath(paths[11], loop, style = Stroke(2f, join = StrokeJoin.Round))
             drawPath(paths[6], Color(color.effect.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(paths[7], Color(color.filter.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(paths[8], Color(color.bass.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))

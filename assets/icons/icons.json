@@ -560,6 +560,30 @@
       ]
     },
     {
+      "name": "list-numbers",
+      "code": "e2f6",
+      "weights": [
+        "regular"
+      ],
+      "note": "a list's own order, in the sort menu"
+    },
+    {
+      "name": "text",
+      "code": "e6ee",
+      "weights": [
+        "regular"
+      ],
+      "note": "text-aa: sorting by title"
+    },
+    {
+      "name": "clock",
+      "code": "e19a",
+      "weights": [
+        "regular"
+      ],
+      "note": "sorting by duration"
+    },
+    {
       "name": "dots",
       "code": "e204",
       "weights": [

@@ -180,7 +180,7 @@ impl Lines<'_> {
             icon,
             chosen,
             greyed,
-            heading: false,
+            ..MenuEntry::default()
         });
         self.actions.push(if greyed { Action::Inert } else { action });
     }
@@ -519,8 +519,8 @@ impl App {
         }
     }
 
-    /// The list's sorts, then its views. While the list mixes its order
-    /// is the mix's, so only its own order stays open.
+    /// The list's sorts, then its views. Each sort has an icon of what it
+    /// sorts by; the order that mixes best has the Mix mark.
     fn sort_lines(&self, lines: &mut Lines) {
         let (column, _) = self.page.borrow().sort;
         let locked = self.sort_locked();
@@ -528,7 +528,15 @@ impl App {
         lines.heading("Sort by");
         for (sort, _) in tonearm_core::song_sort::SORTS {
             let name = tonearm_core::song_sort::name(sort, album);
-            lines.choice(name, "".into(), sort == column, locked && sort != column, Action::Sort(sort));
+            let icon = match sort {
+                tonearm_core::song_sort::MIX => lines.icons.get_sparkle(),
+                1 => lines.icons.get_text(),
+                6 => lines.icons.get_artist(),
+                2 => lines.icons.get_album(),
+                5 => lines.icons.get_clock(),
+                _ => lines.icons.get_list_numbers(),
+            };
+            lines.choice(name, icon, sort == column, locked && sort != column, Action::Sort(sort));
         }
         lines.heading("View as");
         let compact = tonearm_core::settings::list_compact();

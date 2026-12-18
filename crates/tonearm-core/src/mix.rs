@@ -164,6 +164,9 @@ pub struct Transition {
     /// Seconds of the song going out, from where the mix starts, that
     /// loop through the mix.
     pub out_loop: Option<f64>,
+    /// The loop gets tighter each time round (see [`roll_length`]), starting
+    /// from `out_loop`.
+    pub loop_roll: bool,
     /// The song coming in keeps its pitch as its speed changes.
     pub key_lock: bool,
 }
@@ -183,6 +186,7 @@ impl Transition {
             ],
             effect: None,
             out_loop: None,
+            loop_roll: false,
             key_lock: false,
         }
     }
@@ -221,6 +225,7 @@ impl Transition {
             "lanes": lanes,
             "effect": effect,
             "out_loop": self.out_loop,
+            "loop_roll": self.loop_roll,
             "key_lock": self.key_lock,
         })
     }
@@ -262,6 +267,7 @@ impl Transition {
             lanes,
             effect,
             out_loop: v["out_loop"].as_f64(),
+            loop_roll: v["loop_roll"].as_bool().unwrap_or(false),
             key_lock: v["key_lock"].as_bool().unwrap_or(false),
         })
     }
@@ -927,16 +933,39 @@ const LOOP_FADE: usize = 256;
 /// A stretch of a song played over and over. The first time round it is
 /// the song itself, recorded. After that it plays back, fading at each turn
 /// from the song as it carried on into the top of the loop.
+///
+/// A rolling loop plays the first `length` frames once, then each time round
+/// only the first part of them that [`roll_length`] leaves, tighter and tighter.
 struct Looper {
     buffer: Vec<[f32; 2]>,
     length: usize,
     played: usize,
+    roll: bool,
+    /// The frames the current time round lasts, how far into it, and how
+    /// many times round have turned.
+    pass: usize,
+    at: usize,
+    turns: u32,
+}
+
+/// How long a loop that rolls lasts the `pass`th time round (counting from
+/// 0), starting from `first`, as a DJ rolls a loop: each size is played twice
+/// and the next is half as long (2 beats twice, 1 beat twice, half a beat
+/// twice, and so on), so the roll speeds up. It holds at a sixteenth of
+/// `first`.
+pub fn roll_length(first: f64, pass: u32) -> f64 {
+    let step = (pass / 2).min(30);
+    (first / 2f64.powi(step as i32)).max(first / 16.0)
 }
 
 impl Looper {
-    fn new(frames: usize) -> Looper {
+    fn new(frames: usize, roll: bool) -> Looper {
         let length = frames.max(LOOP_FADE * 2);
-        Looper { buffer: Vec::with_capacity(length + LOOP_FADE), length, played: 0 }
+        // The first time round is the song itself; a roll repeats it at once
+        // by the next, tighter, time round.
+        let turns = u32::from(roll);
+        let pass = (roll_length(length as f64, turns).round() as usize).max(LOOP_FADE * 2);
+        Looper { buffer: Vec::with_capacity(length + LOOP_FADE), length, played: 0, roll, pass, at: 0, turns }
     }
 
     /// The next frame, and whether it came from the song rather than the
@@ -949,19 +978,29 @@ impl Looper {
             self.buffer.push(frame);
             return Some((frame, true));
         }
-        let i = n % self.length;
+        let i = self.at;
         // The song as it carried on past the loop, for the turns to fade from.
         let fresh = n < self.length + LOOP_FADE;
         if fresh {
             let frame = live().unwrap_or([0.0; 2]);
             self.buffer.push(frame);
         }
-        if i < LOOP_FADE {
+        let frame = if i < LOOP_FADE {
             let t = i as f32 / LOOP_FADE as f32;
-            let (a, b) = (self.buffer[i], self.buffer[self.length + i]);
-            return Some(([a[0] * t + b[0] * (1.0 - t), a[1] * t + b[1] * (1.0 - t)], fresh));
+            let (a, b) = (self.buffer[i], self.buffer[self.pass + i]);
+            [a[0] * t + b[0] * (1.0 - t), a[1] * t + b[1] * (1.0 - t)]
+        } else {
+            self.buffer[i]
+        };
+        self.at += 1;
+        if self.at >= self.pass {
+            self.at = 0;
+            if self.roll {
+                self.turns += 1;
+                self.pass = (roll_length(self.length as f64, self.turns).round() as usize).max(LOOP_FADE * 2);
+            }
         }
-        Some((self.buffer[i], false))
+        Some((frame, fresh && i < LOOP_FADE))
     }
 }
 
@@ -1128,7 +1167,7 @@ impl Command {
         }
         let extras = Extras {
             fx: plan.effect.map(|e| Box::new(FxUnit::new(e, rate))),
-            looper: plan.out_loop.map(|seconds| Looper::new((seconds * rate as f64).round() as usize)),
+            looper: plan.out_loop.map(|seconds| Looper::new((seconds * rate as f64).round() as usize, plan.loop_roll)),
         };
         Command::Start { deck, plan, extras }
     }
@@ -1444,6 +1483,7 @@ mod tests {
             lanes,
             effect: Some(Effect { kind: EffectKind::PingPong(0.375) }),
             out_loop: Some(1.875),
+            loop_roll: true,
             key_lock: true,
         };
         assert_eq!(Transition::from_json(&plan.to_json()), Some(plan.clone()));
@@ -1709,7 +1749,7 @@ mod tests {
             n += 1.0;
             Some([n, n])
         };
-        let mut looper = Looper::new(1000);
+        let mut looper = Looper::new(1000, false);
         let first: Vec<f32> = (0..1000).map(|_| looper.next(&mut ramp).unwrap().0[0]).collect();
         let again: Vec<f32> = (0..1000).map(|_| looper.next(&mut ramp).unwrap().0[0]).collect();
         assert_eq!(first[0], 1.0);
@@ -1718,6 +1758,30 @@ mod tests {
         assert!((again[0] - 1001.0).abs() < 1e-3);
         let third = looper.next(&mut ramp).unwrap();
         assert!(!third.1);
+    }
+
+    /// A rolling loop plays its first beats once, then half of them, then half
+    /// of that, down to an eighth and holding there, each time round the start
+    /// of what was recorded.
+    #[test]
+    fn a_rolling_loop_repeats_a_shorter_stretch_each_time_round() {
+        let mut n = 0.0f32;
+        let mut ramp = || {
+            n += 1.0;
+            Some([n, n])
+        };
+        let length = 8000;
+        let mut looper = Looper::new(length, true);
+        let mut play = |frames: usize| -> Vec<f32> { (0..frames).map(|_| looper.next(&mut ramp).unwrap().0[0]).collect() };
+        let first = play(length);
+        assert_eq!(first[0], 1.0);
+        // The first size twice, then half as long twice, a quarter twice.
+        for (turn, frames) in [(1, 8000), (2, 4000), (3, 4000), (4, 2000), (5, 2000), (6, 1000)] {
+            let again = play(frames);
+            assert_eq!(&again[LOOP_FADE..], &first[LOOP_FADE..frames], "time round {turn}");
+        }
+        // It holds at a sixteenth.
+        assert_eq!(roll_length(8000.0, 40), 500.0);
     }
 
     #[test]

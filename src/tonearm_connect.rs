@@ -167,6 +167,10 @@ impl App {
             if !status.is_empty() {
                 state["status"] = status.into();
             }
+            // A video on screen in the cover's place, for a remote to show
+            // too: the song's entry alone doesn't say (a song picked by hand
+            // plays as its video in full screen).
+            state["video"] = self.ui.get_track_video().into();
             // The user's Last.fm play count, for a remote's Now playing.
             if let Some(plays) = song.and_then(|s| tonearm_core::services::lastfm_plays(&s.title)) {
                 state["lastfm_plays"] = plays.into();

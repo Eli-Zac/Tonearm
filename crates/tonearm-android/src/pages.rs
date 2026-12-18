@@ -255,13 +255,25 @@ pub fn song_sorts(album: bool) -> Vec<String> {
 }
 
 /// A list's songs in the sort picked from `song_sorts`, as their places in
-/// the list's own order.
+/// the list's own order. The order that mixes best (`song_sort_is_mix`) reads
+/// every song's analysis, so it is asked for off the thread that draws.
 #[uniffi::export]
 pub fn song_sort_order(songs: Vec<Item>, pick: u32) -> Vec<u32> {
     use tonearm_core::song_sort;
     let column = song_sort::SORTS.get(pick as usize).map_or(0, |(column, _)| *column);
+    if column == song_sort::MIX {
+        let songs: Vec<model::Item> = songs.iter().map(core_item).collect();
+        return song_sort::mix_places(&songs).into_iter().map(|place| place as u32).collect();
+    }
     let keys: Vec<String> = songs.iter().map(|s| song_sort::key(column, &s.title, &s.artist, &s.album, &s.duration)).collect();
     song_sort::order(&keys, column, false).into_iter().map(|place| place as u32).collect()
+}
+
+/// Whether the sort picked from `song_sorts` is the one that mixes best,
+/// which takes a while to work out.
+#[uniffi::export]
+pub fn song_sort_is_mix(pick: u32) -> bool {
+    tonearm_core::song_sort::SORTS.get(pick as usize).is_some_and(|(column, _)| *column == tonearm_core::song_sort::MIX)
 }
 
 /// A link with its scheme, at about `px` pixels.

@@ -466,9 +466,14 @@ struct PageState {
     /// Tracks numbered so far, so a playlist's next page counts on.
     numbered: usize,
     /// What the track list is sorted by, from its column titles or its sort
-    /// menu: 0 its own order, 1 title, 2 album, 5 length, 6 artist; and
-    /// whether it runs backwards.
+    /// menu: 0 its own order, 1 title, 2 album, 5 length, 6 artist, 7 the
+    /// order that mixes best; and whether it runs backwards.
     sort: (i32, bool),
+    /// The songs' places in the order that mixes best, once worked out for
+    /// the songs the list has now (`song_sort::MIX`).
+    mix_places: Option<Vec<usize>>,
+    /// That order is being worked out, so it isn't asked for again.
+    mix_busy: bool,
     /// What the search in the page looks for, lowercase; empty for all.
     find: String,
     /// What that search reads of each item, and whether it leaves it out.
@@ -528,6 +533,33 @@ fn same_item(a: &Item, b: &Item) -> bool {
 
 pub use session::Repeat;
 use tonearm_core::queue::{Added, Queue, Step};
+
+/// A row's or line's timed syllables for the view.
+fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
+    // No space after a row's last word, so it lines up with the rows' edge
+    // as the rest do.
+    let last = syllables.len().saturating_sub(1);
+    // A word runs from a syllable after a space to the next one ending in a
+    // space.
+    let mut word_start = syllables.first().map_or(0, |s| s.start as i32);
+    let data: Vec<SyllableData> = syllables
+        .iter()
+        .enumerate()
+        .map(|(n, s)| {
+            if n > 0 && syllables[n - 1].text.ends_with(' ') {
+                word_start = s.start as i32;
+            }
+            SyllableData {
+                text: s.text.trim_end().into(),
+                start: s.start as i32,
+                end: s.end as i32,
+                space: s.text.ends_with(' ') && n < last,
+                word_start,
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(data))
+}
 
 #[derive(Default)]
 struct LyricsState {
@@ -771,6 +803,12 @@ struct App {
     /// Songs looked for in the library and not found, so the next tick does
     /// not look again. Cleared for a song when its analysis comes in.
     unanalyzed: RefCell<HashSet<String>>,
+    /// Songs whose analysis didn't fit the audio and was worked out again
+    /// this run, so it is not thrown away a second time.
+    refitted: RefCell<HashSet<String>>,
+    /// The player generation of the song, and the `prepare` token of the
+    /// next one, whose analysis was last checked against the audio.
+    fit_checked: Cell<(u64, u64)>,
     /// The mix into the next song, once worked out.
     planned: RefCell<next_song::PlanCache>,
     /// Playlists with mix mode on, by page key.
@@ -3407,7 +3445,7 @@ impl App {
     /// list's own order. "#" just turns the list's own order around. In
     /// the List view the title goes on to the artist (6) before the list's
     /// own order, as Spotify's does; the Compact view has the artist's own
-    /// column. A list that mixes keeps the mix's order.
+    /// column.
     fn sort_by(self: &Rc<Self>, column: i32) {
         if self.sort_locked() {
             return;
@@ -3463,14 +3501,31 @@ impl App {
         }
         // In the list's own order, which the shared sort counts from.
         list.sort_by_key(|(id, _)| *id);
-        let keys: Vec<String> = list
-            .iter()
-            .map(|(_, data)| {
-                let item = &data.item;
-                tonearm_core::song_sort::key(column, &item.title, &item.subtitle, &item.album, &item.duration)
-            })
-            .collect();
-        let order = tonearm_core::song_sort::order(&keys, column, descending);
+        let order = if column == tonearm_core::song_sort::MIX {
+            // Worked out on another thread once all the list is here; the
+            // rows stay as they are until then.
+            match page.mix_places.clone().filter(|places| places.len() == list.len()) {
+                Some(places) => places,
+                None => {
+                    let songs: Vec<Item> = list.iter().map(|(id, _)| page.items[*id].clone()).collect();
+                    let whole = page.continuation.is_none();
+                    drop(page);
+                    if whole {
+                        self.work_out_mix_order(songs);
+                    }
+                    return;
+                }
+            }
+        } else {
+            let keys: Vec<String> = list
+                .iter()
+                .map(|(_, data)| {
+                    let item = &data.item;
+                    tonearm_core::song_sort::key(column, &item.title, &item.subtitle, &item.album, &item.duration)
+                })
+                .collect();
+            tonearm_core::song_sort::order(&keys, column, descending)
+        };
         let mut list: Vec<_> = list.into_iter().map(Some).collect();
         for (offset, place) in order.into_iter().enumerate() {
             let Some((id, data)) = list[place].take() else { return };
@@ -3479,6 +3534,39 @@ impl App {
                 page.places[id] = Place::Row(row);
                 rows.set_row_data(row, data);
             }
+        }
+    }
+
+    /// Works out the order that mixes best for `songs` (the track list in
+    /// its own order) on a worker, which reads each song's analysis, and
+    /// shows the list so when it is done.
+    fn work_out_mix_order(&self, songs: Vec<Item>) {
+        let generation = {
+            let mut page = self.page.borrow_mut();
+            if page.mix_busy {
+                return;
+            }
+            page.mix_busy = true;
+            page.generation
+        };
+        self.disk.run(move || {
+            let places = tonearm_core::song_sort::mix_places(&songs);
+            on_ui(move |app| app.mix_order_ready(generation, places));
+        });
+    }
+
+    fn mix_order_ready(&self, generation: u64, places: Vec<usize>) {
+        {
+            let mut page = self.page.borrow_mut();
+            // The page it was for is gone: the new one asks for its own.
+            if page.generation != generation {
+                return;
+            }
+            page.mix_busy = false;
+            page.mix_places = Some(places);
+        }
+        if self.page.borrow().sort.0 == tonearm_core::song_sort::MIX {
+            self.apply_sort();
         }
     }
 
@@ -4497,9 +4585,11 @@ impl App {
         tonearm_core::song_version::set_metered(music_video::metered());
         // Downloaded songs play as they are, with no network; one only
         // cached ahead still swaps. Full screen video carries on as video
-        // whatever the Music videos setting says: it was chosen by being there.
-        let shown = tonearm_core::song_version::videos_show() || self.ui.get_video_full();
-        if !self.video_mode.get() || !shown || offline::is_kept(&song_id) {
+        // whatever the Music videos setting and the video mode say: it was
+        // chosen by being there, even when a song was picked meanwhile.
+        let full = self.ui.get_video_full();
+        let shown = tonearm_core::song_version::videos_show() || full;
+        if !(self.video_mode.get() || full) || !shown || offline::is_kept(&song_id) {
             return false;
         }
         if let Some(known) = tonearm_core::song_version::known_counterpart(&item) {
@@ -4596,6 +4686,8 @@ impl App {
             return false;
         }
         self.hand_fade.borrow_mut().take();
+        let generation = self.player.borrow().generation;
+        self.check_fits(generation);
         // The playing song went on meanwhile: what is left of it now. Only
         // checked while it plays.
         let duration = status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -5515,6 +5607,51 @@ impl App {
         }
     }
 
+    /// A mix is planned from a song's analysis, so one made of other audio
+    /// than plays (another cut or encoding, from the community or from an
+    /// earlier file) would put the song off by the same amount for the whole
+    /// mix. When the length it was made of doesn't match the audio, `played_ms`
+    /// long, it is dropped and worked out again from the audio that plays; the
+    /// song mixes plainly until then. Once a song a run, so one that still
+    /// doesn't match is not redone for ever.
+    fn check_fit(self: &Rc<Self>, video_id: &str, played_ms: u64) {
+        let Some(found) = self.analysis_of(video_id) else { return };
+        if analysis::fits_audio(found.length, played_ms as f32 / 1000.0) || !self.refitted.borrow_mut().insert(video_id.to_string()) {
+            return;
+        }
+        eprintln!("analysis of {video_id} is of {:.2} s, the audio {:.2} s: working it out again", found.length, played_ms as f32 / 1000.0);
+        library::forget_analysis(video_id);
+        tonearm_core::analysis_share::distrust(video_id);
+        self.analyses.borrow_mut().remove(video_id);
+        self.unanalyzed.borrow_mut().insert(video_id.to_string());
+        self.forget_plan();
+        if offline::saved_file(video_id).is_some() {
+            analysis::request_at(video_id, analysis::Priority::Now);
+        } else {
+            self.analyze_now(video_id.to_string());
+        }
+    }
+
+    /// The song playing and the one opened ahead to mix into, each checked
+    /// once against the audio (`check_fit`): the player's token for the
+    /// next, as the engine has it ready.
+    fn check_fits(self: &Rc<Self>, generation: u64) {
+        let status = &self.audio.status;
+        let (song, next) = self.fit_checked.get();
+        let stated = status.duration_ms.load(Ordering::SeqCst);
+        if song != generation && stated > 0 {
+            self.fit_checked.set((generation, next));
+            if let Some(id) = self.playing_id() {
+                self.check_fit(&id, stated);
+            }
+        }
+        let opened = self.fade_next.borrow().as_ref().filter(|n| n.generation == generation).map(|n| (n.token, n.video_id.clone()));
+        if let Some((token, id)) = opened.filter(|(token, _)| *token != next && status.prepared.load(Ordering::SeqCst) == *token) {
+            self.fit_checked.set((self.fit_checked.get().0, token));
+            self.check_fit(&id, status.prepared_duration_ms.load(Ordering::SeqCst));
+        }
+    }
+
     /// The analyzer started on a song.
     fn analysis_started(&self, _video_id: &str) {
         if self.ui.get_header().mixing {
@@ -5709,6 +5846,8 @@ impl App {
         let target = self.crossfade_target();
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        // Before the mix is planned from them.
+        self.check_fits(generation);
         // Both songs analyzed ahead of everything else, even streamed:
         // taken as soon as their download is whole. Songs only.
         if self.mixing().is_mix() {
@@ -6422,6 +6561,25 @@ impl App {
     /// Puts the music video over the whole screen, or back in the cover's
     /// place: the window goes fullscreen with it, and the video starts
     /// again at the size it is now shown, where it was.
+    /// After `after`, places the pointer again where it already is. Windows
+    /// sends nothing when what is under a pointer that has not moved changes
+    /// (a window resizing, a view closing), so the buttons that show on hover
+    /// would stay hidden till it moves.
+    fn replay_pointer(&self, after: Duration) {
+        #[cfg(windows)]
+        {
+            let weak = self.ui.as_weak();
+            slint::Timer::single_shot(after, move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if let Some(position) = fullscreen::pointer_in(ui.window()) {
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = after;
+    }
+
     fn set_video_full(self: &Rc<Self>, full: bool) {
         if full == self.ui.get_video_full() {
             return;
@@ -6431,7 +6589,13 @@ impl App {
             self.hide_pointer(false);
         }
         #[cfg(windows)]
-        fullscreen::set(self.ui.window(), full);
+        {
+            fullscreen::set(self.ui.window(), full);
+            // Once the window has settled under the pointer.
+            if !full {
+                self.replay_pointer(Duration::from_millis(200));
+            }
+        }
         #[cfg(not(windows))]
         self.ui.window().set_fullscreen(full);
         // The sung line along the bottom comes from the video's captions.
@@ -6921,31 +7085,6 @@ impl App {
                     y += 18.0;
                 }
             }
-            let syllable_data = |syllables: &[lyrics::Syllable]| -> ModelRc<SyllableData> {
-                // No space after a row's last word, so it lines up with the
-                // rows' edge as the rest do.
-                let last = syllables.len().saturating_sub(1);
-                // A word runs from a syllable after a space to the next one
-                // ending in a space.
-                let mut word_start = syllables.first().map_or(0, |s| s.start as i32);
-                let data: Vec<SyllableData> = syllables
-                    .iter()
-                    .enumerate()
-                    .map(|(n, s)| {
-                        if n > 0 && syllables[n - 1].text.ends_with(' ') {
-                            word_start = s.start as i32;
-                        }
-                        SyllableData {
-                            text: s.text.trim_end().into(),
-                            start: s.start as i32,
-                            end: s.end as i32,
-                            space: s.text.ends_with(' ') && n < last,
-                            word_start,
-                        }
-                    })
-                    .collect();
-                ModelRc::new(VecModel::from(data))
-            };
             let (start, end) = (line.start as i32, line.end as i32);
             for (row, (text, syllables)) in wrap(line, columns).into_iter().enumerate() {
                 state.rows.push((start, end, y, number));
@@ -7038,6 +7177,7 @@ impl App {
         self.ui.set_lyrics_synced(found.synced);
         self.ui.set_lyrics_source(found.source.into());
         self.ui.set_lyrics_focus(0.0);
+        self.ui.set_lyrics_sung(ModelRc::default());
         self.ui.set_lyrics_line(-1);
         self.ui.set_lyrics_gap(-1.0);
         self.ui.set_lyrics_state(2);
@@ -7327,8 +7467,17 @@ impl App {
                     .map(|row| row.2)
                     .unwrap_or(*y);
                 ui.set_lyrics_focus(first);
+                // The video's sung line fills syllable by syllable, so it
+                // gets the line's own, once as the line changes.
+                if ui.get_lyrics_line() != *line {
+                    let sung = lyrics.found.as_ref().and_then(|found| found.lines.get(*line as usize));
+                    ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
+                }
                 ui.set_lyrics_line(*line);
             } else {
+                if ui.get_lyrics_line() != -1 {
+                    ui.set_lyrics_sung(ModelRc::default());
+                }
                 ui.set_lyrics_line(-1);
             }
         }
@@ -9781,6 +9930,8 @@ fn main() -> Result<(), slint::PlatformError> {
         analyses: RefCell::new(HashMap::new()),
         bass_hits: RefCell::new((String::new(), Vec::new())),
         unanalyzed: RefCell::new(HashSet::new()),
+        refitted: RefCell::new(HashSet::new()),
+        fit_checked: Cell::new((0, 0)),
         planned: RefCell::new(next_song::PlanCache::default()),
         mixed_playlists: RefCell::new(tonearm_core::dj::mixed_playlists()),
         editing: RefCell::new(None),
@@ -9938,6 +10089,7 @@ translate: Cell::new(load_translate()),
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
     on!(on_video_full_asked, |app, full| app.set_video_full(full));
+    on!(on_pointer_replay, |app| app.replay_pointer(Duration::from_millis(16)));
     on!(on_video_cursor_hidden, |app, hidden| app.hide_pointer(hidden));
     on!(on_switch_version, |app| app.switch_version());
     on!(on_performance_choice_changed, |app, choice| app.set_performance_choice(choice));

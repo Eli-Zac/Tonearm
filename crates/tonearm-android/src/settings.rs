@@ -225,14 +225,14 @@ impl Tonearm {
     pub fn music_video(&self, video_id: String) -> Option<VideoStream> {
         // Only a music video's own entry: a song's video is its cover,
         // still, in the video's shape.
-        self.now_playing().filter(|s| s.video_id == video_id && s.is_video)?;
+        self.now_playing().filter(|s| s.video_id == video_id && (s.is_video || self.connect_remote_video()))?;
         self.video_stream(&video_id, tonearm_core::resolver::VIDEO_HEIGHT)
     }
 
     /// The playing music video's picture up to 1080 lines, for fullscreen.
     /// None when no music video plays. Blocks on the network.
     pub fn music_video_full(&self) -> Option<VideoStream> {
-        let song = self.now_playing().filter(|s| s.is_video)?;
+        let song = self.now_playing().filter(|s| s.is_video || self.connect_remote_video())?;
         self.video_stream(&song.video_id, tonearm_core::resolver::FULLSCREEN_HEIGHT)
     }
 }

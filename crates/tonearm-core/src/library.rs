@@ -255,6 +255,14 @@ pub fn forget_analyses() -> usize {
     db().as_ref().and_then(|db| db.execute("DELETE FROM analysis", []).ok()).unwrap_or(0)
 }
 
+/// Drops one song's saved analysis, as when it turns out to be of other
+/// audio than the song plays, so it is worked out again.
+pub fn forget_analysis(video_id: &str) {
+    if let Some(db) = db().as_ref() {
+        let _ = db.execute("DELETE FROM analysis WHERE video_id = ?1", params![video_id]);
+    }
+}
+
 /// Whether a song has an analysis from the current analyzer, or a newer one.
 pub fn has_analysis(video_id: &str) -> bool {
     let guard = db();

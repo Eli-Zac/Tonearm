@@ -75,6 +75,7 @@ pub struct MixPalette {
     pub bass: u32,
     pub filter: u32,
     pub effect: u32,
+    pub looping: u32,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -90,6 +91,10 @@ pub struct MixPicture {
     pub bass: String,
     pub filter: String,
     pub effect: String,
+    /// The box over the song going out for the part of it that loops, and
+    /// the faint copies of it the rest of the mix repeats it through.
+    pub loop_first: String,
+    pub loop_rest: String,
     pub bars: String,
     pub beats: String,
     pub centre: String,
@@ -286,6 +291,8 @@ fn editor_data(
             bass: data.picture.bass,
             filter: data.picture.filter,
             effect: data.picture.effect,
+            loop_first: data.picture.loop_first,
+            loop_rest: data.picture.loop_rest,
             bars: data.picture.bars,
             beats: data.picture.beats,
             centre: data.picture.centre,
@@ -305,6 +312,7 @@ fn editor_data(
                 bass: data.picture.palette.bass,
                 filter: data.picture.palette.filter,
                 effect: data.picture.palette.effect,
+                looping: data.picture.palette.looping,
             },
         },
     }
