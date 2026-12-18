@@ -307,7 +307,13 @@ impl Fixed {
     }
 }
 
-/// The newest way of finding mix points: as 12, with a new song matched to
+/// The newest way of finding mix points: as 13, with a mix whose tempo must
+/// be ridden (the songs further apart than a plain match stretches) no longer
+/// than 8 bars, and as late in the old song as it lets it be, the old song's
+/// last part rather than an earlier section start (`tempo_ridden`, `RIDDEN_LATE`):
+/// by 13 such a mix ran 16 bars with both songs drifting 13% off their own
+/// tempo, finishing half a minute before the old song's end.
+/// 13 was as 12, with a new song matched to
 /// an old one at double time (one old bar to two of its own) brought in so
 /// its first section start meets the old song's downbeat, any lead-in
 /// before it playing over the end of the bar before (`on_its_first_section`):
@@ -361,7 +367,7 @@ impl Fixed {
 /// group start. 3 was an Auto length mix as long as the songs let it be
 /// (`AUTO_LENGTHS`), on a phrase; 2 the same always `AUTO_BARS` long, and
 /// 1 the latest steady downbeat.
-pub const TIMING: u8 = 13;
+pub const TIMING: u8 = 14;
 
 /// The song as way `version` reads its beats.
 fn read_as(version: u8, a: &Analysis) -> Cow<'_, Analysis> {
@@ -386,6 +392,19 @@ pub const AUTO_BARS: u32 = 4;
 /// intro keep a steady beat that long, without the two singing over each
 /// other or the old song looping, else 8, else `AUTO_BARS`.
 const AUTO_LENGTHS: [u32; 2] = [16, 8];
+
+/// The longest, in bars, an Auto mix is by way 14 when its tempo must be
+/// ridden (`tempo_ridden`).
+const RIDDEN_BARS: u32 = 8;
+/// How much more being late in the old song counts, by way 14, for a mix
+/// whose tempo is ridden.
+const RIDDEN_LATE: f64 = 3.0;
+
+/// Whether `t` brings the new song to the old one's tempo by more than a
+/// plain match stretches it: the tempo is ridden (`Settings::ride`).
+fn tempo_ridden(t: &Timing) -> bool {
+    (t.speed - 1.0).abs() > MOST_STRETCH
+}
 
 /// The most of a long mix the two songs may sing over each other (see
 /// `Voices::clash`) before a shorter one is tried.
@@ -1025,11 +1044,19 @@ fn chosen(
     // song play on latest.
     if version >= 6 && bars == 0 {
         let known = voices.filter(|v| v.known());
-        let suit: Vec<Timing> = AUTO_LENGTHS
+        let mut suit: Vec<Timing> = AUTO_LENGTHS
             .into_iter()
             .filter_map(|n| timing_at(version, out, out_length, inn, seconds, n, voices, stretch).ok())
             .filter(|t| t.out_loop.is_none() && known.is_none_or(|v| !sung_over(v, t, version)))
             .collect();
+        // By way 14 a mix whose tempo must be ridden is no longer than 8
+        // bars: both songs drift 13% from their own tempo through all of it.
+        if version >= 14 && suit.iter().any(tempo_ridden) {
+            let short: Vec<Timing> = suit.iter().filter(|t| t.length <= RIDDEN_BARS as f64 * 4.0 * t.beat * 1.05).copied().collect();
+            if !short.is_empty() {
+                suit = short;
+            }
+        }
         // A new song coming in quietly: the mix its bass comes in as it
         // ends, or else the shorter, for less of its quiet start.
         let entry = if version >= 8 { bass_entry(inn) } else { None };
@@ -1689,6 +1716,10 @@ fn on_a_phrase(
                 continue;
             }
             let late = (end - from) / (to - from);
+            // By way 14 a ridden mix is as late as the old song lets it be:
+            // the longer the tempo is ridden the worse it sounds, so it
+            // takes the old song's last part, not an earlier section start.
+            let late = if version >= 14 && (speed - 1.0).abs() > MOST_STRETCH { RIDDEN_LATE * late } else { late };
             // A mix starting as a section does suits as well as one ending
             // as one: the old song's last part played through the mix.
             let suits = if version >= 5 { suits.max(section_at(out, at, 0.5 * part.beat)) } else { suits };
@@ -2496,6 +2527,20 @@ mod tests {
         song(beats, bpm, grid_start, length)
     }
 
+    /// Songs 13% apart in tempo, whose mix must ride it: by way 14 it is 8
+    /// bars, not 16, and no earlier in the old song than the 8 bar one.
+    #[test]
+    fn a_ridden_mix_is_short_and_late() {
+        let (out, inn) = (steady(145.0, 0.0, 300.0), steady(128.0, 0.0, 300.0));
+        let found = |way| timing_as(way, &out, 300.0, &inn, 8.0, 0, None, RIDE_STRETCH).unwrap();
+        let bars = |t: Timing| (t.length / (4.0 * t.beat)).round() as u32;
+        let (old, new) = (found(13), found(14));
+        assert!(tempo_ridden(&new));
+        assert_eq!(bars(old), 16);
+        assert_eq!(bars(new), 8);
+        assert!(new.out_at + new.length >= old.out_at + old.length);
+    }
+
     /// `steady`, with its loudness at each time `level(t)`, so its parts
     /// and the start of its music are found as a real song's.
     /// `steady`, with its bass at `low(t)` and the rest of it full.
@@ -3234,8 +3279,8 @@ mod tests {
             in_played += inn_speed.value(t).unwrap() as f64 * dt / in_beat;
             assert!((out_played - in_played).abs() < 0.01, "apart by {} beats at {t}", out_played - in_played);
         }
-        // Sixteen bars of the old song, as planned, so it ends on a downbeat.
-        assert!((out_played - 64.0).abs() < 0.02, "{out_played} beats");
+        // Eight bars of the old song (a ridden mix is no longer, by way 14), as planned, so it ends on a downbeat.
+        assert!((out_played - 32.0).abs() < 0.02, "{out_played} beats");
         // The bass swap still lands halfway through those bars.
         let bass = p.lanes.iter().find(|l| l.side == Side::Out && l.param == Param::Bass).unwrap();
         let swap = bass.keys.iter().map(|k| k.at).find(|&at| at > 0.0 && at < p.length).unwrap();
@@ -3243,7 +3288,7 @@ mod tests {
         for i in 0..(swap / dt).round() as usize {
             played += out_speed.value((i as f64 + 0.5) * dt).unwrap() as f64 * dt / out_beat;
         }
-        let nominal = bass_swap(64.0 * out_beat, out_beat)
+        let nominal = bass_swap(32.0 * out_beat, out_beat)
             .iter()
             .find(|l| l.side == Side::Out)
             .and_then(|l| l.keys.iter().map(|k| k.at).find(|&at| at > 0.0))
@@ -3942,7 +3987,7 @@ mod tests {
                 );
             }
             for bars in [16, 8] {
-                let t = timing_at(TIMING, &a, length, &b, 8.0, bars, None, MOST_STRETCH);
+                let t = timing_at(TIMING, &a, length, &b, 8.0, bars, None, most_stretch(auto.ride));
                 println!("  way {TIMING} at {bars} bars (out, in, length, end): {:?}", t.map(|t| (t.out_at, t.in_from, t.length, t.out_at + t.length)));
             }
             if let (Some(s), Some(t)) = (ps.out_at, pa.out_at) {
@@ -4008,7 +4053,7 @@ mod tests {
                         from = c;
                     }
                     for bars in [16, 8] {
-                        let t = timing_at(TIMING, &a, length, &b, 8.0, bars, None, MOST_STRETCH);
+                        let t = timing_at(TIMING, &a, length, &b, 8.0, bars, None, most_stretch(auto.ride));
                         println!("  way {TIMING} at {bars} bars: {:?}", t.map(|t| (t.out_at, t.in_from, t.length, t.out_at + t.length)));
                     }
                 }

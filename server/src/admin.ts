@@ -35,7 +35,7 @@ const PER_PAGE = 50;
 const SCRIPT = "tonearm-server";
 const SITE = "https://tonearm.eli-zac.dev";
 // The dashboard's own addresses; anything else is its "not found" page.
-const PAGES = /^\/(accounts(\/[^/]+)?|devices|analyses|transitions|dj|reports|parties|health|storage|features)?$/;
+const PAGES = /^\/(accounts(\/[^/]+)?|devices|analyses|transitions|dj|reports|verified|parties|health|storage|features)?$/;
 
 const SECURITY = {
   "content-security-policy":
@@ -731,6 +731,49 @@ async function djMixes(env: AdminEnv, url: URL): Promise<Response> {
   });
 }
 
+// The mixes developers verified into the shared library, newest first, each
+// with its two songs' names and who shared it.
+async function verifiedMixes(env: AdminEnv, url: URL): Promise<Response> {
+  const at = pageOf(url);
+  const [rows, total] = await Promise.all([
+    env.DB.prepare(
+      `SELECT m.from_id, m.to_id, m.shared, m.account_id, a.email, p.username, p.picture_hash,
+              f.title AS from_title, f.artist AS from_artist, f.named AS from_named, f.bpm AS from_bpm, f.song_key AS from_key, f.info_version AS from_info,
+              t.title AS to_title, t.artist AS to_artist, t.named AS to_named, t.bpm AS to_bpm, t.song_key AS to_key, t.info_version AS to_info
+         FROM mix_library m
+         LEFT JOIN accounts a ON a.id = m.account_id
+         LEFT JOIN profiles p ON p.account_id = m.account_id
+         LEFT JOIN admin_songs f ON f.video_id = m.from_id
+         LEFT JOIN admin_songs t ON t.video_id = m.to_id
+        ORDER BY m.shared DESC LIMIT ? OFFSET ?`,
+    ).bind(PER_PAGE, (at - 1) * PER_PAGE).all(),
+    one(env, "SELECT COUNT(*) AS n FROM mix_library"),
+  ]);
+  const list = rows.results as any[];
+  // Songs the dashboard hasn't named yet are named now, as on the analyses page.
+  const unnamed = new Map<string, any>();
+  for (const r of list) {
+    for (const side of ["from", "to"]) {
+      if (r[`${side}_title`] == null) {
+        unnamed.set(r[`${side}_id`], {
+          video_id: r[`${side}_id`], title: null, artist: null, named: Number(r[`${side}_named`]) || 0,
+          bpm: r[`${side}_bpm`] ?? null, song_key: r[`${side}_key`] ?? null, info_version: r[`${side}_info`] ?? null, version: r[`${side}_info`] ?? null,
+        });
+      }
+    }
+  }
+  if (unnamed.size) await describe(env, [...unnamed.values()]);
+  return data({
+    mixes: list.map((r) => ({
+      from: r.from_id, to: r.to_id, shared: r.shared,
+      from_title: r.from_title ?? unnamed.get(r.from_id)?.title ?? null, from_artist: r.from_artist ?? unnamed.get(r.from_id)?.artist ?? null,
+      to_title: r.to_title ?? unnamed.get(r.to_id)?.title ?? null, to_artist: r.to_artist ?? unnamed.get(r.to_id)?.artist ?? null,
+      account_id: r.account_id, email: r.email, username: r.username, picture_hash: r.picture_hash,
+    })),
+    total, page: at, per: PER_PAGE,
+  });
+}
+
 // Each Party being hosted, with its host and how many are listening.
 async function parties(env: AdminEnv): Promise<Response> {
   const { results } = await env.DB.prepare(
@@ -780,6 +823,7 @@ const TABLES: [string, string][] = [
   ["community_analyses", "Shared song analyses"],
   ["dj_mixes", "Each account's Tonearm DJ mixes"],
   ["transitions", "Shared transition links"],
+  ["mix_library", "Verified mixes, played for everyone"],
   ["daily_stats", "The dashboard's daily snapshots"],
   ["server_events", "Errors and limit hits, 30 days"],
   ["admin_sessions", "Dashboard sign-ins"],
@@ -872,6 +916,7 @@ export async function handle(req: Request, env: AdminEnv): Promise<Response> {
   if (path === "/api/song-names") return songNames(env, url);
   if (path === "/api/transitions") return sharedTransitions(env, url);
   if (path === "/api/dj") return djMixes(env, url);
+  if (path === "/api/verified") return verifiedMixes(env, url);
   if (path === "/api/parties") return parties(env);
   if (path === "/api/storage") return storage(env);
   if (path.startsWith("/api/pictures/")) return picture(env, decodeURIComponent(path.slice("/api/pictures/".length)), url);

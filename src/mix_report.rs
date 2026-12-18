@@ -92,9 +92,16 @@ impl App {
 
     /// Plays a reported mix as Auto plans it now, from a little before it
     /// starts, to hear whether it still sounds off: the dashboard's
-    /// Open in Tonearm (`tonearm://mix/<from>/<to>`). Developers only, as
-    /// the server decides.
-    pub(crate) fn open_reported_mix(self: &Rc<Self>, from: String, to: String) {
+    /// Open in Tonearm (`tonearm://mix/<from>/<to>`). A link that carries the
+    /// songs' names (a verified mix, which has no report) plays them as they
+    /// are; one without looks the pair up among the reports, which the server
+    /// shows to developers only.
+    pub(crate) fn open_reported_mix(self: &Rc<Self>, from: mix_report::Side, to: mix_report::Side) {
+        if !from.title.is_empty() && !to.title.is_empty() {
+            self.hear_sides(&from, &to);
+            return;
+        }
+        let (from, to) = (from.video_id, to.video_id);
         self.api.run(move || {
             // A link can come long after the list was fetched, if it ever was.
             let found = match mix_report::find(&from, &to) {
@@ -109,7 +116,20 @@ impl App {
     }
 
     fn hear_reported(self: &Rc<Self>, r: &mix_report::Reported) {
-        match (r.from.item(), r.to.item()) {
+        self.hear_sides(&r.from, &r.to);
+    }
+
+    /// Plays the mix of two songs known by name and id alone. Their picture
+    /// is left out: a report's stand-in is a video frame, which would have
+    /// the player open as a video and shrink to a song once it knows better.
+    fn hear_sides(self: &Rc<Self>, from: &mix_report::Side, to: &mix_report::Side) {
+        let song = |side: &mix_report::Side| {
+            side.item().map(|mut item| {
+                item.thumb.clear();
+                item
+            })
+        };
+        match (song(from), song(to)) {
             (Some(from), Some(to)) => self.hear_mix(from, to),
             _ => self.toast_problem("Couldn't open the mix: a song is missing"),
         }
@@ -276,9 +296,43 @@ impl App {
     }
 }
 
-/// The two songs of a `tonearm://mix/<from>/<to>` link.
-pub(crate) fn mix_link(link: &str) -> Option<(String, String)> {
-    let (from, to) = link.trim().strip_prefix("tonearm://mix/")?.trim_end_matches('/').split_once('/')?;
+/// The two songs of a `tonearm://mix/<from>/<to>` link, with their names
+/// when it carries them (`?ft=&fa=&tt=&ta=`, as the dashboard's Verified
+/// mixes list makes it).
+pub(crate) fn mix_link(link: &str) -> Option<(mix_report::Side, mix_report::Side)> {
+    let rest = link.trim().strip_prefix("tonearm://mix/")?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (from, to) = path.trim_end_matches('/').split_once('/')?;
     let id = |s: &str| (s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| s.to_string());
-    Some((id(from)?, id(to)?))
+    let named = |key: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(key)?.strip_prefix('='))
+            .map(percent_decoded)
+            .unwrap_or_default()
+    };
+    Some((
+        mix_report::Side { video_id: id(from)?, title: named("ft"), artist: named("fa") },
+        mix_report::Side { video_id: id(to)?, title: named("tt"), artist: named("ta") },
+    ))
+}
+
+/// `%XX` escapes in a link's text turned back into characters.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

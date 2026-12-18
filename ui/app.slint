@@ -17357,15 +17357,16 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        // Developers: the saved mix plays for everyone who
-                        // hasn't saved their own. Off for taste experiments.
-                        if root.developer: SettingRow {
-                            title: "Share this fix";
-                            subtitle: "Saved, it plays for everyone who hasn't saved their own mix of these songs";
-                            Switch {
-                                on: root.mix-share-fix;
-                                toggled(on) => { root.mix-share-fix = on; }
-                            }
+                    }
+                    // Developers: the saved mix plays for everyone who
+                    // hasn't saved their own. Off for taste experiments.
+                    // In the panel and full screen alike.
+                    if root.developer: SettingRow {
+                        title: "Share this fix";
+                        subtitle: "Saved, it plays for everyone who hasn't saved their own mix of these songs";
+                        Switch {
+                            on: root.mix-share-fix;
+                            toggled(on) => { root.mix-share-fix = on; }
                         }
                     }
                 }

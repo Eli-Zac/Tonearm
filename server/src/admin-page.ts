@@ -78,6 +78,7 @@ const NAV: { head?: string; items: { path: string; name: string; icon: string }[
       { path: "/transitions", name: "Transitions", icon: "shuffle" },
       { path: "/dj", name: "DJ mixes", icon: "vinyl-record" },
       { path: "/reports", name: "Mix reports", icon: "warning-circle" },
+      { path: "/verified", name: "Verified mixes", icon: "sparkle" },
     ],
   },
   { head: "Live", items: [{ path: "/parties", name: "Parties", icon: "confetti" }] },
@@ -239,6 +240,7 @@ export const PAGE = (login: string) => `${HEAD}
   .rep .pairs .arrow { color: var(--dim); }
   .rep .count { color: var(--dim); font-size: 13px; white-space: nowrap; }
   .rep .acts { display: flex; gap: 8px; margin-left: auto; }
+  td .btn { height: 34px; padding: 0 14px; font-size: 13px; }
   .rep .acts .btn { height: 34px; padding: 0 14px; font-size: 13px; }
   .rep .chips { padding: 0; }
   .rep table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -962,7 +964,7 @@ const VIEWS = {
         return '<tr class="tall">' + songCell(x.out.video_id, name(x.out) + " → " + name(x.in), [x.out.artist, x.in.artist].filter(Boolean).join(" → "), meta).replace(
           'href="' + esc(ytm(x.out.video_id)) + '"', 'href="' + esc(x.link) + '"') +
           accountCell(x) + "<td>" + esc(ago(x.created)) + "</td><td>" + esc(dateOf(x.expires)) + "</td><td>" + (x.has_clip ? "Yes" : '<span class="dim">Not yet</span>') +
-          '</td><td><a class="out" href="' + esc(x.link) + '" target="_blank" rel="noopener">Open' + ic("arrow-square-out", 16) + "</a></td></tr>";
+          '</td><td><a class="btn primary" href="' + esc(x.link) + '" target="_blank" rel="noopener">Open' + ic("arrow-square-out", 16) + "</a></td></tr>";
       });
       byId("list").innerHTML = !rows.length ? '<div class="none">No shared transitions right now.</div>' :
         '<table class="wide fold"><thead><tr><th>Mix</th><th>Shared by</th><th>Shared</th><th>Expires</th><th>MP3</th><th>Player</th></tr></thead><tbody>' + rows.join("") + "</tbody></table>" +
@@ -1068,6 +1070,29 @@ const VIEWS = {
     },
   },
 
+  verified: {
+    title: "Verified mixes",
+    paths: (c) => ["/api/verified?page=" + pageParam(c)],
+    shell: () => '<div class="tiles" id="tiles"></div><div class="table-card" id="list"></div>',
+    fill(c, [r]) {
+      const d = r.data;
+      byId("tiles").innerHTML = tile("Verified mixes", d && num(d.total), d && "play for everyone who hasn" + "'" + "t saved their own");
+      if (r.error) { byId("list").innerHTML = failed("verified mixes", r.error); return; }
+      if (!d) { byId("list").innerHTML = skRows(6); return; }
+      const side = (id, title, artist) => '<div class="song">' + thumb(id) + "<span>" + '<a class="t" href="' + esc(ytm(id)) + '" target="_blank" rel="noopener">' + esc(title || id) + "</a>" +
+        '<span class="a">' + esc(artist || "") + "</span></span></div>";
+      const rows = d.mixes.map((x) =>
+        '<tr class="tall"><td>' + side(x.from, x.from_title, x.from_artist) + "</td><td>" + side(x.to, x.to_title, x.to_artist) + "</td>" +
+        "<td>" + (x.account_id ? userPill(x.account_id, x.picture_hash, who(x)) : '<span class="dim">deleted account</span>') + "</td>" +
+        "<td>" + esc(ago(x.shared)) + '</td><td><a class="btn primary" href="' + esc("tonearm://mix/" + encodeURIComponent(x.from) + "/" + encodeURIComponent(x.to) +
+          "?ft=" + encodeURIComponent(x.from_title || x.from) + "&fa=" + encodeURIComponent(x.from_artist || "") +
+          "&tt=" + encodeURIComponent(x.to_title || x.to) + "&ta=" + encodeURIComponent(x.to_artist || "")) + '">Open in Tonearm</a></td></tr>');
+      byId("list").innerHTML = !rows.length ? '<div class="none">No mixes verified yet. A developer turns on Share this fix when saving a mix.</div>' :
+        '<table class="wide fold"><thead><tr><th>Out of</th><th>Into</th><th>Verified by</th><th>When</th><th></th></tr></thead><tbody>' + rows.join("") + "</tbody></table>" +
+        pager(d.page, d.per, d.total, (p) => "/verified" + (p > 1 ? "?page=" + p : ""));
+    },
+  },
+
   parties: {
     title: "Parties",
     paths: () => ["/api/parties"],
@@ -1153,7 +1178,7 @@ function context() {
     history.replaceState(null, "", "/");
     path = "/";
     name = "overview";
-  } else if (["/devices", "/analyses", "/transitions", "/dj", "/reports", "/parties", "/health", "/storage"].includes(path)) name = path.slice(1);
+  } else if (["/devices", "/analyses", "/transitions", "/dj", "/reports", "/verified", "/parties", "/health", "/storage"].includes(path)) name = path.slice(1);
   const view = VIEWS[name];
   let range = 30;
   if (view.ranges) {
