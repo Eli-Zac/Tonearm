@@ -677,6 +677,9 @@ struct App {
     client: Arc<Client>,
     api: pool::Pool,
     art: pool::Pool,
+    /// Covers read from disk (a download's), which never wait behind the web
+    /// ones in `art`.
+    local_art: pool::Pool,
     http: ureq::Agent,
     resolver: Option<Arc<dyn resolver::Resolver>>,
     audio: audio::Audio,
@@ -1220,10 +1223,15 @@ impl App {
         let urgent = matches!(target, Target::Track { .. } | Target::HomeBackdrop { .. });
         pending.insert(key.clone(), vec![target]);
         let (http, url) = (self.http.clone(), url.to_string());
+        let local = url.starts_with("file:");
         let job = move || {
             // One more try after a moment: a dropped download would leave
-            // the picture missing until it was asked for again.
+            // the picture missing until it was asked for again. A file
+            // that failed to read won't read on a second go.
             let pixels = fetch(&http, &url).or_else(|| {
+                if local {
+                    return None;
+                }
                 std::thread::sleep(Duration::from_secs(1));
                 fetch(&http, &url)
             });
@@ -1247,6 +1255,8 @@ impl App {
         };
         if urgent {
             let _ = std::thread::Builder::new().name("art-now".into()).spawn(job);
+        } else if local {
+            self.local_art.run(job);
         } else {
             self.art.run(job);
         }
@@ -5769,6 +5779,10 @@ impl App {
         let playing = self.playing_id()?;
         // A plan about to play is kept, not swapped (see `plan_at`).
         let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        // A preview is planned from where it starts, as the editor drew it:
+        // restarted from near or past its mix, the playhead would have the
+        // plan fitted into the time left, and the mix would play elsewhere.
+        let position = self.preview_start(&playing, next_id).map_or(position, |start| position.min(start));
         self.planned.borrow_mut().plan_at(&playing, next_id, m, Some((position, duration)), || {
             let out = self.analysis_of(&playing);
             let inn = self.analysis_of(next_id);
@@ -9868,6 +9882,7 @@ fn main() -> Result<(), slint::PlatformError> {
         client,
         api: pool::Pool::new("api", 3),
         art: pool::Pool::new("art", 2),
+        local_art: pool::Pool::new("local-art", 2),
         http: innertube::agent(Duration::from_secs(15)),
         resolver,
         audio: audio::Audio::new(),

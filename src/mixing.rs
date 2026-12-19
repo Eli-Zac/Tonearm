@@ -687,6 +687,14 @@ impl App {
         self.start_queue(items, 0, key, false, Some(run.start as f32));
     }
 
+    /// Where the preview of `from` into `to` starts, in seconds of `from`,
+    /// while one is on.
+    pub(crate) fn preview_start(&self, from: &str, to: &str) -> Option<f32> {
+        let track = self.preview_track.borrow();
+        let track = track.as_ref().filter(|t| t.from == from && t.to == to)?;
+        Some((track.out_start - PREVIEW_LEAD).max(0.0) as f32)
+    }
+
     /// Each tick of a preview's lead-in: if the player has since planned the
     /// mix elsewhere (as the songs' lyrics came in), the preview moves to
     /// just before where it now is.
@@ -877,15 +885,19 @@ impl App {
         let Some((from, to, settings)) = editing else {
             return;
         };
-        let id = self
-            .page_songs()
-            .into_iter()
-            .find(|(_, item)| item.video_id.is_some() && item.video_id == from.video_id)
-            .map(|(id, _)| id);
+        // The page's own pair only when the song after `from` on it is the
+        // `to` being edited: a song queued next by hand sits elsewhere on
+        // the page, and the page's next song is not the one edited.
+        let songs = self.page_songs();
+        let id = songs
+            .iter()
+            .position(|(_, item)| item.video_id.is_some() && item.video_id == from.video_id)
+            .filter(|&n| songs.get(n + 1).is_some_and(|(_, next)| next.video_id == to.video_id))
+            .map(|n| songs[n].0);
         match id {
             Some(id) => self.preview_mix(id, Some(settings)),
             // Opened from Mixes to fix or the seek bar's mix band, with the
-            // two songs on no page: they play alone.
+            // two songs on no page or not side by side: they play alone.
             None => self.preview_pair(from, to, settings),
         }
     }
