@@ -12,15 +12,13 @@ body:
   - type: dropdown
     id: where
     attributes:
-      label: Where
+      label: Where does it happen?
       options:
-        - Phone app
-        - Desktop app
-        - Tonearm Connect remote
-        - Party
-        - Other
+        - Android build
+        - Windows build
+        - Not sure
     validations:
-      required: true
+      required: false
   - type: input
     id: version
     attributes:
