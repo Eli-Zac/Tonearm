@@ -815,6 +815,31 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
             }
         }
     }
+    // Android's save screen, then the log written where it says.
+    val context = LocalContext.current
+    val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("Couldn't open the file")
+                    out.use { it.write(core.logText().toByteArray()) }
+                }
+            }
+            onToast(result.fold({ "Saved the log" }, { "Couldn't save the log: ${it.message}" }))
+        }
+    }
+    Card {
+        SettingRow(
+            "Logs",
+            "What Tonearm writes down as it runs, and why it closed if it did. Save a copy to send when reporting a problem.",
+            Modifier.padding(20.dp),
+        ) {
+            PillButton("Save a copy") { saveLog.launch("tonearm-log.txt") }
+        }
+    }
 }
 
 @Composable

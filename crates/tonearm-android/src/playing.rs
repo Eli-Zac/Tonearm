@@ -24,9 +24,11 @@ extern "C" {
     fn __android_log_write(priority: i32, tag: *const u8, text: *const u8) -> i32;
 }
 
-/// A line in logcat under the tag `Tonearm`, for what a skip did. Nothing
-/// off Android, where the bindings are generated.
+/// A line in logcat under the tag `Tonearm`, for what a skip did, and in the
+/// log file Settings saves a copy of. Nothing in logcat off Android, where
+/// the bindings are generated.
 pub(crate) fn log(line: &str) {
+    crate::app_log::write(line);
     #[cfg(target_os = "android")]
     {
         let mut text: Vec<u8> = line.bytes().filter(|b| *b != 0).collect();

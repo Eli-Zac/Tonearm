@@ -121,6 +121,12 @@ fun CoverCarousel(
     LaunchedEffect(song?.id) {
         val old = current
         if (song?.id == old?.id) return@LaunchedEffect
+        // A song that arrives with no cover yet takes the one its place beside
+        // the current song has already loaded, so the mix or slide never
+        // brings in a blank square.
+        val arrived = if (song != null && song.cover.isNullOrEmpty()) {
+            listOfNotNull(after, before).firstOrNull { it.id == song.id }?.let { song.copy(cover = it.cover) } ?: song
+        } else song
         // Where the song is in the queue, read from the core now: the index
         // passed in can lag the song by a moment.
         val now = placeOf(core, song?.id)
@@ -142,7 +148,7 @@ fun CoverCarousel(
             VersionSwap.at = 0
             slide?.cancel()
             x = 0f
-            current = song
+            current = arrived
             currentIndex = now
             before = null
             after = null
@@ -156,7 +162,7 @@ fun CoverCarousel(
         if (mix != null && old != null) {
             slide?.cancel()
             x = 0f
-            current = song
+            current = arrived
             currentIndex = now
             before = null
             after = null
@@ -176,7 +182,7 @@ fun CoverCarousel(
         }
         leaving = old
         leavingDir = dir
-        current = song
+        current = arrived
         currentIndex = now
         before = null
         after = null
@@ -202,7 +208,7 @@ fun CoverCarousel(
     // The same song's cover can arrive a moment after the song does. Kept in
     // `current` as well, so the cover that slides away on the next skip is
     // the one on show, not the one the song first came with.
-    val live = if (song != null && song.id == current?.id) song else current
+    val live = if (song != null && song.id == current?.id && !(song.cover.isNullOrEmpty() && !current?.cover.isNullOrEmpty())) song else current
     SideEffect { if (live !== current) current = live }
 
     // The songs either side, looked up off the main thread once each song

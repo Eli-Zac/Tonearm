@@ -18,6 +18,7 @@ use tonearm_core::queue::{Added, Queue, Repeat, Step};
 use tonearm_core::{audio, history, innertube, listen, offline, resolver, services, store, suggest};
 
 mod account;
+mod app_log;
 mod artist_mix;
 mod auto;
 mod cast;
@@ -344,6 +345,7 @@ impl Tonearm {
                 std::env::set_var("TONEARM_ACCOUNT_SERVER", server.trim());
             }
         }
+        app_log::install(std::path::Path::new(&home));
         store::set_home(home.into());
         // Analysis is enabled only while something uses it: see
         // `analyze_when_needed`.
