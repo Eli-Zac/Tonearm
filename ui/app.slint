@@ -11225,6 +11225,8 @@ export component AppWindow inherits Window {
     callback search-edited(string);
     callback suggestion-picked(int);
     callback clear-history();
+    callback logs-open();
+    callback logs-export();
     callback item-activated(int);
     callback item-rested(int);
     callback item-play(int);
@@ -14265,6 +14267,29 @@ export component AppWindow inherits Window {
                                 PillButton {
                                     text: "Clear";
                                     clicked => { root.clear-history(); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        HorizontalLayout {
+                            padding: 20px;
+                            SettingRow {
+                                title: "Logs";
+                                subtitle: "What Tonearm writes down as it runs, and why it closed if it crashed. Save a copy to send when reporting a problem.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    PillButton {
+                                        text: "Open folder";
+                                        clicked => { root.logs-open(); }
+                                    }
+                                    PillButton {
+                                        text: "Save a copy";
+                                        clicked => { root.logs-export(); }
+                                    }
                                 }
                             }
                         }

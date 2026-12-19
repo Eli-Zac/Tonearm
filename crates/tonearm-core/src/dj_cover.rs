@@ -115,10 +115,12 @@ fn cut(photo: &image::DynamicImage, w: u32, h: u32) -> image::RgbImage {
     // The largest strip-shaped part of the photo.
     let scale = (pw / w as f32).min(ph / h as f32);
     let (cw, ch) = (w as f32 * scale, h as f32 * scale);
-    let x = (pw * 0.5 - cw / 2.0).clamp(0.0, pw - cw);
+    // The strip is the photo's whole width or height, so rounding can make
+    // it a hair larger than the photo: the room left is never below zero.
+    let x = (pw * 0.5 - cw / 2.0).clamp(0.0, (pw - cw).max(0.0));
     // A round picture is cropped on the face already: its middle.
     let face_at = if pw / ph < 1.3 { 0.45 } else { 0.36 };
-    let y = (ph * face_at - ch / 2.0).clamp(0.0, ph - ch);
+    let y = (ph * face_at - ch / 2.0).clamp(0.0, (ph - ch).max(0.0));
     photo
         .crop_imm(x as u32, y as u32, cw as u32, ch as u32)
         .resize_exact(w, h, image::imageops::FilterType::Triangle)
@@ -247,6 +249,22 @@ static REDRAW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_the_strip_just_fits_is_cut_without_a_panic() {
+        // A narrow photo: the strip is its whole width, which rounding makes
+        // a hair wider than the photo for some widths.
+        let (ph, tall) = (3000u32, |pw: u32| {
+            let scale = pw as f32 / STRIP_W as f32;
+            pw as f32 - STRIP_W as f32 * scale < 0.0
+        });
+        let rounded: Vec<u32> = (513..1024).filter(|&pw| tall(pw)).take(3).collect();
+        assert!(!rounded.is_empty(), "no width rounds up here");
+        for pw in rounded {
+            let photo = image::DynamicImage::new_rgb8(pw, ph);
+            assert_eq!(cut(&photo, STRIP_W, STRIP_H).dimensions(), (STRIP_W, STRIP_H));
+        }
+    }
 
     #[test]
     fn duotone_runs_from_shadow_to_highlight() {
