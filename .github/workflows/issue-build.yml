@@ -1,6 +1,7 @@
 name: Label the build
 
-# An issue form's "Where does it happen?" answer becomes the `android` or
+# An issue form's app answer (Where does it happen?, or Which app is it for?
+# on the change form) becomes the `android` or
 # `windows` label, since people without triage access cannot add labels.
 # Not sure, or no answer, leaves neither.
 
@@ -23,7 +24,7 @@ jobs:
           # Read through the environment, never put into the script itself.
           BODY: ${{ github.event.issue.body }}
         run: |
-          answer=$(printf '%s\n' "$BODY" | awk '/^### Where does it happen\?/ {found = 1; next} found && NF {print; exit}')
+          answer=$(printf '%s\n' "$BODY" | awk '/^### (Where does it happen|Which app is it for)\?/ {found = 1; next} found && NF {print; exit}')
           case "$answer" in
             "Android build") add=android; remove=windows ;;
             "Windows build") add=windows; remove=android ;;

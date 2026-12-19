@@ -12,7 +12,8 @@ body:
   - type: dropdown
     id: where
     attributes:
-      label: Where does it happen?
+      label: Which app is it for?
+      description: Skip it if it is for both or you are not sure.
       options:
         - Android build
         - Windows build
@@ -23,4 +24,4 @@ body:
     id: details
     attributes:
       label: Details
-      description: Why you want it, and how it should work. Optional.
+      description: Why you want it, and how it should work. Optional. Drag in a screenshot or a sketch if it helps.
