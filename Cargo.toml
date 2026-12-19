@@ -12,7 +12,7 @@ members = ["crates/tonearm-core", "crates/tonearm-android", "crates/tonearm-ui"]
 
 # The app's version, which every crate here shares. A release bumps it here.
 [workspace.package]
-version = "0.30.1"
+version = "0.30.2"
 
 [dependencies]
 tonearm-core = { path = "crates/tonearm-core", features = ["beat-model"] }
