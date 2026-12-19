@@ -1460,7 +1460,21 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         }
         let response = match request.call() {
             Ok(r) => r,
-            Err(ureq::Error::Status(416, _)) => return Ok(()),
+            // Past the end only when what is held reaches the song's length;
+            // short of it the server is wrong, and ending here would end the
+            // song partway through, so it is asked again like an empty answer.
+            Err(ureq::Error::Status(416, _)) => match shared.buffer.lock().unwrap().total {
+                Some(t) if offset < t => {
+                    short += 1;
+                    note(&format!("audio download: an answer was refused as past the end at {offset} of {t} bytes (http 416)"));
+                    if !shared.patient || short > SHORT_TRIES {
+                        return Err(format!("{STREAM_FAILED}: the download stopped at {offset} of {t} bytes"));
+                    }
+                    wait_to_retry(shared);
+                    continue;
+                }
+                _ => return Ok(()),
+            },
             // No connection: a song playing waits for it to come back.
             Err(ureq::Error::Transport(_)) if shared.patient => {
                 wait_to_retry(shared);
@@ -2029,6 +2043,54 @@ fn an_empty_answer_partway_is_asked_again() {
     let mut got = Vec::new();
     source.read_to_end(&mut got).unwrap();
     assert_eq!(got.len(), data.len());
+    assert!(got == data);
+}
+
+/// A "range not satisfiable" answer partway, from a server that is wrong
+/// about it, is asked again rather than taken for the end of the song.
+#[cfg(test)]
+#[test]
+fn a_refused_range_partway_is_asked_again() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let data: Vec<u8> = (0..1_700_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let served = data.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut range = (0u64, served.len() as u64 - 1);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    let (a, b) = r.trim().split_once('-').unwrap();
+                    range = (a.parse().unwrap(), b.parse::<u64>().unwrap().min(served.len() as u64 - 1));
+                }
+            }
+            // The third answer refuses the range, as if the song ended 1 MiB in.
+            if n == 2 {
+                let head = format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", served.len());
+                let _ = stream.write_all(head.as_bytes());
+                continue;
+            }
+            let body = &served[range.0 as usize..=range.1 as usize];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                range.0, range.1, served.len(), body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    let mut source = HttpSource::open(url, Vec::new(), None);
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
+    assert_eq!(got.len(), data.len(), "the song goes on past the refused answer");
     assert!(got == data);
 }
 

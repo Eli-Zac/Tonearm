@@ -242,6 +242,14 @@ pub fn downloaded_ids() -> Vec<String> {
     state().downloads.keys().cloned().collect()
 }
 
+/// The web link of a download's cover, for another device: the cover file
+/// the download plays with is only on this one.
+pub fn web_thumb(video_id: &str) -> Option<String> {
+    let state = state();
+    let thumb = &state.downloads.get(video_id)?.item.thumb;
+    thumb.starts_with("http").then(|| thumb.clone())
+}
+
 /// Songs queued to download or downloading, in the order asked.
 pub fn queued() -> Vec<String> {
     state().saving.iter().map(|(id, _)| id.clone()).collect()

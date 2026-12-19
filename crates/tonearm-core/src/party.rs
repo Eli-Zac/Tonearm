@@ -80,6 +80,15 @@ pub struct Member {
     pub online: bool,
 }
 
+/// The song's cover as another device can fetch it: a web link. A download's
+/// cover is a file on this device, so its web link is sent in its place.
+fn shared_art(item: &crate::innertube::model::Item) -> String {
+    if item.thumb.starts_with("http") {
+        return item.thumb.clone();
+    }
+    item.video_id.as_deref().and_then(crate::offline::web_thumb).unwrap_or_default()
+}
+
 /// A song as it travels in a Party: a guest's add, the host's queue.
 pub fn song_json(item: &crate::innertube::model::Item) -> Value {
     json!({
@@ -91,7 +100,7 @@ pub fn song_json(item: &crate::innertube::model::Item) -> Value {
         // so the artists and album link on the other device too.
         "artist_ids": item.artists.iter().map(|(_, id)| id.clone().unwrap_or_default()).collect::<Vec<_>>(),
         "album": item.album.as_ref().map(|(name, id)| json!({ "name": name, "id": id })),
-        "art": item.thumb,
+        "art": shared_art(item),
         "duration": item.duration,
         "explicit": item.explicit,
     })
@@ -126,7 +135,9 @@ pub fn song_from(v: &Value) -> Option<crate::innertube::model::Item> {
         kind: crate::innertube::model::Kind::Song,
         title: text(v, "title"),
         subtitle,
-        thumb: text(v, "art"),
+        // A path on the sending device (older builds sent a download's) is
+        // no cover here.
+        thumb: Some(text(v, "art")).filter(|art| art.starts_with("http")).unwrap_or_default(),
         duration: text(v, "duration"),
         video_id: Some(video_id),
         artists,
@@ -805,6 +816,20 @@ fn party_event(incoming: Incoming) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cover_file_on_one_device_is_not_sent_as_a_cover() {
+        let song = |thumb: &str| crate::innertube::model::Item {
+            video_id: Some("v".into()),
+            thumb: thumb.into(),
+            ..Default::default()
+        };
+        assert_eq!(song_json(&song("https://lh3.googleusercontent.com/a"))["art"], "https://lh3.googleusercontent.com/a");
+        assert_eq!(song_json(&song("file:C:\\Tonearm\\covers\\v.jpg"))["art"], "");
+        assert_eq!(song_json(&song("/data/user/0/app.tonearm/files/v.jpg"))["art"], "");
+        let path = json!({ "video_id": "v", "art": "file:C:\\Tonearm\\covers\\v.jpg" });
+        assert_eq!(song_from(&path).unwrap().thumb, "");
+    }
 
     #[test]
     fn a_song_keeps_its_artist_and_album_links_between_devices() {
