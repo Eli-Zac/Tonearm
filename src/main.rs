@@ -5766,7 +5766,6 @@ impl App {
             return None;
         }
         let playing = self.playing_id()?;
-        let mixed_playlist = self.mix_mode();
         // A plan about to play is kept, not swapped (see `plan_at`).
         let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
         self.planned.borrow_mut().plan_at(&playing, next_id, m, Some((position, duration)), || {
@@ -5778,8 +5777,8 @@ impl App {
                 .as_ref()
                 .filter(|(from, to, _)| from == &playing && to == next_id)
                 .map(|(_, _, settings)| *settings);
-            // Mixes edited by hand play in a playlist with mix mode on.
-            let saved = if preview.is_none() && mixed_playlist && m.is_mix() && transition::saved_mixes_play() { library::played_mix(&playing, next_id) } else { None };
+            // Mixes edited by hand, and the correction library's, play in Automix too.
+            let saved = if preview.is_none() && m.is_mix() && transition::saved_mixes_play() { library::played_mix(&playing, next_id) } else { None };
             // A mix keeps two voices apart once the songs' synced lyrics are
             // in; asked for now, they plan the mix again as they come.
             if m.is_mix() {

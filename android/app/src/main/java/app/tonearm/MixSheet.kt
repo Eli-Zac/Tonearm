@@ -149,7 +149,7 @@ fun MixSheet(
     // Asked to preview, the songs still opening.
     var starting by remember(from.videoId, to.videoId) { mutableStateOf(false) }
     // Developers: Share this fix, the saved mix into the correction library.
-    var developer by remember { mutableStateOf(false) }
+    var developer by remember { mutableStateOf(core.mixDeveloperKnown()) }
     var shareFix by remember(from.videoId, to.videoId) { mutableStateOf(true) }
     // Beatmatching held down: the picture shows the songs' beats.
     var beatsShown by remember { mutableStateOf(false) }
@@ -157,7 +157,6 @@ fun MixSheet(
     var dragging by remember { mutableStateOf(false) }
 
     LaunchedEffect(from.videoId, to.videoId) {
-        developer = withContext(Dispatchers.IO) { core.mixDeveloper() }
         if (developer) shareFix = withContext(Dispatchers.IO) { core.shareFixDefault(from, to) }
     }
 
@@ -370,15 +369,14 @@ fun MixSheet(
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { core.setTransition(from, to, current) }
-                            if (developer) {
-                                val share = shareFix
-                                // Saved either way; the library catches up when it can.
-                                scope.launch(Dispatchers.IO) {
-                                    try {
-                                        core.shareFix(from, to, share)
-                                    } catch (e: Exception) {
-                                        withContext(Dispatchers.Main) { onError(e.message ?: "Couldn't update the shared mix") }
-                                    }
+                            val share = shareFix
+                            // Saved either way; the library catches up when it
+                            // can, and a non-developer account sends nothing.
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    core.shareFix(from, to, share)
+                                } catch (e: Exception) {
+                                    withContext(Dispatchers.Main) { onError(e.message ?: "Couldn't update the shared mix") }
                                 }
                             }
                             // The playlist's chips read again, so the saved

@@ -248,7 +248,6 @@ impl Tonearm {
             target.as_ref().and_then(|(i, _)| queue.items().get(*i)).is_some_and(|s| s.is_video)
         };
         let m = self.mixing();
-        let mixed_playlist = self.mix_mode.load(Ordering::SeqCst);
         let mut planned = None;
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -278,8 +277,8 @@ impl Tonearm {
             planned = self.plans.lock().unwrap().plan_at(&playing, video_id, m, Some((position, duration)), || {
                 let out = tonearm_core::library::analysis(&playing);
                 let inn = tonearm_core::library::analysis(video_id);
-                // Mixes edited by hand play in a playlist with mix mode on.
-                let saved = if preview.is_none() && mixed_playlist {
+                // Mixes edited by hand, and the correction library's, play in Automix too.
+                let saved = if preview.is_none() && m.is_mix() {
                     tonearm_core::library::played_mix(&playing, video_id)
                 } else {
                     None

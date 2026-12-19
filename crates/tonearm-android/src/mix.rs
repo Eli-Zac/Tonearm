@@ -611,27 +611,37 @@ impl Tonearm {
     }
 
     /// Whether the account is a developer's, who gets Edit transition's
-    /// Share this fix (docs/automix-plan.md, step 2). Fetches which pairs
-    /// are shared too. Waits for the server.
+    /// Share this fix (docs/automix-plan.md, step 2). Asked of the server
+    /// once at start; the editor reads the answer with `mix_developer_known`.
     pub fn mix_developer(&self) -> bool {
-        let developer = tonearm_core::mix_report::is_developer();
-        if developer {
-            let _ = tonearm_core::mix_library::fetch_shared();
-        }
-        developer
+        tonearm_core::mix_report::is_developer()
+    }
+
+    /// The last answer of `mix_developer`, at once.
+    pub fn mix_developer_known(&self) -> bool {
+        tonearm_core::mix_lessons::is_developer()
     }
 
     /// Share this fix as the editor opens on a pair: on, unless the pair
-    /// has a saved mix kept out of the library.
+    /// has a saved mix kept out of the library. Fetches which pairs are
+    /// shared the first time. Waits for the server.
     pub fn share_fix_default(&self, from: pages::Item, to: pages::Item) -> bool {
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else { return true };
+        if tonearm_core::mix_library::is_shared(a, b).is_none() {
+            let _ = tonearm_core::mix_library::fetch_shared();
+        }
         !(tonearm_core::library::transition(a, b).is_some() && tonearm_core::mix_library::is_shared(a, b) == Some(false))
     }
 
     /// After a save: the pair's saved mix into the correction library, or
-    /// out of it when `share` is off or the pair went back to Auto.
+    /// out of it when `share` is off or the pair went back to Auto. Waits
+    /// for the account's answer if it isn't known yet, so a save right after
+    /// start still shares.
     pub fn share_fix(&self, from: pages::Item, to: pages::Item, share: bool) -> Result<(), TonearmError> {
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else { return Ok(()) };
+        if !(tonearm_core::mix_lessons::is_developer() || tonearm_core::mix_report::is_developer()) {
+            return Ok(());
+        }
         let share = share && tonearm_core::library::transition(a, b).is_some();
         if !share && tonearm_core::mix_library::is_shared(a, b) == Some(false) {
             return Ok(());
