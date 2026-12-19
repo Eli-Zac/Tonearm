@@ -1,0 +1,34 @@
+name: Label the build
+
+# An issue form's "Where does it happen?" answer becomes the `android` or
+# `windows` label, since people without triage access cannot add labels.
+# Not sure, or no answer, leaves neither.
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add the label for the answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          # Read through the environment, never put into the script itself.
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          answer=$(printf '%s\n' "$BODY" | awk '/^### Where does it happen\?/ {found = 1; next} found && NF {print; exit}')
+          case "$answer" in
+            "Android build") add=android; remove=windows ;;
+            "Windows build") add=windows; remove=android ;;
+            *) add=""; remove="" ;;
+          esac
+          if [ -n "$add" ]; then
+            gh issue edit "$NUMBER" --add-label "$add" --remove-label "$remove"
+          fi
