@@ -243,6 +243,11 @@ pub struct Page {
 /// A cover already on a row, again at about `px` pixels, for showing it
 /// big (a song's people card).
 #[uniffi::export]
+pub fn frame_bars(url: String, width: u32, height: u32) -> u32 {
+    tonearm_core::innertube::frame_bars(&url, width, height)
+}
+
+#[uniffi::export]
 pub fn art_at(url: String, px: u32) -> String {
     art(&url, px)
 }

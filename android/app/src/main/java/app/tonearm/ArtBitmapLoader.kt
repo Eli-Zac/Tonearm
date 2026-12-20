@@ -29,7 +29,7 @@ class ArtBitmapLoader(private val context: Context) : BitmapLoader {
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = work.submit<Bitmap> {
         val source = ArtProvider.source(uri) ?: throw IllegalArgumentException("no cover")
-        decode(ArtProvider.file(context, source).readBytes())
+        trimFrame(source, decode(ArtProvider.file(context, source).readBytes()))
     }
 
     /** Square-ish and at most [SIZE] pixels across: plenty for a watch face. */

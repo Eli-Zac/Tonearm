@@ -203,7 +203,8 @@ pub fn fetch_wide(http: &ureq::Agent, url: &str, width: u32) -> Option<Pixels> {
 /// Bigger copies of a YouTube video frame (`i.ytimg.com/vi/<id>/hqdefault.jpg`
 /// and the like), largest first, when `px` wants more than the link gives.
 fn larger_frames(url: &str, px: u32) -> Vec<String> {
-    if !url.contains("ytimg.com/vi") || px <= 360 {
+    // A 360 high frame gives a 270 square once its bars are off.
+    if !url.contains("ytimg.com/vi") || px <= 270 {
         return Vec::new();
     }
     let Some(slash) = url.rfind('/') else { return Vec::new() };
@@ -239,7 +240,12 @@ pub fn fetch(http: &ureq::Agent, url: &str, px: u32) -> Option<Pixels> {
             .find_map(|big| download(http, &big))
             .or_else(|| download(http, &url))?
     };
-    let decoded = image::load_from_memory(&bytes).ok()?;
+    let mut decoded = image::load_from_memory(&bytes).ok()?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let bars = tonearm_core::innertube::frame_bars(url, width, height);
+    if bars > 0 {
+        decoded = decoded.crop_imm(0, bars, width, height - 2 * bars);
+    }
     let side = decoded.width().min(decoded.height());
     let (x, y) = ((decoded.width() - side) / 2, (decoded.height() - side) / 2);
     let square = decoded.crop_imm(x, y, side, side);

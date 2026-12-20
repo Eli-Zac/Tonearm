@@ -279,12 +279,7 @@ impl Tonearm {
             planned = self.plans.lock().unwrap().plan_at(&playing, video_id, m, Some((position, duration)), || {
                 let out = tonearm_core::library::analysis(&playing);
                 let inn = tonearm_core::library::analysis(video_id);
-                // Mixes edited by hand, and the correction library's, play in Automix too.
-                let saved = if preview.is_none() && m.is_mix() {
-                    tonearm_core::library::played_mix(&playing, video_id)
-                } else {
-                    None
-                };
+                let saved = next_song::saved_for(m, &playing, video_id, preview.is_some());
                 // A mix keeps two voices apart once the songs' synced lyrics
                 // are in; asked for now, they plan the mix again as they come.
                 if m.is_mix() {

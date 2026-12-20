@@ -540,7 +540,7 @@ impl App {
         }
         lines.heading("View as");
         let compact = tonearm_core::settings::list_compact();
-        let (list, rows) = (lines.icons.get_view_list(), lines.icons.get_view_compact());
+        let (list, rows) = (lines.icons.get_view_list(), lines.icons.get_list());
         lines.choice("List", list, !compact, false, Action::View(false));
         lines.choice("Compact", rows, compact, false, Action::View(true));
     }
@@ -990,6 +990,7 @@ impl App {
         self.ui.set_queue(ModelRc::from(model));
         self.ui.set_queue_index(index as i32);
         self.sync_up_next();
+        self.load_queue_tempos();
         self.save_session();
     }
 }

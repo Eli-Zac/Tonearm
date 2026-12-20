@@ -941,9 +941,202 @@ fn nonempty(path: String) -> String {
     if path.is_empty() { "M 0 0".into() } else { path }
 }
 
+/// How the mix verified for a pair (the correction library's, played for
+/// everyone) compares with the one the editor shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verified {
+    No,
+    Same,
+    Differs,
+}
+
+impl Verified {
+    pub fn of(library: Option<&Settings>, shown: &Settings) -> Verified {
+        match library {
+            None => Verified::No,
+            Some(mix) if mix == shown => Verified::Same,
+            Some(_) => Verified::Differs,
+        }
+    }
+}
+
+/// What a choice in the Save menu does, the same on both apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveAct {
+    /// Keeps the mix here only.
+    Save,
+    /// Keeps it, and verifies it.
+    SaveVerify,
+    /// Verifies the mix already kept here.
+    Verify,
+    /// Takes the pair out of the verified mixes, the mix kept here staying.
+    Remove,
+}
+
+impl SaveAct {
+    pub fn number(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_number(n: i32) -> Option<SaveAct> {
+        [SaveAct::Save, SaveAct::SaveVerify, SaveAct::Verify, SaveAct::Remove].into_iter().find(|a| *a as i32 == n)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveChoice {
+    pub act: SaveAct,
+    pub title: &'static str,
+    pub line: &'static str,
+    pub enabled: bool,
+    pub danger: bool,
+}
+
+/// The Save button of a developer's editor: what it does, and the menu
+/// beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveMenu {
+    pub primary: SaveAct,
+    pub label: &'static str,
+    pub choices: Vec<SaveChoice>,
+}
+
+/// The Save menu for an editor where the mix `kept` (anything but Auto) is
+/// `changed` from the one kept here, `has_own` meaning one is kept at all,
+/// and `verified` says how the library's compares. `from_report` is an
+/// editor opened on a reported mix, where verifying the fix is the usual
+/// way to finish.
+pub fn save_menu(kept: bool, changed: bool, has_own: bool, verified: Verified, from_report: bool) -> SaveMenu {
+    let update = verified == Verified::Differs;
+    let mut choices = vec![SaveChoice {
+        act: SaveAct::Save,
+        title: "Save",
+        line: match (changed, update) {
+            (false, _) => "Nothing has changed to save",
+            (true, true) => "Your copy only. The verified mix stays as it is.",
+            (true, false) => "On this device only",
+        },
+        enabled: changed,
+        danger: false,
+    }];
+    if verified != Verified::Same {
+        if changed || !has_own {
+            choices.push(SaveChoice {
+                act: SaveAct::SaveVerify,
+                title: if update { "Save & update verified" } else { "Save & Verify" },
+                line: match (kept, update) {
+                    (false, _) => "Auto can't be verified. Pick a style or drag the mix first.",
+                    (true, true) => "Replaces the verified mix for everyone",
+                    (true, false) => "Plays for everyone who hasn't saved their own",
+                },
+                enabled: kept,
+                danger: false,
+            });
+        } else {
+            choices.push(SaveChoice {
+                act: SaveAct::Verify,
+                title: if update { "Update verified mix" } else { "Verify" },
+                line: if update { "Replaces the verified mix for everyone" } else { "Plays for everyone who hasn't saved their own" },
+                enabled: true,
+                danger: false,
+            });
+        }
+    }
+    if verified != Verified::No {
+        choices.push(SaveChoice {
+            act: SaveAct::Remove,
+            title: "Remove verified mix",
+            line: "The mix kept here stays. It stops playing for everyone else.",
+            enabled: true,
+            danger: true,
+        });
+    }
+    // A reported mix is finished by verifying it.
+    if from_report {
+        if let Some(i) = choices.iter().position(|c| c.act == SaveAct::SaveVerify && c.enabled) {
+            let first = choices.remove(i);
+            choices.insert(0, first);
+        }
+    }
+    let primary = choices[0].act == SaveAct::SaveVerify;
+    SaveMenu {
+        primary: if primary { SaveAct::SaveVerify } else { SaveAct::Save },
+        label: if primary { choices[0].title } else { "Save" },
+        choices,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn acts(menu: &SaveMenu) -> Vec<(SaveAct, bool)> {
+        menu.choices.iter().map(|c| (c.act, c.enabled)).collect()
+    }
+
+    #[test]
+    fn a_changed_mix_saves_or_saves_and_verifies() {
+        let menu = save_menu(true, true, false, Verified::No, false);
+        assert_eq!((menu.primary, menu.label), (SaveAct::Save, "Save"));
+        assert_eq!(acts(&menu), [(SaveAct::Save, true), (SaveAct::SaveVerify, true)]);
+    }
+
+    #[test]
+    fn a_mix_kept_but_not_verified_offers_to_verify_it() {
+        let menu = save_menu(true, false, true, Verified::No, false);
+        assert_eq!(acts(&menu), [(SaveAct::Save, false), (SaveAct::Verify, true)]);
+    }
+
+    #[test]
+    fn auto_cannot_be_verified() {
+        let menu = save_menu(false, true, true, Verified::No, false);
+        assert_eq!(acts(&menu), [(SaveAct::Save, true), (SaveAct::SaveVerify, false)]);
+    }
+
+    #[test]
+    fn a_verified_mix_left_alone_can_only_be_removed() {
+        let menu = save_menu(true, false, true, Verified::Same, false);
+        assert_eq!(acts(&menu), [(SaveAct::Save, false), (SaveAct::Remove, true)]);
+        assert!(menu.choices[1].danger);
+    }
+
+    #[test]
+    fn changing_a_verified_mix_keeps_the_verified_one_until_asked() {
+        let menu = save_menu(true, true, true, Verified::Differs, false);
+        assert_eq!(menu.primary, SaveAct::Save);
+        assert_eq!(acts(&menu), [(SaveAct::Save, true), (SaveAct::SaveVerify, true), (SaveAct::Remove, true)]);
+        assert_eq!(menu.choices[1].title, "Save & update verified");
+        // Kept already and different from the verified one: update it.
+        let kept = save_menu(true, false, true, Verified::Differs, false);
+        assert_eq!(kept.choices[1].act, SaveAct::Verify);
+        assert_eq!(kept.choices[1].title, "Update verified mix");
+    }
+
+    #[test]
+    fn a_reported_mix_is_finished_by_verifying_it() {
+        let menu = save_menu(true, true, false, Verified::No, true);
+        assert_eq!((menu.primary, menu.label), (SaveAct::SaveVerify, "Save & Verify"));
+        assert_eq!(acts(&menu), [(SaveAct::SaveVerify, true), (SaveAct::Save, true)]);
+        // Auto can't be, so Save stays the button.
+        assert_eq!(save_menu(false, true, false, Verified::No, true).primary, SaveAct::Save);
+    }
+
+    #[test]
+    fn the_library_mix_is_compared_with_the_one_shown() {
+        let a = Settings::preset(Preset::OFFERED[0]);
+        let b = Settings { bars: a.bars + 4, ..a };
+        assert_eq!(Verified::of(None, &a), Verified::No);
+        assert_eq!(Verified::of(Some(&a), &a), Verified::Same);
+        assert_eq!(Verified::of(Some(&a), &b), Verified::Differs);
+    }
+
+    #[test]
+    fn save_acts_round_trip_their_numbers() {
+        for act in [SaveAct::Save, SaveAct::SaveVerify, SaveAct::Verify, SaveAct::Remove] {
+            assert_eq!(SaveAct::from_number(act.number()), Some(act));
+        }
+        assert_eq!(SaveAct::from_number(9), None);
+    }
 
     #[test]
     fn a_long_mix_thins_its_grid_to_bars_and_phrases() {

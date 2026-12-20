@@ -614,6 +614,7 @@
               "4 beat loop",
               "8 beat loop",
               "16 beat loop",
+              "Loop roll",
               "None"
             ],
             "type": "string"

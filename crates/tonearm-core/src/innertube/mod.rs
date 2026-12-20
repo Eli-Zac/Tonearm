@@ -52,6 +52,17 @@ pub fn sized(url: &str, px: u32) -> String {
     }
 }
 
+/// The rows of black to cut from the top, and again from the bottom, of a
+/// picture loaded from `url`: YouTube's 4:3 frames (hqdefault, sddefault)
+/// are the 16:9 picture between bars, which a square crop would keep.
+pub fn frame_bars(url: &str, width: u32, height: u32) -> u32 {
+    // 4:3, give or take the rounding of a picture already scaled down.
+    if !url.contains("ytimg.com/vi") || (width * 3).abs_diff(height * 4) > 4 {
+        return 0;
+    }
+    height.saturating_sub(width * 9 / 16) / 2
+}
+
 /// The size to ask Google's image server for, for a picture `px` across.
 /// It makes each size the first time it is asked for, and a large one it
 /// hasn't made (1125, a 900 cover at 125%) can take 20 seconds or fail,
@@ -1060,7 +1071,7 @@ impl Client {
     /// when no song is that sure. (YouTube Music's own song/video pairing
     /// isn't sent to Tonearm.)
     pub fn song_version(&self, video: &Item) -> Result<Option<Item>, String> {
-        use crate::song_version::{same_artist, same_title, LENGTH_SLACK};
+        use crate::song_version::{same_artist, same_length, same_title};
         let artist = crate::history::artist_of(video);
         let title = crate::song_version::clean_title(&video.title, &artist);
         if title.is_empty() || artist.is_empty() {
@@ -1080,7 +1091,7 @@ impl Client {
                 None => *video_seconds.insert(self.length_of(video)?),
             };
             let seconds = self.length_of(song)?;
-            if video_seconds > 0.0 && seconds > 0.0 && (seconds - video_seconds).abs() <= LENGTH_SLACK {
+            if same_length(seconds, video_seconds) {
                 return Ok(Some(song.clone()));
             }
         }
@@ -1522,6 +1533,27 @@ impl Client {
         Ok(listed.into_inner())
     }
 
+    /// Calls `found` with each of `targets` (as [`Self::save_choices`] gave
+    /// them) that holds the song, whichever service it is on: Add to
+    /// playlist's ticks and the player's tick both come from here. Spotify
+    /// doesn't say which playlists have a song, so each is read. YouTube's
+    /// own check can't see a music-only track, so when it ticked no playlist
+    /// of its own, those are read too. Blocks until both are done.
+    pub fn playlists_holding(&self, item: &Item, targets: &[SaveTarget], found: impl Fn(String) + Sync) {
+        let on_spotify = |t: &SaveTarget| crate::spotify::playlist_id_of(&t.id).is_some();
+        let ticked_here = targets.iter().any(|t| t.contains && t.id != "LM" && !on_spotify(t));
+        std::thread::scope(|scope| {
+            if targets.iter().any(on_spotify) {
+                scope.spawn(|| {
+                    let _ = crate::spotify::playlists_with(item, &found);
+                });
+            }
+            if let Some(video_id) = item.video_id.as_deref().filter(|_| !ticked_here) {
+                scope.spawn(|| self.youtube_playlists_with(video_id, targets, &found));
+            }
+        });
+    }
+
     /// Calls `found` with each of `targets` (YouTube Music playlists, as
     /// [`Self::save_targets`] gave them) that holds the song, reading them
     /// a few at a time. YouTube's own check, which the ticks come from,
@@ -1750,6 +1782,16 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_video_frames_bars_are_cut() {
+        let frame = "https://i.ytimg.com/vi/abc/hqdefault.jpg";
+        assert_eq!(frame_bars(frame, 480, 360), 45);
+        // Scaled down by a decoder, and rounded.
+        assert_eq!(frame_bars(frame, 213, 160), 20);
+        assert_eq!(frame_bars(frame, 1280, 720), 0);
+        assert_eq!(frame_bars("https://lh3.googleusercontent.com/a", 480, 360), 0);
+    }
 
     #[test]
     fn the_latest_release_is_the_first_of_the_newest_year() {

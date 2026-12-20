@@ -715,7 +715,7 @@ impl App {
     pub(crate) fn friends_play(self: &Rc<Self>, account_id: &str) {
         let item = self.friends.borrow().book.friend(account_id).and_then(|f| f.activity.as_ref()).map(|a| a.song.clone());
         let Some(item) = item else { return };
-        if !self.connect_play_list(std::slice::from_ref(&item), 0, None, false) {
+        if !self.connect_play_list(std::slice::from_ref(&item), 0, "", None, false, false) {
             self.set_queue(vec![item], 0);
         }
     }

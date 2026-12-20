@@ -122,6 +122,15 @@ pub struct Pair<'a> {
     pub voices: Option<&'a transition::Voices>,
 }
 
+/// The mix kept for `from` into `to` that plays in `m`: the listener's own,
+/// else the correction library's, in a mix only, and never over a preview.
+/// The one place the apps ask, for `Pair::saved`.
+pub fn saved_for(m: Mixing, from: &str, to: &str, previewing: bool) -> Option<Settings> {
+    (m.is_mix() && !previewing && transition::saved_mixes_play())
+        .then(|| crate::library::played_mix(from, to))
+        .flatten()
+}
+
 /// The transition from the playing song, `duration` seconds long, into the
 /// next one. None when the next song starts gaplessly. Settings being
 /// previewed come first, then the pair's saved transition (edited by hand;
@@ -759,6 +768,27 @@ mod tests {
         // Well past it, as after a seek, it waits for the unmatched fade.
         assert_eq!(decide(&tick(at + 10.0, m, Some(&planned), Next::Ready)), Action::Wait);
         assert_eq!(mix_start(200.0, &planned.1), Some(at));
+    }
+
+    /// What plays is asked of `saved_for` or `played_mix`, which count the
+    /// correction library's mixes too; `library::transition` is the listener's
+    /// own alone, for editing and sharing.
+    #[test]
+    fn playback_never_asks_for_the_listeners_own_mix_alone() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in ["src/main.rs", "crates/tonearm-android/src/playing.rs", "crates/tonearm-core/src/next_song.rs"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let asks = text.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains(concat!("library::", "transition("))).count();
+            assert_eq!(asks, 0, "{file} plays a mix: use next_song::saved_for or library::played_mix");
+        }
+    }
+
+    #[test]
+    fn a_kept_mix_is_looked_up_only_when_mixing_and_not_previewing() {
+        let (a, b) = ("saved_for_a", "saved_for_b");
+        assert!(saved_for(Mixing::Crossfade(6.0), a, b, false).is_none());
+        assert!(saved_for(Mixing::Gapless, a, b, false).is_none());
+        assert!(saved_for(Mixing::Mix(8.0), a, b, true).is_none());
     }
 
     #[test]

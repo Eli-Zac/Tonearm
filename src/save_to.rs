@@ -38,6 +38,7 @@ impl App {
             g.get()
         });
         let asked = item.clone();
+        let asked_item = item.clone();
         PICKER.with(|p| {
             *p.borrow_mut() = Some(Picker { item, targets: Vec::new(), on: Vec::new(), query: String::new(), generation })
         });
@@ -48,18 +49,7 @@ impl App {
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.save_choices(&asked);
-            // Spotify doesn't say which playlists have a song: each is read,
-            // and ticked as it turns out to.
-            let spotify = |t: &SaveTarget| tonearm_core::spotify::playlist_id_of(&t.id).is_some();
-            let look = result.as_ref().is_ok_and(|targets| targets.iter().any(spotify));
-            // YouTube can't see a music-only track, so none ticked may only
-            // mean that: the playlists are read for it too.
-            let youtube = result
-                .as_ref()
-                .ok()
-                .filter(|targets| !targets.iter().any(|t| t.contains && t.id != LIKED && !spotify(t)))
-                .cloned()
-                .zip(asked.video_id.clone());
+            let targets = result.as_ref().ok().cloned();
             on_ui(move |app| {
                 let fresh = PICKER.with(|p| {
                     let mut p = p.borrow_mut();
@@ -73,6 +63,9 @@ impl App {
                 if !fresh {
                     return;
                 }
+                if result.as_ref().is_ok_and(|targets| targets.iter().any(|t| t.contains && t.id != LIKED)) {
+                    app.tick_player_for(&asked_item);
+                }
                 app.ui.set_save_loading(false);
                 if let Err(message) = result {
                     app.ui.set_save_open(false);
@@ -81,17 +74,9 @@ impl App {
                 }
                 app.save_to_draw(generation);
             });
-            if look {
-                let asked = asked.clone();
+            if let Some(targets) = targets {
                 std::thread::spawn(move || {
-                    let _ = tonearm_core::spotify::playlists_with(&asked, |id| {
-                        on_ui(move |app| app.save_to_found(generation, &id));
-                    });
-                });
-            }
-            if let Some((targets, video_id)) = youtube {
-                std::thread::spawn(move || {
-                    client.youtube_playlists_with(&video_id, &targets, |id| {
+                    client.playlists_holding(&asked, &targets, |id| {
                         on_ui(move |app| app.save_to_found(generation, &id));
                     });
                 });
@@ -107,10 +92,21 @@ impl App {
             let i = picker.targets.iter().position(|t| t.id == id)?;
             picker.targets[i].contains = true;
             picker.on[i] = true;
-            Some(())
+            Some(picker.item.clone())
         });
-        if shown.is_some() {
+        if let Some(item) = shown {
+            self.tick_player_for(&item);
             self.save_to_draw(generation);
+        }
+    }
+
+    /// The song was found in a playlist: when it is the one playing, the
+    /// player's tick comes on to match the picker. Only ever on: unticking
+    /// waits for Done.
+    fn tick_player_for(&self, item: &Item) {
+        let playing = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
+        if playing.is_some() && playing == item.video_id {
+            self.ui.set_in_playlist(true);
         }
     }
 

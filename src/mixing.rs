@@ -9,16 +9,23 @@
 use crate::analysis::Analysis;
 use crate::innertube::model::Item;
 use crate::transition::{self, Preset, Settings};
-use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place};
+use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place, SaveChoice};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use tonearm_core::mix_editor::PREVIEW_LEAD;
+use tonearm_core::mix_editor::{save_menu, SaveAct, Verified, PREVIEW_LEAD};
 
 /// How long after a preview starts its lead-in still follows the plan.
 const REALIGN_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The queue and the place in it, set aside while the editor's preview plays
+/// its two songs alone, and whether it was playing.
+pub struct Held {
+    pub session: tonearm_core::session::Session,
+    playing: bool,
+}
 
 /// A preview under way: how to find its place on the editor's picture.
 pub struct PreviewTrack {
@@ -48,6 +55,12 @@ pub struct Editing {
     /// forward to again: the editor's undo and redo.
     undo: Vec<Settings>,
     redo: Vec<Settings>,
+    /// Opened on a reported mix, where verifying the fix is the usual end.
+    from_report: bool,
+    /// The verified mix for the pair and whether one is kept here, read
+    /// once, as the editor redraws with every drag.
+    verified: Option<Settings>,
+    has_own: bool,
 }
 
 /// A key's colour on the Camelot wheel: round the hue circle by number,
@@ -55,13 +68,6 @@ pub struct Editing {
 pub fn key_color(camelot: &str) -> slint::Color {
     let color = tonearm_core::mix_editor::key_color(camelot);
     slint::Color::from_rgb_u8((color >> 16) as u8, (color >> 8) as u8, color as u8)
-}
-
-/// The Camelot name of a key number, as `Analysis::camelot` gives it.
-pub(crate) fn camelot_of(key: u8) -> String {
-    let (tonic, minor) = (key as usize % 12, key >= 12);
-    let major = if minor { (tonic + 3) % 12 } else { tonic };
-    format!("{}{}", (major * 7 + 7) % 12 + 1, if minor { 'A' } else { 'B' })
 }
 
 fn choices<T>(list: &[(T, &str)]) -> ModelRc<SharedString> {
@@ -130,20 +136,39 @@ impl App {
     /// playlist in mix mode. Songs not analyzed yet say why. With `queue`,
     /// songs already on this computer are queued for analysis first.
     pub fn show_mix_rows(&self) {
-        self.mix_rows(true);
+        self.mix_rows(true, None);
         // Transition chips came or went, and rows with them, as when
         // Recommended fills: the list's height changed.
         self.tally_rows();
     }
 
-    /// As `show_mix_rows`, for the analyzer's news: queues nothing more.
-    pub fn refresh_mix_rows(&self) {
-        self.mix_rows(false);
+    /// As `show_mix_rows`, for songs found late in a long list: only those
+    /// page items and the rows before them (their chip points at the next
+    /// song) are looked at, not the whole list.
+    pub fn show_mix_rows_of(&self, changed: &std::collections::HashSet<usize>) {
+        self.mix_rows(true, Some(changed));
+        self.tally_rows();
     }
 
-    fn mix_rows(&self, queue: bool) {
+    /// As `show_mix_rows`, for the analyzer's news: queues nothing more.
+    pub fn refresh_mix_rows(&self) {
+        self.mix_rows(false, None);
+    }
+
+    fn mix_rows(&self, queue: bool, only: Option<&std::collections::HashSet<usize>>) {
         let mixing = self.page_mixing();
-        let songs = self.page_songs();
+        let mut songs = self.page_songs();
+        // A row's chip names the song after it, so the row before a changed
+        // one is as stale as the changed one.
+        let wanted: Vec<bool> = match only {
+            None => vec![true; songs.len()],
+            Some(only) => (0..songs.len())
+                .map(|n| only.contains(&songs[n].0) || songs.get(n + 1).is_some_and(|(next, _)| only.contains(next)))
+                .collect(),
+        };
+        let next_ids: Vec<Option<String>> = (0..songs.len()).map(|n| songs.get(n + 1).and_then(|(_, i)| i.video_id.clone())).collect();
+        let positions: Vec<usize> = (0..songs.len()).filter(|n| wanted[*n]).collect();
+        songs = positions.iter().map(|n| songs[*n].clone()).collect();
         let ids: Vec<String> = songs.iter().filter_map(|(_, item)| item.video_id.clone()).collect();
         let summaries = if mixing { library::summaries(&ids) } else { Default::default() };
         // Songs already on this computer can be worked out now, so they
@@ -179,7 +204,7 @@ impl App {
         };
         let page = self.page.borrow();
         let rows = page.rows.clone();
-        for (n, (id, item)) in songs.iter().enumerate() {
+        for (at, (id, item)) in songs.iter().enumerate() {
             let Some(Place::Row(row)) = page.places.get(*id) else {
                 continue;
             };
@@ -187,18 +212,7 @@ impl App {
                 continue;
             };
             let video_id = item.video_id.as_deref().unwrap_or("");
-            let (bpm, camelot) = match summaries.get(video_id).filter(|_| mixing) {
-                Some(s) => (
-                    // A tempo that wanders is only roughly this.
-                    match (s.bpm > 0.0, s.steady) {
-                        (true, true) => format!("{:.0}", s.bpm),
-                        (true, false) => format!("~{:.0}", s.bpm),
-                        _ => String::new(),
-                    },
-                    s.key.filter(|_| s.key_confidence >= 0.4).map(camelot_of).unwrap_or_default(),
-                ),
-                None => (String::new(), String::new()),
-            };
+            let (bpm, camelot) = summaries.get(video_id).filter(|_| mixing).map(library::Summary::shown).unwrap_or_default();
             // 0 known, 1 being analyzed here, 2 waiting, 3 nothing to
             // analyze yet, 4 coming from the community's analyses.
             // A video is never analysed, so it waits for nothing: its
@@ -217,7 +231,7 @@ impl App {
                 }
             };
             let fraction = if state == 1 { crate::analysis::fraction(video_id) } else { 0.0 };
-            let next = songs.get(n + 1).and_then(|(_, i)| i.video_id.as_deref());
+            let next = next_ids[positions[at]].as_deref();
             // Out of mix mode the labels stay, so the rows can close the
             // gap under them smoothly rather than all at once.
             let mix = if !mixing {
@@ -230,9 +244,12 @@ impl App {
                     None => String::new(),
                 }
             };
+            // A mix the correction library has for the pair, whoever kept it.
+            let verified = mixing && next.is_some_and(|next| library::has_library_mix(video_id, next));
             if data.bpm.as_str() == bpm
                 && data.camelot.as_str() == camelot
                 && data.mix.as_str() == mix
+                && data.mix_verified == verified
                 && data.analysis == state
                 && (data.analysis_progress - fraction).abs() < 0.005
             {
@@ -242,6 +259,7 @@ impl App {
             data.bpm = bpm.into();
             data.camelot = camelot.into();
             data.mix = mix.into();
+            data.mix_verified = verified;
             data.analysis = state;
             data.analysis_progress = fraction;
             rows.set_row_data(*row, data);
@@ -257,6 +275,11 @@ impl App {
             })
             .collect();
         drop(page);
+        // Songs found late are the list's own: the suggestions under it are
+        // as they were.
+        if only.is_some() {
+            return;
+        }
         let extra_ids: Vec<String> = extras.iter().map(|(_, v)| v.clone()).collect();
         let summaries = if mixing && !extras.is_empty() { library::summaries(&extra_ids) } else { Default::default() };
         if mixing && queue {
@@ -271,17 +294,7 @@ impl App {
             let Some(mut data) = rows.row_data(row) else {
                 continue;
             };
-            let (bpm, camelot) = match summaries.get(&video_id) {
-                Some(s) => (
-                    match (s.bpm > 0.0, s.steady) {
-                        (true, true) => format!("{:.0}", s.bpm),
-                        (true, false) => format!("~{:.0}", s.bpm),
-                        _ => String::new(),
-                    },
-                    s.key.filter(|_| s.key_confidence >= 0.4).map(camelot_of).unwrap_or_default(),
-                ),
-                None => (String::new(), String::new()),
-            };
+            let (bpm, camelot) = summaries.get(&video_id).map(library::Summary::shown).unwrap_or_default();
             let state = if !mixing || summaries.contains_key(&video_id) {
                 0
             } else {
@@ -366,7 +379,7 @@ impl App {
     pub fn swap_mix(self: &Rc<Self>, id: usize, play: bool) {
         self.open_row_editor(id);
         if play {
-            self.preview_mix(id, None);
+            self.preview_mix(id);
         }
     }
 
@@ -400,11 +413,11 @@ impl App {
     /// The editor on the transition from `from` into `to`; the ids are
     /// their places on the page, for their covers.
     pub(crate) fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
+        let from_report = self.edit_from_report.take();
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return;
         };
         let saved = library::played_mix(a, b).unwrap_or_else(|| self.auto_settings(a, b));
-        self.show_share_fix(a, b);
         // A song with no analysis yet gets one now, so its waveform fills in
         // where the editor shows a skeleton.
         for id in [a, b] {
@@ -419,6 +432,9 @@ impl App {
             saved,
             undo: Vec::new(),
             redo: Vec::new(),
+            from_report,
+            verified: library::library_mix(a, b),
+            has_own: library::transition(a, b).is_some(),
         });
         let ui = &self.ui;
         ui.set_mix_presets(ModelRc::new(VecModel::from(
@@ -632,9 +648,9 @@ impl App {
     }
 
     /// Plays the end of the song `id` into the one after it on the page,
-    /// through their transition, or through `settings` from the editor. The
-    /// rest of the page follows as the queue, in order.
-    pub fn preview_mix(self: &Rc<Self>, id: usize, settings: Option<Settings>) {
+    /// through their transition. The rest of the page follows as the queue,
+    /// in order.
+    pub fn preview_mix(self: &Rc<Self>, id: usize) {
         let songs = self.page_songs();
         let Some(n) = songs.iter().position(|(i, _)| *i == id) else {
             return;
@@ -648,7 +664,7 @@ impl App {
         self.preview_starting(from, to);
         let items: Vec<Item> = songs[n..].iter().map(|(_, item)| item.clone()).collect();
         let key = self.page_key();
-        self.when_analysed([a, b], move |app| app.play_preview(items, key, settings));
+        self.when_analysed([a, b], move |app| app.play_preview(items, key, None));
         self.ui.set_mix_waiting_row(id as i32);
     }
 
@@ -661,6 +677,7 @@ impl App {
         let (Some(a), Some(b)) = (from.video_id.clone(), to.video_id.clone()) else {
             return;
         };
+        let settings_given = settings.is_some();
         *self.previewing.borrow_mut() = settings.map(|s| (a.clone(), b.clone(), s));
         self.forget_plan();
         STARTING.with(|s| {
@@ -684,6 +701,10 @@ impl App {
             right: run.right,
             began: Instant::now(),
         });
+        // The editor's preview (it comes with the choices on screen) plays
+        // the pair alone and sets the queue aside; the page's play button
+        // starts a queue.
+        self.preview_start.set(settings_given);
         self.start_queue(items, 0, key, false, Some(run.start as f32));
     }
 
@@ -855,7 +876,7 @@ impl App {
     /// the transition played.
     pub fn preview_row_mix(self: &Rc<Self>, id: usize) {
         match self.editor_on(id) {
-            None => self.preview_mix(id, None),
+            None => self.preview_mix(id),
             // As it is on screen, changes and all.
             Some(true) => self.start_editing_preview(),
             Some(false) if self.ask_to_swap(id, true) => {}
@@ -879,26 +900,49 @@ impl App {
         self.start_editing_preview();
     }
 
-    /// Plays the transition being edited, as it is on screen.
+    /// Plays the transition being edited, as it is on screen: the two songs
+    /// alone, with the queue set aside until the editor closes (`Held`).
     fn start_editing_preview(self: &Rc<Self>) {
         let editing = self.editing.borrow().as_ref().map(|e| (e.from.clone(), e.to.clone(), e.settings));
         let Some((from, to, settings)) = editing else {
             return;
         };
-        // The page's own pair only when the song after `from` on it is the
-        // `to` being edited: a song queued next by hand sits elsewhere on
-        // the page, and the page's next song is not the one edited.
-        let songs = self.page_songs();
-        let id = songs
-            .iter()
-            .position(|(_, item)| item.video_id.is_some() && item.video_id == from.video_id)
-            .filter(|&n| songs.get(n + 1).is_some_and(|(_, next)| next.video_id == to.video_id))
-            .map(|n| songs[n].0);
-        match id {
-            Some(id) => self.preview_mix(id, Some(settings)),
-            // Opened from Mixes to fix or the seek bar's mix band, with the
-            // two songs on no page or not side by side: they play alone.
-            None => self.preview_pair(from, to, settings),
+        self.preview_pair(from, to, settings);
+    }
+
+    /// Sets the queue aside for a preview of the pair alone.
+    pub(crate) fn hold_queue(&self) {
+        if self.held.borrow().is_some() {
+            return;
+        }
+        let Some(session) = self.current_session() else {
+            return;
+        };
+        let playing = self.audio.status.state.load(std::sync::atomic::Ordering::SeqCst) == crate::audio::PLAYING;
+        eprintln!("preview: queue set aside, {} songs, song {} at {:.0} s, playing {playing}", session.queue.len(), session.index, session.position);
+        *self.held.borrow_mut() = Some(Held { session, playing });
+    }
+
+    /// The editor closed: the queue set aside comes back, with its song at
+    /// the place it was, playing again if it was playing.
+    pub fn editor_left(self: &Rc<Self>) {
+        self.connect_end_preview();
+        let Some(held) = self.held.borrow_mut().take() else {
+            return;
+        };
+        self.previewing.borrow_mut().take();
+        self.preview_track.borrow_mut().take();
+        // As a session handed over from another device comes in: the sound
+        // stops, the session is shown paused at its place, and play carries
+        // on from there if it was playing.
+        self.play_hold.set(false);
+        self.audio.stop();
+        self.player.borrow_mut().generation += 1;
+        let index = held.session.index;
+        eprintln!("preview: queue put back, {} songs, song {index} at {:.0} s, playing again {}", held.session.queue.len(), held.session.position, held.playing);
+        self.apply_session(held.session);
+        if held.playing {
+            self.play_index(index);
         }
     }
 
@@ -1063,9 +1107,71 @@ impl App {
         }
     }
 
-    /// Keeps the transition being edited. Auto is kept as no choice at all,
-    /// so it follows the songs if their analyses change.
-    pub fn mix_save(self: &Rc<Self>) {
+    /// The Save button, or a choice of its menu (`SaveAct`'s number). Only a
+    /// developer's menu verifies, as the server also holds.
+    pub fn mix_save_chosen(self: &Rc<Self>, act: i32) {
+        let Some(act) = SaveAct::from_number(act) else {
+            return;
+        };
+        if act != SaveAct::Save && !self.ui.get_developer() {
+            return;
+        }
+        match act {
+            SaveAct::Save => self.mix_save(false),
+            SaveAct::SaveVerify => self.mix_save(true),
+            SaveAct::Verify | SaveAct::Remove => {
+                let pair = self.editing.borrow().as_ref().and_then(|e| e.from.video_id.clone().zip(e.to.video_id.clone()));
+                if let Some((from, to)) = pair {
+                    self.verify_mix(&from, &to, act == SaveAct::Verify);
+                }
+            }
+        }
+    }
+
+    /// A developer's Save button and Verified row, from how the mix in the
+    /// editor compares with the one kept here and the verified one.
+    fn show_save_menu(&self, e: &Editing) {
+        let ui = &self.ui;
+        if !ui.get_developer() {
+            ui.set_mix_save_choices(ModelRc::new(VecModel::from(Vec::new())));
+            ui.set_mix_save_label("Save".into());
+            ui.set_mix_save_act(0);
+            ui.set_mix_save_menu_live(false);
+            return;
+        }
+        let verified = Verified::of(e.verified.as_ref(), &e.settings);
+        let menu = save_menu(e.settings.preset != Preset::Auto, e.settings != e.saved, e.has_own, verified, e.from_report);
+        ui.set_mix_save_label(menu.label.into());
+        ui.set_mix_save_act(menu.primary.number());
+        ui.set_mix_save_menu_live(menu.choices.iter().any(|c| c.enabled));
+        let choices: Vec<SaveChoice> = menu
+            .choices
+            .iter()
+            .map(|c| SaveChoice {
+                act: c.act.number(),
+                title: c.title.into(),
+                line: c.line.into(),
+                enabled: c.enabled,
+                danger: c.danger,
+            })
+            .collect();
+        ui.set_mix_save_choices(ModelRc::new(VecModel::from(choices)));
+    }
+
+    /// The Save menu and Verified row again, as the verified mixes changed.
+    pub(crate) fn refresh_save_menu(&self) {
+        if let Some(e) = self.editing.borrow_mut().as_mut() {
+            if let (Some(a), Some(b)) = (e.from.video_id.as_deref(), e.to.video_id.as_deref()) {
+                e.verified = library::library_mix(a, b);
+            }
+            self.show_save_menu(e);
+        }
+    }
+
+    /// Keeps the transition being edited, and with `verify` verifies it as
+    /// well (a developer's). Auto is kept as no choice at all, so it follows
+    /// the songs if their analyses change.
+    fn mix_save(self: &Rc<Self>, verify: bool) {
         let Some(editing) = self.editing.borrow_mut().take() else {
             return;
         };
@@ -1074,7 +1180,9 @@ impl App {
         };
         let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
         library::keep_transition(&from, &to, keep);
-        self.share_saved_fix(&from, &to, keep.is_some());
+        if verify && keep.is_some() {
+            self.verify_mix(&from, &to, true);
+        }
         self.settle_saved_mix(&from, &to, keep);
         self.sync_settings_soon();
         self.previewing.borrow_mut().take();
@@ -1194,6 +1302,7 @@ impl App {
         ui.set_mix_beatmatch(s.beatmatch);
         ui.set_mix_key_lock(s.key_lock);
         ui.set_mix_changed(data.changed);
+        self.show_save_menu(e);
         ui.set_mix_can_undo(!e.undo.is_empty());
         ui.set_mix_can_redo(!e.redo.is_empty());
         // Whether the songs could be beat matched at all, whatever the
@@ -1308,13 +1417,6 @@ mod tests {
                 assert!(on_edge || on_arc, "({x}, {y}) is off the outline");
             }
         }
-    }
-
-    #[test]
-    fn camelot_names_match_the_analysis() {
-        assert_eq!(camelot_of(21), "8A");
-        assert_eq!(camelot_of(0), "8B");
-        assert_eq!(camelot_of(7), "9B");
     }
 }
 

@@ -448,6 +448,8 @@ impl Tonearm {
             }
             // An AI assistant sends a song by its id alone: look it up first,
             // in order, off this thread.
+            // The editor that sent a preview closed.
+            Command::EndPreview => self.end_mix_preview(),
             Command::Add { item, next } if item.title.is_empty() && item.video_id.is_some() => look_up_and_add(item, next),
             Command::Add { item, next } => self.add_item(item, next),
             // Remove from queue on a remote: still that song at that place.
@@ -478,7 +480,7 @@ impl Tonearm {
                     self.changed();
                 }
             }
-            Command::PlayList { items, index, start_ms, mix, transition } => {
+            Command::PlayList { items, index, start_ms, mix, transition, preview } => {
                 tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
@@ -488,6 +490,7 @@ impl Tonearm {
                     *self.resume_at.lock().unwrap() = Some((id, ms));
                 }
                 let pair = (songs.get(at).cloned(), songs.get(at + 1).cloned());
+                self.preview_start.store(preview, Ordering::SeqCst);
                 let _ = self.start_list(songs, at as u32, None, start_ms.is_some(), mix || transition.is_some());
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair while either plays. The player lets it go
@@ -672,9 +675,22 @@ impl Tonearm {
         start_ms: Option<u64>,
         mix: bool,
         transition: Option<&tonearm_core::transition::Settings>,
+        preview: bool,
     ) -> bool {
         let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
-        self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition))
+        let sent = self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition, preview));
+        if sent && preview {
+            self.preview_on_remote.store(true, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    /// The editor closed while its preview plays on the device this one
+    /// controls: that device puts its queue back.
+    pub(crate) fn connect_end_preview(&self) {
+        if self.preview_on_remote.swap(false, Ordering::SeqCst) {
+            self.with_remote(|link| link.remote_end_preview());
+        }
     }
 
     /// Play next or Add to queue while a remote: what to tell the user.

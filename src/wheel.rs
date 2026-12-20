@@ -289,6 +289,10 @@ pub fn install<C: ComponentHandle + 'static>(
     navigate: impl Fn(bool) + 'static,
     // Escape pressed, or the window lost focus.
     cancel: impl Fn() + 'static,
+    // Where the mouse is in the window, in logical pixels; None once it leaves.
+    pointer: impl Fn(Option<LogicalPosition>) + 'static,
+    // A mouse button let go: what it did may have changed what is under the mouse.
+    released: impl Fn() + 'static,
     pull: crate::overscroll::Pull,
 ) {
     // Whether Alt is held, for Alt with an arrow.
@@ -312,6 +316,10 @@ pub fn install<C: ComponentHandle + 'static>(
     let keep_hover = std::env::var_os("TONEARM_TEST_HOVER").is_some();
     ui.window().on_winit_window_event(move |window, event| match event {
         WinitEvent::CursorLeft { .. } if keep_hover => EventResult::PreventDefault,
+        WinitEvent::CursorLeft { .. } => {
+            pointer(None);
+            EventResult::Propagate
+        }
         WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back, .. } => {
             navigate(false);
             EventResult::PreventDefault
@@ -322,6 +330,10 @@ pub fn install<C: ComponentHandle + 'static>(
         }
         // Their release, so nothing under the cursor hears half a click.
         WinitEvent::MouseInput { button: MouseButton::Back | MouseButton::Forward, .. } => EventResult::PreventDefault,
+        WinitEvent::MouseInput { state: ElementState::Released, .. } => {
+            released();
+            EventResult::Propagate
+        }
         WinitEvent::ModifiersChanged(modifiers) => {
             alt.set(modifiers.state().alt_key());
             EventResult::Propagate
@@ -356,6 +368,7 @@ pub fn install<C: ComponentHandle + 'static>(
             let scale = window.scale_factor();
             let at = LogicalPosition::new(position.x as f32 / scale, position.y as f32 / scale);
             let before = cursor.replace(at);
+            pointer(Some(at));
             // The hand is back on the mouse: hover at once. Windows also
             // sends moves that go nowhere, which do not count.
             let moved = (at.x - before.x).abs() + (at.y - before.y).abs() > 1.0;

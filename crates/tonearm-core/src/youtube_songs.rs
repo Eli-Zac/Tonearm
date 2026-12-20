@@ -334,14 +334,40 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
 }
 
 /// The page of the artist YouTube Music lists by exactly `name`, for a name
-/// a song credits without a link: the first such on its Artists tab.
+/// a song credits without a link.
 pub fn artist_named(client: &Client, name: &str) -> Option<String> {
-    let page = client.search_in(name, 4).ok()?;
-    page.shelves
+    artists_named(client, name).into_iter().next().map(|(id, _)| id)
+}
+
+/// The picture of the artist called `name`: the one whose page is `id` where
+/// that is known, as artists can share a name, else the first of that name.
+pub fn artist_picture(client: &Client, name: &str, id: Option<&str>) -> Option<String> {
+    artists_named(client, name).into_iter().find(|(page, _)| id.is_none_or(|id| id == page)).map(|(_, thumb)| thumb)
+}
+
+/// The page and picture of each artist of exactly that name on the Artists
+/// tab, in its order.
+fn artists_named(client: &Client, name: &str) -> Vec<(String, String)> {
+    type Found = Vec<(String, String)>;
+    static KNOWN: std::sync::Mutex<Vec<(String, Found)>> = std::sync::Mutex::new(Vec::new());
+    let key = name.trim().to_lowercase();
+    if let Some((_, found)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
+        return found.clone();
+    }
+    // A search that failed says nothing about the name, so it is not kept.
+    let Ok(page) = client.search_in(name, 4) else { return Vec::new() };
+    let found: Found = page
+        .shelves
         .iter()
         .flat_map(|s| &s.items)
         .filter(|i| i.kind == Kind::Artist && i.title.trim().eq_ignore_ascii_case(name.trim()))
-        .find_map(|i| i.browse_id.clone())
+        .filter_map(|i| Some((i.browse_id.clone()?, i.thumb.clone())))
+        .collect();
+    if let Ok(mut known) = KNOWN.lock() {
+        known.truncate(199);
+        known.push((key, found.clone()));
+    }
+    found
 }
 
 /// One tab of search results, as `Client::search_in` gives it, with the

@@ -210,12 +210,7 @@ impl Analysis {
     /// The key as DJs write it on the Camelot wheel, like 8A for A minor.
     /// Neighbours on the wheel mix in key.
     pub fn camelot(&self) -> Option<String> {
-        let key = self.key? as usize;
-        let (tonic, minor) = (key % 12, key >= 12);
-        // Its relative major gives the number: C major and A minor are 8.
-        let major = if minor { (tonic + 3) % 12 } else { tonic };
-        let number = (major * 7 + 7) % 12 + 1;
-        Some(format!("{number}{}", if minor { 'A' } else { 'B' }))
+        self.key.map(camelot)
     }
 
     /// The key by name, like A minor.
@@ -584,6 +579,14 @@ pub(crate) fn line_through(picked: &[(f64, f64)]) -> Option<(f64, f64)> {
         (a, beat) = fit(&near)?;
     }
     Some((a, beat))
+}
+
+/// A key's name on the Camelot wheel (see [`Analysis::camelot`]).
+pub fn camelot(key: u8) -> String {
+    let (tonic, minor) = (key as usize % 12, key >= 12);
+    // Its relative major gives the number: C major and A minor are 8.
+    let major = if minor { (tonic + 3) % 12 } else { tonic };
+    format!("{}{}", (major * 7 + 7) % 12 + 1, if minor { 'A' } else { 'B' })
 }
 
 /// A key number's name (`Analysis::key`), like A minor.

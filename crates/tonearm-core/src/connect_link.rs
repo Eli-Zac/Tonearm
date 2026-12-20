@@ -26,7 +26,7 @@ use crate::party::{self, Clock, Pacer, Ticket};
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Something for the app to do, from the hub.
 #[derive(Debug)]
@@ -145,8 +145,14 @@ pub enum Command {
     /// list keeps its order (a transition's play button); with `mix` it plays
     /// mixed, as a playlist with mix mode on. With `transition`, a mix
     /// editor's preview: the picked song runs into the one after it with
-    /// these choices, saved or not, as the editor that sent it shows.
-    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings> },
+    /// these choices, saved or not, as the editor that sent it shows. With
+    /// `preview` the list is only a preview: the device sets its own queue
+    /// aside for it, to put back on [`Command::EndPreview`] (a device too old
+    /// to read it takes the list as its queue, as before).
+    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings>, preview: bool },
+    /// The editor that sent a preview closed: the queue set aside for it
+    /// comes back.
+    EndPreview,
     Add { item: Item, next: bool },
     /// Remove from queue: the song at `index` among the next songs, taken
     /// out when it is still that song there.
@@ -189,6 +195,7 @@ impl Command {
                 item: party::song_from(&args["item"])?,
                 index: args["index"].as_u64().map(|i| i as usize),
             },
+            "end_preview" => Command::EndPreview,
             "add" => Command::Add { item: party::song_from(&args["item"])?, next: args["next"].as_bool().unwrap_or(false) },
             "remove" => Command::Remove { item: party::song_from(&args["item"])?, index: args["index"].as_u64()? as usize },
             "move" => Command::Move {
@@ -210,7 +217,8 @@ fn list_from(args: &Value) -> Option<Command> {
     let start_ms = args["start_ms"].as_u64();
     let mix = args["mix"].as_bool().unwrap_or(false);
     let transition = args["transition"].as_str().and_then(Settings::from_json);
-    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition })
+    let preview = args["preview"].as_bool().unwrap_or(false);
+    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition, preview })
 }
 
 /// The most of a list that is sent: the hub takes messages up to 64 KB.
@@ -305,6 +313,44 @@ pub struct Remote {
     /// a back shown at once then still has a song before it, so the
     /// player's pages don't lose one and redraw.
     earlier: Vec<Item>,
+}
+
+/// The list a remote last sent to the active device, so the play button it
+/// came from knows when it is heard there and pauses it after. Works from the
+/// songs alone, as the device doesn't say where its queue came from.
+pub struct Asked {
+    key: String,
+    songs: HashSet<String>,
+    /// The device's song when last looked at.
+    song: Option<String>,
+    on: bool,
+}
+
+impl Asked {
+    /// `key` is the card or page the list came from, `song` what the device
+    /// played as it was sent.
+    pub fn new(key: &str, items: &[Item], song: Option<String>) -> Self {
+        let songs: HashSet<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
+        let on = song.as_ref().is_some_and(|s| songs.contains(s));
+        Asked { key: key.to_string(), songs, song, on }
+    }
+
+    /// The device's song now. False once it has gone on to something else.
+    pub fn plays(&mut self, song: Option<&str>) -> bool {
+        if self.song.as_deref() == song {
+            return true;
+        }
+        self.song = song.map(str::to_string);
+        // The first song after asking is the list's, even under another id
+        // (a video played as its song).
+        let was_on = std::mem::replace(&mut self.on, true);
+        !was_on || song.is_some_and(|s| self.songs.contains(s))
+    }
+
+    /// The key, once the list is what the device plays.
+    pub fn key(&self) -> Option<&str> {
+        self.on.then_some(self.key.as_str())
+    }
 }
 
 fn same_song(a: Option<&Item>, b: Option<&Item>) -> bool {
@@ -1020,6 +1066,7 @@ impl Link {
         start_ms: Option<u64>,
         mix: bool,
         transition: Option<&Settings>,
+        preview: bool,
     ) -> bool {
         let Some(item) = items.get(index) else { return self.remote.is_some() };
         if items.len() == 1 && start_ms.is_none() && !mix && transition.is_none() {
@@ -1036,7 +1083,16 @@ impl Link {
         if let Some(settings) = transition {
             args["transition"] = json!(settings.to_json());
         }
+        if preview {
+            args["preview"] = json!(true);
+        }
         self.remote_command("play_item", args)
+    }
+
+    /// The editor that started a preview on the active device closed: it puts
+    /// its queue back. True when there is a device to tell.
+    pub fn remote_end_preview(&mut self) -> bool {
+        self.remote_command("end_preview", json!({}))
     }
 
     /// Play next or Add to queue while a remote: what to tell the user, or
@@ -1166,10 +1222,28 @@ mod tests {
     }
 
     #[test]
+    fn a_list_sent_is_playing_once_its_song_is() {
+        let items: Vec<Item> = ["a", "b"].iter().map(|id| Item { video_id: Some(id.to_string()), ..Item::default() }).collect();
+        let asked = |song: &str| Asked::new("list", &items, Some(song.to_string()));
+        // The song before it plays on until the device has the list.
+        let mut list = asked("old");
+        assert!(list.plays(Some("old")) && list.key().is_none());
+        assert!(list.plays(Some("a")) && list.key() == Some("list"));
+        assert!(list.plays(Some("b")));
+        // Something else was picked there.
+        assert!(!list.plays(Some("other")));
+        // A video the device plays as its song is still the list.
+        let mut swapped = asked("old");
+        assert!(swapped.plays(Some("a as a song")) && swapped.key() == Some("list"));
+        // A song of the list already playing: no song change to wait for.
+        assert_eq!(asked("a").key(), Some("list"));
+    }
+
+    #[test]
     fn only_a_device_may_send_a_list() {
         let args = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}, {"video_id": "b"}], "at": 1});
-        let Some(Command::PlayList { items, index, start_ms, mix, transition }) = Command::from_device("play_item", &args) else { panic!() };
-        assert_eq!((items.len(), index, start_ms, mix, transition), (2, 1, None, false, None));
+        let Some(Command::PlayList { items, index, start_ms, mix, transition, preview }) = Command::from_device("play_item", &args) else { panic!() };
+        assert_eq!((items.len(), index, start_ms, mix, transition, preview), (2, 1, None, false, None, false));
         // A transition's play button: from a place in the song, mixed.
         let mut from_place = args.clone();
         from_place["start_ms"] = json!(184_500);
@@ -1181,6 +1255,11 @@ mod tests {
         from_place["transition"] = json!(edited.to_json());
         let Some(Command::PlayList { transition, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
         assert_eq!(transition, Some(edited));
+        // Marked as only a preview, it says so, and the end of one parses.
+        from_place["preview"] = json!(true);
+        let Some(Command::PlayList { preview, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
+        assert!(preview);
+        assert!(matches!(Command::parse("end_preview", &json!({})), Some(Command::EndPreview)));
         assert!(matches!(Command::parse("play_item", &args), Some(Command::PlayItem { .. })));
         // A list that doesn't hold the song where it says is left alone.
         let wrong = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}], "at": 0});

@@ -21,6 +21,14 @@ struct Spot {
     strength: f32,
 }
 
+/// A fade to draw: its spot, and the window it is on.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Place {
+    spot: Spot,
+    scale: f32,
+    canvas: (f32, f32),
+}
+
 thread_local! {
     static SPOTS: RefCell<[Option<Spot>; 2]> = const { RefCell::new([None, None]) };
     /// The wash's latest frame, to draw a fade that moves between frames.
@@ -41,23 +49,31 @@ pub fn install(ui: &AppWindow) {
         });
         if changed {
             FRAME.with(|f| {
-                if let Some(frame) = f.borrow().as_ref() {
-                    draw(&ui, slot, frame);
+                if let (Some(frame), Some(place)) = (f.borrow().as_ref(), place(&ui, slot)) {
+                    set(&ui, slot, picture(&place, frame));
                 }
             });
         }
     });
 }
 
-/// A new frame of the wash: the fades are drawn again from it.
-pub fn frame(ui: &AppWindow, frame: &SharedPixelBuffer<Rgba8Pixel>) {
+/// The fades showing now, for the next frame of the wash to be cut to.
+pub fn places(ui: &AppWindow) -> [Option<Place>; 2] {
+    // Slot 1 is Now playing's, which leaves its place and strength behind.
+    [place(ui, 0), place(ui, 1).filter(|_| ui.get_now_playing_expanded())]
+}
+
+/// A new frame of the wash, with the fades `made` from it. One that has
+/// moved since is drawn again where it is now.
+pub fn show(ui: &AppWindow, frame: &SharedPixelBuffer<Rgba8Pixel>, made: [Option<(Place, SharedPixelBuffer<Rgba8Pixel>)>; 2]) {
     FRAME.with(|f| *f.borrow_mut() = Some(frame.clone()));
-    for slot in 0..2 {
-        // Slot 1 is Now playing's, which leaves its place and strength behind.
-        if slot == 1 && !ui.get_now_playing_expanded() {
-            continue;
-        }
-        draw(ui, slot, frame);
+    for (slot, (now, made)) in places(ui).into_iter().zip(made).enumerate() {
+        let Some(now) = now else { continue };
+        let picture = match made {
+            Some((place, picture)) if place == now => picture,
+            _ => picture(&now, frame),
+        };
+        set(ui, slot, picture);
     }
 }
 
@@ -66,20 +82,22 @@ pub fn clear() {
     FRAME.with(|f| *f.borrow_mut() = None);
 }
 
-fn draw(ui: &AppWindow, slot: usize, frame: &SharedPixelBuffer<Rgba8Pixel>) {
-    let Some(spot) = SPOTS.with(|s| s.borrow()[slot]) else { return };
-    // Not showing: nothing to make. (A fade taken off the window leaves its
-    // last place behind, at the strength it had.)
-    if spot.strength <= 0.0 || spot.w < 1.0 || spot.h < 1.0 {
-        return;
-    }
+/// Where fade `slot` is to be drawn, or None when it doesn't show.
+fn place(ui: &AppWindow, slot: usize) -> Option<Place> {
+    let spot = SPOTS.with(|s| s.borrow()[slot])?;
     let scale = ui.window().scale_factor();
     let window = ui.window().size().to_logical(scale);
-    let (cw, ch) = (window.width, window.height);
+    let canvas = (window.width, window.height);
+    // (A fade taken off the window leaves its last place behind, at the
+    // strength it had.)
+    let shows = spot.strength > 0.0 && spot.w >= 1.0 && spot.h >= 1.0 && canvas.0 >= 1.0 && canvas.1 >= 1.0;
+    shows.then_some(Place { spot, scale, canvas })
+}
+
+/// The fade at `place`, cut from `frame`, a frame of the wash.
+pub fn picture(place: &Place, frame: &SharedPixelBuffer<Rgba8Pixel>) -> SharedPixelBuffer<Rgba8Pixel> {
+    let Place { spot, scale, canvas: (cw, ch) } = *place;
     let (fw, fh) = (frame.width() as f32, frame.height() as f32);
-    if fw < 2.0 || fh < 2.0 || cw < 1.0 || ch < 1.0 {
-        return;
-    }
     // The wash covers the window, as `Wash` lays it: scaled to fill both
     // ways, centred, the rest cut off.
     let k = (cw / fw).max(ch / fh);
@@ -120,8 +138,12 @@ fn draw(ui: &AppWindow, slot: usize, frame: &SharedPixelBuffer<Rgba8Pixel>) {
             *p = Rgba8Pixel { r: mix(|p| p.r), g: mix(|p| p.g), b: mix(|p| p.b), a };
         }
     }
+    out
+}
+
+fn set(ui: &AppWindow, slot: usize, picture: SharedPixelBuffer<Rgba8Pixel>) {
     let fade = ui.global::<CoverFade>();
-    let image = Image::from_rgba8(out);
+    let image = Image::from_rgba8(picture);
     if slot == 0 {
         fade.set_a(image);
     } else {

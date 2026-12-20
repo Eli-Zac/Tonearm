@@ -42,6 +42,9 @@ private const val LIKED = "LM"
  *  any song's menu; App shows the sheet while it is set. */
 object SaveTo {
     var open by mutableStateOf<Item?>(null)
+
+    /** Songs the sheet found in a playlist of either service, by video id: the player's tick follows it. */
+    val held = mutableStateMapOf<String, Boolean>()
 }
 
 /**
@@ -88,19 +91,16 @@ fun SaveToSheet(
             scope.launch {
                 found[playlistId] = true
                 on.remove(playlistId)
+                SaveTo.held[videoId] = true
             }
         }
     }
-    LaunchedEffect(targets) {
-        if (targets.orEmpty().none { it.spotify }) return@LaunchedEffect
-        withContext(Dispatchers.IO) { core.spotifyPlaylistsWith(item, tick) }
-    }
-    // YouTube can't see a music-only track, so none ticked may only mean
-    // that: the YouTube Music playlists are read for it too.
+    // The core reads the playlists of both services that the list can't
+    // tick by itself.
     LaunchedEffect(targets) {
         val list = targets ?: return@LaunchedEffect
-        if (list.any { it.contains && it.id != LIKED && !it.spotify }) return@LaunchedEffect
-        withContext(Dispatchers.IO) { core.youtubePlaylistsWith(item, list, tick) }
+        if (list.any { it.contains && it.id != LIKED }) SaveTo.held[videoId] = true
+        withContext(Dispatchers.IO) { core.playlistsHolding(item, list, tick) }
     }
     fun wasOn(t: SaveTarget) = if (t.id == LIKED) LikeState.of(videoId) ?: t.contains else t.contains || found[t.id] == true
     fun isOn(t: SaveTarget) = on[t.id] ?: wasOn(t)
@@ -108,6 +108,7 @@ fun SaveToSheet(
     fun done() {
         val list = targets.orEmpty()
         val changed = list.filter { isOn(it) != wasOn(it) }
+        SaveTo.held[videoId] = list.any { it.id != LIKED && isOn(it) }
         onClose()
         if (changed.isEmpty()) return
         scope.launch {

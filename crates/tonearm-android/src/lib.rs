@@ -230,6 +230,12 @@ pub struct Tonearm {
     mix_mode: AtomicBool,
     /// Settings and timing for an editor preview queue.
     preview_mix: Mutex<Option<PreviewMix>>,
+    /// The queue set aside while the editor's preview plays its pair alone.
+    held: Mutex<Option<mix::Held>>,
+    /// The next `start_list` is the editor's preview (see `held`).
+    preview_start: AtomicBool,
+    /// The editor's preview plays on the device this one controls.
+    preview_on_remote: AtomicBool,
     /// The transition into the next song, worked out once per pair.
     plans: Mutex<tonearm_core::next_song::PlanCache>,
     /// Where the mix into the next song starts, in seconds of the song
@@ -379,6 +385,9 @@ impl Tonearm {
             crossfade_automix: AtomicBool::new(tonearm_core::settings::crossfade_automix()),
             mix_mode: AtomicBool::new(false),
             preview_mix: Mutex::new(None),
+            held: Mutex::new(None),
+            preview_start: AtomicBool::new(false),
+            preview_on_remote: AtomicBool::new(false),
             plans: Mutex::new(Default::default()),
             mix_mark: Mutex::new(None),
             mix_in: Mutex::new(None),
@@ -790,13 +799,23 @@ impl Tonearm {
         tonearm_core::list_order::started(playlist_id.as_deref(), artist);
         // A guest's pick plays in the Party, or joins its queue when the
         // host only lets others add songs. Their own queue stays as it is.
-        // Anything else played ends a preview, here or on a remote's device.
+        // Anything else played ends a preview, here or on a remote's device,
+        // and a queue set aside for one: what was picked wins.
         self.preview_mix.lock().unwrap().take();
+        let preview = self.preview_start.swap(false, Ordering::SeqCst);
+        if !preview {
+            if let Some(held) = self.held.lock().unwrap().take() {
+                self.queue.lock().unwrap().repeat = held.session.repeat;
+            }
+        }
         if let Some(song) = songs.get(index as usize) {
-            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize, None, mix, None) {
+            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize, None, mix, None, preview) {
                 self.drop_playing_from(true);
                 return Ok(());
             }
+        }
+        if preview {
+            self.hold_queue();
         }
         self.take_playing_from();
         self.plans.lock().unwrap().forget();
@@ -814,6 +833,10 @@ impl Tonearm {
             self.queue.lock().unwrap().replace(songs, index as usize);
         } else {
             self.queue.lock().unwrap().start(songs, index as usize);
+        }
+        // A preview stops after its pair; `held` keeps the repeat mode.
+        if self.held.lock().unwrap().is_some() {
+            self.queue.lock().unwrap().repeat = Repeat::Off;
         }
         self.changed();
         self.play_current()
@@ -1122,17 +1145,11 @@ impl Tonearm {
             .collect())
     }
 
-    /// Tells `found` each of the user's Spotify playlists that has the song,
-    /// as they are read: Spotify doesn't say with the list. Blocking.
-    pub fn spotify_playlists_with(&self, item: Item, found: std::sync::Arc<dyn PlaylistFound>) {
-        let _ = tonearm_core::spotify::playlists_with(&pages::core_item(&item), |id| found.found(id));
-    }
-
-    /// Tells `found` each of `targets`' YouTube Music playlists that has the
-    /// song, as they are read: for a music-only track, which YouTube's own
-    /// check (where the ticks come from) can't see. Blocking.
-    pub fn youtube_playlists_with(&self, item: Item, targets: Vec<SaveTarget>, found: std::sync::Arc<dyn PlaylistFound>) {
-        let Some(video_id) = item.video_id else { return };
+    /// Tells `found` each of `targets` (as `save_targets` gave them), of
+    /// either service, that has the song, as they are read: Spotify doesn't
+    /// say with the list, and for a music-only track neither does YouTube.
+    /// Blocking.
+    pub fn playlists_holding(&self, item: Item, targets: Vec<SaveTarget>, found: std::sync::Arc<dyn PlaylistFound>) {
         let targets: Vec<tonearm_core::innertube::SaveTarget> = targets
             .into_iter()
             .map(|t| tonearm_core::innertube::SaveTarget {
@@ -1143,7 +1160,7 @@ impl Tonearm {
                 contains: t.contains,
             })
             .collect();
-        self.client.youtube_playlists_with(&video_id, &targets, |id| found.found(id));
+        self.client.playlists_holding(&pages::core_item(&item), &targets, |id| found.found(id));
     }
 
     /// Takes every copy of a song out of one of the user's playlists, of
@@ -1548,7 +1565,8 @@ impl Tonearm {
     /// and the last song's radio not asked for yet. Cheap, for the queue
     /// thread to check often.
     fn wants_top_up(&self) -> bool {
-        if self.spotify_filling() {
+        // Nothing joins a preview's pair (`held`): it ends there.
+        if self.spotify_filling() || self.held.lock().unwrap().is_some() {
             return false;
         }
         let queue = self.queue.lock().unwrap();

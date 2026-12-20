@@ -2,9 +2,11 @@ fn main() {
     write_icons("../../assets/icons/icons.json", "../../ui/icons.slint");
     check_icons("../../ui/app.slint");
     check_page_edge("../../ui/app.slint");
+    check_list_edges("../../ui/app.slint");
     check_overlays("../../ui/app.slint");
     check_settings_rows("../../ui/app.slint");
     check_centred("../../ui/app.slint");
+    check_hover_fades("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -192,6 +194,48 @@ fn check_overlays(path: &str) {
     }
 }
 
+/// Stops the build when a scrolling list places itself by hand. Its rows end
+/// beside its scroll thumb, so a list given its own `x` or width ran its rows
+/// under the thumb; it takes them from the `Edge` global, or says on the line
+/// why it has an edge of its own (`// own edge`).
+fn check_list_edges(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut wrong = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let opens = line.trim_end().ends_with("ListView {") || line.trim_end().ends_with("Flickable {");
+        if !opens || line.trim_start().starts_with("//") {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len() + 4;
+        let mut depth = 1i32;
+        for (j, l) in lines.iter().enumerate().skip(i + 1) {
+            if depth == 1 && l.len() > indent && l.as_bytes()[indent] != b' ' {
+                let rest = l.trim();
+                let place = rest.starts_with("x: ") || rest.starts_with("width: ");
+                let by_hand = place
+                    && rest.contains("px")
+                    && !rest.contains("Edge.")
+                    && !rest.contains("// own edge")
+                    && rest != "x: 0px;";
+                if by_hand {
+                    wrong.push(format!("ui/app.slint:{}: {rest}", j + 1));
+                }
+            }
+            depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+            if depth <= 0 {
+                break;
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "scrolling lists placed by hand; take x and width from the Edge global, or mark the line `// own edge`:\n{}",
+            wrong.join("\n")
+        );
+    }
+}
+
 /// Stops the build when a page row places itself by hand. Every row in the
 /// page's list (`if row.kind == N:`) takes its `x` from the `Edge` global,
 /// and a `width` reaching across the page does too, so everything on a page
@@ -274,6 +318,82 @@ fn check_settings_rows(path: &str) {
     if !wrong.is_empty() {
         panic!(
             "Settings' first page shows each page's name alone: use SettingsPageRow, with no subtitle (CLAUDE.md, UI).\n{}",
+            wrong.join("\n")
+        );
+    }
+}
+
+/// Stops the build when a colour changes with the mouse (hover, press) and
+/// does not ease: every hover fades over `Fade.hover`, so none lights up
+/// instantly beside another that fades. The element takes an
+/// `animate <property> { duration: Fade.hover; }`; one meant to snap says
+/// `// instant` on its line.
+fn check_hover_fades(path: &str) {
+    const PROPS: [&str; 6] = ["background", "color", "border-color", "stroke", "fill", "opacity"];
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let code = |i: usize| lines[i].split("//").next().unwrap_or("");
+    let braces = |i: usize| code(i).matches('{').count() as i32 - code(i).matches('}').count() as i32;
+    // A colour taken from a tone follows whatever sets the tone, the mouse
+    // among it: fixed to one tone (`IconColor.of(IconTone.on)`) it does not.
+    let mouse = |expr: &str| {
+        (expr.contains("IconColor.of(") && !expr.contains("IconColor.of(IconTone."))
+            || expr.contains("has-hover")
+            || expr.contains("hovered")
+            || expr.contains(".pressed")
+            || expr.match_indices(".lit").any(|(at, m)| !expr[at + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-'))
+    };
+    let mut wrong = Vec::new();
+    for i in 0..lines.len() {
+        let t = code(i).trim_start();
+        let Some(prop) = PROPS.iter().find(|p| t.strip_prefix(**p).is_some_and(|rest| rest.starts_with(':'))) else {
+            continue;
+        };
+        if lines[i].contains("// instant") {
+            continue;
+        }
+        // The binding runs to its semicolon.
+        let mut expr = t.to_string();
+        let mut last = i;
+        while !expr.contains(';') && last + 1 < lines.len() && !code(last + 1).contains('}') {
+            last += 1;
+            expr.push_str(code(last));
+        }
+        if !mouse(&expr) {
+            continue;
+        }
+        // The element it is in, from its opening line to its closing one.
+        let mut depth = 0;
+        let mut start = i;
+        while start > 0 {
+            depth += -braces(start);
+            if depth < 0 {
+                break;
+            }
+            start -= 1;
+        }
+        let mut depth = 0;
+        let mut end = start;
+        while end < lines.len() {
+            depth += braces(end);
+            if depth <= 0 && end > start {
+                break;
+            }
+            end += 1;
+        }
+        let eases = (start..=end.min(lines.len() - 1)).any(|k| {
+            let s = code(k).trim_start();
+            s.strip_prefix("animate ")
+                .and_then(|rest| rest.split('{').next())
+                .is_some_and(|names| names.split(',').any(|n| n.trim() == *prop))
+        });
+        if !eases {
+            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, t.trim_end()));
+        }
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "a colour changes with the mouse and does not ease; add `animate <property> {{ duration: Fade.hover; }}` (or `// instant`):\n{}",
             wrong.join("\n")
         );
     }

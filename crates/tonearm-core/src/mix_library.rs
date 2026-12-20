@@ -50,8 +50,8 @@ pub fn share(from: &str, to: &str, share: bool) -> Result<(), String> {
         }
         Some(b)
     };
-    let saved = library::transition(from, to).filter(|_| share);
-    match saved.and_then(|s| serde_json::from_str::<Value>(&s.to_json()).ok()) {
+    let saved = library::transition(from, to).filter(|_| share).map(|s| s.to_json());
+    match saved.as_deref().and_then(|json| serde_json::from_str::<Value>(json).ok()) {
         Some(settings) => {
             account::call("PUT", "/v1/mix-library", Some(&token), body(Some(settings)))?;
         }
@@ -61,12 +61,13 @@ pub fn share(from: &str, to: &str, share: bool) -> Result<(), String> {
     }
     let pair = (from.to_string(), to.to_string());
     if let Some(set) = SHARED.lock().unwrap().as_mut() {
-        if share && library::transition(from, to).is_some() {
+        if saved.is_some() {
             set.insert(pair);
         } else {
             set.remove(&pair);
         }
     }
+    library::set_library_mix(from, to, saved.as_deref());
     Ok(())
 }
 

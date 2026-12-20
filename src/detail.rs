@@ -28,13 +28,13 @@ fn kind_number(kind: PageKind) -> i32 {
 pub fn guess_kind(route: &Route) -> i32 {
     match route {
         Route::Downloads => 3,
-        Route::Browse { id, .. } if id.starts_with("UC") => 1,
+        Route::Browse { id, .. } if id.starts_with("UC") || id.starts_with(BY_NAME) => 1,
         Route::Browse { id, .. } if id.starts_with("MPREb_") => 2,
         Route::Browse { id, .. } if id.starts_with("VL") || id.starts_with("PL") => 3,
         Route::Browse { id, .. } if id.starts_with("MPSP") => 5,
         // Your Spotify library is a grid; the rest are playlists.
         Route::Browse { id, .. } if id == "spotify:library" => 0,
-        Route::Browse { id, .. } if id.starts_with(crate::spotify::PREFIX) => 3,
+        Route::Browse { id, .. } if id.starts_with(crate::spotify::PREFIX) || id.starts_with(crate::list_page::LIKED_BY) => 3,
         _ => 0,
     }
 }
@@ -78,7 +78,7 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
 
 /// A link that names an artist YouTube Music gave no page for, looked up
 /// by name when clicked (`App::open_browse`).
-const BY_NAME: &str = "artist-named:";
+pub(crate) const BY_NAME: &str = "artist-named:";
 
 /// The artists a subtitle links, in the order it names them: the item's
 /// own links, and any other name beside them in the artist part of the
@@ -224,17 +224,6 @@ impl App {
         if id.is_empty() {
             return;
         }
-        if let Some(name) = id.strip_prefix(BY_NAME) {
-            let (client, name) = (self.client.clone(), name.to_string());
-            self.api.run(move || {
-                let found = tonearm_core::youtube_songs::artist_named(&client, &name);
-                on_ui(move |app| match found {
-                    Some(id) => app.open_browse(&id),
-                    None => app.toast_problem(format!("Couldn't find {name} on YouTube Music")),
-                });
-            });
-            return;
-        }
         self.open(
             Route::Browse {
                 id: id.to_string(),
@@ -242,6 +231,42 @@ impl App {
             },
             true,
         );
+    }
+
+    /// An artist page named by words, not yet found: the page opens at once
+    /// with its skeleton, and is swapped for the artist's own when found.
+    pub(crate) fn open_artist_named(self: &Rc<Self>, generation: u64, name: String) {
+        let client = self.client.clone();
+        self.api.run(move || {
+            let found = tonearm_core::youtube_songs::artist_named(&client, &name);
+            on_ui(move |app| {
+                if app.page.borrow().generation != generation {
+                    return;
+                }
+                match found {
+                    Some(id) => {
+                        let route = Route::Browse { id, params: None };
+                        if let Some(last) = app.history.borrow_mut().last_mut() {
+                            *last = route.clone();
+                        }
+                        app.open(route, false);
+                    }
+                    None => {
+                        app.back();
+                        app.toast_problem(format!("Couldn't find {name} on YouTube Music"));
+                    }
+                }
+            });
+        });
+    }
+
+    /// Looks an artist's name up ahead of a click, which then finds it kept.
+    pub(crate) fn prefetch_browse(self: &Rc<Self>, id: &str) {
+        let Some(name) = id.strip_prefix(BY_NAME) else { return };
+        let (client, name) = (self.client.clone(), name.to_string());
+        self.api.run(move || {
+            tonearm_core::youtube_songs::artist_named(&client, &name);
+        });
     }
 
     /// Follows the artist on this page, or stops. The button flips at once

@@ -58,14 +58,7 @@ fn get(http: &ureq::Agent, cookie: &str, path: &str) -> Result<Value, String> {
 
 fn request(http: &ureq::Agent, cookie: &str, method: &str, path: &str) -> Result<Value, String> {
     let token = crate::spotify_token::web_token(http, cookie)?;
-    let response = http
-        .request(method, &format!("{SOCIAL_CONNECT}{path}"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Accept", "application/json")
-        .set("App-Platform", "WebPlayer")
-        .set("Origin", "https://open.spotify.com")
-        .set("Referer", "https://open.spotify.com/")
-        .set("User-Agent", USER_AGENT)
+    let response = crate::spotify::as_web_player(http.request(method, &format!("{SOCIAL_CONNECT}{path}")), &token)
         .set("Content-Length", "0")
         .call();
     match response {

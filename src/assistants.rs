@@ -626,7 +626,7 @@ fn tell_sound(out: &mut Map<String, Value>, bpm: f32, key: Option<u8>, sure: f32
     }
     if let Some(key) = key.filter(|_| sure >= 0.4) {
         out.insert("key".into(), json!(analysis::key_name(key)));
-        out.insert("camelot".into(), json!(crate::mixing::camelot_of(key)));
+        out.insert("camelot".into(), json!(tonearm_core::analysis::camelot(key)));
     }
 }
 
@@ -1253,7 +1253,7 @@ impl Tools {
             }
             "get_transition" => {
                 let pair = self.pair(arguments)?;
-                let settings = library::transition(&pair.ids[0], &pair.ids[1]).unwrap_or_else(|| pair.auto());
+                let settings = library::played_mix(&pair.ids[0], &pair.ids[1]).unwrap_or_else(|| pair.auto());
                 Ok(json!({
                     "from": sound_of(&pair.from, &pair.ids[0], &pair.out),
                     "to": sound_of(&pair.to, &pair.ids[1], &pair.inn),

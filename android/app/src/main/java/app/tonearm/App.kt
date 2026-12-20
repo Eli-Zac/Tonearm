@@ -366,12 +366,14 @@ fun App(core: Core, controller: MediaController?) {
     }
     // Whether it is in any of the user's playlists, for the mini player's
     // tick: read for each song, and again once Add to playlist closes.
-    var listed by remember(playingId) { mutableStateOf(false) }
+    var readListed by remember(playingId) { mutableStateOf(false) }
     val picking = SaveTo.open != null
     LaunchedEffect(playingId, picking) {
         val id = playingId ?: return@LaunchedEffect
-        if (!picking) listed = withContext(Dispatchers.IO) { core.inAPlaylist(id) }
+        if (!picking) readListed = withContext(Dispatchers.IO) { core.inAPlaylist(id) }
     }
+    // Or found by Add to playlist, in a playlist of either service.
+    val listed = readListed || playingId?.let { SaveTo.held[it] } == true
     // The heart: fills at once, and goes back if YouTube Music says no.
     fun flipLike() {
         val id = playingId ?: return
@@ -1025,19 +1027,6 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
-        // A pick-one list asked for from a page (Library's Sort by). What
-        // was asked stays drawn while the sheet slides away.
-        val choice = Choices.open
-        var choiceShown by remember { mutableStateOf<ChoiceRequest?>(null) }
-        if (choice != null) choiceShown = choice
-        Sheet(choice != null, { Choices.open = null }) {
-            choiceShown?.let { c ->
-                ChoiceSheet(c.title, "", c.options, c.picked, c.marks) { i ->
-                    Choices.open = null
-                    c.onPick(i)
-                }
-            }
-        }
         // The Devices sheet, the same way: dimmed behind, rising from the bottom.
         Sheet(castOpen, { castOpen = false }) {
                 CastSheet(
@@ -1099,6 +1088,20 @@ fun App(core: Core, controller: MediaController?) {
         ) {
             shownMixEdit?.let { (from, to) ->
                 MixSheet(from, to, core, onClose = { mixEdit = null }) { message -> toast = message }
+            }
+        }
+        // A pick-one list asked for from a page (Library's Sort by) or the
+        // transition editor (Save's menu), so drawn after it, over it. What
+        // was asked stays drawn while the sheet slides away.
+        val choice = Choices.open
+        var choiceShown by remember { mutableStateOf<ChoiceRequest?>(null) }
+        if (choice != null) choiceShown = choice
+        Sheet(choice != null, { Choices.open = null }) {
+            choiceShown?.let { c ->
+                ChoiceSheet(c.title, "", c.options, c.picked, c.marks) { i ->
+                    Choices.open = null
+                    c.onPick(i)
+                }
             }
         }
         // The Party's sheet, the same way, from the Party bar over the queue.

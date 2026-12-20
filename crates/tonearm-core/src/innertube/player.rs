@@ -237,6 +237,7 @@ fn attempt(
     })?;
     let headers = vec![("User-Agent".to_string(), kind.user_agent().to_string())];
     verify(http, &url, &headers)?;
+    eprintln!("stream for {video_id}: {} link", kind.label());
     Ok(Stream {
         url,
         duration,
@@ -321,18 +322,24 @@ fn keep_visitor(id: &str) {
     }
 }
 
-/// A tiny ranged GET, so a link that will not open sends us on to the next
-/// client now instead of failing at playback.
+/// Tiny ranged GETs, so a link that will not open sends us on to the next
+/// client now instead of failing at playback. Some links open at the start
+/// and are refused from 1 MiB on, which ends the song when it is reached
+/// or sought to, so a second range is asked from there.
 fn verify(http: &ureq::Agent, url: &str, headers: &[(String, String)]) -> Result<(), Miss> {
-    let mut request = http.get(url).set("Range", "bytes=0-1023");
-    for (key, value) in headers {
-        request = request.set(key, value);
+    for range in ["bytes=0-1023", "bytes=1048576-1049599"] {
+        let mut request = http.get(url).set("Range", range);
+        for (key, value) in headers {
+            request = request.set(key, value);
+        }
+        match request.call() {
+            // Past the end of a file shorter than that is no fault.
+            Ok(_) | Err(ureq::Error::Status(416, _)) => {}
+            Err(ureq::Error::Status(code, _)) => return Err(Miss::Failed(format!("link answered HTTP {code} at {range}"))),
+            Err(e) => return Err(Miss::Network(format!("link check: {e}"))),
+        }
     }
-    match request.call() {
-        Ok(_) => Ok(()),
-        Err(ureq::Error::Status(code, _)) => Err(Miss::Failed(format!("link answered HTTP {code}"))),
-        Err(e) => Err(Miss::Network(format!("link check: {e}"))),
-    }
+    Ok(())
 }
 
 // ----------------------------------------------------------------- parsing

@@ -510,9 +510,21 @@ pub fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
     items
 }
 
+/// A song's line in the queue: who it is by, then how long it is.
+pub fn line(artist: &str, duration: &str) -> String {
+    [artist.trim(), duration.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" • ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queue_line_leaves_out_what_is_not_known() {
+        assert_eq!(line("Shelly", "3:49"), "Shelly • 3:49");
+        assert_eq!(line("Shelly", ""), "Shelly");
+        assert_eq!(line("", "3:49"), "3:49");
+    }
 
     #[test]
     fn a_song_comes_out_of_the_queue() {

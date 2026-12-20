@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Song
+import uniffi.tonearm_android.SongTempo
 import uniffi.tonearm_android.Tonearm as Core
 import kotlin.math.roundToInt
 
@@ -157,6 +158,8 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     }
     remember { party.refresh(core) }
     LaunchedEffect(core) { party.follow(core) }
+    // Each analysed song's tempo and key, by video id.
+    var tempos by remember { mutableStateOf(emptyMap<String, SongTempo>()) }
     // A drag among the songs up next.
     val drag = remember { RowDrag() }
     // A guest whose host only lets others add songs: the list is to look at.
@@ -171,6 +174,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
         // Read once more off the main thread, in case it moved meanwhile.
         var seen: ULong? = null
         var seenParty: ULong? = null
+        var seenAnalysis: ULong? = null
         while (true) {
             if (!drag.active) {
                 val read = withContext(Dispatchers.IO) {
@@ -181,6 +185,18 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 if (!drag.active) {
                     read.third?.let { songs = it; seen = read.first }
                     index = read.second
+                }
+                // Tempos follow the queue, and each analysis as it arrives.
+                val analysed = core.analysisVersion()
+                if (read.third != null || analysed != seenAnalysis) {
+                    seenAnalysis = analysed
+                    // Only songs without one yet, as the version moves with every analysis step.
+                    val known = tempos
+                    val ids = songs.map { it.videoId }.filter { it !in known }.distinct()
+                    if (ids.isNotEmpty()) {
+                        val found = withContext(Dispatchers.IO) { core.songTempos(ids) }
+                        if (found.isNotEmpty()) tempos = known + found
+                    }
                 }
                 // Adders follow both the queue and the Party.
                 val party = withContext(Dispatchers.IO) { core.partyVersion() }
@@ -234,7 +250,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 // LEAD counts these three.
                 item(key = "now-label") { SectionLabel("Now playing") }
                 item(key = "now") {
-                    QueueRow(songs[index], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })
+                    QueueRow(core, songs[index], tempos[songs[index].videoId], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })
                 }
                 item(key = "next-label") {
                     // Kept, empty, with nothing up next, so LEAD holds.
@@ -257,7 +273,9 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                         },
                     ) {
                         QueueRow(
+                            core,
                             song,
+                            tempos[song.videoId],
                             current = false,
                             handle = !locked,
                             adder = adders[song.videoId],
@@ -275,7 +293,9 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
             // The raised copy, riding on the finger, kept within the view.
             upNext.getOrNull(drag.from)?.let { song ->
                 QueueRow(
+                    core,
                     song,
+                    tempos[song.videoId],
                     current = false,
                     lifted = true,
                     handle = true,
@@ -295,12 +315,14 @@ private fun SectionLabel(text: String) {
     )
 }
 
-/** A song in the queue: its art, title and artist, and a handle to drag it
- *  by. The song playing has its title in the accent colour. The row being
+/** A song in the queue: its art, title, artist and length, its key over its
+ *  tempo once analysed, and a handle to drag it by. The song playing has its title in the accent colour. The row being
  *  dragged is raised above the rest. */
 @Composable
 private fun QueueRow(
+    core: Core,
     song: Song,
+    tempo: SongTempo?,
     current: Boolean,
     lifted: Boolean = false,
     handle: Boolean = false,
@@ -314,7 +336,7 @@ private fun QueueRow(
     val wide = song.isVideo || song.cover.contains("i.ytimg.com/vi")
     ArtRow(
         song.title,
-        song.artist,
+        remember(song) { core.queueLine(song) },
         art = { PlayingArt(song.cover, 48.dp, Tonearm.artShape(48.dp), playing = current, width = if (wide) 85.dp else 48.dp) },
         modifier = modifier
             .height(ROW)
@@ -327,6 +349,16 @@ private fun QueueRow(
             .padding(start = 4.dp),
         current = current,
     ) {
+        if (tempo != null) {
+            Column(
+                Modifier.padding(start = 10.dp, end = if (handle && adder == null) 0.dp else 8.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (tempo.key.isNotEmpty()) KeyChip(tempo.key, tempo.keyColor)
+                if (tempo.bpm.isNotEmpty()) Dim("${tempo.bpm} BPM", 12.sp)
+            }
+        }
         // Who added it, as Spotify's Jam marks a guest's song.
         if (adder != null) {
             Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder, 22.dp) }

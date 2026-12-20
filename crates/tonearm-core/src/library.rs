@@ -58,12 +58,26 @@ const JUDGEMENTS: &str = "CREATE TABLE mix_judgements (
     );
     INSERT INTO mix_judgements SELECT from_id, to_id, settings, edited_at FROM transitions;";
 
+/// One reader or writer at a time, the window included: a slow query here
+/// freezes it, so a long wait says who waited and who held it.
+#[track_caller]
 fn db() -> std::sync::MutexGuard<'static, Option<Connection>> {
+    static HELD_BY: Mutex<Option<&'static std::panic::Location<'static>>> = Mutex::new(None);
     static DB: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
     let lock = DB.get_or_init(|| {
         Mutex::new(open().map_err(|e| eprintln!("library: {e}")).ok())
     });
-    lock.lock().unwrap_or_else(|e| e.into_inner())
+    let caller = std::panic::Location::caller();
+    let holder = || HELD_BY.lock().unwrap_or_else(|e| e.into_inner());
+    let (before, asked) = (*holder(), std::time::Instant::now());
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let waited = asked.elapsed();
+    if waited > std::time::Duration::from_millis(100) {
+        let line = |at: Option<&std::panic::Location>| at.map_or(0, |at| at.line());
+        eprintln!("library: line {} waited {waited:?} for line {}", caller.line(), line(before));
+    }
+    *holder() = Some(caller);
+    guard
 }
 
 fn open() -> Result<Connection, String> {
@@ -104,8 +118,15 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
     db.execute_batch(SUNG).map_err(e)?;
     db.execute_batch(LIBRARY_MIXES).map_err(e)?;
     db.execute_batch(PAGES_PLAYED).map_err(e)?;
+    db.execute_batch(ANALYSIS_BY_TIME).map_err(e)?;
     Ok(())
 }
+
+/// Lets `analyses_after` read only what it returns. Without it, it read
+/// every analysis, beats and waveforms too, every few minutes, and the
+/// window froze waiting. Made outside `MIGRATIONS`, as `JUDGEMENTS` is.
+const ANALYSIS_BY_TIME: &str =
+    "CREATE INDEX IF NOT EXISTS analysis_by_time ON analysis (analyzed_at, video_id, analyzer_version);";
 
 /// The correction library's mixes (docs/automix-plan.md, step 2): pairs a
 /// developer fixed, as last fetched for their old song. Made outside
@@ -131,6 +152,34 @@ pub fn library_mix(from: &str, to: &str) -> Option<Settings> {
         .ok()
         .flatten()?;
     Settings::from_json(&text)
+}
+
+/// Whether the correction library has a mix from one song into another:
+/// the pair is verified.
+pub fn has_library_mix(from: &str, to: &str) -> bool {
+    let guard = db();
+    guard.as_ref().is_some_and(|db| {
+        db.query_row("SELECT 1 FROM library_mixes WHERE from_id = ?1 AND to_id = ?2", params![from, to], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    })
+}
+
+/// Puts one pair's mix in the library as kept here, or takes it out with
+/// none: a developer's change to what is verified, shown without waiting
+/// for the next fetch.
+pub fn set_library_mix(from: &str, to: &str, settings_json: Option<&str>) {
+    let guard = db();
+    let Some(db) = guard.as_ref() else { return };
+    let _ = match settings_json {
+        Some(json) => db.execute(
+            "INSERT OR REPLACE INTO library_mixes (from_id, to_id, settings) VALUES (?1, ?2, ?3)",
+            params![from, to, json],
+        ),
+        None => db.execute("DELETE FROM library_mixes WHERE from_id = ?1 AND to_id = ?2", params![from, to]),
+    };
 }
 
 /// The mix that plays from one song into another: the listener's own saved
@@ -293,6 +342,10 @@ pub fn analysis_version(video_id: &str) -> Option<u32> {
         .flatten()
 }
 
+const ANALYSES_AFTER: &str = "SELECT video_id, analyzed_at FROM analysis
+    WHERE analyzer_version >= ?1 AND (analyzed_at, video_id) > (?2, ?3)
+    ORDER BY analyzed_at, video_id LIMIT ?4";
+
 /// Analyses from `version` on made after `after` (analyzed_at seconds,
 /// then video id), oldest first, at most `limit`: for sharing through the
 /// account the ones made before it did.
@@ -301,11 +354,7 @@ pub fn analyses_after(version: u32, after: (i64, &str), limit: usize) -> Vec<(St
     let Some(db) = guard.as_ref() else {
         return Vec::new();
     };
-    let Ok(mut query) = db.prepare(
-        "SELECT video_id, analyzed_at FROM analysis
-         WHERE analyzer_version >= ?1 AND (analyzed_at > ?2 OR (analyzed_at = ?2 AND video_id > ?3))
-         ORDER BY analyzed_at, video_id LIMIT ?4",
-    ) else {
+    let Ok(mut query) = db.prepare(ANALYSES_AFTER) else {
         return Vec::new();
     };
     query
@@ -363,6 +412,20 @@ pub struct Summary {
     pub steady: bool,
     pub key: Option<u8>,
     pub key_confidence: f32,
+}
+
+impl Summary {
+    /// The tempo and key as rows and the player show them: "129", or "~129"
+    /// when the tempo wanders, and the key's Camelot name only when the
+    /// finder is sure of it.
+    pub fn shown(&self) -> (String, String) {
+        let bpm = match (self.bpm > 0.0, self.steady) {
+            (true, true) => format!("{:.0}", self.bpm),
+            (true, false) => format!("~{:.0}", self.bpm),
+            _ => String::new(),
+        };
+        (bpm, self.key.filter(|_| self.key_confidence >= 0.4).map(crate::analysis::camelot).unwrap_or_default())
+    }
 }
 
 /// The tempo and key of each of `video_ids` that has an analysis.
@@ -825,6 +888,18 @@ mod tests {
         migrate(&mut db).unwrap();
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
+    }
+
+    /// The backlog query runs every few minutes while the window waits for
+    /// the database: it must never read the analyses themselves.
+    #[test]
+    fn the_backlog_is_read_from_its_index() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        let plan: String = db
+            .query_row(&format!("EXPLAIN QUERY PLAN {ANALYSES_AFTER}"), params![1, 0, "", 50], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX analysis_by_time"), "{plan}");
     }
 
     #[test]

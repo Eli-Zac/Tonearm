@@ -43,7 +43,7 @@ const FILE: &str = "playback";
 const BEFORE: usize = 50;
 const AFTER: usize = 200;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Session {
     pub queue: Vec<Item>,
     pub index: usize,

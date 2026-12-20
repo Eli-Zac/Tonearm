@@ -30,6 +30,18 @@ const PLAYLIST: (&str, &str) = ("fetchPlaylist", "346811f856fb0b7e4f6c59f8ebea78
 const LIKED_SONGS: (&str, &str) = ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240");
 /// Spotify's own Liked Songs picture, the purple heart.
 pub const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
+/// A request to Spotify's servers made as its web player makes it, signed
+/// with `token`.
+pub(crate) fn as_web_player(request: ureq::Request, token: &str) -> ureq::Request {
+    request
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json")
+        .set("App-Platform", "WebPlayer")
+        .set("Origin", "https://open.spotify.com")
+        .set("Referer", "https://open.spotify.com/")
+        .set("User-Agent", USER_AGENT)
+}
+
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 /// The browse ids Spotify pages open with, so they go through the same
 /// routes, history and play buttons as YouTube Music pages.
@@ -142,14 +154,8 @@ fn query(http: &ureq::Agent, token: &str, (name, hash): (&str, &str), variables:
     })
     .to_string();
     let call = || {
-        http.post(PATHFINDER)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Accept", "application/json")
+        as_web_player(http.post(PATHFINDER), token)
             .set("Content-Type", "application/json;charset=UTF-8")
-            .set("App-Platform", "WebPlayer")
-            .set("Origin", "https://open.spotify.com")
-            .set("Referer", "https://open.spotify.com/")
-            .set("User-Agent", USER_AGENT)
             .send_string(&body)
     };
     let mut response = call();
@@ -655,15 +661,8 @@ fn username(http: &ureq::Agent, token: &str) -> Result<String, String> {
 /// bodies carry only what the web player's own encoder writes. `step`
 /// names the change in an error.
 fn playlist_service(http: &ureq::Agent, token: &str, step: &str, path: &str, body: Value) -> Result<Value, String> {
-    let response = http
-        .post(&format!("{PLAYLIST_SERVICE}{path}"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Accept", "application/json")
+    let response = as_web_player(http.post(&format!("{PLAYLIST_SERVICE}{path}")), token)
         .set("Content-Type", "application/json;charset=UTF-8")
-        .set("App-Platform", "WebPlayer")
-        .set("Origin", "https://open.spotify.com")
-        .set("Referer", "https://open.spotify.com/")
-        .set("User-Agent", USER_AGENT)
         .send_string(&body.to_string());
     match response {
         Ok(r) => Ok(r.into_json().unwrap_or(Value::Null)),
@@ -1004,6 +1003,120 @@ pub fn find_on_spotify(http: &ureq::Agent, token: &str, item: &Item) -> Result<O
     Ok(found)
 }
 
+/// One person on a song's Credits card, as Spotify lists them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Credit {
+    pub name: String,
+    /// "Main Artist", "Producer", "Composer", in Spotify's order.
+    pub roles: Vec<String>,
+}
+
+const CREDITS_SERVICE: &str = "https://spclient.wg.spotify.com/track-credits-view/v0/experimental";
+/// How many songs' credits are kept, so playing one again asks for nothing.
+const CREDITS_KEPT: usize = 40;
+/// Credits already asked for, by Spotify song id.
+static CREDITS: Mutex<Vec<(String, Vec<Credit>)>> = Mutex::new(Vec::new());
+
+/// The credits of the Spotify song that is this YouTube Music song. None
+/// when Spotify is not signed in, does not have the song, or says nothing.
+pub fn credits_for(http: &ureq::Agent, cookie: &str, item: &Item) -> Option<Vec<Credit>> {
+    if cookie.is_empty() {
+        return None;
+    }
+    let said = |e: String| eprintln!("spotify credits: {e}");
+    let token = crate::spotify_token::web_token(http, cookie).map_err(said).ok()?;
+    let track = find_on_spotify(http, &token, item).map_err(said).ok()??;
+    let kept = CREDITS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(id, _)| *id == track.id).map(|(_, c)| c.clone());
+    let credits = match kept {
+        Some(credits) => credits,
+        None => {
+            let credits = fetch_credits(http, &token, &track.id).map_err(said).ok()?;
+            let mut all = CREDITS.lock().unwrap_or_else(|e| e.into_inner());
+            if all.len() >= CREDITS_KEPT {
+                all.remove(0);
+            }
+            all.push((track.id.clone(), credits.clone()));
+            credits
+        }
+    };
+    (!credits.is_empty()).then_some(credits)
+}
+
+fn fetch_credits(http: &ureq::Agent, token: &str, track: &str) -> Result<Vec<Credit>, String> {
+    let url = format!("{CREDITS_SERVICE}/{track}/credits");
+    let call = || {
+        as_web_player(http.get(&url), token).call()
+    };
+    let mut response = call();
+    // A connection Spotify closed while idle fails at once; reading goes again.
+    if matches!(response, Err(ureq::Error::Transport(_))) {
+        response = call();
+    }
+    match response {
+        Ok(r) => Ok(credits_of(&r.into_json().map_err(|e| e.to_string())?)),
+        Err(ureq::Error::Status(401, _)) => {
+            crate::spotify_token::forget_token();
+            Err("Spotify signed Tonearm out. Copy a fresh sp_dc cookie in Settings.".into())
+        }
+        Err(ureq::Error::Status(code, _)) => Err(format!("Spotify's credits answered {code}")),
+        Err(e) => Err(format!("Could not reach Spotify: {e}")),
+    }
+}
+
+/// The people in Spotify's credits, each once with all their roles, the
+/// ones Spotify makes most of first (its performers by their weight).
+fn credits_of(root: &Value) -> Vec<Credit> {
+    let mut people: Vec<(f64, String, Credit)> = Vec::new();
+    for group in ["roleCredits", "extendedCredits"] {
+        for role in root.get(group).and_then(Value::as_array).into_iter().flatten() {
+            let title = role.get("roleTitle").and_then(Value::as_str).unwrap_or_default();
+            for artist in role.get("artists").and_then(Value::as_array).into_iter().flatten() {
+                let name = text(artist, "/name");
+                if name.is_empty() {
+                    continue;
+                }
+                let key = artist.get("uri").and_then(Value::as_str).filter(|u| !u.is_empty()).unwrap_or(&name).to_string();
+                let weight = artist.get("weight").and_then(Value::as_f64).unwrap_or(0.0);
+                let subroles: Vec<String> = artist
+                    .get("subroles")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(title_case)
+                    .collect();
+                // "Producers" with no subrole is "Producer".
+                let roles = if subroles.is_empty() { vec![title.strip_suffix('s').unwrap_or(title).to_string()] } else { subroles };
+                let at = match people.iter().position(|(_, k, _)| *k == key) {
+                    Some(at) => at,
+                    None => {
+                        people.push((weight, key, Credit { name, ..Credit::default() }));
+                        people.len() - 1
+                    }
+                };
+                let (best, _, person) = &mut people[at];
+                *best = best.max(weight);
+                for role in roles.into_iter().filter(|r| !r.is_empty()) {
+                    if !person.roles.contains(&role) {
+                        person.roles.push(role);
+                    }
+                }
+            }
+        }
+    }
+    people.sort_by(|a, b| b.0.total_cmp(&a.0));
+    people.into_iter().map(|(_, _, person)| person).collect()
+}
+
+/// "main artist" as "Main Artist".
+fn title_case(words: &str) -> String {
+    words
+        .split_whitespace()
+        .map(|w| w.chars().next().map(|c| c.to_uppercase().chain(w.chars().skip(1)).collect::<String>()).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A title's words without its brackets and " - " part, for a second
 /// search: "Uprising (Live)" is "Uprising".
 /// Which of `tracks` a YouTube Music song is, if one fits well enough:
@@ -1194,9 +1307,12 @@ pub fn song_item(track: &Track, found: Option<&Item>) -> Item {
         duration: clock(track.duration_ms),
         video_id: found.and_then(|f| f.video_id.clone()),
         artists,
-        album: found
-            .and_then(|f| f.album.as_ref())
-            .map(|(_, id)| (track.album.clone(), id.clone())),
+        // Spotify's album, linked when the match has one: a video, or a song
+        // not found yet, still shows it in the Album column, not the line.
+        album: match (track.album.is_empty(), found.and_then(|f| f.album.as_ref())) {
+            (true, None) => None,
+            (_, matched) => Some((track.album.clone(), matched.map(|(_, id)| id.clone()).unwrap_or_default())),
+        },
         explicit: track.explicit,
         // A Blend's listeners the song is there for, beside it.
         added_by: pictured(track).map(|l| l.image.clone()).collect(),
@@ -1361,7 +1477,16 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
     with_matches(|map| {
         let entry = map.get(&track.id)?;
         if let Some(item) = entry.get("item") {
-            return Some(Some(Item::from_json(item)));
+            let item = Item::from_json(item);
+            // A match kept from before it was looked for properly: a video,
+            // or a song of another length or name, is searched for once
+            // more, and what that finds is kept.
+            let video = item.subtitle.split(" • ").any(|part| part.trim().ends_with("views"));
+            let stale = entry.get("v").and_then(Value::as_u64) != Some(MATCHING_VERSION);
+            if stale && (video || score(track, &item).is_none_or(|s| s < ENOUGH)) {
+                return None;
+            }
+            return Some(Some(item));
         }
         // A miss from an older way of looking is looked for again: the
         // search may find it now.
@@ -1375,12 +1500,18 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
 
 /// Raised when matching learns to find songs it missed before, so those
 /// misses are retried. 2: videos by the artist count. 3: YouTube's own
-/// search, for songs too new for YouTube Music's.
-const MATCHING_VERSION: u64 = 3;
+/// search, for songs too new for YouTube Music's. 4: an empty answer is a
+/// failed search, so misses it made are looked for again. 5: the same for
+/// misses made while that was being corrected, now logged with their reason.
+/// 6: a video must run the song's length (within a few seconds), so earlier
+/// video matches are checked again. 7: the Songs tab's own search, which
+/// leads with the artist's song, is tried before videos, so misses go again.
+/// 8: the artist's own video may differ from Spotify's length by a few seconds.
+const MATCHING_VERSION: u64 = 8;
 
 fn remember(track: &Track, found: Option<&Item>) {
     let entry = match found {
-        Some(item) => json!({ "item": item.to_json() }),
+        Some(item) => json!({ "item": item.to_json(), "v": MATCHING_VERSION }),
         None => json!({ "none": unix_now(), "v": MATCHING_VERSION }),
     };
     with_matches(|map| {
@@ -1463,6 +1594,12 @@ fn versions(title: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// A search result's length: its own, which a video keeps apart from its
+/// subtitle, or else the subtitle's "Artist • Album • 3:04".
+fn seconds_of(candidate: &Item) -> Option<f32> {
+    Some(candidate.duration_secs()).filter(|s| *s > 0.0).or_else(|| seconds_in(&candidate.subtitle))
+}
+
 /// A search result's length, from its subtitle: "Artist • Album • 3:04".
 fn seconds_in(subtitle: &str) -> Option<f32> {
     subtitle.split(" • ").find_map(|part| {
@@ -1501,7 +1638,7 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
     // Someone else's song of the same name and length is a cover, never
     // the song, so a different artist weighs more than any length can.
     score += if same_artist { 2.0 } else { -3.0 };
-    if let Some(length) = seconds_in(&candidate.subtitle).filter(|_| track.duration_ms > 0) {
+    if let Some(length) = seconds_of(candidate).filter(|_| track.duration_ms > 0) {
         let off = (length - track.duration_secs()).abs();
         score += if off <= 2.5 {
             2.0
@@ -1533,6 +1670,10 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
 /// Good enough to play: the title and artist agree, or the title and the
 /// length do.
 const ENOUGH: f32 = 3.5;
+
+/// How far, in seconds, the artist's own video upload may run from Spotify's
+/// length: the same song in another edit.
+const OWN_UPLOAD_SLACK: f32 = 12.0;
 
 /// A search result's plays, from its subtitle: "… • 1.9M plays", or a
 /// video's "… • 182K views".
@@ -1573,31 +1714,90 @@ fn video_title(title: &str, artists: &[String]) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     Songs,
+    /// The search page's Songs tab as the app shows it, which leads with
+    /// the searched artist's own song: a few requests, so only tried when
+    /// the plain Songs search found nothing good.
+    SongsTab,
     Videos,
     /// YouTube's own search, for a song too new for YouTube Music's.
     YouTube,
 }
 
+/// A search's results, tried a second time after a pause when the first
+/// fails or comes back empty. Err once both have, with what went wrong
+/// logged.
+fn searched<E: std::fmt::Display>(
+    what: &str,
+    query: &str,
+    empty_is_an_answer: bool,
+    run: impl Fn() -> Result<Vec<Item>, E>,
+) -> Result<Vec<Item>, ()> {
+    for attempt in 0..2 {
+        match run() {
+            Ok(items) if !items.is_empty() || empty_is_an_answer => return Ok(items),
+            Ok(_) => eprintln!("spotify search ({what}) answered nothing for {query:?}"),
+            Err(error) => eprintln!("spotify search ({what}) failed for {query:?}: {error}"),
+        }
+        if attempt == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    }
+    Err(())
+}
+
 /// The best result for the song with its score. Between results that fit
 /// as well, the one played most wins: the original over a re-upload. An
 /// error when the search itself did not go through.
-fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Result<Option<(f32, Item)>, ()> {
+fn best_of(
+    client: &Client,
+    track: &Track,
+    query: &str,
+    source: Source,
+    trail: &mut Vec<String>,
+) -> Result<Option<(f32, Item)>, ()> {
+    // A search that fails, or answers with nothing at all, was blocked or
+    // throttled, not "not on YouTube Music": a real miss still lists other
+    // songs. It is tried once more after a pause before it counts as failed.
     let items: Vec<Item> = match source {
-        Source::YouTube => crate::youtube_songs::search(client, query).map_err(|_| ())?,
+        // YouTube's own search has nothing for many a song: that is its answer.
+        Source::YouTube => searched("YouTube", query, true, || crate::youtube_songs::search(client, query))?,
+        Source::SongsTab => searched("songs tab", query, false, || {
+            crate::youtube_songs::search_in(client, query, 1).map(|page| page.shelves.into_iter().flat_map(|s| s.items).collect())
+        })?,
         _ => {
             let tab = if source == Source::Videos { 2 } else { 1 };
-            let page = client.search_in(query, tab).map_err(|_| ())?;
-            page.shelves.into_iter().flat_map(|s| s.items).collect()
+            searched(if tab == 1 { "songs" } else { "videos" }, query, false, || {
+                client.search_in(query, tab).map(|page| page.shelves.into_iter().flat_map(|s| s.items).collect())
+            })?
         }
     };
+    // What the search offered first, for the log when nothing fits.
+    for i in items.iter().take(8) {
+        let credit: Vec<&str> = i.artists.iter().map(|(n, _)| n.as_str()).collect();
+        trail.push(format!(
+            "[{}] {:?} credit {credit:?} sub {:?} len {:?} score {:?}",
+            query, i.title, i.subtitle, seconds_of(i), score(track, i)
+        ));
+    }
     let rank = |(s, i): &(f32, Item)| *s as f64 + 0.1 * (1.0 + plays_in(&i.subtitle)).log10();
     Ok(items
         .into_iter()
         .filter(|i| i.video_id.is_some())
         .filter_map(|i| {
             let judged = match source {
-                Source::Songs | Source::YouTube => score(track, &i)?,
-                Source::Videos => {
+                Source::Songs | Source::SongsTab => score(track, &i)?,
+                // A video's sound only stands in for the song when it is the
+                // same recording: the length alone says an intro or a scene
+                // of its own is not.
+                Source::Videos | Source::YouTube => {
+                    // YouTube's clock drops the fraction of a second: so does this.
+                    let (want, have) = (track.duration_secs().floor(), seconds_of(&i).unwrap_or(0.0));
+                    // The artist's own upload can be another edit of the song:
+                    // a wider gap passes for it, never for anyone else's.
+                    let own = i.artists.iter().any(|(n, _)| track.artists.iter().any(|a| plain(a) == plain(n)));
+                    if !crate::song_version::same_length(want, have) && !(own && have > 0.0 && (want - have).abs() <= OWN_UPLOAD_SLACK) {
+                        return None;
+                    }
                     let as_song = Item {
                         title: video_title(&i.title, &track.artists),
                         ..i.clone()
@@ -1623,27 +1823,46 @@ pub fn find(client: &Client, track: &Track) -> Option<Item> {
     let tries = [
         (format!("{} {artist}", track.title), Source::Songs),
         (format!("{bare} {}", track.artists.join(" ")), Source::Songs),
+        (format!("{bare} {artist}"), Source::SongsTab),
         (format!("{bare} {artist}"), Source::Videos),
         // A song out today plays on YouTube Music before its search knows
         // it; YouTube's search has the artist's upload of it already.
         (format!("{bare} {artist}"), Source::YouTube),
     ];
     let mut best: Option<(f32, Item)> = None;
+    let mut best_is_song = false;
     let mut failed = false;
+    let mut trail = Vec::new();
     for (query, source) in tries {
         if best.as_ref().is_some_and(|(s, _)| *s >= ENOUGH) {
             break;
         }
-        let found = best_of(client, track, &query, source).unwrap_or_else(|()| {
+        let found = best_of(client, track, &query, source, &mut trail).unwrap_or_else(|()| {
             failed = true;
             None
         });
         if found.as_ref().map(|f| f.0) > best.as_ref().map(|b| b.0) {
             best = found;
+            best_is_song = matches!(source, Source::Songs | Source::SongsTab);
         }
     }
+    if best.as_ref().is_none_or(|(s, _)| *s < ENOUGH) {
+        let near = best.as_ref().map_or("nothing".to_string(), |(s, i)| {
+            let credit: Vec<&str> = i.artists.iter().map(|(n, _)| n.as_str()).collect();
+            format!("{} ({s:.1}) credit {credit:?} subtitle {:?} length {:?}", i.title, i.subtitle, seconds_of(i))
+        });
+        eprintln!(
+            "spotify match: none for {} - {:?} {}s: best {near}, a search failed: {failed}; offered: {}",
+            track.title,
+            track.artists,
+            track.duration_secs(),
+            trail.join(" || ")
+        );
+    }
     let found = best.filter(|(s, _)| *s >= ENOUGH).map(|(_, item)| item);
-    if found.is_some() || !failed {
+    // After a failed search, a video found in its place plays now but is not
+    // kept: the song itself, and its likes, are looked for again next time.
+    if !failed || (found.is_some() && best_is_song) {
         remember(track, found.as_ref());
     }
     found
@@ -1834,6 +2053,58 @@ pub fn forget_copy(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_is_measured_by_its_own_length_not_its_subtitle() {
+        let video = |duration: &str| Item {
+            title: "Streets".into(),
+            subtitle: "Doja Cat • 400M views".into(),
+            duration: duration.into(),
+            ..Item::default()
+        };
+        // The subtitle of a video has no length; its own field does.
+        assert_eq!(seconds_of(&video("3:46")), Some(226.0));
+        assert_eq!(seconds_of(&video("")), None);
+        // From a song row the subtitle still says it.
+        let song = Item { subtitle: "Doja Cat • Hot Pink • 3:46".into(), ..Item::default() };
+        assert_eq!(seconds_of(&song), Some(226.0));
+        // The same recording or not, as a few seconds or a music video's 20.
+        assert!(crate::song_version::same_length(226.0, 227.5));
+        assert!(!crate::song_version::same_length(226.0, 246.0));
+        assert!(!crate::song_version::same_length(226.0, 0.0));
+    }
+
+    #[test]
+    fn a_video_match_from_before_is_looked_for_again_once() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            title: "Song".into(),
+            artists: vec!["Artist".into()],
+            ..Track::default()
+        };
+        let item = |subtitle: &str| Item { title: "Song".into(), subtitle: subtitle.into(), video_id: Some("v".into()), ..Item::default() };
+        // A video kept by the old way (no version), a song, and a video
+        // kept by this one.
+        with_matches(|map| {
+            map.insert("old-video".into(), json!({ "item": item("Artist • 162M views").to_json() }));
+            map.insert("old-song".into(), json!({ "item": item("Artist • Album • 592M plays").to_json() }));
+            map.insert("new-video".into(), json!({ "item": item("Artist • 162M views").to_json(), "v": MATCHING_VERSION }));
+        });
+        assert!(known(&track("old-video")).is_none());
+        assert!(known(&track("old-song")).is_some());
+        assert!(known(&track("new-video")).is_some());
+
+        // An old song match of another length (a cover, a live cut) is
+        // looked for again; one of the right length stays.
+        let long = Track { id: "old-long".into(), duration_ms: 396_000, ..track("old-long") };
+        let timed = |duration: &str| Item { duration: duration.into(), ..item("Artist • Album • 592M plays") };
+        with_matches(|map| {
+            map.insert("old-long".into(), json!({ "item": timed("5:18").to_json() }));
+            map.insert("old-fits".into(), json!({ "item": timed("6:36").to_json() }));
+        });
+        assert!(known(&long).is_none());
+        assert!(known(&Track { id: "old-fits".into(), ..long }).is_some());
+    }
 
     #[test]
     fn a_song_is_found_in_a_playlist_by_its_id_then_by_what_it_is() {
@@ -2075,5 +2346,30 @@ mod tests {
         assert_eq!(seconds_in("Muse • The Resistance • 5:05 • 300M plays"), Some(305.0));
         assert_eq!(seconds_in("Muse • 1:02:03"), Some(3723.0));
         assert_eq!(seconds_in("Muse • The Resistance"), None);
+    }
+
+    #[test]
+    fn credits_list_each_person_once_with_every_role_heaviest_first() {
+        let root = json!({
+            "roleCredits": [
+                { "roleTitle": "Performers", "artists": [
+                    { "uri": "a", "name": "AFROJACK", "subroles": ["main artist"], "weight": 11.0 },
+                    { "uri": "b", "name": "Nayer", "subroles": ["featured artist"], "weight": 9.0 },
+                    { "uri": "c", "name": "Pitbull", "subroles": ["main artist"], "weight": 12.0 } ] },
+                { "roleTitle": "Writers", "artists": [
+                    { "uri": "d", "name": "Armando C. Perez", "subroles": ["composer", "lyricist"], "weight": 8.0 } ] },
+                { "roleTitle": "Producers", "artists": [
+                    { "uri": "a", "name": "AFROJACK", "subroles": ["producer"], "weight": 5.0 },
+                    { "uri": "e", "name": "Someone", "subroles": [], "weight": 4.0 } ] },
+            ],
+            "extendedCredits": [],
+        });
+        let credits = credits_of(&root);
+        let names: Vec<&str> = credits.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Pitbull", "AFROJACK", "Nayer", "Armando C. Perez", "Someone"]);
+        assert_eq!(credits[1].roles, ["Main Artist", "Producer"]);
+        assert_eq!(credits[3].roles, ["Composer", "Lyricist"]);
+        // No subrole: the group's name, one of them.
+        assert_eq!(credits[4].roles, ["Producer"]);
     }
 }

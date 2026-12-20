@@ -217,6 +217,7 @@ object WidgetUpdater {
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= 480) sample *= 2
         return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?.let { trimFrame(cover, it) }
     }
 
     /** What a widget of this size and these settings shows. */

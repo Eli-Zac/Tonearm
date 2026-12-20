@@ -19,6 +19,12 @@ use std::sync::{Mutex, OnceLock};
 /// How far apart, in seconds, the video's and the song's lengths may be.
 pub const LENGTH_SLACK: f32 = 3.0;
 
+/// Whether two lengths, in seconds, are one recording's: both known, and
+/// within `LENGTH_SLACK`.
+pub fn same_length(a: f32, b: f32) -> bool {
+    a > 0.0 && b > 0.0 && (a - b).abs() <= LENGTH_SLACK
+}
+
 /// Whether the connection is paid by the amount, as the app last said.
 static METERED: AtomicBool = AtomicBool::new(false);
 

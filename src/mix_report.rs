@@ -94,12 +94,12 @@ impl App {
     /// Plays a reported mix as Auto plans it now, from a little before it
     /// starts, to hear whether it still sounds off: the dashboard's
     /// Open in Tonearm (`tonearm://mix/<from>/<to>`). A link that carries the
-    /// songs' names (a verified mix, which has no report) plays them as they
-    /// are; one without looks the pair up among the reports, which the server
-    /// shows to developers only.
+    /// songs' names (a verified mix, which has no report) plays the mix as it
+    /// is saved; one without looks the pair up among the reports, which the
+    /// server shows to developers only, and plays Auto's.
     pub(crate) fn open_reported_mix(self: &Rc<Self>, from: mix_report::Side, to: mix_report::Side) {
         if !from.title.is_empty() && !to.title.is_empty() {
-            self.hear_sides(&from, &to);
+            self.hear_sides(&from, &to, false);
             return;
         }
         let (from, to) = (from.video_id, to.video_id);
@@ -117,16 +117,17 @@ impl App {
     }
 
     fn hear_reported(self: &Rc<Self>, r: &mix_report::Reported) {
-        self.hear_sides(&r.from, &r.to);
+        self.hear_sides(&r.from, &r.to, true);
     }
 
-    /// Plays the mix Auto makes of two songs known by name and id alone,
-    /// whatever is saved for them: it is Auto's that is being judged. Each
-    /// song is looked up by its id for its own cover. A report's stand-in
-    /// picture is a video frame, which would have the player open as a video
-    /// and shrink to a song once it knows better, so a song not found, or
-    /// found as a video, plays with no picture.
-    fn hear_sides(self: &Rc<Self>, from: &mix_report::Side, to: &mix_report::Side) {
+    /// Plays two songs known by name and id alone into each other: with
+    /// `auto` the mix Auto makes of them, whatever is saved, as a report's
+    /// Auto is what is being judged; else the mix saved for them. Each song
+    /// is looked up by its id for its own cover. A report's stand-in picture
+    /// is a video frame, which would have the player open as a video and
+    /// shrink to a song once it knows better, so a song not found, or found
+    /// as a video, plays with no picture.
+    fn hear_sides(self: &Rc<Self>, from: &mix_report::Side, to: &mix_report::Side, auto: bool) {
         let (Some(from), Some(to)) = (from.item(), to.item()) else {
             self.toast_problem("Couldn't open the mix: a song is missing");
             return;
@@ -141,7 +142,7 @@ impl App {
                 }
             };
             let (from, to) = (song(from), song(to));
-            on_ui(move |app| app.hear_mix_as(from, to, true));
+            on_ui(move |app| app.hear_mix_as(from, to, auto));
         });
     }
 }
@@ -262,6 +263,7 @@ impl App {
     pub(crate) fn fix_edit(self: &Rc<Self>, i: i32) {
         let Some(r) = self.fix_row(i) else { return };
         if let (Some(from), Some(to)) = (r.from.item(), r.to.item()) {
+            self.edit_from_report.set(true);
             self.open_editor(usize::MAX, &from, usize::MAX, &to);
         }
     }

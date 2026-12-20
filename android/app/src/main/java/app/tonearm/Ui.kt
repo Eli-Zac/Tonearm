@@ -1953,6 +1953,16 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                     else WaveMark(Tonearm.text)
                     Spacer(Modifier.width(6.dp))
                     Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
+                    // A mix the correction library has for the pair: a bullet,
+                    // then the seal and its word in the accent.
+                    if (row.verified) {
+                        Spacer(Modifier.width(6.dp))
+                        Dim("\u2022", 13.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.sealCheck, role = IconRole.Mark, filled = true, tone = IconTone.On)
+                        Spacer(Modifier.width(6.dp))
+                        Title("Verified", size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.accent)
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -1975,16 +1985,19 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                 Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
                 Spacer(Modifier.width(10.dp))
                 if (row.key.isNotEmpty()) {
-                    Box(
-                        Modifier.clip(Tonearm.tagShape)
-                            .background(Color(row.keyColor.toInt()))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    ) {
-                        Title(row.key, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
-                    }
+                    KeyChip(row.key, row.keyColor)
                 } else Spacer(Modifier.width(26.dp))
             }
         }
+    }
+}
+
+/** A song's key on the Camelot wheel, as its coloured chip: a playlist's
+ *  rows, the queue and the mix editor draw it from here. */
+@Composable
+fun KeyChip(key: String, color: UInt) {
+    Box(Modifier.clip(Tonearm.tagShape).background(Color(color.toInt())).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Title(key, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
     }
 }
 

@@ -133,6 +133,7 @@ impl App {
             row.number = k as i32 + 1;
             row.was = was.get(k).copied().flatten().map_or(0, |w| w as i32 + 1);
             row.mix = here.mix.clone();
+            row.mix_verified = here.mix_verified;
             row.top = here.top;
             row.heroes_before = here.heroes_before;
             row.mixed_before = here.mixed_before;

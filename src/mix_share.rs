@@ -1,6 +1,7 @@
 //! The correction library from a developer account (docs/automix-plan.md,
-//! step 2): Edit transition's Share this fix switch, and Share saved mixes,
-//! where the mixes saved so far are put in or taken out of the library.
+//! step 2): verifying a mix from Edit transition's Save menu, and Share
+//! saved mixes, where the mixes saved so far are put in or taken out of the
+//! library.
 
 use crate::{on_ui, App, SharedMix};
 use slint::{Model, ModelRc, VecModel};
@@ -19,29 +20,25 @@ impl App {
         });
     }
 
-    /// The editor's switch as it opens on a pair: on, unless the pair has
-    /// a saved mix kept out of the library.
-    pub(crate) fn show_share_fix(&self, from: &str, to: &str) {
-        let kept_out = library::transition(from, to).is_some() && mix_library::is_shared(from, to) == Some(false);
-        self.ui.set_mix_share_fix(!kept_out);
-    }
-
-    /// After a save in the editor: the pair's mix goes in the library, or
-    /// comes out of it with the switch off or back to Auto.
-    pub(crate) fn share_saved_fix(self: &Rc<Self>, from: &str, to: &str, kept: bool) {
+    /// Verifies the pair's mix kept here (the correction library plays it
+    /// for everyone who hasn't kept their own), or with `verify` false takes
+    /// the pair out of the verified mixes. Developer accounts only. The
+    /// chips and the editor show it once the server has.
+    pub(crate) fn verify_mix(self: &Rc<Self>, from: &str, to: &str, verify: bool) {
         if !self.ui.get_developer() {
-            return;
-        }
-        let share = kept && self.ui.get_mix_share_fix();
-        // Nothing to take out of a library it isn't in.
-        if !share && mix_library::is_shared(from, to) == Some(false) {
             return;
         }
         let (from, to) = (from.to_string(), to.to_string());
         self.api.run(move || {
-            if let Err(e) = mix_library::share(&from, &to, share) {
-                on_ui(move |app| app.toast_problem(format!("Couldn't update the shared mix: {e}")));
-            }
+            let done = mix_library::share(&from, &to, verify);
+            on_ui(move |app| {
+                match done {
+                    Ok(()) => app.toast(if verify { "Verified" } else { "Removed from the verified mixes" }),
+                    Err(e) => app.toast_problem(format!("Couldn't update the verified mix: {e}")),
+                }
+                app.show_mix_rows();
+                app.refresh_save_menu();
+            });
         });
     }
 

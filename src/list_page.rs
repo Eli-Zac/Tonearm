@@ -23,6 +23,42 @@ thread_local! {
     static LIKED_READING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The id of a page of the user's liked songs by one artist, then the
+/// artist's name and channel, tab between.
+pub(crate) const LIKED_BY: &str = "tonearm:liked-by:";
+
+/// The songs among `songs` by the artist: their channel, or their name.
+fn songs_by(songs: &[Item], name: &str, channel: Option<&str>) -> Vec<Item> {
+    let name = name.trim().to_lowercase();
+    songs
+        .iter()
+        .filter(|item| {
+            item.artists.iter().any(|(artist, id)| {
+                (id.is_some() && id.as_deref() == channel) || artist.trim().to_lowercase() == name
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// The page for `LIKED_BY`: the liked songs by one artist, from the Liked
+/// Music read for their artist page. None before it was read.
+pub(crate) fn liked_by_page(id: &str) -> Option<crate::innertube::model::Page> {
+    use crate::innertube::model::{Header, Page, Shelf};
+    let (name, channel) = id.strip_prefix(LIKED_BY)?.split_once('\t')?;
+    let songs = LIKED.with(|liked| liked.borrow().as_ref().map(|(_, songs)| songs.clone()))?;
+    let items = songs_by(&songs, name, Some(channel).filter(|c| !c.is_empty()));
+    let title = format!("Liked songs by {name}");
+    let header = Header {
+        kind: PageKind::Playlist,
+        label: "Liked songs".into(),
+        title: title.clone(),
+        meta: format!("{} {}", items.len(), if items.len() == 1 { "song" } else { "songs" }),
+        ..Header::default()
+    };
+    Some(Page { title, shelves: vec![Shelf { items, ..Shelf::default() }], header: Some(header), ..Page::default() })
+}
+
 /// An item on the page, to the search in the page.
 #[derive(Default)]
 pub(crate) struct Found {
@@ -161,13 +197,11 @@ impl App {
         }
     }
 
-    /// The listener's own songs by the artist on the page: Liked Music,
-    /// searched for the artist.
+    /// The listener's own songs by the artist on the page, as a page of
+    /// their own (`liked_by_page`).
     pub(crate) fn your_songs(self: &Rc<Self>) {
-        let Some(name) = self.page.borrow().header.as_ref().map(|h| h.title.clone()) else { return };
-        self.open_browse("VLLM");
-        self.ui.set_page_find(name.as_str().into());
-        self.find_in_page(&name);
+        let Some((name, channel)) = self.page.borrow().header.as_ref().map(|h| (h.title.clone(), h.channel_id.clone())) else { return };
+        self.open_browse(&format!("{LIKED_BY}{name}\t{}", channel.unwrap_or_default()));
     }
 
     /// Fills an artist page's column. Its latest release, by its browse id
@@ -205,13 +239,7 @@ impl App {
             return;
         };
         let Some(header) = self.page.borrow().header.clone().filter(|h| h.kind == PageKind::Artist) else { return };
-        let name = header.title.to_lowercase();
-        let theirs = |item: &Item| {
-            item.artists.iter().any(|(artist, id)| {
-                (id.is_some() && *id == header.channel_id) || artist.trim().to_lowercase() == name
-            })
-        };
-        let count = songs.iter().filter(|item| theirs(item)).count();
+        let count = songs_by(&songs, &header.title, header.channel_id.as_deref()).len();
         let mut aside = self.ui.get_artist_aside();
         if count > 0 {
             aside.songs = format!("{count} {}", if count == 1 { "song" } else { "songs" }).into();

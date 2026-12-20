@@ -10,7 +10,9 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -29,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -83,6 +86,8 @@ private class HeadClock {
     fun sample(raw: Float?, now: Long) {
         if (raw == null) return
         heardAt = now
+        // The song coming in has not started: the clock runs on alone.
+        if (raw.isNaN()) return
         if (at < 0f) {
             at = raw
             stamp = now
@@ -148,17 +153,12 @@ fun MixSheet(
     var previewAt by remember(from.videoId, to.videoId) { mutableFloatStateOf(-1f) }
     // Asked to preview, the songs still opening.
     var starting by remember(from.videoId, to.videoId) { mutableStateOf(false) }
-    // Developers: Share this fix, the saved mix into the correction library.
+    // Developers: Save has a menu that verifies the mix for everyone.
     var developer by remember { mutableStateOf(core.mixDeveloperKnown()) }
-    var shareFix by remember(from.videoId, to.videoId) { mutableStateOf(true) }
     // Beatmatching held down: the picture shows the songs' beats.
     var beatsShown by remember { mutableStateOf(false) }
     // A song being dragged: the play button gives way to the beat lines.
     var dragging by remember { mutableStateOf(false) }
-
-    LaunchedEffect(from.videoId, to.videoId) {
-        if (developer) shareFix = withContext(Dispatchers.IO) { core.shareFixDefault(from, to) }
-    }
 
     LaunchedEffect(from.videoId, to.videoId) {
         try {
@@ -224,10 +224,10 @@ fun MixSheet(
         previewAt = -1f
     }
 
-    // Leaving the editor ends its preview, as on the desktop.
-    val stillPreviewing by rememberUpdatedState(previewing || starting)
+    // Leaving the editor ends its preview, as on the desktop, and puts the
+    // queue back as it was.
     DisposableEffect(Unit) {
-        onDispose { if (stillPreviewing) Prefs.scope.launch { runCatching { core.pause() } } }
+        onDispose { Prefs.scope.launch(Dispatchers.IO) { runCatching { core.endMixPreview() } } }
     }
 
     // Leaving with changes not saved asks first, as the desktop does: by the
@@ -337,46 +337,57 @@ fun MixSheet(
                     Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = undo.isNotEmpty()) { step(back = true) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    PathMark(UNDO_SHAPE, if (undo.isNotEmpty()) Tonearm.dim else Tonearm.dim.copy(alpha = 0.35f))
+                    Icon(Icons.arrowUUpLeft, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (undo.isNotEmpty()) 1f else 0.35f))
                 }
                 Box(
                     Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = redo.isNotEmpty()) { step(back = false) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    PathMark(REDO_SHAPE, if (redo.isNotEmpty()) Tonearm.dim else Tonearm.dim.copy(alpha = 0.35f))
+                    Icon(Icons.arrowUUpRight, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (redo.isNotEmpty()) 1f else 0.35f))
                 }
-                Spacer(Modifier.weight(1f))
                 // A link to the transition as it is on screen, to send.
                 val shareContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
                 var sharing by remember { mutableStateOf(false) }
-                PillButton(if (sharing) "Sharing…" else "Share") {
-                    val current = settings ?: return@PillButton
-                    if (sharing) return@PillButton
-                    sharing = true
-                    scope.launch {
-                        try {
-                            val link = withContext(Dispatchers.IO) { core.shareEditedTransition(from, to, current) }
-                            TransitionShare.send(shareContext, link)
-                        } catch (e: Exception) {
-                            onError(e.message ?: "Couldn't share the transition")
-                        } finally {
-                            sharing = false
+                Box(
+                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = !sharing) {
+                        val current = settings ?: return@clickable
+                        sharing = true
+                        scope.launch {
+                            try {
+                                val link = withContext(Dispatchers.IO) { core.shareEditedTransition(from, to, current) }
+                                TransitionShare.send(shareContext, link)
+                            } catch (e: Exception) {
+                                onError(e.message ?: "Couldn't share the transition")
+                            } finally {
+                                sharing = false
+                            }
                         }
-                    }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.shareNetwork, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (sharing) 0.35f else 1f))
                 }
-                PillButton("Save", primary = data?.changed == true) {
-                    val current = settings ?: return@PillButton
+                Spacer(Modifier.weight(1f))
+                // A choice of the Save menu (`SaveAct`: 0 Save, 1 Save and
+                // verify, 2 Verify, 3 Remove the verified mix). Save keeps the
+                // mix and leaves; Verify and Remove change the library only, so
+                // the editor stays open.
+                fun save(act: Int) {
+                    val current = settings ?: return
                     scope.launch {
                         try {
+                            if (act == 2 || act == 3) {
+                                withContext(Dispatchers.IO) { core.verifyMix(from, to, act == 2) }
+                                MixSaves.count++
+                                show(current)
+                                return@launch
+                            }
                             withContext(Dispatchers.IO) { core.setTransition(from, to, current) }
-                            val share = shareFix
-                            // Saved either way; the library catches up when it
-                            // can, and a non-developer account sends nothing.
-                            scope.launch(Dispatchers.IO) {
+                            if (act == 1) {
                                 try {
-                                    core.shareFix(from, to, share)
+                                    withContext(Dispatchers.IO) { core.verifyMix(from, to, true) }
                                 } catch (e: Exception) {
-                                    withContext(Dispatchers.Main) { onError(e.message ?: "Couldn't update the shared mix") }
+                                    onError(e.message ?: "Couldn't update the verified mix")
                                 }
                             }
                             // The playlist's chips read again, so the saved
@@ -388,6 +399,29 @@ fun MixSheet(
                         } catch (e: Exception) {
                             onError(e.message ?: "Couldn't save the transition")
                         }
+                    }
+                }
+                val menu = data?.saveMenu?.takeIf { developer && it.choices.isNotEmpty() }
+                // White when there is something to save or verify, and only
+                // then does the menu beside it open, as Save does.
+                val lit = data?.changed == true || (menu != null && menu.primary != 0)
+                PillButton(menu?.label ?: "Save", primary = lit, enabled = lit) {
+                    save(menu?.primary ?: 0)
+                }
+                if (menu != null) {
+                    // The menu opens whenever it has a choice to pick, with
+                    // nothing to save too (to remove a verified mix).
+                    val usable = menu.choices.any { it.enabled }
+                    Box(
+                        Modifier.size(32.dp, 36.dp).clip(Tonearm.iconShape)
+                            .background(if (lit) Color(0xFFF0F0F3) else if (usable) Color(0x14FFFFFF) else Color(0x0AFFFFFF))
+                            .clickable(enabled = usable) {
+                                val offered = menu.choices.filter { it.enabled }
+                                Choices.open = ChoiceRequest("Save", offered.map { it.title }, -1) { picked -> save(offered[picked].act) }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.down, role = IconRole.Control, tone = if (lit) IconTone.Dark else IconTone.Idle, modifier = Modifier.alpha(if (usable) 1f else 0.35f))
                     }
                 }
             }
@@ -522,10 +556,6 @@ fun MixSheet(
                 ToggleRow("Key lock", data!!.keyLock, data!!.canBeatmatch && data!!.beatmatch) {
                     update { current -> core.mixEditorKeyLock(current, data!!.canBeatmatch) }
                 }
-                if (developer) {
-                    Spacer(Modifier.height(8.dp))
-                    ToggleRow("Share this fix", shareFix, true) { shareFix = !shareFix }
-                }
                 Spacer(Modifier.height(14.dp))
             }
         }
@@ -598,13 +628,7 @@ private fun SongLine(
         if (camelot.isNullOrEmpty()) {
             if (analyzing) Bone(Modifier.width(24.dp).height(14.dp)) else Spacer(Modifier.width(24.dp))
         } else {
-            Box(
-                Modifier.clip(Tonearm.tagShape)
-                    .background(Color((keyColor ?: 0xFF777777u).toInt()))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
-            ) {
-                Title(camelot, size = 12.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
-            }
+            KeyChip(camelot, keyColor ?: 0xFF777777u)
         }
     }
 }
@@ -727,6 +751,7 @@ private fun MixPictureView(
     val snapStep = step * minOf(every, 4)
     fun snapped(units: Float) = if (snapStep > 0f) kotlin.math.round(units / snapStep) * snapStep else units
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     // Let go, a song stays where it was shown until the picture is drawn
     // again with it there, rather than jumping back first. New offsets come
     // with the new picture, in the same frame: reset a frame later, the new
@@ -849,7 +874,11 @@ private fun MixPictureView(
                         val before = snapped(dragUnits)
                         dragUnits += amount / scaleFactor
                         val now = snapped(dragUnits)
-                        if (now != before && dragSide >= 0) glide(dragSide, now)
+                        if (now != before && dragSide >= 0) {
+                            // A tick for each beat line the song lands on.
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                            glide(dragSide, now)
+                        }
                     },
                 )
             },

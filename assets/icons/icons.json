@@ -299,21 +299,30 @@
       "weights": [
         "regular"
       ],
-      "note": "a thin chevron: a page's back button"
+      "scale": {
+        "regular": 1.18
+      },
+      "note": "a thin chevron: a page's back button. Phosphor inks the chevrons at 69% of the size, against 81% for most icons, so they are grown to read as big as the icons beside them"
     },
     {
       "name": "right",
       "code": "e13a",
       "weights": [
         "regular"
-      ]
+      ],
+      "scale": {
+        "regular": 1.18
+      }
     },
     {
       "name": "down",
       "code": "e136",
       "weights": [
         "regular"
-      ]
+      ],
+      "scale": {
+        "regular": 1.18
+      }
     },
     {
       "name": "arrow-up",
@@ -342,6 +351,41 @@
       "weights": [
         "regular"
       ]
+    },
+    {
+      "name": "sidebar-simple",
+      "code": "ec24",
+      "weights": [
+        "regular"
+      ],
+      "note": "a panel with its side divided off: Hide Now playing view"
+    },
+    {
+      "name": "share-network",
+      "code": "e408",
+      "weights": [
+        "regular"
+      ],
+      "scale": {
+        "regular": 0.93
+      },
+      "note": "three dots joined: Share in the transition editor; Phosphor inks it at 88% of the size, against 81% for the undo and redo beside it, so it is shrunk to read as big as them"
+    },
+    {
+      "name": "arrow-u-up-left",
+      "code": "e08a",
+      "weights": [
+        "regular"
+      ],
+      "note": "Undo in the transition editor"
+    },
+    {
+      "name": "arrow-u-up-right",
+      "code": "e08c",
+      "weights": [
+        "regular"
+      ],
+      "note": "Redo in the transition editor"
     },
     {
       "name": "now-playing",
@@ -461,6 +505,14 @@
       ]
     },
     {
+      "name": "seal-check",
+      "code": "e606",
+      "weights": [
+        "fill"
+      ],
+      "note": "a verified mix, after the words of its chip"
+    },
+    {
       "name": "check-circle",
       "code": "e184",
       "weights": [
@@ -494,12 +546,47 @@
       "note": "list-bullets: a list page's songs as rows with their art"
     },
     {
-      "name": "view-compact",
+      "name": "list",
       "code": "e2f0",
       "weights": [
         "regular"
       ],
-      "note": "list: a list page's songs one line each"
+      "note": "three bars: a list page's songs one line each, the top bar's menu"
+    },
+    {
+      "name": "arrow-fat-up",
+      "code": "e52e",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "note": "upvote in a Party's queue"
+    },
+    {
+      "name": "arrow-fat-down",
+      "code": "e518",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "note": "downvote in a Party's queue"
+    },
+    {
+      "name": "users",
+      "code": "e4d6",
+      "weights": [
+        "regular",
+        "fill"
+      ],
+      "note": "two people: the top bar's Friends"
+    },
+    {
+      "name": "users-three",
+      "code": "e68e",
+      "weights": [
+        "regular"
+      ],
+      "note": "three people: a Party"
     },
     {
       "name": "circle",

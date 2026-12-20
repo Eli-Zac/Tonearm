@@ -118,6 +118,11 @@ impl Tonearm {
     /// The queue, the song and the place in it now, as saved or handed to
     /// another device. `state` is the engine's. None with nothing queued.
     pub(crate) fn session_now(&self, state: u32) -> Option<Session> {
+        // While an editor preview plays its pair alone, the queue set aside
+        // is the one to save or hand over, not the pair.
+        if let Some(held) = self.held.lock().unwrap().as_ref() {
+            return Some(held.session.clone());
+        }
         let position_ms = match self.waiting() {
             Some((_, ms)) => ms,
             None if !self.loading.load(Ordering::SeqCst)
