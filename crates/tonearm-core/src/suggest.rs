@@ -136,6 +136,16 @@ pub fn items(page: &Page) -> Vec<Item> {
     items
 }
 
+/// Names as YouTube Music writes them: "A", "A & B", "A, B & C".
+fn artist_line<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    match names.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} & {last}", first.join(", ")),
+        Some((last, _)) => last.to_string(),
+        None => String::new(),
+    }
+}
+
 /// "Artist", "Song • Journey", "Album • Daft Punk": what an item is and
 /// who made it, without the play counts YouTube Music adds.
 pub fn subtitle(item: &Item) -> String {
@@ -166,7 +176,7 @@ pub fn subtitle(item: &Item) -> String {
     let length = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == ':') && p.contains(':');
     // Songs under the top result's artist come without the artist in
     // their line: their artists are still on the item.
-    let named = item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+    let named = artist_line(item.artists.iter().map(|(name, _)| name.as_str()));
     let by = parts
         .iter()
         .copied()
@@ -212,6 +222,14 @@ pub fn save_recent(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artists_are_listed_as_youtube_music_writes_them() {
+        assert_eq!(artist_line(["A"].into_iter()), "A");
+        assert_eq!(artist_line(["A", "B"].into_iter()), "A & B");
+        assert_eq!(artist_line(["A", "B", "C"].into_iter()), "A, B & C");
+        assert_eq!(artist_line([].into_iter()), "");
+    }
 
     #[test]
     fn typed_part_is_bold() {
