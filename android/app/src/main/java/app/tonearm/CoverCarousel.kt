@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -79,10 +80,15 @@ fun CoverCarousel(
     onVideoShown: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val gap = with(LocalDensity.current) { 32.dp.toPx() }
+    val (gap, margin) = with(LocalDensity.current) { 32.dp.toPx() to 8.dp.toPx() }
     var width by remember { mutableIntStateOf(0) }
-    // How far one cover sits from the next: off the screen's edge.
-    val span = width + gap
+    // How far one cover sits from the next: off the screen's edge. A short
+    // screen shrinks the cover narrower than the room, and a span of the
+    // cover's own width then left the neighbours showing at the sides, so it
+    // is measured from the screen, the cover centred on it. Not from where
+    // the box is drawn, which the bass pulse moves every frame.
+    val screen = LocalWindowInfo.current.containerSize.width
+    val span = maxOf(width + gap, (screen + width) / 2f + margin)
     // Where the current cover is, sideways. The others sit a span away.
     // A plain value the finger writes straight into, so the cover keeps up
     // with it frame for frame; slides animate it through `glide`.
