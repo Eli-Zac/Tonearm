@@ -19,8 +19,9 @@ const IDLE: Duration = Duration::from_millis(250);
 const JUMP_MS: f64 = 150.0;
 /// How far each reading pulls the clock towards it.
 const LEAN: f64 = 0.2;
-/// How long a word takes to rise (`SyllableView` in app.slint).
-const RISE_MS: u32 = 350;
+/// How long a sung word takes to settle back down after its end
+/// (`SyllableView` in app.slint).
+const RISE_MS: u32 = 700;
 /// Longer than the tick, so the steps start before the first word does.
 const AHEAD_MS: u32 = 50;
 
@@ -98,7 +99,7 @@ pub(crate) fn singing(lines: &[Line], now: i32) -> bool {
     let now = now.max(0) as u32;
     let within = |words: &[Syllable]| match (words.first(), words.last()) {
         (Some(first), Some(last)) => {
-            let end = last.end.max(last.start + RISE_MS);
+            let end = last.end + RISE_MS;
             (first.start.saturating_sub(AHEAD_MS)..end + AHEAD_MS).contains(&now)
         }
         _ => false,
@@ -133,6 +134,7 @@ mod tests {
         let lines = [timed, whole];
         assert!(!singing(&lines, 500));
         assert!(singing(&lines, 1000) && singing(&lines, 2000));
-        assert!(!singing(&lines, 2500) && !singing(&lines, 6000));
+        assert!(singing(&lines, 2600));
+        assert!(!singing(&lines, 2800) && !singing(&lines, 6000));
     }
 }

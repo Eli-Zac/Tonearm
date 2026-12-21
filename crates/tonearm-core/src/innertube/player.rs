@@ -133,12 +133,53 @@ impl Kind {
     }
 }
 
-/// The clients to ask, in order.
+/// The clients to ask, in order. One whose link was lately cut off
+/// partway goes last.
 fn order(signed_in: bool) -> Vec<Kind> {
-    if signed_in {
+    let mut kinds = if signed_in {
         vec![Kind::Visionos, Kind::TvSamsung, Kind::WebMusic]
     } else {
         vec![Kind::Visionos, Kind::TvSamsung]
+    };
+    let refused = refused_lately();
+    kinds.sort_by_key(|kind| refused.contains(kind));
+    kinds
+}
+
+/// YouTube sometimes cuts every link one client hands out after its first
+/// megabyte, for minutes at a time, while a link checked the moment before
+/// still opened. For that long the client's links come last.
+const REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The client each song's last link came from, newest last, and the clients
+/// whose links were cut off, with when.
+static SERVED: std::sync::Mutex<Vec<(String, Kind)>> = std::sync::Mutex::new(Vec::new());
+static REFUSED: std::sync::Mutex<Vec<(Kind, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+fn served(video_id: &str, kind: Kind) {
+    let mut served = SERVED.lock().unwrap();
+    served.retain(|(id, _)| id != video_id);
+    if served.len() >= 64 {
+        served.remove(0);
+    }
+    served.push((video_id.to_string(), kind));
+}
+
+fn refused_lately() -> Vec<Kind> {
+    let mut refused = REFUSED.lock().unwrap();
+    refused.retain(|(_, at)| at.elapsed() < REFUSED_FOR);
+    refused.iter().map(|(kind, _)| *kind).collect()
+}
+
+/// A song's link stopped playing partway: its client's links come last for
+/// a while, so the next resolve, of this song or any, goes to another.
+pub fn link_refused(video_id: &str) {
+    let kind = SERVED.lock().unwrap().iter().find(|(id, _)| id == video_id).map(|(_, kind)| *kind);
+    if let Some(kind) = kind {
+        crate::audio::note(&format!("stream for {video_id}: {} link refused, its links go last for now", kind.label()));
+        let mut refused = REFUSED.lock().unwrap();
+        refused.retain(|(k, _)| *k != kind);
+        refused.push((kind, std::time::Instant::now()));
     }
 }
 
@@ -237,7 +278,8 @@ fn attempt(
     })?;
     let headers = vec![("User-Agent".to_string(), kind.user_agent().to_string())];
     verify(http, &url, &headers)?;
-    eprintln!("stream for {video_id}: {} link", kind.label());
+    crate::audio::note(&format!("stream for {video_id}: {} link", kind.label()));
+    served(video_id, kind);
     Ok(Stream {
         url,
         duration,
@@ -586,6 +628,16 @@ fn query_set(url: &str, name: &str, value: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_client_whose_link_was_cut_off_goes_last() {
+        served("cut-off-song", Kind::Visionos);
+        link_refused("cut-off-song");
+        assert_eq!(order(true), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
+        assert_eq!(order(false), [Kind::TvSamsung, Kind::Visionos]);
+        REFUSED.lock().unwrap().clear();
+        assert_eq!(order(false), [Kind::Visionos, Kind::TvSamsung]);
+    }
 
     fn fixture(name: &str) -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

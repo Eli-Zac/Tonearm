@@ -16,6 +16,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const CHUNK: u64 = 512 * 1024;
+/// How many fresh links one download may ask for after refusals.
+const RELINKS: u32 = 3;
 /// Answers in a row that come short of the song with no error before the
 /// download gives up on the link.
 const SHORT_TRIES: u32 = 5;
@@ -37,7 +39,7 @@ pub fn set_note(write: fn(&str)) {
     let _ = NOTE.set(write);
 }
 
-fn note(text: &str) {
+pub(crate) fn note(text: &str) {
     match NOTE.get() {
         Some(write) => write(text),
         None => eprintln!("{text}"),
@@ -135,6 +137,9 @@ pub struct Status {
     /// once the old song reaches the mix, and stands still while paused.
     pub mix_length_ms: AtomicU64,
     pub mix_elapsed_ms: AtomicU64,
+    /// Which song the mix under way lets through loudest, and how changed
+    /// (`mix::Heard::unpack`). Zero when none is.
+    pub mix_heard: AtomicU64,
     pub error: Mutex<String>,
 }
 
@@ -1055,6 +1060,9 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
         status
             .mix_elapsed_ms
             .store(p.monitor.mix_elapsed_ms.load(Ordering::Relaxed), Ordering::SeqCst);
+        status
+            .mix_heard
+            .store(p.monitor.mix_heard.load(Ordering::Relaxed), Ordering::SeqCst);
         if p.out.empty() && status.state.load(Ordering::SeqCst) == PLAYING {
             status.state.store(ENDED, Ordering::SeqCst);
         }
@@ -1427,6 +1435,12 @@ impl HttpSource {
 fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<(), String> {
     let http = crate::innertube::agent(Duration::from_secs(20));
     let mut short = 0;
+    let (mut url, mut headers) = (url.to_string(), headers.to_vec());
+    // A link YouTube stops serving partway (often at its first megabyte) is
+    // swapped for a fresh one, from another client, and the song carries on
+    // from the same byte. A few times at most, so a song YouTube won't play
+    // at all still fails.
+    let mut relinks = 0;
     loop {
         if shared.stopped() {
             return Ok(());
@@ -1448,14 +1462,14 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         // where to carry on, after a dropped connection too.
         let offset = shared.buffer.lock().unwrap().data.len() as u64;
         let range = format!("bytes={offset}-{}", offset + CHUNK - 1);
-        let mut request = http.get(url).set("Range", &range);
+        let mut request = http.get(&url).set("Range", &range);
         if !headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("User-Agent"))
         {
             request = request.set("User-Agent", crate::innertube::USER_AGENT);
         }
-        for (key, value) in headers {
+        for (key, value) in &headers {
             request = request.set(key, value);
         }
         let response = match request.call() {
@@ -1481,8 +1495,17 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
                 continue;
             }
             Err(e) => {
+                let refused = matches!(e, ureq::Error::Status(403, _));
                 let e = stream_error(e);
                 note(&format!("audio download: {e} at {offset} bytes"));
+                if refused && offset > 0 && relinks < RELINKS && !shared.stopped() {
+                    relinks += 1;
+                    if let Some(fresh) = crate::resolver::relink(&url) {
+                        note(&format!("audio download: carrying on from {offset} bytes with a fresh link"));
+                        (url, headers) = (fresh.url, fresh.headers);
+                        continue;
+                    }
+                }
                 return Err(e);
             }
         };

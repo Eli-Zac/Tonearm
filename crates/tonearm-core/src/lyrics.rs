@@ -100,10 +100,52 @@ pub struct Query<'a> {
     pub video: bool,
 }
 
-/// The song's lyrics from the first source that has them. Synced ones also
-/// tell automix when someone sings (`vocals::learn`), so mixes keep off it.
+/// Lyrics found this run, newest last, kept by video id so a song's come at
+/// once: looked up ahead while the song before plays, or played again. A
+/// song being looked up has its slot already, so a second ask waits for the
+/// first rather than asking the sources again.
+type Slot = std::sync::Arc<std::sync::OnceLock<Option<Lyrics>>>;
+static FOUND: std::sync::Mutex<Vec<(String, Slot)>> = std::sync::Mutex::new(Vec::new());
+const KEPT: usize = 40;
+
+/// The lyrics already found for a song, without asking anyone.
+pub fn cached(video_id: &str) -> Option<Lyrics> {
+    let found = FOUND.lock().unwrap();
+    found.iter().find(|(id, _)| id == video_id).and_then(|(_, slot)| slot.get().cloned().flatten())
+}
+
+/// The song's lyrics from the first source that has them, or from those
+/// found already. Blocks; run it ahead for the next song so its lyrics are
+/// there when it starts. None is not kept: the next ask tries again.
 pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
-    let found = fetch_from_sources(client, q);
+    if q.video_id.is_empty() {
+        return look_up(client, q);
+    }
+    let slot = {
+        let mut found = FOUND.lock().unwrap();
+        match found.iter().find(|(id, _)| id == q.video_id) {
+            Some((_, slot)) => slot.clone(),
+            None => {
+                if found.len() >= KEPT {
+                    found.remove(0);
+                }
+                let slot = Slot::default();
+                found.push((q.video_id.to_string(), slot.clone()));
+                slot
+            }
+        }
+    };
+    let lyrics = slot.get_or_init(|| look_up(client, q)).clone();
+    if lyrics.is_none() {
+        FOUND.lock().unwrap().retain(|(_, kept)| !std::sync::Arc::ptr_eq(kept, &slot));
+    }
+    lyrics
+}
+
+/// Synced lyrics also tell automix when someone sings (`vocals::learn`),
+/// so mixes keep off it.
+fn look_up(client: &Client, q: &Query) -> Option<Lyrics> {
+    let found = fetch_from_sources(client, q).filter(|found| !found.lines.is_empty());
     if let Some(lyrics) = &found {
         crate::vocals::learn(q.video_id, lyrics);
     }

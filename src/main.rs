@@ -573,12 +573,18 @@ fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
             if n > 0 && syllables[n - 1].text.ends_with(' ') {
                 word_start = s.start as i32;
             }
+            let word_end = syllables[n..]
+                .iter()
+                .find(|s| s.text.ends_with(' '))
+                .or(syllables.last())
+                .map_or(s.end, |s| s.end) as i32;
             SyllableData {
                 text: s.text.trim_end().into(),
                 start: s.start as i32,
                 end: s.end as i32,
                 space: s.text.ends_with(' ') && n < last,
                 word_start,
+                word_end,
             }
         })
         .collect();
@@ -693,6 +699,8 @@ struct Outgoing {
     /// A mix (with the mix animation), not a plain crossfade: Now playing's
     /// status on a Connect remote says Mixing.
     mix: bool,
+    /// The tempo and key of the song going out and the one coming in.
+    songs: (Option<tonearm_core::library::Summary>, Option<tonearm_core::library::Summary>),
 }
 
 struct App {
@@ -1060,6 +1068,19 @@ fn canvas_keys(s: &services::Settings) -> canvas::Keys {
     }
 }
 
+
+/// A song's lyrics, from those found already or the sources. Blocks.
+fn find_lyrics(client: &innertube::Client, item: &Item) -> Option<lyrics::Lyrics> {
+    let (artist, seconds) = credits(item);
+    let query = lyrics::Query {
+        video_id: item.video_id.as_deref().unwrap_or(""),
+        title: &item.title,
+        artist: &artist,
+        seconds,
+        video: innertube::wide_art(item),
+    };
+    lyrics::fetch(client, &query)
+}
 
 fn credits(item: &Item) -> (String, f32) {
     let (artist, _, seconds) = credits_with_album(item);
@@ -6326,10 +6347,13 @@ impl App {
         self.wide.borrow_mut().take();
         ui.set_wide_motion_on(false);
         let seconds = plan.length as f32;
-        let video_id = {
+        let (video_id, next_id) = {
             let player = self.player.borrow();
-            player.queue.current().and_then(|i| i.video_id.clone()).unwrap_or_default()
+            let id = |item: Option<&Item>| item.and_then(|i| i.video_id.clone()).unwrap_or_default();
+            (id(player.queue.current()), id(player.queue.items().get(index)))
         };
+        let found = tonearm_core::library::summaries(&[video_id.clone(), next_id.clone()]);
+        let songs = (found.get(&video_id).copied(), found.get(&next_id).copied());
         self.moved_on(index, duration, |app, generation| {
             app.audio.crossfade(token, generation, plan);
         });
@@ -6344,6 +6368,7 @@ impl App {
             started: Instant::now(),
             until: Instant::now() + Duration::from_secs_f32(seconds),
             mix: show_mix,
+            songs,
         });
         self.ui.set_fade_motion_on(motion_on);
         // The mix animation is for mixes. A plain crossfade just fades.
@@ -6450,6 +6475,15 @@ impl App {
         let Some(video_id) = next else {
             return;
         };
+        // Its lyrics too, so they show as it starts. Not a video's: lining
+        // those up fetches the video and its song whole.
+        let song = self.player.borrow().queue.items().get(next_index).cloned();
+        if let Some(song) = song.filter(|song| !innertube::wide_art(song)) {
+            let client = self.client.clone();
+            self.api.run(move || {
+                find_lyrics(&client, &song);
+            });
+        }
         self.look_up_loudness(&video_id);
         if offline::cache_limit_mb() > 0 {
             self.cache_ahead(video_id);
@@ -7229,15 +7263,7 @@ impl App {
         let client = self.client.clone();
         let video = innertube::wide_art(&item);
         let job = move || {
-            let (artist, seconds) = credits(&item);
-            let query = lyrics::Query {
-                video_id: item.video_id.as_deref().unwrap_or(""),
-                title: &item.title,
-                artist: &artist,
-                seconds,
-                video,
-            };
-            let found = lyrics::fetch(&client, &query);
+            let found = find_lyrics(&client, &item);
             on_ui(move |app| {
                 app.show_lyrics(generation, found);
                 app.translate_lyrics();

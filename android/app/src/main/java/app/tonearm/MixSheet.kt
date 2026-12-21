@@ -224,10 +224,14 @@ fun MixSheet(
         previewAt = -1f
     }
 
-    // Leaving the editor ends its preview, as on the desktop, and puts the
-    // queue back as it was.
+    // Leaving the editor ends a preview it played, as on the desktop, and
+    // puts the queue back as it was. One already playing when it opened
+    // (from a list's play button) plays on.
+    var playedHere by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
-        onDispose { Prefs.scope.launch(Dispatchers.IO) { runCatching { core.endMixPreview() } } }
+        onDispose {
+            if (playedHere) Prefs.scope.launch(Dispatchers.IO) { runCatching { core.endMixPreview() } }
+        }
     }
 
     // Leaving with changes not saved asks first, as the desktop does: by the
@@ -261,6 +265,7 @@ fun MixSheet(
         settings = next
         data = withContext(Dispatchers.IO) { core.mixEditorView(from, to, next) }
         if (previewing) {
+            playedHere = true
             withContext(Dispatchers.IO) { core.previewTransition(from, to, next, emptyList()) }
         }
     }
@@ -467,6 +472,7 @@ fun MixSheet(
                                         previewing = false
                                     } else {
                                         starting = true
+                                        playedHere = true
                                         withContext(Dispatchers.IO) { core.previewTransition(from, to, current, emptyList()) }
                                         previewing = true
                                     }

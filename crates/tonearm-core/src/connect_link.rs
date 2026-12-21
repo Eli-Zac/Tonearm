@@ -778,6 +778,10 @@ impl Link {
                     todo.push(Todo::Released);
                 }
                 Event::CarryOn => todo.push(Todo::CarryOn { play: self.giving_up.take() == Some(true) }),
+                // The server's own limits say nothing the user can act on.
+                Event::Refused(message) if message == "slow down" || message == "message too large" => {
+                    crate::audio::note(&format!("Tonearm Connect refused a message: {message}"));
+                }
                 Event::Refused(message) => {
                     let mut letters = message.chars();
                     let message = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or(message);

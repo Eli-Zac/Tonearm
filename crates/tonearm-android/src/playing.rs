@@ -491,6 +491,13 @@ impl Tonearm {
     }
 
     fn mix_into(&self, token: u64, index: usize, plan: tonearm_core::mix::Transition, show_mix: bool) {
+        let ids = {
+            let queue = self.queue.lock().unwrap();
+            let id = |song: Option<&crate::Song>| song.map(|s| s.video_id.clone()).unwrap_or_default();
+            [id(queue.current()), id(queue.items().get(index))]
+        };
+        let found = tonearm_core::library::summaries(&ids);
+        let songs = (found.get(&ids[0]).copied(), found.get(&ids[1]).copied());
         let generation = self.move_on(index);
         let length_ms = (plan.length * 1000.0).max(0.0) as u64;
         *self.mixing.lock().unwrap() =
@@ -499,6 +506,7 @@ impl Tonearm {
                 started: std::time::Instant::now(),
                 length_ms,
                 animate: show_mix,
+                songs,
             });
         self.audio.crossfade(token, generation, plan);
     }

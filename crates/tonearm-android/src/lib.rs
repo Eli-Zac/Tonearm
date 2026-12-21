@@ -205,8 +205,6 @@ pub struct Tonearm {
     /// Songs `top_up` added past the end of the list played, so Now playing
     /// says "Based on" the list once one of them plays, not "Playing from".
     topped: Mutex<std::collections::HashSet<String>>,
-    /// Lyrics found, by video id, so going back to a song doesn't ask again.
-    lyrics: Mutex<HashMap<String, tonearm_core::lyrics::Lyrics>>,
     /// Lyrics machine translated, by video id and language.
     translated: Mutex<HashMap<(String, String), Lyrics>>,
     /// Whether songs are liked, by video id, as last read or set.
@@ -307,6 +305,8 @@ pub(crate) struct MixShown {
     /// A mix proper, with Now playing's mix animation; else an Automix
     /// crossfade, which only says Mixing.
     pub animate: bool,
+    /// The tempo and key of the song going out and the one coming in.
+    pub songs: (Option<tonearm_core::library::Summary>, Option<tonearm_core::library::Summary>),
 }
 
 /// A mix under way, as `mix_shown` reports it.
@@ -373,7 +373,6 @@ impl Tonearm {
             spotify: Default::default(),
             topped_for: Mutex::new(String::new()),
             topped: Mutex::default(),
-            lyrics: Mutex::new(HashMap::new()),
             liked: Mutex::new(HashMap::new()),
             seek_hold: audio::SeekHold::default(),
             play_hold: audio::PlayHold::default(),
@@ -632,7 +631,7 @@ impl Tonearm {
         if let Some(done) = self.translated.lock().unwrap().get(&key) {
             return Some(done.clone());
         }
-        let mut found = self.lyrics.lock().unwrap().get(&video_id).cloned()?;
+        let mut found = tonearm_core::lyrics::cached(&video_id)?;
         let missing = tonearm_core::lyrics::official_translations(&mut found.lines, target);
         if missing.is_empty() || !tonearm_core::lyrics::translate_missing(&mut found.lines, &missing, target) {
             return None;
@@ -1437,10 +1436,10 @@ fn repeat_mode(repeat: Repeat) -> RepeatMode {
 }
 
 impl Tonearm {
-    /// The core's lyrics for a song, cached by video id.
+    /// The core's lyrics for a song, kept by the core once found.
     fn core_lyrics(&self, video_id: String, title: String, artist: String, seconds: f32) -> Option<tonearm_core::lyrics::Lyrics> {
-        if let Some(found) = self.lyrics.lock().unwrap().get(&video_id) {
-            return Some(found.clone());
+        if let Some(found) = tonearm_core::lyrics::cached(&video_id) {
+            return Some(found);
         }
         // The queue's own name for the song wins: the app's can still be
         // the last song's for a moment as the next one comes on, which
@@ -1476,17 +1475,7 @@ impl Tonearm {
             seconds,
             video,
         };
-        let found = tonearm_core::lyrics::fetch(&self.client, &query)?;
-        if found.lines.is_empty() {
-            return None;
-        }
-        let mut cache = self.lyrics.lock().unwrap();
-        // A few dozen songs is plenty to go back through.
-        if cache.len() >= 40 {
-            cache.clear();
-        }
-        cache.insert(video_id, found.clone());
-        Some(found)
+        tonearm_core::lyrics::fetch(&self.client, &query)
     }
 
     /// Searches and finds links as the cookie's owner. False when it isn't
@@ -1983,7 +1972,8 @@ impl Tonearm {
     /// `prefetch_next` does: the next song fetched whole into the song
     /// cache, so it starts at once and plays on through a dropped
     /// connection, and the one after it given its stream link. With the
-    /// cache off, the next song gets its link only.
+    /// cache off, the next song gets its link only. The next song's lyrics
+    /// are found too, so they show as it starts.
     fn ready_next(self: &Arc<Self>) {
         let (playing, next, after) = {
             let queue = self.queue.lock().unwrap();
@@ -2000,6 +1990,13 @@ impl Tonearm {
         offline::keep_ahead(&keep);
         tonearm_core::analysis::keep_soon(&keep);
         let resolver = self.resolver.clone();
+        if let Some(song) = next.as_deref().and_then(|id| self.queue.lock().unwrap().items().iter().find(|s| s.video_id == id).cloned()).filter(|s| !s.is_video) {
+            // Not a video's: lining those up fetches the video and its song whole.
+            let me = self.clone();
+            let _ = std::thread::Builder::new().name("next-lyrics".into()).spawn(move || {
+                me.core_lyrics(song.video_id, song.title, song.artist, 0.0);
+            });
+        }
         std::thread::Builder::new()
             .name("ready-next".into())
             .spawn(move || {

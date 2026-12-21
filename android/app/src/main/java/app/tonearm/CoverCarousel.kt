@@ -78,6 +78,8 @@ fun CoverCarousel(
     video: uniffi.tonearm_android.VideoStream? = null,
     onVideoFailed: () -> Unit = {},
     onVideoShown: () -> Unit = {},
+    /** Told when a mix's pair animation starts and ends. */
+    onMixing: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val (gap, margin) = with(LocalDensity.current) { 32.dp.toPx() to 8.dp.toPx() }
@@ -121,6 +123,8 @@ fun CoverCarousel(
     var mixFrom by remember { mutableStateOf<CoverSong?>(null) }
     var mixLength by remember { mutableFloatStateOf(0f) }
     var mixElapsed by remember { mutableFloatStateOf(0f) }
+    val mixing = mixFrom != null
+    LaunchedEffect(mixing) { onMixing(mixing) }
 
     // A new song: the old cover goes, the new one comes in a span beyond
     // it, from wherever the old one was.
@@ -172,6 +176,9 @@ fun CoverCarousel(
             currentIndex = now
             before = null
             after = null
+            // Before the pair shows, so its first frame isn't drawn where
+            // the last mix ended.
+            mixElapsed = mix.elapsedMs.toFloat()
             mixFrom = old
             mixLength = mix.lengthMs.toFloat()
             try {

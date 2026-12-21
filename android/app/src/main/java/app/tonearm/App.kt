@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -763,9 +764,16 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
+        // The app drops its media controller in the background and builds
+        // a new one on coming back: an open Now Playing (and queue) then
+        // reappears where it was, not sliding up as if just opened.
+        val ready = now != null && controller != null
+        var rebuilt by remember { mutableStateOf(false) }
+        SideEffect { if (!ready && nowPlayingOpen) rebuilt = true }
+        LaunchedEffect(nowPlayingOpen) { if (!nowPlayingOpen) rebuilt = false }
         AnimatedVisibility(
-            visible = nowPlayingOpen && now != null && controller != null,
-            enter = slideInVertically { it },
+            visible = nowPlayingOpen && ready,
+            enter = if (rebuilt) EnterTransition.None else slideInVertically { it },
             // Swiped away, it has slid off already: gone at once, so a tap
             // on the mini-player straight after opens a fresh one.
             exit = if (swipedAway) ExitTransition.None else slideOutVertically { it },
@@ -797,8 +805,8 @@ fun App(core: Core, controller: MediaController?) {
         // button is, and goes with a swipe down, the X or the player strip.
         // Under the song menus, which a long press in it opens.
         AnimatedVisibility(
-            visible = queueOpen && nowPlayingOpen && now != null && controller != null,
-            enter = slideInVertically(tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it },
+            visible = queueOpen && nowPlayingOpen && ready,
+            enter = if (rebuilt) EnterTransition.None else slideInVertically(tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it },
             exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it },
         ) {
             if (now != null && controller != null) {

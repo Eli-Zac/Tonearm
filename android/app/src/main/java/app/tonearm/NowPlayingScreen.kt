@@ -314,7 +314,10 @@ fun NowPlayingScreen(
                         VideoScreen.open = false
                     }
                 }
-                val wide = !videoFailed && ((videoComing && !(videoLooked && video == null)) || (showVideo != null && videoShown))
+                // A mix into a video keeps the square until it ends, for
+                // the pair of covers it shows.
+                var mixing by remember { mutableStateOf(false) }
+                val wide = !mixing && !videoFailed && ((videoComing && !(videoLooked && video == null)) || (showVideo != null && videoShown))
                 val wideT by animateFloatAsState(
                     if (wide) 1f else 0f,
                     tween(450, easing = FastOutSlowInEasing),
@@ -354,17 +357,21 @@ fun NowPlayingScreen(
                             video = showVideo,
                             onVideoFailed = { videoFailed = true },
                             onVideoShown = { videoShown = true },
+                            onMixing = { mixing = it },
                         )
                         // A few lines from where the song is, under the cover,
                         // as on the desktop. Tap them for the lyrics.
                         // The room is kept from the start, with bars standing
                         // in while they load, so the cover never shifts.
                         Spacer(Modifier.height(20.dp))
-                        when (val state = lyrics) {
-                            is LyricsState.Found ->
-                                LyricsPreview(state.lyrics, time, height = lyricsHeight, felt = panel == Panel.Cover, onOpen = { onPanel(Panel.Lyrics) })
-                            LyricsState.Loading -> LyricsSkeleton(lyricsHeight)
-                            else -> Spacer(Modifier.height(lyricsHeight))
+                        androidx.compose.animation.AnimatedContent(lyrics, transitionSpec = { lyricsSwap() }, label = "lyrics") { state ->
+                            val shownTime = heldWhileLeaving(time, transition.targetState == androidx.compose.animation.EnterExitState.PostExit)
+                            when (state) {
+                                is LyricsState.Found ->
+                                    LyricsPreview(state.lyrics, shownTime, height = lyricsHeight, felt = panel == Panel.Cover, onOpen = { onPanel(Panel.Lyrics) })
+                                LyricsState.Loading -> LyricsSkeleton(lyricsHeight)
+                                else -> Spacer(Modifier.height(lyricsHeight))
+                            }
                         }
                     }
                 }
@@ -891,7 +898,34 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
                     },
                 ),
         )
+        if (shown == "Mixing") MixHeard()
         }
+    }
+}
+
+/** The tempo and key heard as a mix moves them, beside Mixing, each digit
+ *  rolling to the next. */
+@Composable
+private fun MixHeard() {
+    val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
+    var heard by remember { mutableStateOf<uniffi.tonearm_android.SongTempo?>(null) }
+    LaunchedEffect(core) {
+        while (true) {
+            // A moment with no reading keeps the last: the line says Mixing
+            // until the mix ends, and this with it.
+            withContext(Dispatchers.IO) { runCatching { core.mixHeard() }.getOrNull() }?.let { heard = it }
+            delay(100)
+        }
+    }
+    val now = heard ?: return
+    val tempo = now.bpm.removePrefix("~").toFloatOrNull() ?: return
+    Bullet(12.sp)
+    if (now.bpm.startsWith("~")) Text("~", color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    Odometer(tempo, 1, Tonearm.dim, 12.sp, FontWeight.SemiBold)
+    Text(" BPM", color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    if (now.key.isNotEmpty()) {
+        Spacer(Modifier.width(6.dp))
+        RollingText(now.key, Tonearm.dim, 12.sp, FontWeight.SemiBold)
     }
 }
 

@@ -104,7 +104,57 @@ pub fn default() -> Option<Box<dyn Resolver>> {
         return Some(Box::new(Fixed(url)));
     }
     forget_yt_dlp();
-    Some(Box::new(Cached::new(Box::new(Native::new()))))
+    let cached = std::sync::Arc::new(Cached::new(Box::new(Native::new())));
+    *LIVE.lock().unwrap() = std::sync::Arc::downgrade(&cached);
+    Some(Box::new(cached))
+}
+
+impl<T: Resolver + ?Sized> Resolver for std::sync::Arc<T> {
+    fn resolve(&self, video_id: &str) -> Result<Stream, String> {
+        (**self).resolve(video_id)
+    }
+    fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
+        (**self).resolve_video(video_id, plain)
+    }
+    fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
+        (**self).resolve_video_up_to(video_id, max_height)
+    }
+    fn prefetch(&self, video_id: &str) {
+        (**self).prefetch(video_id)
+    }
+    fn set_cookie(&self, cookie: Option<String>) {
+        (**self).set_cookie(cookie)
+    }
+    fn forget(&self, video_id: &str) {
+        (**self).forget(video_id)
+    }
+}
+
+/// The app's resolver, for a download to get a fresh link from.
+static LIVE: Mutex<std::sync::Weak<Cached>> = Mutex::new(std::sync::Weak::new());
+
+/// The song each audio link handed out lately is for, newest last.
+static LINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn handed_out(url: &str, video_id: &str) {
+    let mut links = LINKS.lock().unwrap();
+    if links.iter().any(|(u, _)| u == url) {
+        return;
+    }
+    if links.len() >= 64 {
+        links.remove(0);
+    }
+    links.push((url.to_string(), video_id.to_string()));
+}
+
+/// A fresh audio link for the song `url` was handed out for, after YouTube
+/// stopped serving `url` partway: the refusing client's links go last (see
+/// [`Resolver::forget`]), so it comes from another. Blocks.
+pub fn relink(url: &str) -> Option<Stream> {
+    let id = LINKS.lock().unwrap().iter().rev().find(|(u, _)| u == url).map(|(_, id)| id.clone())?;
+    let resolver = LIVE.lock().unwrap().upgrade()?;
+    resolver.forget(&id);
+    resolver.resolve(&id).ok().filter(|fresh| fresh.url != url)
 }
 
 /// Deletes what the yt-dlp fallback of older versions kept in the local
@@ -192,6 +242,10 @@ impl Resolver for Native {
 
     fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
         self.attempt(video_id, Want::Video { max_height }).map_err(|miss| format!("No video for this track: {miss}"))
+    }
+
+    fn forget(&self, video_id: &str) {
+        crate::innertube::player::link_refused(video_id);
     }
 
     fn set_cookie(&self, cookie: Option<String>) {
@@ -295,7 +349,9 @@ fn fingerprint(cookie: &str) -> u64 {
 
 impl Resolver for Cached {
     fn resolve(&self, video_id: &str) -> Result<Stream, String> {
-        self.fetch(video_id)
+        let stream = self.fetch(video_id)?;
+        handed_out(&stream.url, video_id);
+        Ok(stream)
     }
 
     fn prefetch(&self, video_id: &str) {
@@ -332,6 +388,8 @@ impl Resolver for Cached {
         state.ready.retain(|key, _| key.strip_prefix("audio").and_then(|k| k.split_once(':')).map_or(true, |(_, id)| id != video_id));
         state.ready.remove(&format!("video:{video_id}"));
         state.ready.remove(&format!("plain:{video_id}"));
+        drop(state);
+        self.inner.forget(video_id);
     }
 }
 

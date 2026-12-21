@@ -426,6 +426,25 @@ impl Summary {
         };
         (bpm, self.key.filter(|_| self.key_confidence >= 0.4).map(crate::analysis::camelot).unwrap_or_default())
     }
+
+    /// The tempo and key as heard while a mix changes the song: its tempo
+    /// times `tempo` to a tenth, as a mix moves it by less than a beat a
+    /// minute, and its key moved by `pitch` to the nearest semitone.
+    pub fn heard(&self, tempo: f64, pitch: f64) -> (String, String) {
+        let semitones = (12.0 * pitch.log2()).round() as i32;
+        let key = self.key.map(|key| {
+            let (tonic, minor) = (key % 12, key >= 12);
+            (tonic as i32 + semitones).rem_euclid(12) as u8 + if minor { 12 } else { 0 }
+        });
+        let (_, key) = Summary { key, ..*self }.shown();
+        let bpm = self.bpm as f64 * tempo;
+        let bpm = match (self.bpm > 0.0, self.steady) {
+            (true, true) => format!("{bpm:.1}"),
+            (true, false) => format!("~{bpm:.1}"),
+            _ => String::new(),
+        };
+        (bpm, key)
+    }
 }
 
 /// The tempo and key of each of `video_ids` that has an analysis.
@@ -880,6 +899,17 @@ fn write_playlist_mix(playlist_id: &str, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mix_moves_the_heard_tempo_and_key() {
+        // A minor (8A) at 128.
+        let song = Summary { bpm: 128.0, steady: true, key: Some(21), key_confidence: 0.9 };
+        assert_eq!(song.heard(1.0, 1.0), ("128.0".to_string(), "8A".to_string()));
+        // A semitone up is seven steps round the wheel.
+        let up = 2f64.powf(1.0 / 12.0);
+        assert_eq!(song.heard(up, up), ("135.6".to_string(), "3A".to_string()));
+        assert_eq!(song.heard(up, 1.0), ("135.6".to_string(), "8A".to_string()));
+    }
 
     #[test]
     fn migrations_run_once_and_in_order() {

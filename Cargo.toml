@@ -67,13 +67,15 @@ opt-level = 2
 opt-level = 2
 
 # Quick optimized builds for local work. Skips the slow whole program
-# optimization that the release profile does.
+# optimization that the release profile does. Unwinds as tests must, so a
+# test run reuses the build's crates instead of compiling the UI again.
 [profile.fast]
 inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
 strip = false
+panic = "unwind"
 
 # LAME for shared transitions, with a fix to build it on Windows for Android
 # (third_party/mp3lame-sys/README.md).

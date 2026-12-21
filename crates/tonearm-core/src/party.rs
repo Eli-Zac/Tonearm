@@ -387,16 +387,27 @@ pub fn move_places(args: &Value, index: usize, len: usize, is_at: impl Fn(usize,
 /// missed a message catches up.
 pub const STATE_EVERY: Duration = Duration::from_secs(15);
 
+/// The least time between two states: a state changing every moment goes
+/// at most four times a second, under the server's 50 messages in 10 s.
+const STATE_GAP: Duration = Duration::from_millis(250);
+
+/// More states than this in 10 s is more than playing ever makes: the log
+/// then says what keeps changing.
+const BUSY: usize = 20;
+
 /// Decides when a host sends its state: when anything other than the place
 /// in the song changed, when the place jumped (a seek), and every
-/// [`STATE_EVERY`] anyway. The place moving on as the song plays is no
-/// change: guests run their own clock between states.
+/// [`STATE_EVERY`] anyway, never sooner than [`STATE_GAP`] after the last.
+/// The place moving on as the song plays is no change: guests run their
+/// own clock between states.
 #[derive(Default)]
 pub struct Pacer {
     key: String,
     position: u64,
     playing: bool,
     sent_at: Option<Instant>,
+    last: Value,
+    recent: std::collections::VecDeque<Instant>,
 }
 
 impl Pacer {
@@ -411,12 +422,14 @@ impl Pacer {
         let position = state["position_ms"].as_u64().unwrap_or(0);
         let due = match self.sent_at {
             None => true,
+            Some(at) if at.elapsed() < STATE_GAP => false,
             Some(at) => {
                 let expected = if self.playing { self.position + at.elapsed().as_millis() as u64 } else { self.position };
                 key != self.key || at.elapsed() >= STATE_EVERY || position.abs_diff(expected) > 2000
             }
         };
         if due {
+            self.note_busy(state);
             self.key = key;
             self.position = position;
             self.playing = state["playing"].as_bool().unwrap_or(false);
@@ -428,6 +441,22 @@ impl Pacer {
     /// Sends the next state whatever it is, as after reconnecting.
     pub fn reset(&mut self) {
         self.sent_at = None;
+    }
+
+    /// Counts the states sent, and past [`BUSY`] in 10 s logs which of
+    /// their fields changed since the last.
+    fn note_busy(&mut self, state: &Value) {
+        let now = Instant::now();
+        self.recent.retain(|at| now.duration_since(*at) < Duration::from_secs(10));
+        self.recent.push_back(now);
+        if self.recent.len() > BUSY {
+            let changed: Vec<&str> = match (state.as_object(), self.last.as_object()) {
+                (Some(new), Some(old)) => new.keys().filter(|k| new.get(*k) != old.get(*k)).map(String::as_str).collect(),
+                _ => vec!["all"],
+            };
+            crate::audio::note(&format!("state sent {} times in 10 s, changed: {}", self.recent.len(), changed.join(", ")));
+        }
+        self.last = state.clone();
     }
 }
 
@@ -1002,12 +1031,16 @@ mod tests {
     fn the_host_sends_changes_and_seeks_not_the_song_playing_on() {
         let mut pacer = Pacer::default();
         let state = |title: &str, position: u64| json!({"song": {"title": title}, "playing": true, "position_ms": position, "at": 1});
+        let later = |pacer: &mut Pacer| pacer.sent_at = pacer.sent_at.map(|at| at - STATE_GAP);
         assert!(pacer.due(&state("A", 1000)));
+        later(&mut pacer);
         // Played on a little: no news.
         assert!(!pacer.due(&state("A", 1100)));
         // Seeked well ahead.
         assert!(pacer.due(&state("A", 60_000)));
-        // Another song.
+        // Another song at once waits out the gap, then goes.
+        assert!(!pacer.due(&state("B", 0)));
+        later(&mut pacer);
         assert!(pacer.due(&state("B", 0)));
         pacer.reset();
         assert!(pacer.due(&state("B", 0)));

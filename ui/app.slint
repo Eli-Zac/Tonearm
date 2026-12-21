@@ -677,8 +677,10 @@ export struct SyllableData {
     start: int,
     end: int,
     space: bool,
-    // When the word it is part of starts, which a click on it plays from.
+    // When the word it is part of starts, which a click on it plays from,
+    // and ends: the word lifts as one.
     word-start: int,
+    word-end: int,
 }
 
 export struct LyricRow {
@@ -761,6 +763,112 @@ component ArtGlyph inherits Icon {
 // An icon beside a label of `label-size`, centred in the same height: its
 // glyph's middle meets the middle of the label's capitals on the pixel
 // grid, which two boxes merely centred alike miss by up to a pixel.
+// Parts one thing from the next on a line, as a title and its artist are.
+component Bullet inherits Text {
+    text: "\u{2022}";
+    color: Theme.dim;
+    vertical-alignment: center;
+}
+
+// One character that rolls to its next, up or down, as a counter's digit
+// turns. Its width follows the character in.
+component RollChar inherits Rectangle {
+    in property <string> char;
+    in property <bool> up: true;
+    in property <length> font-size: 12px;
+    in property <int> font-weight: 600;
+    in property <brush> tint: Theme.dim;
+    property <string> old;
+    property <string> now;
+    property <int> turns;
+    property <float> roll: root.turns;
+    animate roll { duration: 420ms; easing: cubic-bezier(0.45, 0, 0.2, 1); }
+    // 0 as the change starts, 1 once the new character is in place.
+    property <float> along: 1 - (root.turns - root.roll);
+    property <length> wide: now-text.preferred-width;
+    animate wide { duration: 420ms; easing: cubic-bezier(0.45, 0, 0.2, 1); }
+    init => { root.now = root.char; }
+    changed char => {
+        root.old = root.now;
+        root.now = root.char;
+        root.turns += 1;
+    }
+    preferred-width: root.wide;
+    clip: true;
+    Text {
+        x: 0;
+        y: (root.up ? -1 : 1) * root.along * root.height;
+        height: root.height;
+        text: root.old;
+        opacity: 1 - root.along;
+        visible: root.along < 1;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.tint;
+        vertical-alignment: center;
+        transform-rotation: 0.01deg;
+    }
+    now-text := Text {
+        x: 0;
+        y: (root.up ? 1 : -1) * (1 - root.along) * root.height;
+        height: root.height;
+        text: root.now;
+        opacity: root.along;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.tint;
+        vertical-alignment: center;
+        transform-rotation: 0.01deg;
+    }
+}
+
+// One wheel of a number that turns as an odometer's does, at `turns` steps
+// of its own digit (the last digit of the count). It eases there, and
+// shows at most one turn of a long way: a jump of many steps rolls its
+// last ten and settles, never a blur.
+component OdoDigit inherits Rectangle {
+    in property <int> turns;
+    property <float> eased: root.turns;
+    animate eased { duration: 450ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    property <float> pos: clamp(root.eased, root.turns - 10, root.turns + 10);
+    property <int> digit: mod(floor(root.pos), 10);
+    property <float> along: root.pos - floor(root.pos);
+    preferred-width: zero.preferred-width;
+    clip: true;
+    zero := Text {
+        x: 0;
+        y: 0;
+        height: root.height;
+        text: "0";
+        font-size: 12px;
+        font-weight: 600;
+        opacity: 0;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 0;
+        y: -root.along * root.height;
+        height: root.height;
+        text: root.digit;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.dim;
+        vertical-alignment: center;
+        transform-rotation: 0.01deg;
+    }
+    Text {
+        x: 0;
+        y: (1 - root.along) * root.height;
+        height: root.height;
+        text: mod(root.digit + 1, 10);
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.dim;
+        vertical-alignment: center;
+        transform-rotation: 0.01deg;
+    }
+}
+
 component IconBeside inherits Rectangle {
     in property <string> text;
     in property <bool> fill;
@@ -6072,14 +6180,11 @@ component SongRow inherits Rectangle {
             }
             // After the label, as a title and artist are parted in a song's
             // line: a bullet, then the seal and its word in the accent.
-            verified-dot := Text {
+            verified-dot := Bullet {
                 visible: root.mix-verified;
                 x: 10px + 14px + 6px + chip-label.preferred-width + 6px;
                 width: self.preferred-width;
-                text: "\u{2022}";
-                color: Theme.dim;
                 font-size: 13px;
-                vertical-alignment: center;
             }
             Icon {
                 visible: root.mix-verified;
@@ -7961,6 +8066,29 @@ component VideoCarousel inherits Rectangle {
 
 // Home's moods, such as Relax and Workout. The lit one is the mood showing;
 // `explicit` marks it, as chips have no other use for it.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 8px;
+    background: root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    label := Text {
+        text: root.text;
+        color: root.on ? #08080a : Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component ChipRow inherits Rectangle {
     // Home's glows behind, for the edge fades (see EdgeFades).
     in property <bool> glows;
@@ -7979,24 +8107,10 @@ component ChipRow inherits Rectangle {
             spacing: 8px;
             padding-top: 10px;
             padding-bottom: 10px;
-            for chip in root.chips: Rectangle {
-                height: 32px;
-                width: label.preferred-width + 28px;
-                border-radius: 8px;
-                background: chip.explicit ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
-                animate background { duration: Fade.hover; }
-                label := Text {
-                    text: chip.title;
-                    color: chip.explicit ? #08080a : Theme.text;
-                    font-size: 14px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                touch := TouchArea {
-                    mouse-cursor: Scroll.active ? default : pointer;
-                    clicked => { root.clicked(chip.id); }
-                }
+            for chip in root.chips: Chip {
+                text: chip.title;
+                on: chip.explicit;
+                clicked => { root.clicked(chip.id); }
             }
         }
     }
@@ -10027,11 +10141,20 @@ component SyllableView inherits Rectangle {
     // How bright words not yet sung are on the sung line.
     in property <float> unsung: 0.4;
     property <float> progress: !active || time <= syllable.start ? 0 : time >= syllable.end ? 1 : 1.0 * (time - syllable.start) / max(1, syllable.end - syllable.start);
-    // Sung syllables rise a little, the way Apple Music lifts them, over
-    // 350 ms of `time` rather than an animation each: words overlapping
-    // their animations kept the window redrawing as fast as it could.
-    property <float> rise: !active || time <= syllable.start ? 0 : min(1, (time - syllable.start) / 350);
-    property <length> lift: -2px * (1 - (1 - root.rise) * (1 - root.rise));
+    // The word being sung lifts off the line and settles back once it is
+    // past, so the lift travels along the line. Worked out from `time`
+    // rather than an animation each: words overlapping their animations
+    // kept the window redrawing as fast as it could. A word rises over its
+    // own length (250 to 700 ms) and settles over 700 ms after its end, both
+    // eased at the ends; a quick one only nudges up, a held one goes the
+    // whole way, so patter doesn't jitter. `lyrics_clock::RISE_MS` matches.
+    property <int> held: syllable.word-end - syllable.word-start;
+    property <float> rising: clamp((time - syllable.word-start) / clamp(root.held, 250, 700), 0, 1);
+    property <float> falling: clamp(1 - (time - syllable.word-end) / 700, 0, 1);
+    property <float> along: min(root.rising, root.falling);
+    property <float> hold: clamp((root.held - 150) / 750, 0, 1);
+    property <float> peak: 0.25 + 0.75 * root.hold * root.hold * (3 - 2 * root.hold);
+    property <length> lift: time <= syllable.word-start ? 0px : -2px * root.peak * root.along * root.along * (3 - 2 * root.along);
     width: base.preferred-width + (syllable.space ? root.font-size * 0.3 : 0px);
     height: root.font-size * 1.5;
     property <color> waiting: #ffffff.with-alpha(root.unsung);
@@ -11475,6 +11598,15 @@ export component AppWindow inherits Window {
     // quality. It fades with play-status-on; the words change while it's
     // out. play-status-downloaded puts a download mark before them.
     in property <string> play-status;
+    // While Mixing: the tempo heard in tenths, its whole digits and whether
+    // it wanders, and the key, a character a slot counted from the right,
+    // and whether it last went up.
+    in property <int> mix-heard-tenths;
+    in property <int> mix-heard-digits;
+    in property <bool> mix-heard-wanders;
+    in property <[string]> mix-heard-key;
+    in property <bool> mix-heard-key-up;
+    in property <bool> mix-heard-on;
     in property <bool> play-status-downloaded;
     in property <bool> play-status-on;
     in property <float> volume: 1.0;
@@ -12491,7 +12623,15 @@ export component AppWindow inherits Window {
     // Follows the sung line to `to`. The view itself goes there at once, so
     // the wheel scrolls from where it is either way, and each line lags
     // behind by its own `slip`.
+    // The view last moved up the lyrics, as after a seek back, and how far.
+    property <bool> lyrics-back;
+    property <length> lyrics-moved;
+    // A seek far away ripples in from a screen away, not from where the
+    // lines really were: the rows' distance left is scaled down by this.
+    property <float> lyrics-near: min(1, lyrics-view.height / max(1px, root.lyrics-moved));
     function follow-lyrics(to: length) {
+        root.lyrics-back = to < root.lyrics-scroll;
+        root.lyrics-moved = abs(to - root.lyrics-scroll);
         root.lyrics-scroll = to;
         if !root.lyrics-free {
             lyrics-view.content-y = -to;
@@ -18270,7 +18410,7 @@ export component AppWindow inherits Window {
             tip: "More";
             tone: root.np-expanded ? IconTone.idle : IconTone.strong;
             follow-pointer: true;
-            opacity: root.expand-t > 0 || (root.panel-hovered && self.hovered) ? 1 : root.panel-hovered ? 0.7 : 0;
+            opacity: root.np-expanded || (root.panel-hovered && self.hovered) ? 1 : root.panel-hovered ? 0.7 : 0;
             animate opacity { duration: Fade.hover; }
             clicked => { root.show-menu(2, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
@@ -18281,7 +18421,7 @@ export component AppWindow inherits Window {
             tip: root.np-expanded ? "Collapse" : "Expand";
             tone: root.np-expanded ? IconTone.idle : IconTone.strong;
             follow-pointer: true;
-            opacity: root.expand-t > 0 || (root.panel-hovered && self.hovered) ? 1 : root.panel-hovered ? 0.7 : 0;
+            opacity: root.np-expanded || (root.panel-hovered && self.hovered) ? 1 : root.panel-hovered ? 0.7 : 0;
             animate opacity { duration: Fade.hover; }
             clicked => { root.np-expanded = !root.np-expanded; }
         }
@@ -18370,7 +18510,7 @@ export component AppWindow inherits Window {
                 // follow a beat later each.
                 property <length> shift: root.lyrics-scroll;
                 // How far behind the view the row still is.
-                property <length> slip: root.lyrics-free ? 0px : root.lyrics-scroll - self.shift;
+                property <length> slip: root.lyrics-free ? 0px : (root.lyrics-scroll - self.shift) * root.lyrics-near;
                 property <length> scrolled: -lyrics-view.content-y - self.slip;
                 // Apple Music's ripple, as AMLL measures it. Each line rides
                 // a spring (mass 0.9, stiffness about 190, damping its root
@@ -18378,8 +18518,9 @@ export component AppWindow inherits Window {
                 // 1%. The wave starts at the top of the view, not at the sung
                 // line: the line above the sung one moves first, and each line
                 // under it 50 ms after the last, the step shrinking by 5% a
-                // line from the sung one down.
-                property <int> rel: row.line - root.lyrics-line;
+                // line from the sung one down. Moving back up, it runs from the
+                // bottom, so no line overtakes the one it moves towards.
+                property <int> rel: root.lyrics-back ? root.lyrics-line - row.line : row.line - root.lyrics-line;
                 animate shift {
                     duration: root.lyrics-free ? 0ms : 800ms;
                     delay: root.lyrics-free || self.rel < 0 ? 0ms
@@ -18404,7 +18545,7 @@ export component AppWindow inherits Window {
                 // The sung line grows. Scaled as it is drawn: a font size or
                 // a height changing each frame laid every line out again.
                 property <float> grow: active && row.kind == 0 ? root.lyrics-grow : 1;
-                animate grow { duration: 350ms; easing: cubic-bezier(0.2, 0.85, 0.25, 1); }
+                animate grow { duration: 700ms; easing: cubic-bezier(0.45, 0, 0.2, 1); }
                 property <LayoutAlignment> lay: row.align == 1 ? LayoutAlignment.end : row.align == 2 ? LayoutAlignment.center : LayoutAlignment.start;
                 property <TextHorizontalAlignment> side: row.align == 1 ? TextHorizontalAlignment.right : row.align == 2 ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
                 property <float> gap-progress: clamp(1.0 * (root.lyrics-time - row.start) / max(1, row.end - row.start), 0, 1);
@@ -18417,12 +18558,19 @@ export component AppWindow inherits Window {
                     : row.kind == 4 ? (root.lyrics-synced ? self.backing-font * 1.45 : 20px)
                     : root.lyrics-synced ? root.lyrics-row : 24px;
                 animate height { duration: 300ms; easing: ease-out; }
-                if row.kind == 2 && active: HorizontalLayout {
+                if row.kind == 2: HorizontalLayout {
+                    property <float> shown: lyric-row.active ? 1 : 0;
+                    animate shown { duration: 300ms; easing: ease-out; }
+                    visible: self.shown > 0;
                     y: lyric-row.slip;
+                    height: root.lyrics-row;
                     alignment: start;
                     padding-left: 22px;
                     spacing: 8px;
-                    opacity: lyric-row.edge;
+                    opacity: lyric-row.edge * self.shown;
+                    transform-scale: 0.6 + 0.4 * self.shown;
+                    transform-origin: { x: 22px, y: self.height / 2 };
+                    transform-rotation: 0.01deg;
                     VerticalLayout { alignment: center; Dot { level: lyric-row.gap-progress * 3; } }
                     VerticalLayout { alignment: center; Dot { level: lyric-row.gap-progress * 3 - 1; } }
                     VerticalLayout { alignment: center; Dot { level: lyric-row.gap-progress * 3 - 2; } }
@@ -18529,13 +18677,26 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.lyrics-state == 2: Text {
-                x: 20px;
+            if root.lyrics-state == 2: Rectangle {
                 height: 44px;
-                text: "Lyrics from " + root.lyrics-source;
-                color: Theme.faint;
-                font-size: 12px;
-                vertical-alignment: bottom;
+                // As a row far under the sung line: a beat after the rest, or
+                // first when the wave runs from the bottom.
+                property <length> shift: root.lyrics-scroll;
+                animate shift {
+                    duration: root.lyrics-free ? 0ms : 800ms;
+                    delay: root.lyrics-free || root.lyrics-back ? 0ms : 1100ms;
+                    easing: cubic-bezier(0.228, 0.481, 0.069, 1.05);
+                }
+                Text {
+                    x: 20px;
+                    y: root.lyrics-free ? 0px : (root.lyrics-scroll - parent.shift) * root.lyrics-near;
+                    height: parent.height;
+                    text: "Lyrics from " + root.lyrics-source;
+                    color: Theme.faint;
+                    font-size: 12px;
+                    vertical-alignment: bottom;
+                    transform-rotation: 0.01deg;
+                }
             }
         }
     }
@@ -19002,6 +19163,38 @@ export component AppWindow inherits Window {
                     Theme.dim.mix(#ffffff, 1 - status-line.glow) status-line.sweep * 100%,
                     Theme.dim min(1, status-line.sweep + 0.3) * 100%,
                     Theme.dim 100%);
+            }
+            if root.play-status == "Mixing" && root.mix-heard-on: HorizontalLayout {
+                spacing: 0px;
+                Bullet { font-size: 12px; }
+                Rectangle { width: 5px; }
+                if root.mix-heard-wanders: Text {
+                    text: "~";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+                if root.mix-heard-digits >= 3: OdoDigit { turns: root.mix-heard-tenths / 1000; }
+                if root.mix-heard-digits >= 2: OdoDigit { turns: root.mix-heard-tenths / 100; }
+                OdoDigit { turns: root.mix-heard-tenths / 10; }
+                Text {
+                    text: ".";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+                OdoDigit { turns: root.mix-heard-tenths; }
+                Text {
+                    text: " BPM";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+                Rectangle { width: 6px; }
+                for c in root.mix-heard-key: RollChar { char: c; up: root.mix-heard-key-up; }
             }
         }
 
@@ -20221,8 +20414,8 @@ export component AppWindow inherits Window {
         clip: true;
         background: Theme.island;
         // Columns as wide as fit, about 170px each.
-        property <int> cols: max(3, floor((self.width - 48px) / 170px));
-        property <length> cell: (self.width - 48px - (self.cols - 1) * 20px) / self.cols;
+        property <int> cols: max(3, floor((self.width - 2 * Edge.page) / 170px));
+        property <length> cell: (self.width - 2 * Edge.page - (self.cols - 1) * 20px) / self.cols;
         property <length> photo: min(self.cell, 200px);
         property <int> rows: ceil(root.artist-mix-artists.length / self.cols);
         property <length> row-height: self.photo + 64px;
@@ -20247,8 +20440,8 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             y: 16px;
             height: 72px;
-            padding-left: 24px;
-            padding-right: 16px;
+            padding-left: Edge.page;
+            padding-right: Edge.page - Edge.row;
             spacing: 12px;
             if root.artist-mix-adjusting: VerticalLayout {
                 alignment: center;
@@ -20261,7 +20454,7 @@ export component AppWindow inherits Window {
             if root.artist-mix-adjusting || root.artist-mix-picks.length == 0: Text {
                 text: root.artist-mix-adjusting ? "Adjust" : "Pick music";
                 color: Theme.text;
-                font-size: 30px;
+                font-size: 32px;
                 font-weight: 800;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -20305,239 +20498,233 @@ export component AppWindow inherits Window {
             }
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    width: 44px;
-                    height: 44px;
-                    border-radius: 22px;
-                    background: (close-touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
-                    Icon {
-                        text: Icons.close;
-                        role: IconRole.nav;
-                    }
-                    close-touch := TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => { root.artist-mix-open = false; }
-                    }
+                CloseButton {
+                    clicked => { root.artist-mix-open = false; }
                 }
             }
         }
         // The artists. Bones in the grid's shape while names are found.
-        if !root.artist-mix-adjusting: Flickable {
-            y: 100px;
-            height: parent.height - 100px;
-            content-height: (root.artist-mix-loading ? 2 : mix-page.rows) * mix-page.row-height + 140px;
-            if root.artist-mix-loading: Rectangle {
-                for bone[i] in mix-page.cols * 2: Rectangle {
-                    x: 24px + mod(i, mix-page.cols) * (mix-page.cell + 20px) + (mix-page.cell - mix-page.photo) / 2;
-                    y: 12px + floor(i / mix-page.cols) * mix-page.row-height;
-                    width: mix-page.photo;
-                    height: mix-page.photo;
-                    border-radius: mix-page.photo / 2;
-                    background: #ffffff10;
-                    Rectangle {
-                        x: (parent.width - 80px) / 2;
-                        y: parent.height + 16px;
-                        width: 80px;
-                        height: 14px;
-                        border-radius: 7px;
+        if !root.artist-mix-adjusting: Rectangle {
+            artists-view := Flickable {
+                y: 100px;
+                height: parent.height - 100px;
+                content-height: (root.artist-mix-loading ? 2 : mix-page.rows) * mix-page.row-height + 140px;
+                if root.artist-mix-loading: Rectangle {
+                    for bone[i] in mix-page.cols * 2: Rectangle {
+                        x: Edge.page + mod(i, mix-page.cols) * (mix-page.cell + 20px) + (mix-page.cell - mix-page.photo) / 2;
+                        y: 12px + floor(i / mix-page.cols) * mix-page.row-height;
+                        width: mix-page.photo;
+                        height: mix-page.photo;
+                        border-radius: mix-page.photo / 2;
                         background: #ffffff10;
+                        Rectangle {
+                            x: (parent.width - 80px) / 2;
+                            y: parent.height + 16px;
+                            width: 80px;
+                            height: 14px;
+                            border-radius: 7px;
+                            background: #ffffff10;
+                        }
+                    }
+                }
+                for artist[i] in root.artist-mix-artists: Rectangle {
+                    x: Edge.page + mod(i, mix-page.cols) * (mix-page.cell + 20px);
+                    y: 12px + floor(i / mix-page.cols) * mix-page.row-height;
+                    width: mix-page.cell;
+                    height: mix-page.row-height;
+                    property <float> lift: cell-touch.has-hover && !artist.picked ? 1.03 : 1.0;
+                    photo := Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        width: mix-page.photo * parent.lift;
+                        height: mix-page.photo * parent.lift;
+                        y: (mix-page.photo - self.height) / 2;
+                        animate width, height { duration: 140ms; easing: ease-out; }
+                        border-radius: self.width / 2;
+                        clip: true;
+                        background: #ffffff14;
+                        if artist.has-avatar: Image {
+                            width: 100%;
+                            height: 100%;
+                            source: artist.avatar;
+                            image-fit: cover;
+                        }
+                        Rectangle {
+                            background: #00000099;
+                            opacity: artist.picked ? 1 : 0;
+                            animate opacity { duration: 160ms; }
+                        }
+                    }
+                    // The ring and tick of a pick.
+                    Rectangle {
+                        x: photo.x;
+                        y: photo.y;
+                        width: photo.width;
+                        height: photo.height;
+                        border-radius: self.width / 2;
+                        border-width: 2.5px;
+                        border-color: #ffffff;
+                        opacity: artist.picked ? 1 : 0;
+                        animate opacity { duration: 160ms; }
+                        Path {
+                            x: (parent.width - 40px) / 2;
+                            y: (parent.height - 40px) / 2;
+                            width: 40px;
+                            height: 40px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M5.5 12.5L10 17L18.5 7.5";
+                            stroke: #ffffff;
+                            stroke-width: 2.6px;
+                            stroke-line-cap: round;
+                        }
+                    }
+                    Text {
+                        y: mix-page.photo + 12px;
+                        width: parent.width;
+                        text: artist.name;
+                        color: Theme.text;
+                        font-size: 15px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        height: 40px;
+                        vertical-alignment: top;
+                    }
+                    cell-touch := TouchArea {
+                        mouse-cursor: Scroll.active ? default : pointer;
+                        clicked => { root.artist-mix-pick(i); }
                     }
                 }
             }
-            for artist[i] in root.artist-mix-artists: Rectangle {
-                x: 24px + mod(i, mix-page.cols) * (mix-page.cell + 20px);
-                y: 12px + floor(i / mix-page.cols) * mix-page.row-height;
-                width: mix-page.cell;
-                height: mix-page.row-height;
-                property <float> lift: cell-touch.has-hover && !artist.picked ? 1.03 : 1.0;
-                photo := Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    width: mix-page.photo * parent.lift;
-                    height: mix-page.photo * parent.lift;
-                    y: (mix-page.photo - self.height) / 2;
-                    animate width, height { duration: 140ms; easing: ease-out; }
-                    border-radius: self.width / 2;
-                    clip: true;
-                    background: #ffffff14;
-                    if artist.has-avatar: Image {
-                        width: 100%;
-                        height: 100%;
-                        source: artist.avatar;
-                        image-fit: cover;
-                    }
-                    Rectangle {
-                        background: #00000099;
-                        opacity: artist.picked ? 1 : 0;
-                        animate opacity { duration: 160ms; }
-                    }
-                }
-                // The ring and tick of a pick.
-                Rectangle {
-                    x: photo.x;
-                    y: photo.y;
-                    width: photo.width;
-                    height: photo.height;
-                    border-radius: self.width / 2;
-                    border-width: 2.5px;
-                    border-color: #ffffff;
-                    opacity: artist.picked ? 1 : 0;
-                    animate opacity { duration: 160ms; }
-                    Path {
-                        x: (parent.width - 40px) / 2;
-                        y: (parent.height - 40px) / 2;
-                        width: 40px;
-                        height: 40px;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        commands: "M5.5 12.5L10 17L18.5 7.5";
-                        stroke: #ffffff;
-                        stroke-width: 2.6px;
-                        stroke-line-cap: round;
-                    }
-                }
-                Text {
-                    y: mix-page.photo + 12px;
-                    width: parent.width;
-                    text: artist.name;
-                    color: Theme.text;
-                    font-size: 15px;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    height: 40px;
-                    vertical-alignment: top;
-                }
-                cell-touch := TouchArea {
-                    mouse-cursor: Scroll.active ? default : pointer;
-                    clicked => { root.artist-mix-pick(i); }
-                }
+            ScrollThumb {
+                x: parent.width - self.width;
+                y: artists-view.y;
+                height: artists-view.height;
+                content-y <=> artists-view.content-y;
+                content-height: artists-view.content-height;
+                view-height: artists-view.height;
             }
         }
         // Adjust: Music discovery as three round buttons, then the filters.
-        if root.artist-mix-adjusting: Flickable {
-            y: 100px;
-            height: parent.height - 100px;
-            content-height: adjust.preferred-height + 140px;
-            adjust := VerticalLayout {
-                x: 24px;
-                width: min(parent.width - 48px, 640px);
-                y: 0;
-                height: self.preferred-height;
-                alignment: start;
-                spacing: 18px;
-                Text {
-                    text: "Music discovery";
-                    color: Theme.dim;
-                    font-size: 17px;
-                    font-weight: 600;
-                }
-                HorizontalLayout {
-                    spacing: 28px;
+        if root.artist-mix-adjusting: Rectangle {
+            adjust-view := Flickable {
+                y: 100px;
+                height: parent.height - 100px;
+                content-height: adjust.preferred-height + 140px;
+                adjust := VerticalLayout {
+                    x: Edge.page;
+                    width: min(parent.width - 2 * Edge.page, 640px);
+                    y: 0;
+                    height: self.preferred-height;
                     alignment: start;
-                    for choice[i] in ["Familiar", "Blend", "Discover"]: VerticalLayout {
-                        spacing: 12px;
-                        Rectangle {
-                            width: 112px;
-                            height: 112px;
-                            border-radius: 56px;
-                            border-width: root.artist-mix-discovery == i ? 0px : 1.5px;
-                            border-color: (choice-touch.has-hover && !Scroll.active) ? #ffffff77 : #ffffff44;
-                            animate border-color { duration: Fade.hover; }
-                            background: root.artist-mix-discovery == i
-                                ? @linear-gradient(135deg, #ddfbe9 0%, #c7f3fa 55%, #e3e5ff 100%)
-                                : transparent;
-                            // Sound spreading: from the middle (Familiar),
-                            // turning (Blend), all round (Discover).
-                            Path {
-                                x: (parent.width - 62px) / 2;
-                                y: (parent.height - 62px) / 2;
-                                width: 62px;
-                                height: 62px;
-                                viewbox-width: 24;
-                                viewbox-height: 24;
-                                stroke: root.artist-mix-discovery == i ? #111111 : #b0b0b0;
-                                stroke-width: 1.3px;
-                                stroke-line-cap: round;
-                                commands: i == 0
-                                    ? "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M8.5 9.5a3.5 3.5 0 0 0 0 5 M15.5 9.5a3.5 3.5 0 0 1 0 5 M6.5 7.5a6.5 6.5 0 0 0 0 9 M17.5 7.5a6.5 6.5 0 0 1 0 9 M4.5 5.5a9.5 9.5 0 0 0 0 13 M19.5 5.5a9.5 9.5 0 0 1 0 13"
-                                    : i == 1
-                                    ? "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M8.8 10.2a3.6 3.6 0 0 1 5.5 -1.4 M15.2 13.8a3.6 3.6 0 0 1 -5.5 1.4 M7 8a6.3 6.3 0 0 1 9.5 -1.6 M17 16a6.3 6.3 0 0 1 -9.5 1.6 M5.2 6a9 9 0 0 1 13.4 -1.6 M18.8 18a9 9 0 0 1 -13.4 1.6"
-                                    : "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M12 8.5a3.5 3.5 0 1 1 -3.3 2.4 M12 5.5a6.5 6.5 0 1 1 -6.2 4.5 M12 2.5a9.5 9.5 0 1 1 -9.1 6.7";
+                    spacing: 18px;
+                    Text {
+                        text: "Music discovery";
+                        color: Theme.dim;
+                        font-size: 17px;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 28px;
+                        alignment: start;
+                        for choice[i] in ["Familiar", "Blend", "Discover"]: VerticalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 112px;
+                                height: 112px;
+                                border-radius: 56px;
+                                border-width: root.artist-mix-discovery == i ? 0px : 1.5px;
+                                border-color: (choice-touch.has-hover && !Scroll.active) ? #ffffff77 : #ffffff44;
+                                animate border-color { duration: Fade.hover; }
+                                background: root.artist-mix-discovery == i
+                                    ? @linear-gradient(135deg, #ddfbe9 0%, #c7f3fa 55%, #e3e5ff 100%)
+                                    : transparent;
+                                // Sound spreading: from the middle (Familiar),
+                                // turning (Blend), all round (Discover).
+                                Path {
+                                    x: (parent.width - 62px) / 2;
+                                    y: (parent.height - 62px) / 2;
+                                    width: 62px;
+                                    height: 62px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: root.artist-mix-discovery == i ? #111111 : #b0b0b0;
+                                    stroke-width: 1.3px;
+                                    stroke-line-cap: round;
+                                    commands: i == 0
+                                        ? "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M8.5 9.5a3.5 3.5 0 0 0 0 5 M15.5 9.5a3.5 3.5 0 0 1 0 5 M6.5 7.5a6.5 6.5 0 0 0 0 9 M17.5 7.5a6.5 6.5 0 0 1 0 9 M4.5 5.5a9.5 9.5 0 0 0 0 13 M19.5 5.5a9.5 9.5 0 0 1 0 13"
+                                        : i == 1
+                                        ? "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M8.8 10.2a3.6 3.6 0 0 1 5.5 -1.4 M15.2 13.8a3.6 3.6 0 0 1 -5.5 1.4 M7 8a6.3 6.3 0 0 1 9.5 -1.6 M17 16a6.3 6.3 0 0 1 -9.5 1.6 M5.2 6a9 9 0 0 1 13.4 -1.6 M18.8 18a9 9 0 0 1 -13.4 1.6"
+                                        : "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0 M12 8.5a3.5 3.5 0 1 1 -3.3 2.4 M12 5.5a6.5 6.5 0 1 1 -6.2 4.5 M12 2.5a9.5 9.5 0 1 1 -9.1 6.7";
+                                }
+                                choice-touch := TouchArea {
+                                    mouse-cursor: Scroll.active ? default : pointer;
+                                    clicked => { root.artist-mix-discovery-picked(i); }
+                                }
                             }
-                            choice-touch := TouchArea {
-                                mouse-cursor: Scroll.active ? default : pointer;
-                                clicked => { root.artist-mix-discovery-picked(i); }
+                            Text {
+                                text: choice;
+                                horizontal-alignment: center;
+                                color: root.artist-mix-discovery == i ? Theme.text : Theme.dim;
+                                font-size: 16px;
+                                font-weight: root.artist-mix-discovery == i ? 700 : 500;
                             }
-                        }
-                        Text {
-                            text: choice;
-                            horizontal-alignment: center;
-                            color: root.artist-mix-discovery == i ? Theme.text : Theme.dim;
-                            font-size: 16px;
-                            font-weight: root.artist-mix-discovery == i ? 700 : 500;
                         }
                     }
-                }
-                Rectangle { height: 12px; }
-                Text {
-                    text: "Filters";
-                    color: Theme.dim;
-                    font-size: 17px;
-                    font-weight: 600;
-                }
-                // The filters, a line per group, as the phone's wrap them.
-                for line in root.artist-mix-filters: HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-                    for chip in line.chips: Rectangle {
-                        width: chip-label.preferred-width + 36px;
-                        height: 40px;
-                        border-radius: 8px;
-                        background: chip.on ? Theme.text : (chip-touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
-                        animate background { duration: Fade.hover; }
-                        chip-label := Text {
+                    Rectangle { height: 12px; }
+                    Text {
+                        text: "Filters";
+                        color: Theme.dim;
+                        font-size: 17px;
+                        font-weight: 600;
+                    }
+                    // The filters, a line per group, as the phone's wrap them.
+                    for line in root.artist-mix-filters: HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        for chip in line.chips: Chip {
                             text: chip.label;
-                            color: chip.on ? #08080a : Theme.text;
-                            font-size: 15px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        chip-touch := TouchArea {
-                            mouse-cursor: Scroll.active ? default : pointer;
+                            on: chip.on;
                             clicked => { root.artist-mix-filter(chip.index); }
                         }
                     }
                 }
             }
+            ScrollThumb {
+                x: parent.width - self.width;
+                y: adjust-view.y;
+                height: adjust-view.height;
+                content-y <=> adjust-view.content-y;
+                content-height: adjust-view.content-height;
+                view-height: adjust-view.height;
+            }
         }
         // The bar that rises once something is picked: Adjust's round
         // button (lit while on Adjust) and a wide white Done.
         if root.artist-mix-picks.length > 0: Rectangle {
-            y: parent.height - 112px;
-            height: 112px;
+            y: parent.height - 92px;
+            height: 92px;
             background: @linear-gradient(180deg, Theme.island.transparentize(1.0) 0%, Theme.island 40%, Theme.island 100%);
             HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
+                padding-left: Edge.page;
+                padding-right: Edge.page;
                 padding-top: 30px;
                 padding-bottom: 18px;
-                spacing: 16px;
+                spacing: 12px;
                 alignment: center;
                 Rectangle {
-                    width: 64px;
-                    height: 64px;
-                    border-radius: 32px; // round: an icon
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 22px; // round: an icon
                     border-width: root.artist-mix-adjusting ? 0px : 1.5px;
                     border-color: (tune-touch.has-hover && !Scroll.active) ? #ffffff88 : #ffffff55;
                     animate border-color { duration: Fade.hover; }
                     background: root.artist-mix-adjusting ? #f2f2f2 : transparent;
                     Path {
-                        x: (parent.width - 28px) / 2;
-                        y: (parent.height - 28px) / 2;
-                        width: 28px;
-                        height: 28px;
+                        x: (parent.width - 24px) / 2;
+                        y: (parent.height - 24px) / 2;
+                        width: 24px;
+                        height: 24px;
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M3 7.5H6.5 M11.5 7.5H21 M3 16.5H12.5 M17.5 16.5H21 M6.5 7.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M12.5 16.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
@@ -20551,27 +20738,14 @@ export component AppWindow inherits Window {
                     }
                 }
                 // Stays in place while the mix is made, faded.
-                Rectangle {
-                    width: min(560px, mix-page.width - 152px);
-                    height: 64px;
-                    border-radius: self.height / 4;
-                    background: (done-touch.has-hover && !Scroll.active) ? #ffffff : #f2f2f2;
-                    animate background { duration: Fade.hover; }
+                WideButton {
+                    width: min(560px, mix-page.width - 2 * Edge.page - 56px);
+                    text: "Done";
+                    primary: true;
                     opacity: root.artist-mix-making ? 0.5 : 1;
-                    Text {
-                        text: "Done";
-                        color: #111111;
-                        font-size: 19px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    done-touch := TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => {
-                            if !root.artist-mix-making {
-                                root.artist-mix-play();
-                            }
+                    clicked => {
+                        if !root.artist-mix-making {
+                            root.artist-mix-play();
                         }
                     }
                 }

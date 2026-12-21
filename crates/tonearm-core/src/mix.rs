@@ -1186,6 +1186,40 @@ pub struct Monitor {
     /// milliseconds. Zero length when none is.
     pub mix_length_ms: AtomicU64,
     pub mix_elapsed_ms: AtomicU64,
+    /// Which song leads the transition and how it is changed, as
+    /// [`Heard::pack`] writes it. Zero when none is under way.
+    pub mix_heard: AtomicU64,
+}
+
+/// The song a transition's listener mostly hears, and how its tempo and
+/// pitch are changed from the recording, for a live tempo and key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    /// The song coming in, else the one going out.
+    pub incoming: bool,
+    /// Its speed, 1 for as recorded.
+    pub tempo: f64,
+    /// How far its pitch is moved, as a ratio: 1 under key lock.
+    pub pitch: f64,
+}
+
+impl Heard {
+    const SCALE: f64 = 100_000.0;
+    const MASK: u64 = (1 << 24) - 1;
+
+    /// One number, so the tempo and pitch are always read together.
+    pub fn pack(self) -> u64 {
+        let part = |x: f64| ((x * Self::SCALE).round() as u64).clamp(1, Self::MASK);
+        1 << 49 | (self.incoming as u64) << 48 | part(self.tempo) << 24 | part(self.pitch)
+    }
+
+    pub fn unpack(packed: u64) -> Option<Heard> {
+        (packed >> 49 == 1).then(|| Heard {
+            incoming: packed >> 48 & 1 == 1,
+            tempo: (packed >> 24 & Self::MASK) as f64 / Self::SCALE,
+            pitch: (packed & Self::MASK) as f64 / Self::SCALE,
+        })
+    }
 }
 
 pub struct Mix {
@@ -1340,6 +1374,25 @@ impl Mix {
         }
     }
 
+    /// The song the transition under way lets through loudest, by its
+    /// volume lanes, and how it is changed.
+    fn heard(&self) -> Option<Heard> {
+        let (plan, frames) = self.active.as_ref()?;
+        let t = *frames as f64 / self.rate as f64;
+        let volume = |side: Side| {
+            plan.lanes
+                .iter()
+                .find(|lane| lane.side == side && lane.param == Param::Volume)
+                .and_then(|lane| lane.value(t))
+                .unwrap_or(1.0)
+        };
+        // The song going out may have run out before the mix ends.
+        let incoming = volume(Side::In) >= volume(Side::Out) || self.outgoing.is_none();
+        let deck = if incoming { self.current.as_ref() } else { self.outgoing.as_ref() }?;
+        let pitch = if deck.stretch.is_some() { 1.0 } else { deck.speed };
+        Some(Heard { incoming, tempo: deck.speed, pitch })
+    }
+
     /// Mixes the next frame. None once nothing is left to play.
     fn next_frame(&mut self) -> Option<[f32; 2]> {
         if self.until_block == 0 {
@@ -1352,6 +1405,7 @@ impl Mix {
             };
             self.monitor.mix_length_ms.store(length, Ordering::Relaxed);
             self.monitor.mix_elapsed_ms.store(elapsed, Ordering::Relaxed);
+            self.monitor.mix_heard.store(self.heard().map_or(0, Heard::pack), Ordering::Relaxed);
         }
         self.until_block -= 1;
         self.start_due(false);
@@ -1670,6 +1724,13 @@ mod tests {
     fn pitch(samples: &[f32], rate: f32) -> f32 {
         let ups = samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
         ups as f32 * rate / samples.len() as f32
+    }
+
+    #[test]
+    fn heard_survives_packing() {
+        let heard = Heard { incoming: true, tempo: 1.03125, pitch: 1.0 };
+        assert_eq!(Heard::unpack(heard.pack()), Some(heard));
+        assert_eq!(Heard::unpack(0), None);
     }
 
     #[test]

@@ -464,7 +464,7 @@ impl App {
                 self.start_queue(items, index, from, start_ms.is_none(), start_ms.map(|ms| ms as f32 / 1000.0));
             }
             // The editor that sent a preview closed.
-            Command::EndPreview => self.editor_left(),
+            Command::EndPreview => self.end_preview(),
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
             // (or when the queue moved meanwhile) it plays next, then now.

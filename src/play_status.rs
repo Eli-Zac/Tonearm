@@ -3,8 +3,9 @@
 //! fades out, swaps, and fades back in place.
 
 use crate::App;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// How often the line is worked out.
@@ -38,8 +39,65 @@ impl App {
         self.connect_status(id.as_deref())
     }
 
+    /// The tempo and key this device's mix lets through now, as `Summary`
+    /// shows them.
+    fn mix_heard_now(&self) -> Option<(String, String)> {
+        let status = &self.audio.status;
+        if status.mix_length_ms.load(Ordering::SeqCst) == 0 {
+            return None;
+        }
+        let heard = tonearm_core::mix::Heard::unpack(status.mix_heard.load(Ordering::SeqCst))?;
+        let songs = self.outgoing.borrow().as_ref()?.songs;
+        let song = if heard.incoming { songs.1 } else { songs.0 }?;
+        Some(song.heard(heard.tempo, heard.pitch)).filter(|(bpm, _)| !bpm.is_empty())
+    }
+
+    /// Keeps the tempo and key beside Mixing up with the mix, each
+    /// character in its own slot so it rolls on its own.
+    fn tick_mix_heard(&self) {
+        let ui = &self.ui;
+        // A moment with no reading keeps the last: the line says Mixing
+        // until the mix ends, and this with it.
+        let Some((bpm, key)) = self.mix_heard_now() else {
+            if ui.get_play_status() != "Mixing" {
+                ui.set_mix_heard_on(false);
+            }
+            return;
+        };
+        let Ok(tempo) = bpm.trim_start_matches('~').parse::<f32>() else { return };
+        ui.set_mix_heard_tenths((tempo * 10.0).round() as i32);
+        ui.set_mix_heard_digits((tempo as i32).to_string().len() as i32);
+        ui.set_mix_heard_wanders(bpm.starts_with('~'));
+        let number = |s: &str| s.trim_end_matches(['A', 'B']).parse::<i32>().unwrap_or(0);
+        let fill = |model: slint::ModelRc<slint::SharedString>, text: &str| -> Option<i32> {
+            let chars: Vec<String> = text.chars().map(String::from).collect();
+            let slots = if model.row_count() == 0 { None } else { model.as_any().downcast_ref::<slint::VecModel<slint::SharedString>>() };
+            let was: String = slots.map(|m| m.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+            let Some(slots) = slots else { return None };
+            while slots.row_count() < chars.len() {
+                slots.insert(0, slint::SharedString::new());
+            }
+            let pad = slots.row_count() - chars.len();
+            for i in 0..slots.row_count() {
+                let c = if i < pad { "" } else { chars[i - pad].as_str() };
+                if slots.row_data(i).as_deref() != Some(c) {
+                    slots.set_row_data(i, c.into());
+                }
+            }
+            Some(number(&was))
+        };
+        let model = |text: &str| slint::ModelRc::new(slint::VecModel::from(text.chars().map(|c| slint::SharedString::from(c.to_string())).collect::<Vec<_>>()));
+        match fill(ui.get_mix_heard_key(), &key) {
+            Some(was) if was != number(&key) => ui.set_mix_heard_key_up(number(&key) > was),
+            Some(_) => {}
+            None => ui.set_mix_heard_key(model(&key)),
+        }
+        ui.set_mix_heard_on(true);
+    }
+
     /// Brings the line up to date, a few times a second, from the tick.
     pub(crate) fn tick_play_status(self: &Rc<Self>) {
+        self.tick_mix_heard();
         let now = {
             let mut s = self.play_status.borrow_mut();
             if s.checked.is_some_and(|at| at.elapsed() < EVERY) || s.swapping {

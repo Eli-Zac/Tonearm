@@ -501,6 +501,19 @@ impl Tonearm {
             .collect()
     }
 
+    /// The tempo and key heard right now, while a mix changes them; empty
+    /// while none is under way or the song leading it has no analysis.
+    pub fn mix_heard(&self) -> Option<SongTempo> {
+        if self.mix_under_way(false).length_ms == 0 {
+            return None;
+        }
+        let heard = tonearm_core::mix::Heard::unpack(self.audio.status.mix_heard.load(std::sync::atomic::Ordering::SeqCst))?;
+        let songs = self.mixing.lock().unwrap().as_ref()?.songs;
+        let song = if heard.incoming { songs.1 } else { songs.0 }?;
+        let (bpm, key) = song.heard(heard.tempo, heard.pitch);
+        (!bpm.is_empty()).then(|| SongTempo { bpm, key_color: tonearm_core::mix_editor::key_color(&key), key })
+    }
+
     /// A song's line in the queue, the same on both apps.
     pub fn queue_line(&self, song: crate::Song) -> String {
         tonearm_core::queue::line(&song.artist, &song.duration)

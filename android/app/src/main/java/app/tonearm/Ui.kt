@@ -89,11 +89,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
 import uniffi.tonearm_android.DjHeader
 import uniffi.tonearm_android.Episode
 import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.pow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import uniffi.tonearm_android.Header
@@ -1956,9 +1958,7 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                     // A mix the correction library has for the pair: a bullet,
                     // then the seal and its word in the accent.
                     if (row.verified) {
-                        Spacer(Modifier.width(6.dp))
-                        Dim("\u2022", 13.sp)
-                        Spacer(Modifier.width(6.dp))
+                        Bullet(13.sp)
                         Icon(Icons.sealCheck, role = IconRole.Mark, filled = true, tone = IconTone.On)
                         Spacer(Modifier.width(6.dp))
                         Title("Verified", size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.accent)
@@ -3633,4 +3633,81 @@ internal fun rememberFieldText(value: String, onChange: (String) -> Unit): andro
         if (state.text.toString() != value) state.edit { replace(0, length, value) }
     }
     return state
+}
+
+/** Parts one thing from the next on a line, as a title and its artist are. */
+@Composable
+fun Bullet(size: androidx.compose.ui.unit.TextUnit) {
+    Spacer(Modifier.width(6.dp))
+    Dim("\u2022", size)
+    Spacer(Modifier.width(6.dp))
+}
+
+/** Text whose characters roll up or down to their new ones as it changes,
+ *  as a counter's digits turn. Counted from the right, so the units stay
+ *  the units when a number gains a digit. */
+@Composable
+fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
+    Row {
+        val chars = text.toList()
+        chars.forEachIndexed { index, char ->
+            androidx.compose.runtime.key(chars.size - index) {
+                AnimatedContent(
+                    targetState = char,
+                    transitionSpec = {
+                        val up = targetState > initialState
+                        val roll = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
+                        val fade = tween<Float>(200)
+                        (slideInVertically(roll) { if (up) it else -it } + fadeIn(fade)) togetherWith
+                            (slideOutVertically(roll) { if (up) -it else it } + fadeOut(fade)) using
+                            SizeTransform(clip = true)
+                    },
+                    label = "roll",
+                ) { shown ->
+                    Text(shown.toString(), color = color, fontFamily = Tonearm.font, fontSize = size, fontWeight = weight, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** A number whose digits turn as an odometer's do. Each wheel eases to
+ *  where the number puts it, and shows at most one turn of a long way:
+ *  a jump of many steps rolls its last ten and settles, never a blur. */
+@Composable
+fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
+    val style = androidx.compose.ui.text.TextStyle(
+        color = color,
+        fontFamily = Tonearm.font,
+        fontSize = size,
+        fontWeight = weight,
+        fontFeatureSettings = "tnum",
+    )
+    // In steps of the last digit: 120.4 is 1204 tenths.
+    val steps = kotlin.math.round(value * 10f.pow(decimals)).toLong()
+    val whole = maxOf(1, value.toInt().toString().length)
+    Row {
+        for (place in whole - 1 downTo -decimals) {
+            if (place == -1) Text(".", style = style)
+            var turns = steps
+            repeat(place + decimals) { turns /= 10 }
+            OdometerWheel(turns, style)
+        }
+    }
+}
+
+/** One wheel of an [Odometer], at `turns` steps: its digit is the last. */
+@Composable
+private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle) {
+    val target = turns.toFloat()
+    val eased by animateFloatAsState(target, tween(450, easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 1f, 0.68f, 1f)), label = "wheel")
+    Box(Modifier.clipToBounds()) {
+        Text("0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
+        // Read while drawing, so only the wheel's layer redraws.
+        val pos = { eased.coerceIn(target - 10f, target + 10f) }
+        val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
+        val along = { pos() - kotlin.math.floor(pos()) }
+        Text("${digit()}", style = style, modifier = Modifier.graphicsLayer { translationY = -along() * size.height })
+        Text("${(digit() + 1) % 10}", style = style, modifier = Modifier.graphicsLayer { translationY = (1f - along()) * size.height })
+    }
 }

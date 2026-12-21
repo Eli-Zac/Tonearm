@@ -11,8 +11,15 @@ use crate::innertube::model::Item;
 use crate::transition::{self, Preset, Settings};
 use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place, SaveChoice};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+thread_local! {
+    /// The open editor played a preview of its own. Closing it ends only
+    /// such a preview: one a row's play button started before it opened
+    /// plays on.
+    static EDITOR_PLAYED: Cell<bool> = const { Cell::new(false) };
+}
 use std::time::Instant;
 
 use tonearm_core::mix_editor::{save_menu, SaveAct, Verified, PREVIEW_LEAD};
@@ -425,6 +432,7 @@ impl App {
                 self.analyse_first(id);
             }
         }
+        EDITOR_PLAYED.set(false);
         *self.editing.borrow_mut() = Some(Editing {
             from: from.clone(),
             to: to.clone(),
@@ -907,6 +915,7 @@ impl App {
         let Some((from, to, settings)) = editing else {
             return;
         };
+        EDITOR_PLAYED.set(true);
         self.preview_pair(from, to, settings);
     }
 
@@ -926,6 +935,14 @@ impl App {
     /// The editor closed: the queue set aside comes back, with its song at
     /// the place it was, playing again if it was playing.
     pub fn editor_left(self: &Rc<Self>) {
+        if EDITOR_PLAYED.replace(false) {
+            self.end_preview();
+        }
+    }
+
+    /// Ends the preview: the queue set aside comes back as `editor_left`
+    /// says.
+    pub fn end_preview(self: &Rc<Self>) {
         self.connect_end_preview();
         let Some(held) = self.held.borrow_mut().take() else {
             return;

@@ -627,7 +627,8 @@ private fun QuickAccessSkeleton() {
 }
 
 /** A square tile with the card corners, sized to its column: the art
- *  filling it (an artist's round, on the tile), darkening toward the
+ *  filling it (an artist's round, on a tile of the photo's own edge
+ *  colour, so the round sits in its picture), darkening toward the
  *  bottom, where the title sits on it with an arrow, as YouTube Music's
  *  own quick picks do. A pin at the top when it is pinned. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -643,11 +644,14 @@ private fun QuickCard(
     quiet: () -> Boolean = { false },
 ) {
     val item = tile.item
+    val round = item.round()
+    var rim by remember(item.thumb) { mutableStateOf<Color?>(null) }
+    val behind by androidx.compose.animation.animateColorAsState(rim ?: Tonearm.raised, tween(300), label = "rim")
     Box(
         modifier
             .aspectRatio(1f)
             .clip(Tonearm.tileShape)
-            .background(Tonearm.raised)
+            .background(behind)
             .combinedClickable(
                 onClick = { if (!quiet()) actions.tap(item) },
                 onLongClick = if (held) null else ({ actions.menu(item) }),
@@ -662,16 +666,27 @@ private fun QuickCard(
             loading = false
         }
         if (loading) Bone(Modifier.matchParentSize(), androidx.compose.ui.graphics.RectangleShape)
+        val context = androidx.compose.ui.platform.LocalContext.current
+        // A round's pixels are read for its edge colour, which a bitmap
+        // kept on the graphics card can't give.
+        val request = remember(model, round) {
+            coil3.request.ImageRequest.Builder(context).data(model).apply {
+                if (round) coil3.request.allowHardware(this, false)
+            }.build()
+        }
         AsyncImage(
-            model = model,
+            model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             onState = {
                 if (it is coil3.compose.AsyncImagePainter.State.Success || it is coil3.compose.AsyncImagePainter.State.Error) {
                     loading = false
                 }
+                if (round && it is coil3.compose.AsyncImagePainter.State.Success) {
+                    rim = rimColour(it.result.image)
+                }
             },
-            modifier = Modifier.fillMaxSize().then(if (item.round()) Modifier.clip(CircleShape) else Modifier),
+            modifier = Modifier.fillMaxSize().then(if (round) Modifier.clip(CircleShape) else Modifier),
         )
         // Dark from about halfway down, so white words read on any cover.
         Box(
@@ -702,4 +717,26 @@ private fun QuickCard(
             if (item.videoId == null) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Art)
         }
     }
+}
+
+/** The average colour of a picture's outer ring: what lies outside the
+ *  round cut from it, so a tile of it carries the picture past the round. */
+private fun rimColour(image: coil3.Image): Color? {
+    val bitmap = (image as? coil3.BitmapImage)?.bitmap ?: return null
+    val side = 24
+    val small = runCatching { android.graphics.Bitmap.createScaledBitmap(bitmap, side, side, true) }.getOrNull() ?: return null
+    var r = 0L
+    var g = 0L
+    var b = 0L
+    var n = 0
+    for (y in 0 until side) for (x in 0 until side) {
+        if (x in 1 until side - 1 && y in 1 until side - 1) continue
+        val pixel = small.getPixel(x, y)
+        r += (pixel shr 16) and 0xFF
+        g += (pixel shr 8) and 0xFF
+        b += pixel and 0xFF
+        n++
+    }
+    if (small !== bitmap) small.recycle()
+    return Color((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
 }

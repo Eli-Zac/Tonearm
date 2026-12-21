@@ -311,7 +311,7 @@ impl Tonearm {
         // The app finds lyrics only while its screen is open. With the
         // phone locked or the app in the background the cast asks for
         // them itself, once a song, so the device still shows them.
-        let known = self.lyrics.lock().unwrap().contains_key(&song.video_id);
+        let known = tonearm_core::lyrics::cached(&song.video_id).is_some();
         let ask = !known
             && with(|c| {
                 let new = c.lyrics_asked.as_deref() != Some(song.video_id.as_str());
@@ -330,7 +330,7 @@ impl Tonearm {
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst).saturating_sub(status.lag_ms.load(Ordering::SeqCst));
         let playing = status.state.load(Ordering::SeqCst) == tonearm_core::audio::PLAYING;
-        let found = self.lyrics.lock().unwrap().get(&song.video_id).filter(|l| l.synced).cloned();
+        let found = tonearm_core::lyrics::cached(&song.video_id).filter(|l| l.synced);
         let lines: Option<(String, Vec<cast::LyricLine>)> = found.map(|mut found| {
             // Translated into the language picked in Settings now, so the
             // device follows the setting while casting.
