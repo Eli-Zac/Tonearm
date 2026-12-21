@@ -10,7 +10,7 @@ use tonearm_core::listen::Moment;
 use tonearm_core::{audio, history, next_song, offline, services};
 
 /// Now, in Unix seconds, as Discord's timer counts.
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -595,13 +595,15 @@ impl Tonearm {
                 }
                 Moment::Scrobble => self.services.send(services::Event::Scrobble),
                 Moment::Counted(play) => {
-                    if let Some(song) = self.current_song() {
-                        self.remember(&song, 0.75);
+                    let song = self.current_song();
+                    if let Some(song) = &song {
+                        self.remember(song, 0.75);
                     }
                     // And in YouTube Music, as a play in its own player
                     // would be.
                     if self.client.signed_in() && !play.video_id.is_empty() {
-                        std::thread::spawn(move || tonearm_core::outbox::keep_play(play));
+                        let (title, artist) = song.map(|s| (s.title, s.artist)).unwrap_or_default();
+                        std::thread::spawn(move || tonearm_core::outbox::keep_play(play, title, artist));
                     }
                 }
                 Moment::Ended(play) => {

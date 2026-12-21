@@ -445,7 +445,7 @@ fun NowPlayingScreen(
                     // A remote's "Playing on …", with the count after it.
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Title(now.party, size = 13.sp, color = Tonearm.accent, modifier = Modifier.weight(1f, fill = false))
-                        if (plays > 0) Dim(" · " + if (plays == 1L) "1 scrobble" else "$plays scrobbles", 13.sp)
+                        if (plays > 0) Dim(" • " + if (plays == 1L) "1 scrobble" else "$plays scrobbles", 13.sp)
                     }
                 } else {
                     var lastPlays by remember { mutableStateOf(0L) }
@@ -858,7 +858,7 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
     // A song downloaded by hand shows a download mark rather than the word,
     // so its quality fits between the times.
     val downloaded = shown.startsWith("Downloaded")
-    val words = if (downloaded) shown.removePrefix("Downloaded").removePrefix(" · ") else shown
+    val words = if (downloaded) shown.removePrefix("Downloaded").removePrefix(" • ") else shown
     Box(modifier, contentAlignment = Alignment.Center) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -919,9 +919,8 @@ private fun MixHeard() {
         }
     }
     val now = heard ?: return
-    val tempo = now.bpm.removePrefix("~").toFloatOrNull() ?: return
+    val tempo = now.bpm.toFloatOrNull() ?: return
     Bullet(12.sp)
-    if (now.bpm.startsWith("~")) Text("~", color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     Odometer(tempo, 1, Tonearm.dim, 12.sp, FontWeight.SemiBold)
     Text(" BPM", color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     if (now.key.isNotEmpty()) {

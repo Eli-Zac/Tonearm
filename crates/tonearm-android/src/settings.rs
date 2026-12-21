@@ -341,7 +341,7 @@ impl Tonearm {
         offline::set_cache_limit_mb(offline::choice_mb(choice as i32));
     }
 
-    /// The storage line, as the desktop's: "Cache 120 MB of 1 GB ·
+    /// The storage line, as the desktop's: "Cache 120 MB of 1 GB •
     /// Downloads 0 MB".
     pub fn storage_note(&self) -> String {
         offline::storage_note()

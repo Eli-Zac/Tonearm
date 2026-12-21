@@ -364,7 +364,7 @@ fun PartySheet(core: Core, ui: PartyUi) {
                     if (p.host) InviteFriends(core)
                 }
             }
-            PartyLabel("Members · ${partyLine(p)}", top = 14.dp)
+            PartyLabel("Members • ${partyLine(p)}", top = 14.dp)
             p.members.forEach { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),

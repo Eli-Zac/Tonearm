@@ -55,6 +55,13 @@ pub fn pointer_in(window: &slint::Window) -> Option<slint::LogicalPosition> {
 }
 
 /// Takes the window in or out of full screen, on the screen it is on.
+/// While full screen, where the window was before it.
+pub fn placement_before() -> Option<WINDOWPLACEMENT> {
+    let before = BEFORE.take();
+    BEFORE.set(before);
+    before.map(|(_, placed)| placed)
+}
+
 pub fn set(window: &slint::Window, full: bool) {
     let Some(hwnd) = crate::taskbar::hwnd_of(window) else { return };
     if full == BEFORE.get().is_some() {

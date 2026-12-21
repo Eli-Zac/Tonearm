@@ -188,6 +188,9 @@ pub enum Event {
     StealthChanged,
     /// Answers once every event before it is done (`stop_and_wait`).
     Flush(Sender<()>),
+    /// Sends the scrobbles waiting now rather than at the next try, then
+    /// answers.
+    SendWaiting(Sender<()>),
 }
 
 /// How often a status shown through the account is sent again while it
@@ -448,6 +451,10 @@ impl Worker {
                 self.presence(None);
             }
             Event::DiscordLinkChanged | Event::StealthChanged => self.presence(self.showing),
+            Event::SendWaiting(done) => {
+                self.send_scrobbles();
+                let _ = done.send(());
+            }
             Event::Flush(done) => {
                 // Quitting: what waits goes now (clearing the status), not
                 // after the gap.

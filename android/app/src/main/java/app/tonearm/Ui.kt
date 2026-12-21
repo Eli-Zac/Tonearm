@@ -2132,7 +2132,7 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
 }
 
 /** The line above a Tonearm DJ mix's title: the Tonearm bars, then
- *  "TONEARM DJ · BEDROOM POP" in small spaced capitals. */
+ *  "TONEARM DJ • BEDROOM POP" in small spaced capitals. */
 @Composable
 fun DjEyebrow(text: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {

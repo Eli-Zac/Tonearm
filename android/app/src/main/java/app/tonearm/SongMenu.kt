@@ -61,6 +61,8 @@ data class MenuRequest(
     /** Its place in the queue, when opened on a song up next there: the
      *  menu then offers Remove from queue. */
     val queueIndex: Int? = null,
+    /** Opened from Now Playing: the menu then offers Sound sync. */
+    val nowPlaying: Boolean = false,
 )
 
 /** A song's menu "Save to file…": the song waiting for Android's save
@@ -168,6 +170,15 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             Entries(item, lines, core, host, onClose, onPlace = { placing = true }) {
                 onClose()
                 SaveTo.open = item
+            }
+            // Only while this phone plays it: elsewhere, its outputs aren't heard.
+            if (request.nowPlaying && !CarLag.elsewhere) {
+                Column(Modifier.padding(bottom = 6.dp)) {
+                    MenuEntry(Icons.speakerHigh, "Sound sync") {
+                        onClose()
+                        SoundSync.open = true
+                    }
+                }
             }
             // The user's own playlist: everything about it (title,
             // description, visibility, voting, Collaborate, delete) in one

@@ -208,7 +208,7 @@ pub struct Header {
 /// A Tonearm DJ mix's header: see `tonearm_core::innertube::model::DjHeader`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct DjHeader {
-    /// "TONEARM DJ · BEDROOM POP".
+    /// "TONEARM DJ • BEDROOM POP".
     pub eyebrow: String,
     /// "01", or "Radio".
     pub number: String,
@@ -300,11 +300,7 @@ fn art(url: &str, px: u32) -> String {
 }
 
 pub fn item(i: &model::Item) -> Item {
-    let artist = if i.artists.is_empty() {
-        String::new()
-    } else {
-        i.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-    };
+    let artist = i.artist_line();
     let mixed = tonearm_core::dj::mixed_subtitle(i);
     Item {
         kind: match i.kind {

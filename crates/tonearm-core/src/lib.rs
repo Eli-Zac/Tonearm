@@ -51,6 +51,7 @@ pub mod mix_report;
 pub mod next_song;
 pub mod offline;
 pub mod outbox;
+pub mod sound_sync;
 pub mod onboarding;
 pub mod live;
 pub mod party;

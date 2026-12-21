@@ -155,7 +155,7 @@ fun UpdateDialog(core: Core) {
                 if (state.busy) {
                     PillButton("Hide", modifier = Modifier.fillMaxWidth(), onClick = close)
                 } else {
-                    val size = if (Updater.size > 0) " · ${megabytes(Updater.size)}" else ""
+                    val size = if (Updater.size > 0) " • ${megabytes(Updater.size)}" else ""
                     PillButton(
                         if (state is Updater.State.Failed) "Try again" else "Download now$size",
                         primary = true,

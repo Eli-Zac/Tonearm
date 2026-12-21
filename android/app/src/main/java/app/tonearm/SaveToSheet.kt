@@ -222,7 +222,7 @@ fun SaveToSheet(
                                         colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(if (t.spotify) Color(0xFF1DB954) else Color(0xFFFF0000)),
                                     )
                                     Dim(
-                                        (if (t.spotify) "Spotify" else "YouTube Music") + if (t.line.isNotEmpty()) " · ${t.line}" else "",
+                                        (if (t.spotify) "Spotify" else "YouTube Music") + if (t.line.isNotEmpty()) " • ${t.line}" else "",
                                         13.sp,
                                         modifier = Modifier.padding(start = 5.dp),
                                     )

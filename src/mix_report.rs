@@ -204,7 +204,7 @@ impl App {
             .iter()
             .map(|r| {
                 let count = if r.reports == 1 { "1 report".to_string() } else { format!("{} reports", r.reports) };
-                let about = std::iter::once(count).chain(r.reasons.iter().map(|(label, n)| format!("{label} {n}"))).collect::<Vec<_>>().join(" · ");
+                let about = std::iter::once(count).chain(r.reasons.iter().map(|(label, n)| format!("{label} {n}"))).collect::<Vec<_>>().join(" • ");
                 FixMix {
                     from_id: r.from.video_id.as_str().into(),
                     to_id: r.to.video_id.as_str().into(),

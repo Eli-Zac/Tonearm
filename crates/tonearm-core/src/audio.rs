@@ -137,10 +137,27 @@ pub struct Status {
     /// once the old song reaches the mix, and stands still while paused.
     pub mix_length_ms: AtomicU64,
     pub mix_elapsed_ms: AtomicU64,
-    /// Which song the mix under way lets through loudest, and how changed
-    /// (`mix::Heard::unpack`). Zero when none is.
-    pub mix_heard: AtomicU64,
+    /// When all the mix changes has settled (`mix::Monitor`), in ms of it.
+    pub mix_settled_ms: AtomicU64,
+    /// How the mix under way changes its songs, as `mix::Heard::pack`
+    /// writes it. Zero when none is.
+    pub mix_heard: [AtomicU64; 2],
     pub error: Mutex<String>,
+}
+
+impl Status {
+    /// Past the mix's length, but the new song is still easing back to its
+    /// own tempo: its tempo still moves, so it still shows as mixing.
+    pub fn mix_settling(&self) -> bool {
+        let elapsed = self.mix_elapsed_ms.load(Ordering::SeqCst);
+        let length = self.mix_length_ms.load(Ordering::SeqCst);
+        length > 0 && elapsed >= length && elapsed < self.mix_settled_ms.load(Ordering::SeqCst)
+    }
+
+    /// How the mix under way changes its songs, while one is.
+    pub fn mix_heard(&self) -> Option<crate::mix::Heard> {
+        crate::mix::Heard::unpack([0, 1].map(|i| self.mix_heard[i].load(Ordering::SeqCst)))
+    }
 }
 
 impl Status {
@@ -1061,8 +1078,11 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             .mix_elapsed_ms
             .store(p.monitor.mix_elapsed_ms.load(Ordering::Relaxed), Ordering::SeqCst);
         status
-            .mix_heard
-            .store(p.monitor.mix_heard.load(Ordering::Relaxed), Ordering::SeqCst);
+            .mix_settled_ms
+            .store(p.monitor.mix_settled_ms.load(Ordering::Relaxed), Ordering::SeqCst);
+        for (shown, made) in status.mix_heard.iter().zip(&p.monitor.mix_heard) {
+            shown.store(made.load(Ordering::Relaxed), Ordering::SeqCst);
+        }
         if p.out.empty() && status.state.load(Ordering::SeqCst) == PLAYING {
             status.state.store(ENDED, Ordering::SeqCst);
         }

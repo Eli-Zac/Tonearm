@@ -1067,6 +1067,7 @@ impl Tools {
                     // as if it had been played with mix.
                     if mix && !app.mix_mode() {
                         *app.playing_from.borrow_mut() = crate::tonearm_connect::CONNECT_MIX_KEY.to_string();
+                        app.playing_from_name.borrow_mut().clear();
                     }
                     if next {
                         // Each goes right after the song playing, so the last
@@ -1412,7 +1413,7 @@ impl App {
             .into_iter()
             .map(|a| crate::ConnectedAssistant {
                 name: a.name.into(),
-                about: format!("Connected {} · last used {}", ago(a.created), ago(a.last_used)).into(),
+                about: format!("Connected {} • last used {}", ago(a.created), ago(a.last_used)).into(),
             })
             .collect();
         self.ui.set_assistants_connected(ModelRc::new(VecModel::from(rows)));

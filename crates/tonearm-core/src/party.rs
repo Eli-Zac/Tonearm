@@ -194,7 +194,7 @@ pub struct HostState {
     /// Where that mix starts and ends in the playing song, in milliseconds,
     /// for a guest's seek bar. None without a mix.
     pub mix_span_ms: Option<(u64, u64)>,
-    /// The host's line under the seek bar: "Normal quality · AAC 128 kbps",
+    /// The host's line under the seek bar: "Normal quality • AAC 128 kbps",
     /// "Mixing", "Buffering". Empty when it shows none.
     pub status: String,
 }

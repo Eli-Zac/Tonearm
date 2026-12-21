@@ -66,6 +66,9 @@ import uniffi.tonearm_android.Choices
 import uniffi.tonearm_android.ConnectedAssistant
 import uniffi.tonearm_android.Connections
 import uniffi.tonearm_android.Tonearm as Core
+import uniffi.tonearm_android.WaitingPlay
+import uniffi.tonearm_android.agoText
+import uniffi.tonearm_android.waitingPlays
 
 // The desktop's settings pages (settings-page in ui/app.slint): the same
 // sections, wording and cards. Keep the two alike.
@@ -113,8 +116,10 @@ object SettingsPages {
     const val lastfm = "tonearm:settings/lastfm"
     const val discord = "tonearm:settings/discord"
     const val playback = "tonearm:settings/playback"
+    const val soundSync = "tonearm:settings/sound-sync"
     const val customization = "tonearm:settings/customization"
     const val storage = "tonearm:settings/storage"
+    const val waiting = "tonearm:settings/waiting"
     const val stealth = "tonearm:settings/stealth"
     const val assistants = "tonearm:settings/assistants"
     const val signIn = "tonearm:settings/sign-in"
@@ -159,8 +164,10 @@ fun SettingsScreen(
                 SettingsPages.lastfm -> "Last.fm"
                 SettingsPages.discord -> "Discord"
                 SettingsPages.playback -> "Playback"
+                SettingsPages.soundSync -> "Sound sync"
                 SettingsPages.customization -> "Customization"
                 SettingsPages.storage -> "Storage and history"
+                SettingsPages.waiting -> "Waiting to send"
                 SettingsPages.stealth -> "Stealth mode"
                 SettingsPages.assistants -> "AI assistants"
                 else -> "Settings"
@@ -174,9 +181,11 @@ fun SettingsScreen(
                 SettingsPages.spotify -> ConnectionsPage(core, onOpen, spotify = true)
                 SettingsPages.lastfm -> ConnectionsPage(core, onOpen, spotify = false)
                 SettingsPages.discord -> DiscordPage(core)
-                SettingsPages.playback -> PlaybackPage(core)
+                SettingsPages.playback -> PlaybackPage(core, onOpen)
+                SettingsPages.soundSync -> SoundSyncPage()
                 SettingsPages.customization -> CustomizationPage(core)
-                SettingsPages.storage -> StoragePage(core, onToast)
+                SettingsPages.storage -> StoragePage(core, onOpen, onToast)
+                SettingsPages.waiting -> WaitingPage(core, onToast)
                 SettingsPages.stealth -> StealthPage(core, onToast)
                 SettingsPages.assistants -> AssistantsPage(core, onToast)
                 else -> RootPage(core, onOpen)
@@ -540,7 +549,7 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun PlaybackPage(core: Core) {
+private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
     CrossfadeCard(core)
     Card {
         var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
@@ -551,6 +560,9 @@ private fun PlaybackPage(core: Core) {
         }
     }
     PlaybackPageRest(core)
+    SubpageRow("Sound sync", "Lyrics and visuals in step with what you hear", icon = Icons.speakerHigh) {
+        onOpen(SettingsPages.soundSync)
+    }
 }
 
 /** Off, Basic or Automix, and how long once it is on: on Playback and the
@@ -770,7 +782,7 @@ internal fun SettingsDivider() {
 }
 
 @Composable
-private fun StoragePage(core: Core, onToast: (String) -> Unit) {
+private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     // Counting the cache reads the disk, so it comes a moment later; its
     // line keeps its room meanwhile.
@@ -815,6 +827,8 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
             }
         }
     }
+    val waiting = remember { waitingPlays() }
+    SubpageRow("Waiting to send", waitingLine(waiting), icon = Icons.clock) { onOpen(SettingsPages.waiting) }
     // Android's save screen, then the log written where it says.
     val context = LocalContext.current
     val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -838,6 +852,70 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
             Modifier.padding(20.dp),
         ) {
             PillButton("Save a copy") { saveLog.launch("tonearm-log.txt") }
+        }
+    }
+}
+
+/** How many plays wait for each service, as "2 for Last.fm, 1 for YouTube
+ *  Music". */
+private fun waitingLine(waiting: List<WaitingPlay>): String {
+    val lastfm = waiting.count { it.lastfm }
+    val youtube = waiting.size - lastfm
+    return listOfNotNull(
+        "$lastfm for Last.fm".takeIf { lastfm > 0 },
+        "$youtube for YouTube Music".takeIf { youtube > 0 },
+    ).joinToString(", ").ifEmpty { "Nothing waiting" }
+}
+
+/** The most plays listed for each service; the rest are counted. */
+private const val WAITING_SHOWN = 100
+
+/**
+ * Plays not yet told to Last.fm or YouTube Music: from offline, or while
+ * either couldn't be reached. They go by themselves once they can; Send now
+ * tries at once.
+ */
+@Composable
+private fun WaitingPage(core: Core, onToast: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var epoch by remember { mutableIntStateOf(0) }
+    val waiting = remember(epoch) { waitingPlays() }
+    var sending by remember { mutableStateOf(false) }
+    Card {
+        SettingRow(
+            if (waiting.isEmpty()) "Nothing waiting" else waitingLine(waiting),
+            "Plays from while the phone was offline, or Last.fm or YouTube Music couldn't be reached, are sent by themselves once they can be, with the time they were played. Last.fm takes plays up to 14 days old.",
+            Modifier.padding(20.dp),
+        ) {
+            PillButton("Send now", enabled = waiting.isNotEmpty() && !sending) {
+                sending = true
+                scope.launch {
+                    withContext(Dispatchers.IO) { core.sendWaiting() }
+                    sending = false
+                    epoch++
+                    onToast(if (waitingPlays().isEmpty()) "Sent" else "Some couldn't be sent yet")
+                }
+            }
+        }
+    }
+    for (lastfm in listOf(true, false)) {
+        val plays = waiting.filter { it.lastfm == lastfm }
+        if (plays.isEmpty()) continue
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (lastfm) {
+                    SectionHeading("Last.fm", R.drawable.logo_lastfm, brandLastfm)
+                } else {
+                    SectionHeading("YouTube Music", R.drawable.logo_youtubemusic, brandYouTube)
+                }
+                plays.take(WAITING_SHOWN).forEach { play ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Title(play.title, size = 16.sp)
+                        Dim(listOf(play.artist, agoText(play.playedMillis)).filter { it.isNotEmpty() }.joinToString(" • "), 14.sp)
+                    }
+                }
+                if (plays.size > WAITING_SHOWN) Dim("And ${plays.size - WAITING_SHOWN} more", 14.sp)
+            }
         }
     }
 }
@@ -1240,7 +1318,7 @@ private fun Section(
 
 /** A setting: its title and a line under it, its control on the right. */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     subtitle: String?,
     modifier: Modifier = Modifier,

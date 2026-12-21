@@ -58,7 +58,7 @@ export struct FixMix {
     to: string,
     to-artist: string,
     to-art: image,
-    // "3 reports · Came in too early 2 · Other 1".
+    // "3 reports • Came in too early 2 • Other 1".
     about: string,
     note: string,
     busy: bool,
@@ -486,7 +486,7 @@ export struct ConnectDevice {
 // An AI assistant connected to the Tonearm account, for Settings.
 export struct ConnectedAssistant {
     name: string,
-    // "Connected 3 days ago · last used 5 minutes ago"
+    // "Connected 3 days ago • last used 5 minutes ago"
     about: string,
 }
 
@@ -5445,7 +5445,7 @@ component PlaylistPickRow inherits ArtRow {
     callback clicked;
     item: {
         title: root.title,
-        subtitle: (root.spotify ? "Spotify" : "YouTube Music") + (root.subline != "" ? " · " + root.subline : ""),
+        subtitle: (root.spotify ? "Spotify" : "YouTube Music") + (root.subline != "" ? " • " + root.subline : ""),
         art: root.art,
         has-art: root.has-art,
     };
@@ -7848,8 +7848,13 @@ component EdgeFades inherits Rectangle {
     }
 }
 
-// Songs four to a column, three columns across, paging sideways, as YouTube
-// Music lays out "Song mixes" and "Quick picks".
+// A song grid's sizes, for the grid and the room a page gives it.
+export global SongGrids {
+    out property <length> row-h: 64px;
+    out property <length> height: 4 * self.row-h + 8px;
+}
+
+// Songs four to a column, three columns across, paging sideways.
 component SongGrid inherits Rectangle {
     // Home's glows behind, for the edge fades (see EdgeFades).
     in property <bool> glows;
@@ -7863,10 +7868,10 @@ component SongGrid inherits Rectangle {
     callback rested(int);
     callback open(string);
     callback menu(int, length, length);
-    property <length> row-h: 64px;
+    property <length> row-h: SongGrids.row-h;
     // Three columns fill the width, and none gets narrower than this.
     property <length> col-w: max(280px, (root.width - 8px) / 3);
-    height: 4 * self.row-h + 8px;
+    height: SongGrids.height;
     clip: true;
     flick := Flickable {
         content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w);
@@ -11598,12 +11603,11 @@ export component AppWindow inherits Window {
     // quality. It fades with play-status-on; the words change while it's
     // out. play-status-downloaded puts a download mark before them.
     in property <string> play-status;
-    // While Mixing: the tempo heard in tenths, its whole digits and whether
-    // it wanders, and the key, a character a slot counted from the right,
-    // and whether it last went up.
+    // While Mixing: the tempo heard in tenths and its whole digits, and the
+    // key, a character a slot counted from the right, and whether it last
+    // went up.
     in property <int> mix-heard-tenths;
     in property <int> mix-heard-digits;
-    in property <bool> mix-heard-wanders;
     in property <[string]> mix-heard-key;
     in property <bool> mix-heard-key-up;
     in property <bool> mix-heard-on;
@@ -11620,6 +11624,10 @@ export component AppWindow inherits Window {
     in property <int> queue-index: -1;
     // The queue after the playing song, for "Next up".
     in property <[ItemData]> up-next;
+    // Each row of up-next's place in the queue, or -1 for a part's
+    // heading ("Next in queue", "Next from: ...", "Autoplay"), its title.
+    // A heading leads up-next whenever a song follows.
+    in property <[int]> up-next-at;
     // Who in the Party added each song up next, row for row, and the one
     // playing. Empty letters when nobody in it did.
     in property <[PartyAdder]> up-next-adders;
@@ -12079,7 +12087,7 @@ export component AppWindow inherits Window {
     callback lastfm-period-changed(int);
     in property <LastfmView> lastfm-view;
     // Lossless files (Settings > Storage): the folder, how matching
-    // stands ("312 files · 280 matched"), and the files that matched no song.
+    // stands ("312 files • 280 matched"), and the files that matched no song.
     in property <string> local-folder;
     in property <string> local-status;
     in property <bool> local-scanning;
@@ -12411,7 +12419,7 @@ export component AppWindow inherits Window {
             + root.row-tally.tops * 156px
             + root.row-tally.eights * 104px
             + root.row-tally.nines * 64px
-            + root.row-tally.grids * 248px
+            + root.row-tally.grids * SongGrids.height
             + root.row-tally.chips * 52px
             + root.row-tally.others * 120px
             + (root.row-tally.wrapped > 0 ? CardGrid.height(width - 32px, root.row-tally.wrapped-cards, root.row-tally.wrapped-wide) : 0px);
@@ -12442,7 +12450,7 @@ export component AppWindow inherits Window {
             : kind == 7 ? 156px
             : kind == 8 ? 104px
             : kind == 9 ? 64px
-            : kind == 10 ? 248px
+            : kind == 10 ? SongGrids.height
             : kind == 11 ? 236px
             : kind == 12 ? 52px
             : kind == 16 ? 56px
@@ -13233,6 +13241,7 @@ export component AppWindow inherits Window {
                                     glow-y: page-box.absolute-position.y + (page-list.content-y >= 0 ? page-list.content-y : -root.page-scroll) - page-box.y;
                                     glow-width: page-box.width;
                                     x: Edge.page - Edge.row;
+                                    y: 0;
                                     width: parent.width - 2 * (Edge.page - Edge.row);
                                     cards: row.cards;
                                     activated(id) => { root.item-activated(id); }
@@ -15072,7 +15081,7 @@ export component AppWindow inherits Window {
                             end: device.current ? 0px : 100px;
                             item: {
                                 title: device.current ? device.name + " (this computer)" : device.name,
-                                subtitle: (device.model != "" ? device.model + " · " : "") + "Last used " + device.seen,
+                                subtitle: (device.model != "" ? device.model + " • " : "") + "Last used " + device.seen,
                             };
                             Icon {
                                 x: device-row.art-x;
@@ -15927,7 +15936,7 @@ export component AppWindow inherits Window {
                         clicked => { root.show-panel(2); }
                     }
                 }
-                if root.has-track && (root.up-next.length > 0 || root.up-next-loading): Rectangle {
+                if root.has-track && (root.up-next.length > 1 || root.up-next-loading): Rectangle {
                     height: 112px;
                     border-radius: 12px;
                     background: #ffffff0d;
@@ -15939,16 +15948,16 @@ export component AppWindow inherits Window {
                         link: "Open queue";
                         link-clicked => { root.show-panel(1); }
                     }
-                    if root.up-next.length > 0: QueueRow {
+                    if root.up-next.length > 1: QueueRow {
                         x: Edge.row;
                         y: 42px;
                         width: parent.width - 2 * Edge.row;
-                        item: root.up-next[0];
+                        item: root.up-next[1];
                         open(b) => { root.open-browse(b); }
-                        activated => { root.queue-activated(root.queue-index + 1); }
-                        menu(x, y) => { root.show-menu(1, root.queue-index + 1, x, y); }
+                        activated => { root.queue-activated(root.up-next-at[1]); }
+                        menu(x, y) => { root.show-menu(1, root.up-next-at[1], x, y); }
                     }
-                    if root.up-next.length == 0: RowBones {
+                    if root.up-next.length <= 1: RowBones {
                         x: Edge.row;
                         y: 42px;
                         width: parent.width - 2 * Edge.row;
@@ -16308,24 +16317,19 @@ export component AppWindow inherits Window {
                 adder: root.queue-now-adder;
                 menu(x, y) => { root.show-menu(1, root.queue-index, x, y); }
             }
-            if root.up-next.length > 0: SectionLabel {
-                x: 20px;
-                y: 100px;
-                text: "Next up";
-            }
             ScrollThumb {
                 x: parent.width - self.width;
-                y: 128px;
-                height: parent.height - 136px;
+                y: 92px;
+                height: parent.height - 100px;
                 content-y <=> queue-drag.scroll;
                 content-height: next-list.content-height;
                 view-height: next-list.visible-height;
             }
             next-list := ListView {
                 x: Edge.panel;
-                y: 128px;
+                y: 92px;
                 width: parent.width - Edge.panel - Edge.thumb;
-                height: parent.height - 136px;
+                height: parent.height - 100px;
                 vertical-scrollbar-policy: always-off;
                 content-y <=> queue-drag.scroll;
                 init => {
@@ -16334,22 +16338,35 @@ export component AppWindow inherits Window {
                 }
                 changed height => { queue-drag.view = self.height; }
                 changed content-height => { queue-drag.content = self.content-height; }
-                for entry[index] in root.up-next: QueueRow {
-                    item: entry;
-                    open(b) => { root.open-browse(b); }
-                    adder: root.up-next-adders[index];
-                    still: root.party-locked;
-                    lifted: index == queue-drag.from;
-                    activated => {
-                        if !root.party-locked {
-                            root.queue-activated(root.queue-index + 1 + index);
-                        }
+                // A heading takes a row's room, so a held song steps past it
+                // as it steps past a song.
+                for entry[index] in root.up-next: Rectangle {
+                    height: 60px;
+                    if root.up-next-at[index] < 0: SectionLabel {
+                        x: Edge.row;
+                        y: parent.height - self.height - 4px;
+                        text: entry.title;
                     }
-                    menu(x, y) => { root.show-menu(1, root.queue-index + 1 + index, x, y); }
-                    begin => { queue-drag.begin(); }
-                    drag(offset, pressed-at) => { queue-drag.grab(index, index * 60px, offset, pressed-at); }
-                    drop => { queue-drag.drop(); }
-                    loose => { queue-drag.let-go(); }
+                    if root.up-next-at[index] >= 0: QueueRow {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        item: entry;
+                        open(b) => { root.open-browse(b); }
+                        adder: root.up-next-adders[index];
+                        still: root.party-locked;
+                        lifted: index == queue-drag.from;
+                        activated => {
+                            if !root.party-locked {
+                                root.queue-activated(root.up-next-at[index]);
+                            }
+                        }
+                        menu(x, y) => { root.show-menu(1, root.up-next-at[index], x, y); }
+                        begin => { queue-drag.begin(); }
+                        drag(offset, pressed-at) => { queue-drag.grab(index, index * 60px, offset, pressed-at); }
+                        drop => { queue-drag.drop(); }
+                        loose => { queue-drag.let-go(); }
+                    }
                 }
             }
             // Where the row held would drop, over the list.
@@ -16734,7 +16751,7 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 spacing: 0px;
                                 PartyViewLabel {
-                                    text: "Members · " + (!root.party-host && root.party-playing != "" ? root.party-playing
+                                    text: "Members • " + (!root.party-host && root.party-playing != "" ? root.party-playing
                                         : root.party-members.length <= 1 ? "Just you so far"
                                         : root.party-members.length + " people");
                                 }
@@ -17185,7 +17202,7 @@ export component AppWindow inherits Window {
                         : "This computer";
                     subtitle: root.remote-now ? "Tonearm Connect"
                         : root.casting-now ? (root.cast-connecting ? "Connecting…" : "Casting from this computer")
-                        : (root.output-headphones && root.output-name != "" ? "This computer · " : "") + quality;
+                        : (root.output-headphones && root.output-name != "" ? "This computer • " : "") + quality;
                 }
                 Text {
                     x: 12px;
@@ -19168,13 +19185,6 @@ export component AppWindow inherits Window {
                 spacing: 0px;
                 Bullet { font-size: 12px; }
                 Rectangle { width: 5px; }
-                if root.mix-heard-wanders: Text {
-                    text: "~";
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: Theme.dim;
-                    vertical-alignment: center;
-                }
                 if root.mix-heard-digits >= 3: OdoDigit { turns: root.mix-heard-tenths / 1000; }
                 if root.mix-heard-digits >= 2: OdoDigit { turns: root.mix-heard-tenths / 100; }
                 OdoDigit { turns: root.mix-heard-tenths / 10; }
@@ -21375,7 +21385,7 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 WideButton {
                     text: root.update-error != "" ? "Try again"
-                        : root.update-size != "" ? "Download now · " + root.update-size : "Download now";
+                        : root.update-size != "" ? "Download now • " + root.update-size : "Download now";
                     primary: true;
                     clicked => { root.install-update(); }
                 }
@@ -21750,12 +21760,13 @@ export component AppWindow inherits Window {
 
     // The drags of the lists whose rows can be put in a new order. Here,
     // among the window's last children, so each can cover the window.
-    // The queue's "Next up", counted within up-next.
+    // The queue's "Next up", counted in up-next's rows, headings too: Rust
+    // turns the rows into queue places.
     queue-drag := DragList {
         step: 60px;
         label: self.from >= 0 && self.from < root.up-next.length ? root.up-next[self.from].title : "";
         count: root.up-next.length;
-        reordered(from, to) => { root.queue-moved(root.queue-index + 1 + from, root.queue-index + 1 + to); }
+        reordered(from, to) => { root.queue-moved(from, to); }
     }
     // Edit order: the playlist's own songs only, never out over the
     // recommended ones under them, and clear of the bar floating at the

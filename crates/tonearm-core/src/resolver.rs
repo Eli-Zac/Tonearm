@@ -22,7 +22,7 @@ pub struct Stream {
 }
 
 /// What a stream link plays, from YouTube's format number (`itag`) in it:
-/// "High quality · Opus 160 kbps". None for a link without one.
+/// "High quality • Opus 160 kbps". None for a link without one.
 pub fn quality(url: &str) -> Option<String> {
     let itag: u32 = url.split(['?', '&']).find_map(|p| p.strip_prefix("itag="))?.parse().ok()?;
     let (level, format) = match itag {
@@ -39,7 +39,7 @@ pub fn quality(url: &str) -> Option<String> {
         18 => ("Normal", "AAC 96 kbps"),
         _ => return None,
     };
-    Some(format!("{level} quality · {format}"))
+    Some(format!("{level} quality • {format}"))
 }
 
 /// A stream link's rate in kbps, from its label.

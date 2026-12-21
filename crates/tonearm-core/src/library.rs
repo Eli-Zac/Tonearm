@@ -437,14 +437,15 @@ impl Summary {
             (tonic as i32 + semitones).rem_euclid(12) as u8 + if minor { 12 } else { 0 }
         });
         let (_, key) = Summary { key, ..*self }.shown();
-        let bpm = self.bpm as f64 * tempo;
-        let bpm = match (self.bpm > 0.0, self.steady) {
-            (true, true) => format!("{bpm:.1}"),
-            (true, false) => format!("~{bpm:.1}"),
-            _ => String::new(),
-        };
+        let bpm = if self.bpm > 0.0 { heard_tempo(self.bpm as f64 * tempo) } else { String::new() };
         (bpm, key)
     }
+}
+
+/// A tempo heard during a mix, to a tenth. It is the tempo at that moment,
+/// so it has no "~" even for a song whose tempo wanders.
+pub fn heard_tempo(bpm: f64) -> String {
+    format!("{bpm:.1}")
 }
 
 /// The tempo and key of each of `video_ids` that has an analysis.
@@ -909,6 +910,8 @@ mod tests {
         let up = 2f64.powf(1.0 / 12.0);
         assert_eq!(song.heard(up, up), ("135.6".to_string(), "3A".to_string()));
         assert_eq!(song.heard(up, 1.0), ("135.6".to_string(), "8A".to_string()));
+        let wanders = Summary { steady: false, ..song };
+        assert_eq!(wanders.heard(1.0, 1.0).0, "128.0");
     }
 
     #[test]

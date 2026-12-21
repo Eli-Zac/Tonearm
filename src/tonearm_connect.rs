@@ -22,7 +22,7 @@ use tonearm_core::innertube::model::Item;
 use tonearm_core::{account, settings};
 
 thread_local! {
-    /// The song playing's stream quality ("Medium quality · AAC 128 kbps"),
+    /// The song playing's stream quality ("Medium quality • AAC 128 kbps"),
     /// by video id, noted as its link comes back. For a remote's status line.
     static STREAM_QUALITY: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -209,7 +209,7 @@ impl App {
         let counts = |mix: bool| mix || self.mixing().is_mix();
         let handed = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix) && o.started.elapsed() < std::time::Duration::from_millis(2500));
         let shown = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix));
-        if mixing && shown && ((length > 0 && elapsed < length) || (length == 0 && handed)) {
+        if mixing && shown && ((length > 0 && elapsed < length) || (length == 0 && handed) || status.mix_settling()) {
             return "Mixing".into();
         }
         let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
@@ -226,7 +226,7 @@ impl App {
         }
         // A song with a lossless file in the library plays from it.
         if let Some(format) = tonearm_core::local_library::format_for(id).filter(|_| tonearm_core::local_library::file_for(id).is_some()) {
-            return format!("Lossless · {format}");
+            return format!("Lossless • {format}");
         }
         let streamed = STREAM_QUALITY.with(|q| q.borrow().iter().rev().find(|(at, _)| at == id).map(|(_, label)| label.clone()));
         // A song the user downloaded plays from the download: said so, with
@@ -249,7 +249,7 @@ impl App {
             return quality.unwrap_or_default();
         }
         match quality {
-            Some(quality) => format!("Downloaded · {quality}"),
+            Some(quality) => format!("Downloaded • {quality}"),
             None => "Downloaded".into(),
         }
     }

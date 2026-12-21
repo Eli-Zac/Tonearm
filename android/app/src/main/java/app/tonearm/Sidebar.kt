@@ -139,8 +139,8 @@ fun SidebarContent(
             Dim(
                 when (requests) {
                     0 -> "See all"
-                    1 -> "1 request · See all"
-                    else -> "$requests requests · See all"
+                    1 -> "1 request • See all"
+                    else -> "$requests requests • See all"
                 },
                 13.sp,
             )

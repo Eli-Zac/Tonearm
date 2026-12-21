@@ -250,7 +250,7 @@ impl Tonearm {
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| s.video_id != id).collect();
         let mut queue = self.queue.lock().unwrap();
         if queue.items().len() == 1 && queue.current().is_some_and(|s| s.video_id == id) {
-            queue.extend(more);
+            queue.extend_autoplay(more);
             drop(queue);
             self.changed();
         }

@@ -64,6 +64,33 @@ pub fn mix_in<T>(items: &mut Vec<T>, index: usize, picks: impl IntoIterator<Item
 /// Previous goes back a song only this early in one.
 pub const RESTART_AFTER_MS: u64 = 3000;
 
+/// With fewer songs than this still to come, autoplay adds the last one's
+/// radio, so the queue shows what plays after the list well before it ends.
+pub const AUTOPLAY_AHEAD: usize = 10;
+
+/// A part of what is still to come, as the queue view heads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The songs the user queued: "Next in queue".
+    Queued,
+    /// The rest of the list played from: "Next from" it.
+    List,
+    /// Songs autoplay added after the list, to keep the music going.
+    Autoplay,
+}
+
+impl Part {
+    /// Its heading in the queue view, `from` the name of the list played.
+    pub fn heading(self, from: Option<&str>) -> String {
+        match (self, from.filter(|name| !name.is_empty())) {
+            (Part::Queued, _) => "Next in queue".into(),
+            (Part::List, Some(name)) => format!("Next from: {name}"),
+            (Part::List, None) => "Next up".into(),
+            (Part::Autoplay, _) => "Autoplay".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Queue<T> {
     items: Vec<T>,
@@ -78,6 +105,9 @@ pub struct Queue<T> {
     smart: bool,
     /// The queue as it was before shuffle, to put back when it ends.
     unshuffled: Option<Vec<T>>,
+    /// Where the songs autoplay added begin, once it has added some. Read
+    /// through `autoplay_start`, which keeps it in range.
+    autoplay: Option<usize>,
 }
 
 impl<T> Default for Queue<T> {
@@ -90,6 +120,7 @@ impl<T> Default for Queue<T> {
             shuffle: false,
             smart: false,
             unshuffled: None,
+            autoplay: None,
         }
     }
 }
@@ -131,6 +162,8 @@ impl<T: Clone> Queue<T> {
     pub fn mix_in(&mut self, picks: impl IntoIterator<Item = T>) {
         let last_queued = self.queued_end().max(1) - 1;
         mix_in(&mut self.items, last_queued, picks);
+        // Mixed through the list and autoplay's songs alike.
+        self.autoplay = None;
     }
 
     /// Takes out songs still to come that `suggested` picks out: smart
@@ -139,17 +172,23 @@ impl<T: Clone> Queue<T> {
         let before = self.items.len();
         let index = self.index;
         let end = self.queued_end();
+        let autoplay = self.autoplay;
         let mut gone_before_end = 0;
+        let mut gone_before_autoplay = 0;
         let mut position = 0;
         self.items.retain(|item| {
             let keep = position <= index || !suggested(item);
             if !keep && position < end {
                 gone_before_end += 1;
             }
+            if !keep && autoplay.is_some_and(|a| position < a) {
+                gone_before_autoplay += 1;
+            }
             position += 1;
             keep
         });
         self.end = end - gone_before_end;
+        self.autoplay = autoplay.map(|a| a - gone_before_autoplay);
         before != self.items.len()
     }
 
@@ -214,6 +253,7 @@ impl<T: Clone> Queue<T> {
             let first = self.queued_end().max((self.index + 1).min(self.items.len()));
             let at = (first + pick(self.items.len() - first + 1)).min(self.items.len());
             self.items.insert(at, item);
+            self.shift_autoplay(at, true);
         }
     }
 
@@ -236,6 +276,8 @@ impl<T: Clone> Queue<T> {
         if !on {
             self.smart = false;
         }
+        // Shuffled, autoplay's songs mix with the list's.
+        self.autoplay = None;
         // The songs the user queued stay as they are, next.
         let end = self.queued_end();
         if on {
@@ -273,6 +315,7 @@ impl<T> Queue<T> {
     pub fn set(&mut self, items: Vec<T>, index: usize) {
         self.index = index.min(items.len().saturating_sub(1));
         self.end = self.index + 1;
+        self.autoplay = None;
         self.items = items;
     }
 
@@ -300,10 +343,56 @@ impl<T> Queue<T> {
         self.items.get(self.index)
     }
 
-    /// Adds `items` at the end, as a radio does once it is found. The song
+    /// Adds `items` at the end, as more of the list is found. The song
     /// playing stays where it is.
     pub fn extend(&mut self, items: impl IntoIterator<Item = T>) {
         self.items.extend(items);
+    }
+
+    /// Adds autoplay's songs at the end: a radio found for the last song, to
+    /// keep the music going after the list.
+    pub fn extend_autoplay(&mut self, items: impl IntoIterator<Item = T>) {
+        let start = self.autoplay.unwrap_or(self.items.len());
+        self.autoplay = Some(start);
+        self.items.extend(items);
+    }
+
+    /// Where autoplay's songs begin: the end, before it has added any.
+    pub fn autoplay_start(&self) -> usize {
+        self.autoplay.unwrap_or(self.items.len()).clamp(self.queued_end(), self.items.len())
+    }
+
+    /// Whether autoplay should add the last song's radio now: repeat is off
+    /// and fewer than [`AUTOPLAY_AHEAD`] songs are still to come.
+    pub fn wants_autoplay(&self) -> bool {
+        self.repeat == Repeat::Off && !self.items.is_empty() && self.items.len() - (self.index + 1) < AUTOPLAY_AHEAD
+    }
+
+    /// What is still to come, in its parts and their places, in order; a
+    /// part with nothing in it is left out.
+    pub fn parts(&self) -> Vec<(Part, std::ops::Range<usize>)> {
+        let (queued, autoplay) = (self.queued_end(), self.autoplay_start());
+        [
+            (Part::Queued, (self.index + 1).min(queued)..queued),
+            (Part::List, queued..autoplay),
+            (Part::Autoplay, autoplay..self.items.len()),
+        ]
+        .into_iter()
+        .filter(|(_, places)| !places.is_empty())
+        .collect()
+    }
+
+    /// A song went in (`added`) at `at`, or came out from there: autoplay's
+    /// songs begin a place later or earlier if it was before them. One put in
+    /// right where they begin goes before them.
+    fn shift_autoplay(&mut self, at: usize, added: bool) {
+        if let Some(a) = self.autoplay.as_mut() {
+            if added && at <= *a {
+                *a += 1;
+            } else if !added && at < *a {
+                *a -= 1;
+            }
+        }
     }
 
     /// Puts `item` in at `at`, or the end if that is past it. The song
@@ -316,6 +405,7 @@ impl<T> Queue<T> {
             self.index += 1;
         }
         self.end = if at < end { end + 1 } else { end };
+        self.shift_autoplay(at, true);
         self.items.insert(at, item);
     }
 
@@ -383,6 +473,7 @@ impl<T> Queue<T> {
         };
         let end = self.queued_end();
         self.items.remove(at);
+        self.shift_autoplay(at, false);
         if at < self.index {
             self.index -= 1;
         }
@@ -400,6 +491,7 @@ impl<T> Queue<T> {
         }
         let end = self.queued_end();
         let gone = self.items.remove(at);
+        self.shift_autoplay(at, false);
         if let Some(order) = self.unshuffled.as_mut() {
             if let Some(i) = order.iter().position(|s| same(s, &gone)) {
                 order.remove(i);
@@ -432,6 +524,17 @@ impl<T> Queue<T> {
             end += 1;
         }
         self.end = end;
+        // Dragged into autoplay's songs, it becomes one of them, and out of
+        // them, one of the list's.
+        if let Some(a) = self.autoplay.as_mut() {
+            let was_autoplay = from >= *a;
+            if !was_autoplay {
+                *a -= 1;
+            }
+            if to < *a || (to == *a && !was_autoplay) {
+                *a += 1;
+            }
+        }
         let item = self.items.remove(from);
         self.items.insert(to, item);
         let index = self.index;
@@ -524,6 +627,44 @@ mod tests {
         assert_eq!(line("Shelly", "3:49"), "Shelly • 3:49");
         assert_eq!(line("Shelly", ""), "Shelly");
         assert_eq!(line("", "3:49"), "3:49");
+    }
+
+    #[test]
+    fn what_is_to_come_is_in_parts_the_queued_the_list_and_autoplay() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2, 3], 0);
+        assert!(q.wants_autoplay());
+        q.extend_autoplay([7, 8]);
+        q.add(9, |i| *i == 9);
+        assert_eq!(q.items(), &[1, 9, 2, 3, 7, 8][..]);
+        assert_eq!(q.parts(), vec![(Part::Queued, 1..2), (Part::List, 2..4), (Part::Autoplay, 4..6)]);
+        // More found for the list goes on autoplay's end; more autoplay too.
+        q.extend_autoplay([10]);
+        assert_eq!(q.autoplay_start(), 4);
+        // Taken out before autoplay's songs, they begin a place earlier.
+        assert!(q.remove(2, |a, b| a == b));
+        assert_eq!(q.autoplay_start(), 3);
+        // Dragged out of them, a song is one of the list's.
+        q.move_item(4, 2);
+        assert_eq!(q.items(), &[1, 9, 8, 3, 7, 10][..]);
+        assert_eq!(q.autoplay_start(), 4);
+        // On autoplay's own songs, the list has run out.
+        q.go(4);
+        assert_eq!(q.parts(), vec![(Part::Autoplay, 5..6)]);
+        // A new list has none.
+        q.set(vec![1], 0);
+        assert_eq!(q.parts(), vec![]);
+    }
+
+    #[test]
+    fn autoplay_waits_until_fewer_than_ten_are_to_come() {
+        let mut q: Queue<usize> = Queue::default();
+        q.set((0..20).collect(), 9);
+        assert!(!q.wants_autoplay());
+        q.go(10);
+        assert!(q.wants_autoplay());
+        q.repeat = Repeat::All;
+        assert!(!q.wants_autoplay());
     }
 
     #[test]

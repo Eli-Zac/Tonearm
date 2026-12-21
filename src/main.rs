@@ -46,6 +46,8 @@ mod single;
 #[cfg(windows)]
 mod fullscreen;
 #[cfg(windows)]
+mod placement;
+#[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
 mod touchpad;
@@ -520,9 +522,12 @@ struct Player {
     duration: f32,
     liked: bool,
     model: Rc<VecModel<ItemData>>,
-    /// The rows of `model` after the playing one: the queue panel's
-    /// "Next up". One model for the app's life, so the list keeps its place.
+    /// The rows of `model` after the playing one, each part under a heading
+    /// row: the queue panel's "Next up". One model for the app's life, so
+    /// the list keeps its place.
     up_next: Rc<VecModel<ItemData>>,
+    /// Each row of `up_next`'s place in the queue, -1 for a heading.
+    up_next_at: Rc<VecModel<i32>>,
     extending: bool,
     /// Where to start a song restored from the last run, by its video id
     /// and seconds. Used the first time that song plays.
@@ -543,6 +548,58 @@ impl Player {
             Added::Started | Added::Added => Ok(()),
         }
     }
+
+    /// The row of "Next up" showing the song at queue place `index`.
+    fn up_next_row(&self, index: usize) -> Option<usize> {
+        self.up_next_at.iter().position(|at| at == index as i32)
+    }
+
+    /// The queue places a drag in "Next up" moves between, from its rows.
+    /// Dropped on a heading, the song goes beside the nearest song on the
+    /// way.
+    fn up_next_places(&self, from: usize, to: usize) -> Option<(usize, usize)> {
+        let at: Vec<i32> = self.up_next_at.iter().collect();
+        let place = |row: usize| usize::try_from(*at.get(row)?).ok();
+        let lands = if to > from { (from..=to).rev().find_map(place) } else { (to..=from).find_map(place) };
+        Some((place(from)?, lands?))
+    }
+}
+
+/// The background flow's own time, in seconds. It runs only while the flow
+/// moves, so a hold leaves it where it stopped, and it comes back up to
+/// speed gently rather than at once.
+#[derive(Default)]
+struct FlowClock {
+    t: f32,
+    /// The last tick while flowing; None while held.
+    last: Option<Instant>,
+    /// When it last started flowing again.
+    resumed: Option<Instant>,
+}
+
+impl FlowClock {
+    /// How long it takes to come back up to speed.
+    const EASE: Duration = Duration::from_millis(700);
+
+    fn hold(&mut self) {
+        self.last = None;
+    }
+
+    fn tick(&mut self, now: Instant) {
+        match self.last {
+            Some(last) => {
+                let k = self.resumed.map_or(1.0, |at| (now.duration_since(at).as_secs_f32() / Self::EASE.as_secs_f32()).min(1.0));
+                // A late tick moves it on by a frame or so at most.
+                self.t += now.duration_since(last).as_secs_f32().min(0.1) * k * k * (3.0 - 2.0 * k);
+            }
+            None => self.resumed = Some(now),
+        }
+        self.last = Some(now);
+    }
+}
+
+thread_local! {
+    static FLOW_CLOCK: RefCell<FlowClock> = RefCell::default();
 }
 
 /// Whether a queue entry is the song with this video id.
@@ -749,6 +806,9 @@ struct App {
     /// its key. Empty for a song's radio and the like. Lights up that
     /// item's play button while it plays.
     playing_from: RefCell<String>,
+    /// The name of the page `playing_from` keys, for "Next from: ..." in
+    /// the queue; empty when the queue came from elsewhere.
+    playing_from_name: RefCell<String>,
     player: RefCell<Player>,
     /// Spotify songs being matched, by the page key of their playlist.
     spotify_jobs: RefCell<HashMap<String, SpotifyJob>>,
@@ -1418,8 +1478,8 @@ impl App {
                 let player = self.player.borrow();
                 if player.queue_generation == generation {
                     set(&player.model, index);
-                    if index > player.queue.index() {
-                        set(&player.up_next, index - player.queue.index() - 1);
+                    if let Some(row) = player.up_next_row(index) {
+                        set(&player.up_next, row);
                     }
                 }
             }
@@ -1536,8 +1596,7 @@ impl App {
     /// key once known (`load_queue_tempos`).
     fn queue_data(self: &Rc<Self>, item: &Item, generation: u64, index: usize) -> ItemData {
         let mut data = self.list_data(item, index, Target::Queue { generation, index });
-        let names: Vec<&str> = item.artists.iter().map(|(name, _)| name.as_str()).collect();
-        let artist = if names.is_empty() { history::artist_of(item) } else { names.join(", ") };
+        let artist = if item.artists.is_empty() { history::artist_of(item) } else { item.artist_line() };
         let line = tonearm_core::queue::line(&artist, &item.duration);
         data.runs = ModelRc::new(VecModel::from(detail::link_runs(&line, item).0));
         data.subtitle = line.into();
@@ -1570,7 +1629,6 @@ impl App {
 
     fn show_queue_tempos(&self, found: HashMap<String, library::Summary>) {
         let player = self.player.borrow();
-        let playing = player.queue.index();
         for (i, item) in player.queue.items().iter().enumerate() {
             let Some(summary) = item.video_id.as_ref().and_then(|id| found.get(id)) else { continue };
             let Some(mut data) = player.model.row_data(i) else { continue };
@@ -1578,8 +1636,8 @@ impl App {
             data.key_color = mixing::key_color(&camelot);
             data.bpm = bpm.into();
             data.camelot = camelot.into();
-            if i > playing && i - playing - 1 < player.up_next.row_count() {
-                player.up_next.set_row_data(i - playing - 1, data.clone());
+            if let Some(row) = player.up_next_row(i) {
+                player.up_next.set_row_data(row, data.clone());
             }
             player.model.set_row_data(i, data);
         }
@@ -2221,7 +2279,7 @@ impl App {
                 if self.player.borrow().queue.has_order() {
                     self.shuffle_in(ready);
                 } else {
-                    self.extend_queue(ready);
+                    self.extend_queue(ready, false);
                 }
             });
         }
@@ -3080,7 +3138,7 @@ impl App {
                 7 => 156.0,
                 8 => 104.0,
                 9 => 64.0,
-                10 => 248.0,
+                10 => self.ui.global::<SongGrids>().get_height(),
                 // Library's sign in strip.
                 17 => 104.0,
                 // A podcast's episode.
@@ -4576,6 +4634,8 @@ impl App {
             }
         }
         tonearm_core::queue_log::note(&format!("picked here ({from})"), items.len(), items.get(index).map_or("", |i| i.title.as_str()));
+        // Played from the page open: its title names the list.
+        let name = if !from.is_empty() && from == self.page_key() { self.ui.get_header().title.to_string() } else { String::new() };
         let artist = items.get(index).and_then(|i| i.artists.first()).and_then(|(_, id)| id.as_deref());
         tonearm_core::list_order::started(Some(&from), artist);
         // A Party guest's pick goes to the Party; their own queue stays.
@@ -4609,6 +4669,7 @@ impl App {
             };
             if same {
                 *self.playing_from.borrow_mut() = from;
+                *self.playing_from_name.borrow_mut() = name;
                 self.seek_to(at);
                 if self.audio.status.state.load(Ordering::SeqCst) == audio::PAUSED {
                     self.play_hold.set(true);
@@ -4621,6 +4682,7 @@ impl App {
             self.hold_queue();
         }
         *self.playing_from.borrow_mut() = from;
+        *self.playing_from_name.borrow_mut() = name;
         // A song picked by hand sets the mode for what follows: a video
         // carries on as videos, a song as songs.
         self.video_mode.set(items.get(index).is_some_and(innertube::wide_art));
@@ -4649,7 +4711,7 @@ impl App {
         self.play_index(index);
     }
 
-    fn extend_queue(self: &Rc<Self>, items: Vec<Item>) {
+    fn extend_queue(self: &Rc<Self>, items: Vec<Item>, autoplay: bool) {
         let (model, generation, start, known) = {
             let player = self.player.borrow();
             let known: HashSet<String> = player
@@ -4669,9 +4731,9 @@ impl App {
             .into_iter()
             .filter(|i| i.video_id.as_ref().is_some_and(|v| !known.contains(v)))
             .collect();
-        let was_last = {
+        let (was_last, last_part) = {
             let player = self.player.borrow();
-            player.queue.index() + 1 == player.queue.items().len()
+            (player.queue.index() + 1 == player.queue.items().len(), player.queue.parts().last().map(|p| p.0))
         };
         let added: Vec<ItemData> = fresh
             .iter()
@@ -4684,13 +4746,22 @@ impl App {
         for data in &added {
             model.push(data.clone());
         }
-        self.player.borrow_mut().queue.extend(fresh);
+        {
+            let queue = &mut self.player.borrow_mut().queue;
+            if autoplay {
+                queue.extend_autoplay(fresh);
+            } else {
+                queue.extend(fresh);
+            }
+        }
         let appended = self.ui.get_up_next_adders();
-        match appended.as_any().downcast_ref::<VecModel<PartyAdder>>().filter(|_| start > 0) {
+        let same_part = last_part.is_some() && self.player.borrow().queue.parts().last().map(|p| p.0) == last_part;
+        match appended.as_any().downcast_ref::<VecModel<PartyAdder>>().filter(|_| start > 0 && same_part) {
             Some(list) => {
                 let player = self.player.borrow();
-                for (data, adder) in added.into_iter().zip(adders) {
+                for (offset, (data, adder)) in added.into_iter().zip(adders).enumerate() {
                     player.up_next.push(data);
+                    player.up_next_at.push((start + offset) as i32);
                     list.push(adder);
                 }
             }
@@ -4707,17 +4778,28 @@ impl App {
         }
     }
 
-    /// Copies the rows after the playing one into "Next up".
+    /// Copies the rows after the playing one into "Next up", each part of
+    /// the queue under its heading.
     fn sync_up_next(&self) {
         let player = self.player.borrow();
-        let rows: Vec<ItemData> = (player.queue.index() + 1..player.model.row_count())
-            .filter_map(|i| player.model.row_data(i))
-            .collect();
+        let from = self.playing_from_name.borrow();
+        let (mut rows, mut at, mut adders) = (Vec::new(), Vec::new(), Vec::new());
+        for (part, places) in player.queue.parts() {
+            rows.push(ItemData { title: part.heading(Some(from.as_str())).into(), ..Default::default() });
+            at.push(-1);
+            adders.push(PartyAdder::default());
+            for i in places {
+                let (Some(data), Some(item)) = (player.model.row_data(i), player.queue.items().get(i)) else { continue };
+                rows.push(data);
+                at.push(i as i32);
+                // Who in a Party added each.
+                adders.push(self.party_adder(item));
+            }
+        }
         // Nothing after this song yet, but a radio is on its way for it.
         self.ui.set_up_next_loading(rows.is_empty() && player.extending);
         player.up_next.set_vec(rows);
-        // Who in a Party added each, row for row.
-        let adders: Vec<PartyAdder> = player.queue.items().iter().skip(player.queue.index() + 1).map(|i| self.party_adder(i)).collect();
+        player.up_next_at.set_vec(at);
         self.ui.set_up_next_adders(ModelRc::new(VecModel::from(adders)));
         self.ui
             .set_queue_now_adder(player.queue.current().map(|i| self.party_adder(i)).unwrap_or_default());
@@ -4740,13 +4822,13 @@ impl App {
         self.prefetch_next();
     }
 
-    /// Asks for the radio of the last song and appends it, so music keeps
-    /// going when the queue runs out.
+    /// Asks for the radio of the last song and appends it as autoplay, once
+    /// the queue runs low, so music keeps going.
     fn extend_with_radio(self: &Rc<Self>) {
         let (generation, last) = {
             let mut player = self.player.borrow_mut();
             // None after a preview's pair (`held`): it ends there.
-            if player.extending || player.queue.repeat != Repeat::Off || self.held.borrow().is_some() {
+            if player.extending || !player.queue.wants_autoplay() || self.held.borrow().is_some() {
                 return;
             }
             // A Spotify playlist still being matched: its songs join the
@@ -4771,7 +4853,7 @@ impl App {
                     return;
                 }
                 if let Ok((items, _)) = result {
-                    app.extend_queue(items);
+                    app.extend_queue(items, true);
                 }
                 app.player.borrow_mut().extending = false;
                 app.ui.set_up_next_loading(false);
@@ -4999,24 +5081,19 @@ impl App {
     fn start_index(self: &Rc<Self>, index: usize) {
         // Any song being opened to fade into was for the last choice.
         self.hand_fade.borrow_mut().take();
-        let Some((item, generation, near_end)) = self.show_track(index) else {
+        let Some((item, generation)) = self.show_track(index) else {
             return;
         };
         // Saved before the resume point is used, so it is kept.
         self.save_session();
-        let (resume, repeat) = {
-            let mut player = self.player.borrow_mut();
-            let resume = player
-                .resume_at
-                .take()
-                .filter(|(at, _)| item.video_id.as_ref() == Some(at))
-                .map(|(_, s)| s);
-            (resume, player.queue.repeat)
-        };
-        // Repeat loops the queue, so it does not grow a radio tail.
-        if near_end && repeat == Repeat::Off {
-            self.extend_with_radio();
-        }
+        let resume = self
+            .player
+            .borrow_mut()
+            .resume_at
+            .take()
+            .filter(|(at, _)| item.video_id.as_ref() == Some(at))
+            .map(|(_, s)| s);
+        self.extend_with_radio();
         let video_id = item.video_id.unwrap_or_default();
         // A downloaded or cached copy needs no stream lookup and no network.
         if let Some(path) = offline::local_file(&video_id) {
@@ -5115,8 +5192,8 @@ impl App {
         });
     }
 
-    fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64, bool)> {
-        let (item, generation, near_end) = {
+    fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
+        let (item, generation) = {
             let mut player = self.player.borrow_mut();
             let item = player.queue.items().get(index).cloned()?;
             // A song outside a preview's pair ends its unsaved choices, as
@@ -5133,7 +5210,7 @@ impl App {
             self.latest_pick.store(player.generation, Ordering::SeqCst);
             player.liked = false;
             player.duration = credits(&item).1;
-            (item, player.generation, index + 2 >= player.queue.items().len())
+            (item, player.generation)
         };
         let (artist, album, seconds) = credits_with_album(&item);
         let ui = &self.ui;
@@ -5250,7 +5327,7 @@ impl App {
             taskbar::set_song(&item.title, &artist);
         }
         self.show_now();
-        Some((item, generation, near_end))
+        Some((item, generation))
     }
 
     /// Fetches the song's credits for Now playing: its people from Spotify
@@ -5465,9 +5542,10 @@ impl App {
         let mixed_here = self.mixed_playlists.borrow().contains(&saved.from);
         *self.playing_from.borrow_mut() =
             if saved.mix && !mixed_here { tonearm_connect::CONNECT_MIX_KEY.to_string() } else { saved.from.clone() };
+        self.playing_from_name.borrow_mut().clear();
         self.planned.borrow_mut().forget();
         self.rebuild_queue_model();
-        let Some((item, _, _)) = self.show_track(index) else {
+        let Some((item, _)) = self.show_track(index) else {
             return;
         };
         let duration = self.player.borrow().duration;
@@ -5593,13 +5671,7 @@ impl App {
         self.ui.set_repeat(repeat.number());
         self.save_session();
         // Turning repeat off near the end lets the radio carry on.
-        let near_end = {
-            let player = self.player.borrow();
-            player.queue.index() + 2 >= player.queue.items().len()
-        };
-        if repeat == Repeat::Off && near_end {
-            self.extend_with_radio();
-        }
+        self.extend_with_radio();
     }
 
     /// A song played to its end: again under repeat one, the next one
@@ -6391,7 +6463,7 @@ impl App {
     /// under its new generation, and gets the one after it ready.
     fn moved_on(self: &Rc<Self>, index: usize, duration: f32, start: impl FnOnce(&Rc<Self>, u64)) {
         self.fade_next.borrow_mut().take();
-        let Some((_, generation, near_end)) = self.show_track(index) else {
+        let Some((_, generation)) = self.show_track(index) else {
             return;
         };
         start(self, generation);
@@ -6401,9 +6473,7 @@ impl App {
             self.ui.set_duration_text(clock_text(duration));
         }
         self.save_session();
-        if near_end && self.player.borrow().queue.repeat == Repeat::Off {
-            self.extend_with_radio();
-        }
+        self.extend_with_radio();
         self.prefetch_next();
     }
 
@@ -7004,11 +7074,7 @@ impl App {
     /// smoothly, and made off this thread; Mesh is colours and places the
     /// window draws itself.
     fn show_backdrop(&self) {
-        thread_local! {
-            // The flow's clock, kept across stops so it never jumps.
-            static START: Instant = Instant::now();
-        }
-        let t = START.with(|start| start.elapsed().as_secs_f32());
+        let t = FLOW_CLOCK.with(|clock| clock.borrow().t);
         let base = self.backdrop_base.borrow();
         let Some(base) = base.as_ref() else { return };
         // How far through a fade from the last song's colours, eased in
@@ -7105,6 +7171,7 @@ impl App {
         }
         RUNNING_MS.store(ms, Ordering::Relaxed);
         if ms == 0 {
+            FLOW_CLOCK.with(|clock| clock.borrow_mut().hold());
             self.wave_timer.stop();
             return;
         }
@@ -7124,14 +7191,15 @@ impl App {
             let (was, since) = EXPANDED.get();
             let since = if expanded != was { Some(Instant::now()) } else { since };
             EXPANDED.set((expanded, since));
-            if since.is_some_and(|at| at.elapsed() < Duration::from_millis(340)) {
-                return;
-            }
             // The same for the panel sliding and the editor growing.
-            if app.ui.get_animating() {
-                return;
+            let held = since.is_some_and(|at| at.elapsed() < Duration::from_millis(340)) || app.ui.get_animating();
+            FLOW_CLOCK.with(|clock| {
+                let mut clock = clock.borrow_mut();
+                if held { clock.hold() } else { clock.tick(Instant::now()) }
+            });
+            if !held {
+                ui_timing::time("backdrop", || app.show_backdrop());
             }
-            ui_timing::time("backdrop", || app.show_backdrop());
         });
     }
 
@@ -7487,7 +7555,7 @@ impl App {
             .lines
             .iter()
             .map(|l| match (l.background_text.is_empty(), l.translation.is_empty()) {
-                (false, false) => format!("{} · {}", l.background_text, l.translation).into(),
+                (false, false) => format!("{} • {}", l.background_text, l.translation).into(),
                 (false, true) => l.background_text.as_str().into(),
                 (true, false) => l.translation.as_str().into(),
                 (true, true) => SharedString::default(),
@@ -7928,6 +7996,8 @@ impl App {
     /// What closing the window does: hide it in the tray, or quit.
     fn close_window(self: &Rc<Self>) {
         #[cfg(windows)]
+        placement::save(self.ui.window());
+        #[cfg(windows)]
         if self.close_to_tray.get() && self.attached.get() {
             self.hidden.set(true);
             self.beat(false);
@@ -7944,6 +8014,7 @@ impl App {
         if self.attached.get() {
             return;
         }
+        placement::restore(self.ui.window());
         let attached = taskbar::attach(self.ui.window(), |action| {
             on_ui(move |app| match action {
                 taskbar::Action::Previous => app.previous(),
@@ -8067,15 +8138,16 @@ impl App {
                         let player = self.player.borrow();
                         player.queue.current().cloned()
                     };
-                    if let Some(item) = item {
-                        self.remember(&item, 0.75);
+                    if let Some(item) = &item {
+                        self.remember(item, 0.75);
                     }
                     // And in YouTube Music, as a play in its own player
                     // would be. A play from a lossless file counts only
                     // with its setting on.
                     let from_file = tonearm_core::local_library::file_for(&play.video_id).is_some() && !tonearm_core::local_library::counts_in_history();
                     if self.client.signed_in() && !play.video_id.is_empty() && !from_file {
-                        self.api.run(move || tonearm_core::outbox::keep_play(play));
+                        let (title, artist) = item.map(|i| (i.title.clone(), credits_with_album(&i).0)).unwrap_or_default();
+                        self.api.run(move || tonearm_core::outbox::keep_play(play, title, artist));
                     }
                 }
                 Moment::Ended(play) => {
@@ -10261,6 +10333,7 @@ fn main() -> Result<(), slint::PlatformError> {
         warming: Rc::default(),
         retried: RefCell::default(),
         playing_from: RefCell::default(),
+        playing_from_name: RefCell::default(),
         player: RefCell::default(),
         spotify_jobs: RefCell::default(),
         spotify_autoplay: RefCell::default(),
@@ -10524,7 +10597,7 @@ translate: Cell::new(load_translate()),
         let weak = Rc::downgrade(&app);
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(app) = weak.upgrade() {
-                let (from, to) = (from as usize, to as usize);
+                let Some((from, to)) = app.player.borrow().up_next_places(from as usize, to as usize) else { return };
                 if app.party_remote_move(from, to) {
                     return;
                 }
@@ -10843,6 +10916,7 @@ translate: Cell::new(load_translate()),
     }
     app.ui
         .set_up_next(ModelRc::from(app.player.borrow().up_next.clone()));
+    app.ui.set_up_next_at(ModelRc::from(app.player.borrow().up_next_at.clone()));
     app.restore_session();
     app.ui.set_connect_choice(i32::from(!tonearm_core::settings::connect_on()));
     app.connect_begin();
@@ -10878,6 +10952,16 @@ translate: Cell::new(load_translate()),
         })
     });
     app.ui.show()?;
+    // Where it was left, the moment the window exists.
+    #[cfg(windows)]
+    {
+        let ui = app.ui.as_weak();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = ui.upgrade() {
+                placement::restore(ui.window());
+            }
+        });
+    }
     startup_mark("set up");
     // The first moment the window is free again, and any long hold after.
     slint::Timer::single_shot(Duration::ZERO, || startup_mark("window free"));
@@ -10890,6 +10974,9 @@ translate: Cell::new(load_translate()),
         }
     });
     let result = slint::run_event_loop_until_quit();
+    // Quit from the tray, or the window closed.
+    #[cfg(windows)]
+    placement::save(app.ui.window());
     let _ = app.ui.hide();
     app.assistants.borrow_mut().take();
     app.finish_cast();

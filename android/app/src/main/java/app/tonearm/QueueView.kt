@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.QueuePart
 import uniffi.tonearm_android.Song
 import uniffi.tonearm_android.SongTempo
 import uniffi.tonearm_android.Tonearm as Core
@@ -133,9 +134,34 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
     }
 }
 
-/** Items in the list before the first song up next: "Now playing", the
- *  song playing and "Next up". */
-private const val LEAD = 3
+/** Items in the list before what is up next: "Now playing" and the song
+ *  playing. */
+private const val LEAD = 2
+
+/** A row of what is up next: a part's heading, or a song at its [place] in
+ *  the queue. */
+private sealed interface UpNext {
+    data class Heading(val text: String) : UpNext
+    data class Track(val place: Int, val song: Song) : UpNext
+}
+
+/** What is to come after [index], each part under its heading. Another
+ *  device's queue comes without [parts], and is all "Next up". */
+private fun upNextRows(songs: List<Song>, index: Int, parts: List<QueuePart>): List<UpNext> {
+    val heads = parts.filter { it.start.toInt() > index }
+        .ifEmpty { listOf(QueuePart("Next up", (index + 1).toUInt(), songs.size.toUInt())) }
+    return heads.flatMap { part ->
+        val places = part.start.toInt() until minOf(part.end.toInt(), songs.size)
+        if (places.isEmpty()) emptyList()
+        else listOf(UpNext.Heading(part.heading)) + places.map { UpNext.Track(it, songs[it]) }
+    }
+}
+
+/** The parts once the song at [place] is taken out, before the core says. */
+private fun List<QueuePart>.without(place: Int): List<QueuePart> = map { part ->
+    fun shifted(at: UInt) = if (at.toInt() > place) at - 1u else at
+    part.copy(start = shifted(part.start), end = shifted(part.end))
+}
 
 /**
  * The song playing, then the songs up next, all in one list.
@@ -151,6 +177,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     // on "Play something" for a moment. Both are only locks in the core.
     var songs by remember { mutableStateOf(core.queue()) }
     var index by remember { mutableIntStateOf(core.playback().index.toInt()) }
+    var parts by remember { mutableStateOf(core.queueParts()) }
     // Who added each song in a Party, by video id. Only songs a member
     // added are here, never ones the radio or autoplay put in.
     var adders by remember {
@@ -179,11 +206,11 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
             if (!drag.active) {
                 val read = withContext(Dispatchers.IO) {
                     val playback = core.playback()
-                    val list = if (playback.version != seen) core.queue() else null
+                    val list = if (playback.version != seen) core.queue() to core.queueParts() else null
                     Triple(playback.version, playback.index.toInt(), list)
                 }
                 if (!drag.active) {
-                    read.third?.let { songs = it; seen = read.first }
+                    read.third?.let { songs = it.first; parts = it.second; seen = read.first }
                     index = read.second
                 }
                 // Tempos follow the queue, and each analysis as it arrives.
@@ -219,7 +246,9 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
         Box(modifier, contentAlignment = Alignment.Center) { Dim("Play something to start a queue", 15.sp) }
         return
     }
-    val upNext = songs.subList(index + 1, songs.size)
+    // A heading takes a row's room, so a held song steps past it as it
+    // steps past a song.
+    val upNext = upNextRows(songs, index, parts)
     val rowPx = with(LocalDensity.current) { ROW.toPx() }
 
     Box(modifier) {
@@ -234,32 +263,35 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                         rowPx,
                         upNext.size,
                         enabled = !locked,
-                        place = { info -> (info.index - LEAD).takeIf { it in upNext.indices } ?: -1 },
+                        // Headings stay put: only songs are picked up.
+                        place = { info -> (info.index - LEAD).takeIf { upNext.getOrNull(it) is UpNext.Track } ?: -1 },
                     ) { a, b ->
+                        // Dropped on a heading, it goes beside the song
+                        // nearest it on the way.
+                        val from = (upNext[a] as UpNext.Track).place
+                        val to = (if (b > a) upNext.subList(a, b + 1).last { it is UpNext.Track }
+                            else upNext.subList(b, a + 1).first { it is UpNext.Track }) as UpNext.Track
                         // The new order shows at once; the core catches up
                         // off the main thread.
-                        val start = index + 1
                         val moved = songs.toMutableList()
-                        moved.add(start + b, moved.removeAt(start + a))
+                        moved.add(to.place, moved.removeAt(from))
                         songs = moved
-                        scope.launch(Dispatchers.IO) { core.moveInQueue((start + a).toUInt(), (start + b).toUInt()) }
+                        scope.launch(Dispatchers.IO) { core.moveInQueue(from.toUInt(), to.place.toUInt()) }
                     },
                 state = list,
                 userScrollEnabled = !drag.active,
             ) {
-                // LEAD counts these three.
+                // LEAD counts these two.
                 item(key = "now-label") { SectionLabel("Now playing") }
                 item(key = "now") {
                     QueueRow(core, songs[index], tempos[songs[index].videoId], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })
                 }
-                item(key = "next-label") {
-                    // Kept, empty, with nothing up next, so LEAD holds.
-                    if (upNext.isNotEmpty()) {
-                        Box(Modifier.padding(top = 12.dp)) { SectionLabel("Next up") }
+                itemsIndexed(upNext) { i, row ->
+                    if (row is UpNext.Heading) {
+                        Box(Modifier.rowShift(drag, i, rowPx).height(ROW), contentAlignment = Alignment.BottomStart) { SectionLabel(row.text) }
+                        return@itemsIndexed
                     }
-                }
-                itemsIndexed(upNext) { i, song ->
-                    val place = index + 1 + i
+                    val (place, song) = row as UpNext.Track
                     // Swiped right to left it goes, as Spotify's queue: gone
                     // from the list at once, the core catching up off the
                     // main thread. A Party guest can't take songs out.
@@ -268,6 +300,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                         onRemove = if (!canRemove) null else {
                             {
                                 songs = songs.toMutableList().also { if (place in it.indices) it.removeAt(place) }
+                                parts = parts.without(place)
                                 scope.launch(Dispatchers.IO) { runCatching { core.removeFromQueue(place.toUInt()) } }
                             }
                         },
@@ -291,7 +324,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 }
             }
             // The raised copy, riding on the finger, kept within the view.
-            upNext.getOrNull(drag.from)?.let { song ->
+            (upNext.getOrNull(drag.from) as? UpNext.Track)?.song?.let { song ->
                 QueueRow(
                     core,
                     song,

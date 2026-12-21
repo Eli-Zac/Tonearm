@@ -1478,8 +1478,8 @@ pub fn still(mix: &Mix) -> String {
     mix.look.still()
 }
 
-/// The line the page writes above a mix's title: "TONEARM DJ · BEDROOM
-/// POP", or "TONEARM · EVERYTHING" for Tonearm Radio. None for a page
+/// The line the page writes above a mix's title: "TONEARM DJ • BEDROOM
+/// POP", or "TONEARM • EVERYTHING" for Tonearm Radio. None for a page
 /// that isn't a mix of today's.
 pub fn eyebrow(id: &str) -> Option<String> {
     current().into_iter().find(|m| m.id == id).map(|m| eyebrow_of(&m))
@@ -1487,7 +1487,7 @@ pub fn eyebrow(id: &str) -> Option<String> {
 
 fn eyebrow_of(mix: &Mix) -> String {
     let brand = if mix.label() == "radio" { "TONEARM" } else { "TONEARM DJ" };
-    format!("{brand} · {}", mix.scene.to_uppercase())
+    format!("{brand} • {}", mix.scene.to_uppercase())
 }
 
 /// A mix's cover and artists today, for a card of it kept from another

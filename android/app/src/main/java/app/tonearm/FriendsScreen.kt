@@ -424,7 +424,7 @@ private fun FriendLastfmDialog(core: Core, friend: FriendLine, onDismiss: () -> 
                 Face(friend.person, 48.dp)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Title(friend.person.name, size = 18.sp, weight = FontWeight.Bold)
-                    Dim("@${friend.person.username} · ${friend.lastfm} on Last.fm", 13.sp)
+                    Dim("@${friend.person.username} • ${friend.lastfm} on Last.fm", 13.sp)
                 }
             }
             LastfmSection(core, friend.lastfm, mine = false)

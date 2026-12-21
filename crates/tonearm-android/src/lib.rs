@@ -131,6 +131,15 @@ pub enum RepeatMode {
     One,
 }
 
+/// A headed part of what is to come in the queue: its songs are the
+/// queue's `start..end`.
+#[derive(uniffi::Record)]
+pub struct QueuePart {
+    pub heading: String,
+    pub start: u32,
+    pub end: u32,
+}
+
 /// Where playback stands, for the app to poll.
 #[derive(uniffi::Record)]
 pub struct Playback {
@@ -724,7 +733,7 @@ impl Tonearm {
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| s.video_id != id).collect();
         let mut queue = self.queue.lock().unwrap();
         if queue.items().len() == 1 && queue.current().is_some_and(|s| s.video_id == id) {
-            queue.extend(more);
+            queue.extend_autoplay(more);
             drop(queue);
             self.changed();
         }
@@ -1212,6 +1221,24 @@ impl Tonearm {
         self.queue.lock().unwrap().items().to_vec()
     }
 
+    /// What is still to come, in its headed parts, by place in `queue`.
+    /// Empty for another device's queue, which comes without them.
+    pub fn queue_parts(&self) -> Vec<QueuePart> {
+        if self.remote_view().is_some() {
+            return Vec::new();
+        }
+        let from = self.playing_from().map(|f| f.name);
+        let parts = self.queue.lock().unwrap().parts();
+        parts
+            .into_iter()
+            .map(|(part, places)| QueuePart {
+                heading: part.heading(from.as_deref()),
+                start: places.start as u32,
+                end: places.end as u32,
+            })
+            .collect()
+    }
+
     /// The song playing, or the one the queue is on. A guest's is the host's.
     pub fn now_playing(&self) -> Option<Song> {
         if let Some(remote) = self.remote_view() {
@@ -1258,6 +1285,17 @@ impl Tonearm {
     /// connected or left. The song moves onto the output in use now.
     pub fn audio_devices_changed(&self) {
         self.audio.reopen_output();
+    }
+
+    /// Sends the plays waiting for Last.fm and YouTube Music now, rather
+    /// than at the next try. Blocks until both have gone or failed.
+    pub fn send_waiting(&self) {
+        let (done, finished) = std::sync::mpsc::channel();
+        self.services.send(services::Event::SendWaiting(done));
+        if let Some(last) = tonearm_core::outbox::send_plays(&self.client).last() {
+            self.history_top_is(last);
+        }
+        let _ = finished.recv_timeout(std::time::Duration::from_secs(30));
     }
 
     pub fn resume(self: Arc<Self>) {
@@ -1557,8 +1595,8 @@ impl Tonearm {
         })
     }
 
-    /// Whether `top_up` has something to do: few songs left, repeat off,
-    /// and the last song's radio not asked for yet. Cheap, for the queue
+    /// Whether `top_up` has something to do: the queue wants autoplay and
+    /// the last song's radio is not asked for yet. Cheap, for the queue
     /// thread to check often.
     fn wants_top_up(&self) -> bool {
         // Nothing joins a preview's pair (`held`): it ends there.
@@ -1566,21 +1604,20 @@ impl Tonearm {
             return false;
         }
         let queue = self.queue.lock().unwrap();
-        queue.repeat == Repeat::Off
-            && queue.index() + 2 >= queue.items().len()
+        queue.wants_autoplay()
             && queue
                 .items()
                 .last()
                 .is_some_and(|last| *self.topped_for.lock().unwrap() != last.video_id)
     }
 
-    /// With two songs or fewer left and repeat off, adds the last song's
-    /// radio, so the music keeps going, as the desktop does. Each last song
-    /// is asked about once.
+    /// Adds the last song's radio as autoplay once the queue runs low, so
+    /// the music keeps going, as the desktop does. Each last song is asked
+    /// about once.
     fn top_up(&self) {
         let last = {
             let queue = self.queue.lock().unwrap();
-            if queue.repeat != Repeat::Off || queue.index() + 2 < queue.items().len() {
+            if !queue.wants_autoplay() {
                 return;
             }
             let Some(last) = queue.items().last().cloned() else { return };
@@ -1604,7 +1641,7 @@ impl Tonearm {
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| !known.contains(&s.video_id)).collect();
         if !more.is_empty() {
             self.topped.lock().unwrap().extend(more.iter().map(|s| s.video_id.clone()));
-            queue.extend(more);
+            queue.extend_autoplay(more);
             drop(queue);
             self.changed();
         }
@@ -2052,6 +2089,66 @@ pub fn heard_delay_ms() -> u32 {
     tonearm_core::audio::heard_delay_ms()
 }
 
+/// An output played through, for Sound sync (`tonearm_core::sound_sync`).
+#[derive(uniffi::Record)]
+pub struct SoundOutput {
+    pub name: String,
+    pub extra_ms: i32,
+    /// When it was last played through, in ms since 1970.
+    pub used_millis: i64,
+}
+
+/// The outputs played through, the latest first.
+#[uniffi::export]
+pub fn sound_outputs() -> Vec<SoundOutput> {
+    tonearm_core::sound_sync::outputs()
+        .into_iter()
+        .map(|o| SoundOutput { name: o.name, extra_ms: o.extra_ms, used_millis: o.used as i64 * 1000 })
+        .collect()
+}
+
+/// The extra delays Sound sync can set, in ms, from the earliest.
+#[uniffi::export]
+pub fn sound_sync_steps() -> Vec<i32> {
+    tonearm_core::sound_sync::steps()
+}
+
+/// `name` is the output the phone plays through now.
+#[uniffi::export]
+pub fn use_sound_output(name: String) {
+    tonearm_core::sound_sync::use_output(&name, playing::unix_now());
+}
+
+#[uniffi::export]
+pub fn set_sound_sync(name: String, ms: i32) {
+    tonearm_core::sound_sync::set_extra(&name, ms);
+}
+
+/// The extra delay set for the output playing now, in ms.
+#[uniffi::export]
+pub fn sound_sync_ms() -> i32 {
+    tonearm_core::sound_sync::extra_ms()
+}
+
+/// A play waiting to be told to Last.fm or YouTube Music.
+#[derive(uniffi::Record)]
+pub struct WaitingPlay {
+    pub title: String,
+    pub artist: String,
+    /// When it was played, in ms since 1970.
+    pub played_millis: i64,
+    pub lastfm: bool,
+}
+
+/// Every play waiting to be told, the latest first.
+#[uniffi::export]
+pub fn waiting_plays() -> Vec<WaitingPlay> {
+    tonearm_core::outbox::waiting(playing::unix_now())
+        .into_iter()
+        .map(|w| WaitingPlay { title: w.title, artist: w.artist, played_millis: w.at as i64 * 1000, lastfm: w.lastfm })
+        .collect()
+}
+
 #[uniffi::export]
 pub fn bass_hits(video_id: String) -> Vec<f32> {
     tonearm_core::analysis::request(&video_id);
@@ -2190,11 +2287,7 @@ fn song_item(song: &Song) -> innertube::model::Item {
 }
 
 fn song(item: &innertube::model::Item) -> Option<Song> {
-    let artist = if item.artists.is_empty() {
-        credit(&item.subtitle)
-    } else {
-        item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-    };
+    let artist = if item.artists.is_empty() { credit(&item.subtitle) } else { item.artist_line() };
     let cover = innertube::sized(&item.thumb, 544);
     Some(Song {
         video_id: item.video_id.clone()?,

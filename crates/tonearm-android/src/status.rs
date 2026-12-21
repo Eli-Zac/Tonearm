@@ -64,7 +64,7 @@ fn quality_of(video_id: &str, duration_ms: u64) -> Option<String> {
         return quality;
     }
     Some(match quality {
-        Some(quality) => format!("Downloaded · {quality}"),
+        Some(quality) => format!("Downloaded • {quality}"),
         None => "Downloaded".into(),
     })
 }
@@ -127,7 +127,7 @@ impl Tonearm {
         if matches!(playback.state, PlayState::Loading) {
             return "Buffering".into();
         }
-        if mixing && self.mix_under_way(false).length_ms > 0 {
+        if mixing && (self.mix_under_way(false).length_ms > 0 || self.audio.status.mix_settling()) {
             return "Mixing".into();
         }
         let next = {

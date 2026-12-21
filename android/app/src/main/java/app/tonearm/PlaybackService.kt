@@ -115,7 +115,11 @@ class PlaybackService : MediaLibraryService() {
         // Bluetooth has had time to take the route.
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
         val main = Handler(Looper.getMainLooper())
-        val reopen = Runnable { core.audioDevicesChanged() }
+        val reopen = Runnable {
+            core.audioDevicesChanged()
+            SoundSync.follow(this)
+        }
+        SoundSync.follow(this)
         // How much later the output is heard than the speaker, for a Party
         // guest; measured again once a new route has settled.
         val latency = Runnable { OutputLatency.measure(this, core) }
@@ -132,7 +136,7 @@ class PlaybackService : MediaLibraryService() {
             private fun changed(which: Array<out AudioDeviceInfo>) {
                 if (which.none { it.isSink }) return
                 main.removeCallbacks(reopen)
-                core.audioDevicesChanged()
+                reopen.run()
                 main.postDelayed(reopen, 1500)
                 main.removeCallbacks(latency)
                 main.postDelayed(latency, 2500)

@@ -46,10 +46,8 @@ impl App {
         if status.mix_length_ms.load(Ordering::SeqCst) == 0 {
             return None;
         }
-        let heard = tonearm_core::mix::Heard::unpack(status.mix_heard.load(Ordering::SeqCst))?;
-        let songs = self.outgoing.borrow().as_ref()?.songs;
-        let song = if heard.incoming { songs.1 } else { songs.0 }?;
-        Some(song.heard(heard.tempo, heard.pitch)).filter(|(bpm, _)| !bpm.is_empty())
+        let heard = status.mix_heard()?;
+        heard.shown(self.outgoing.borrow().as_ref()?.songs)
     }
 
     /// Keeps the tempo and key beside Mixing up with the mix, each
@@ -64,10 +62,9 @@ impl App {
             }
             return;
         };
-        let Ok(tempo) = bpm.trim_start_matches('~').parse::<f32>() else { return };
+        let Ok(tempo) = bpm.parse::<f32>() else { return };
         ui.set_mix_heard_tenths((tempo * 10.0).round() as i32);
         ui.set_mix_heard_digits((tempo as i32).to_string().len() as i32);
-        ui.set_mix_heard_wanders(bpm.starts_with('~'));
         let number = |s: &str| s.trim_end_matches(['A', 'B']).parse::<i32>().unwrap_or(0);
         let fill = |model: slint::ModelRc<slint::SharedString>, text: &str| -> Option<i32> {
             let chars: Vec<String> = text.chars().map(String::from).collect();
@@ -116,7 +113,7 @@ impl App {
         // As `show` split it: "Downloaded" alone has no words after it.
         let shown = if ui.get_play_status_downloaded() {
             let words = ui.get_play_status();
-            if words.is_empty() { "Downloaded".to_string() } else { format!("Downloaded · {words}") }
+            if words.is_empty() { "Downloaded".to_string() } else { format!("Downloaded • {words}") }
         } else {
             ui.get_play_status().to_string()
         };
@@ -145,7 +142,7 @@ impl App {
 fn show(ui: &crate::AppWindow, status: &str) {
     let rest = status.strip_prefix("Downloaded");
     ui.set_play_status_downloaded(rest.is_some());
-    let words = rest.map_or(status, |r| r.trim_start_matches(" · "));
+    let words = rest.map_or(status, |r| r.trim_start_matches(" • "));
     ui.set_play_status(words.into());
     ui.set_play_status_on(!status.is_empty());
 }

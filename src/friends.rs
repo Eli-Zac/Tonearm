@@ -638,7 +638,7 @@ impl App {
         let Some(friend) = self.friends.borrow().book.friend(&id).cloned() else { return };
         let Some(user) = friend.lastfm.clone() else { return };
         self.ui.set_friend_lastfm_name(friend.profile.display_name.as_str().into());
-        self.ui.set_friend_lastfm_about(format!("@{} · {} on Last.fm", friend.profile.username, user).into());
+        self.ui.set_friend_lastfm_about(format!("@{} • {} on Last.fm", friend.profile.username, user).into());
         self.ui.set_friend_lastfm_view(LastfmView { busy: true, scrobbles: "".into(), since: "".into(), ..Default::default() });
         self.friends.borrow_mut().lastfm_user = user;
         self.ui.set_friend_lastfm_open(true);

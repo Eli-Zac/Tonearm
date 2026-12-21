@@ -505,11 +505,11 @@ pub fn playing_line(state: Option<&Value>) -> String {
         return "Not playing".into();
     }
     let by = song["subtitle"].as_str().unwrap_or_default();
-    let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
+    let what = if by.is_empty() { title.to_string() } else { format!("{title} • {by}") };
     if state["playing"].as_bool().unwrap_or(false) {
         what
     } else {
-        format!("Paused · {what}")
+        format!("Paused • {what}")
     }
 }
 
@@ -1380,6 +1380,6 @@ mod tests {
     fn lines_say_what_a_device_plays() {
         assert_eq!(playing_line(None), "Not playing");
         let s = json!({"song": {"title": "Guide light", "subtitle": "Wisp"}, "playing": false});
-        assert_eq!(playing_line(Some(&s)), "Paused · Guide light · Wisp");
+        assert_eq!(playing_line(Some(&s)), "Paused • Guide light • Wisp");
     }
 }

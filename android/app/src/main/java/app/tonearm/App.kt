@@ -653,7 +653,7 @@ fun App(core: Core, controller: MediaController?) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || sleepOpen || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || sleepOpen || SoundSync.open || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
@@ -665,6 +665,7 @@ fun App(core: Core, controller: MediaController?) {
             SaveTo.open != null -> SaveTo.open = null
             MixReport.open != null -> MixReport.open = null
             sleepOpen -> sleepOpen = false
+            SoundSync.open -> SoundSync.open = false
             menuItem != null -> menuItem = null
             queueOpen -> queueOpen = false
             nowPlayingOpen -> nowPlayingOpen = false
@@ -783,7 +784,7 @@ fun App(core: Core, controller: MediaController?) {
                     now, controller, core,
                     panel = panel,
                     onPanel = { panel = it },
-                    onMenu = { menuItem = MenuRequest(it) },
+                    onMenu = { menuItem = MenuRequest(it, nowPlaying = true) },
                     cast = cast,
                     connect = connect,
                     onCast = { castOpen = true },
@@ -1003,6 +1004,8 @@ fun App(core: Core, controller: MediaController?) {
                 ) { SaveTo.open = null }
             }
         }
+        // Sound sync for the output playing, from Now Playing's menu.
+        Sheet(SoundSync.open, { SoundSync.open = false }) { SoundSyncSheet() }
         // The sleep timer's sheet, the same way.
         Sheet(sleepOpen, { sleepOpen = false }) {
                 SleepSheet(sleepOptions, sleep) { choice ->

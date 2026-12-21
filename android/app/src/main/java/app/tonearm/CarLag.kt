@@ -39,14 +39,16 @@ object CarLag {
      *  speaker's (189 ms in `dumpsys media.audio_flinger`). */
     private const val UNMEASURED_MS = 190L
 
+    /** How late the output's sound is heard as the phone can tell: the
+     *  car's, else the phone's own output's as its stream measures it
+     *  (Android's buffers, and Bluetooth's delay). */
+    fun measuredMs(): Long =
+        if (connected.isNotEmpty()) LAG_MS
+        else uniffi.tonearm_android.heardDelayMs().toLong().takeIf { it > 0 } ?: UNMEASURED_MS
+
     /** The delay to take off the song's time for the lyrics, haptics and the
-     *  cover's pulse: the car's, else the phone's own output's, 0 while the
-     *  music plays elsewhere. */
-    fun ms(): Long = when {
-        elsewhere -> 0
-        connected.isNotEmpty() -> LAG_MS
-        // The phone's own output, as its stream measures it: Android's
-        // buffers, and Bluetooth's delay.
-        else -> uniffi.tonearm_android.heardDelayMs().toLong().takeIf { it > 0 } ?: UNMEASURED_MS
-    }
+     *  cover's pulse: what is measured and the output's [SoundSync] delay, 0
+     *  while the music plays elsewhere. */
+    fun ms(): Long =
+        if (elsewhere) 0 else (measuredMs() + uniffi.tonearm_android.soundSyncMs()).coerceAtLeast(0)
 }

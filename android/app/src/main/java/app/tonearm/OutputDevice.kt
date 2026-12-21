@@ -38,6 +38,10 @@ fun rememberOutputDevice(): OutputDevice? {
     return device
 }
 
+/** The phone's audio output now, as [rememberOutputDevice] follows it. */
+fun currentOutput(context: Context): OutputDevice? =
+    outputOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+
 private val BLUETOOTH = setOf(
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
     AudioDeviceInfo.TYPE_BLUETOOTH_SCO,

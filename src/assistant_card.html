@@ -167,7 +167,7 @@ const clock = (s) => {
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, two = (n) => String(n).padStart(2, "0");
   return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
 };
-const sound = (song) => [song.bpm && `${Math.round(song.bpm)} BPM`, song.key && (song.camelot ? `${song.key} (${song.camelot})` : song.key)].filter(Boolean).join(" · ");
+const sound = (song) => [song.bpm && `${Math.round(song.bpm)} BPM`, song.key && (song.camelot ? `${song.key} (${song.camelot})` : song.key)].filter(Boolean).join(" • ");
 
 const main = document.getElementById("main"), problem = document.getElementById("problem");
 function tell(message) {
@@ -390,7 +390,7 @@ function list(card) {
     } },
       el("div", { class: r.type === "artist" ? "cover round" : "cover" }, icon("note"), picture(r.cover), el("span", { class: "over" }, icon("play"))),
       el("div", { class: "what" }, el("div", { class: "name one" }, r.title), el("div", { class: "small dim one" }, r.about || r.type || "")),
-      el("div", { class: "small dim num" }, [r.bpm && `${Math.round(r.bpm)} BPM`, r.camelot].filter(Boolean).join(" · ")));
+      el("div", { class: "small dim num" }, [r.bpm && `${Math.round(r.bpm)} BPM`, r.camelot].filter(Boolean).join(" • ")));
     return line;
   });
   const out = el("section", { class: "card list" }, el("div", { class: "head" }, el("div", { class: "strong one" }, card.title || "Songs"), logo()), ...lines);
@@ -428,7 +428,7 @@ function about({ song }) {
 function mix({ from, to, mix }) {
   const side = (song) => el("div", {}, cover(song),
     el("div", {}, el("div", { class: "strong one" }, song.title), el("div", { class: "small dim one" }, song.about || ""), el("div", { class: "small dim one num" }, sound(song))));
-  const how = [mix.style, `${Math.round(mix.seconds_long)} seconds`, mix.beat_matched && "beat matched"].filter(Boolean).join(" · ");
+  const how = [mix.style, `${Math.round(mix.seconds_long)} seconds`, mix.beat_matched && "beat matched"].filter(Boolean).join(" • ");
   return el("section", { class: "card mix" },
     el("div", { class: "pair" }, side(from), side(to)),
     el("div", { class: "lanes", "aria-hidden": "true" }, el("i", { class: "a" }), el("i", { class: "b" })),

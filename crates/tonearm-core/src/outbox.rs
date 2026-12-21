@@ -15,7 +15,18 @@ pub enum Owed {
     /// A play for YouTube Music's history and listening time, kept from
     /// when it counts so a play cut off by the app closing still goes;
     /// `tries` counts the times YouTube Music refused it.
-    Play { play: Play, tries: u32 },
+    Play { play: Play, title: String, artist: String, tries: u32 },
+}
+
+/// A play waiting to be told, as a list shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub title: String,
+    pub artist: String,
+    /// When it was played, in Unix seconds.
+    pub at: u64,
+    /// For Last.fm, else for YouTube Music.
+    pub lastfm: bool,
 }
 
 impl Owed {
@@ -24,8 +35,9 @@ impl Owed {
             Owed::Scrobble { artist, track, album, duration, at } => json!({
                 "kind": "scrobble", "artist": artist, "track": track, "album": album, "duration": duration, "at": at,
             }),
-            Owed::Play { play, tries } => json!({
-                "kind": "play", "video_id": play.video_id, "nonce": play.nonce, "at": play.at, "heard": play.heard, "tries": tries,
+            Owed::Play { play, title, artist, tries } => json!({
+                "kind": "play", "video_id": play.video_id, "nonce": play.nonce, "at": play.at, "heard": play.heard,
+                "title": title, "artist": artist, "tries": tries,
             }),
         }
     }
@@ -52,9 +64,22 @@ impl Owed {
                         .filter_map(|s| Some((s[0].as_f64()? as f32, s[1].as_f64()? as f32)))
                         .collect(),
                 },
+                title: text("title").unwrap_or_default(),
+                artist: text("artist").unwrap_or_default(),
                 tries: number("tries").unwrap_or(0) as u32,
             }),
             _ => None,
+        }
+    }
+
+    fn waiting(&self) -> Waiting {
+        match self {
+            Owed::Scrobble { artist, track, at, .. } => {
+                Waiting { title: track.clone(), artist: artist.clone(), at: *at, lastfm: true }
+            }
+            Owed::Play { play, title, artist, .. } => {
+                Waiting { title: title.clone(), artist: artist.clone(), at: play.at, lastfm: false }
+            }
         }
     }
 }
@@ -108,9 +133,19 @@ pub fn settled(sent: &[Owed]) {
     with(|all| all.retain(|o| !sent.contains(o)));
 }
 
-/// Keeps a play that counted, to send once it ends.
-pub fn keep_play(play: Play) {
-    with(|all| push(all, Owed::Play { play, tries: 0 }));
+/// Every play waiting, the latest first, after letting go of scrobbles
+/// Last.fm would no longer take at `now`.
+pub fn waiting(now: u64) -> Vec<Waiting> {
+    with(|all| {
+        drop_stale(all, now);
+        all.iter().rev().map(Owed::waiting).collect()
+    })
+}
+
+/// Keeps a play of the song `title` by `artist` that counted, to send once
+/// it ends.
+pub fn keep_play(play: Play, title: String, artist: String) {
+    with(|all| push(all, Owed::Play { play, title, artist, tries: 0 }));
 }
 
 /// A play kept is over: it keeps all that was heard. One not kept (it
@@ -186,7 +221,7 @@ mod tests {
 
     fn play(tries: u32) -> Owed {
         let play = Play { video_id: "v".into(), nonce: "n".into(), at: 1, heard: vec![(0.0, 30.5), (60.0, 90.0)] };
-        Owed::Play { play, tries }
+        Owed::Play { play, title: "T".into(), artist: "A".into(), tries }
     }
 
     #[test]

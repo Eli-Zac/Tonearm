@@ -1300,7 +1300,7 @@ fn playing_line(state: &Value) -> String {
         return String::new();
     }
     let by = song["subtitle"].as_str().unwrap_or_default();
-    let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
+    let what = if by.is_empty() { title.to_string() } else { format!("{title} • {by}") };
     if state["playing"].as_bool().unwrap_or(false) {
         format!("Playing {what}")
     } else {

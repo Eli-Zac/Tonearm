@@ -63,6 +63,19 @@ pub struct Item {
 }
 
 impl Item {
+    /// Its artists as every song line shows them, YouTube Music's way:
+    /// "Selena Gomez, benny blanco & The Marías". Empty when none are named.
+    pub fn artist_line(&self) -> String {
+        match self.artists.as_slice() {
+            [] => String::new(),
+            [(only, _)] => only.clone(),
+            [rest @ .., (last, _)] => {
+                let rest: Vec<&str> = rest.iter().map(|(name, _)| name.as_str()).collect();
+                format!("{} & {last}", rest.join(", "))
+            }
+        }
+    }
+
     /// An episode's line under its description: "1.9K views • Aug 31,
     /// 2019 • 44 min".
     pub fn episode_line(&self) -> String {
@@ -258,7 +271,7 @@ pub enum PageKind {
 /// strips, which the page slides up and down over the deep colour.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DjHeader {
-    /// "TONEARM DJ · BEDROOM POP".
+    /// "TONEARM DJ • BEDROOM POP".
     pub eyebrow: String,
     /// "01", or "Radio".
     pub number: String,

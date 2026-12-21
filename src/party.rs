@@ -851,6 +851,7 @@ impl App {
     /// The guest's own queue and song again, paused where they were.
     pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
         *self.playing_from.borrow_mut() = own.playing_from;
+        self.playing_from_name.borrow_mut().clear();
         let index = own.queue.index();
         self.player.borrow_mut().queue = own.queue;
         self.rebuild_queue_model();
@@ -871,7 +872,7 @@ impl App {
             ui.set_playing(false);
             return;
         }
-        if let Some((item, _, _)) = self.show_track(index) {
+        if let Some((item, _)) = self.show_track(index) {
             if let Some(id) = item.video_id {
                 self.show_resume_point(id, own.position);
             }
@@ -1433,7 +1434,7 @@ impl App {
             String::new()
         } else {
             let by = song["subtitle"].as_str().unwrap_or_default();
-            let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
+            let what = if by.is_empty() { title.to_string() } else { format!("{title} • {by}") };
             if state["playing"].as_bool().unwrap_or(false) { format!("Playing {what}") } else { format!("Paused on {what}") }
         };
         self.ui.set_party_playing(line.into());

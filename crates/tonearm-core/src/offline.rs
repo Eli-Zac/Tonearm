@@ -171,7 +171,7 @@ pub fn saved_file(video_id: &str) -> Option<PathBuf> {
 }
 
 /// The quality of a song's download or cached copy, from the file's size
-/// over the song's length: "Normal quality · AAC 128 kbps". Both are AAC
+/// over the song's length: "Normal quality • AAC 128 kbps". Both are AAC
 /// (an M4A), at one of YouTube's few AAC rates. None with no whole file on
 /// the phone, or its length unknown. Doesn't count as a play.
 pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
@@ -187,7 +187,7 @@ pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
         128 => "Normal",
         _ => "Low",
     };
-    Some(format!("{level} quality · AAC {rate} kbps"))
+    Some(format!("{level} quality • AAC {rate} kbps"))
 }
 
 /// Whether the song is the user's to keep here: downloaded, or a file in
@@ -896,7 +896,7 @@ pub fn keep_ahead(keep: &[&str]) {
 pub fn storage_note() -> String {
     let (cache, saved) = usage();
     format!(
-        "Cache {} of {} · Downloads {}",
+        "Cache {} of {} • Downloads {}",
         size_text(cache),
         match cache_limit_mb() {
             0 => "off".to_string(),

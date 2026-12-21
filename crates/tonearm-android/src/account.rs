@@ -38,7 +38,7 @@ pub struct ConnectedAssistant {
     pub id: String,
     /// Such as "Claude".
     pub name: String,
-    /// "Connected 3 days ago · last used 5 minutes ago"
+    /// "Connected 3 days ago • last used 5 minutes ago"
     pub about: String,
 }
 
@@ -151,7 +151,7 @@ impl Tonearm {
         Ok(account::assistants()?
             .into_iter()
             .map(|a| ConnectedAssistant {
-                about: format!("Connected {} · last used {}", ago(a.created), ago(a.last_used)),
+                about: format!("Connected {} • last used {}", ago(a.created), ago(a.last_used)),
                 id: a.id,
                 name: a.name,
             })

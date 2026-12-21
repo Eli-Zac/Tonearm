@@ -103,7 +103,7 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             Text(
-                "${place + 1} of ${steps.size}" + if (shown == SPOTIFY) " · optional" else "",
+                "${place + 1} of ${steps.size}" + if (shown == SPOTIFY) " • optional" else "",
                 color = Tonearm.faint, fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 13.sp,
             )
         }
