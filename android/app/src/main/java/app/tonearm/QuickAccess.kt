@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.allowHardware
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
@@ -671,7 +672,7 @@ private fun QuickCard(
         // kept on the graphics card can't give.
         val request = remember(model, round) {
             coil3.request.ImageRequest.Builder(context).data(model).apply {
-                if (round) coil3.request.allowHardware(this, false)
+                if (round) allowHardware(false)
             }.build()
         }
         AsyncImage(

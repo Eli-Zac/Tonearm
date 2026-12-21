@@ -414,9 +414,11 @@ impl Pacer {
     /// Whether `state` should go now. When it says so, it counts as sent.
     pub fn due(&mut self, state: &Value) -> bool {
         let mut rest = state.clone();
+        // What runs on with the clock: the place, and how far into a mix.
         if let Some(map) = rest.as_object_mut() {
             map.remove("position_ms");
             map.remove("at");
+            map.remove("mix_in_elapsed_ms");
         }
         let key = rest.to_string();
         let position = state["position_ms"].as_u64().unwrap_or(0);
@@ -1038,10 +1040,21 @@ mod tests {
         assert!(!pacer.due(&state("A", 1100)));
         // Seeked well ahead.
         assert!(pacer.due(&state("A", 60_000)));
-        // Another song at once waits out the gap, then goes.
-        assert!(!pacer.due(&state("B", 0)));
         later(&mut pacer);
+        // A mix into the song running on, as the place does: no news.
+        let mut mixing = state("A", 60_100);
+        mixing["mix_in_ms"] = 8000.into();
+        mixing["mix_in_elapsed_ms"] = 100.into();
+        assert!(pacer.due(&mixing));
+        later(&mut pacer);
+        mixing["position_ms"] = 60_400.into();
+        mixing["mix_in_elapsed_ms"] = 400.into();
+        assert!(!pacer.due(&mixing));
+        // Another song goes; one more at once waits out the gap, then goes.
         assert!(pacer.due(&state("B", 0)));
+        assert!(!pacer.due(&state("C", 0)));
+        later(&mut pacer);
+        assert!(pacer.due(&state("C", 0)));
         pacer.reset();
         assert!(pacer.due(&state("B", 0)));
     }

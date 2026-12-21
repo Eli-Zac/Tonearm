@@ -49,6 +49,8 @@ webpki-roots = "1"
 # QuickJS ships no ready-made bindings for Android, so they are generated
 # with the NDK's libclang (build-rust.ps1 sets LIBCLANG_PATH).
 rquickjs = { version = "0.14", default-features = false, features = ["bindgen"] }
+# The output stream itself, as cpal opens it, for the delay it measures.
+oboe = { version = "0.6", features = ["java-interface"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Threading"] }

@@ -681,9 +681,10 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         }
     }
     val spanMs = spanOf.second.takeIf { spanOf.first == now.id }.orEmpty()
+    // The playhead eats into a mix still coming in.
     val mark = if (spanMs.size == 2 && duration > 0) {
-        val from = (spanMs[0].toFloat() / duration).coerceIn(0f, 1f)
-        from to (spanMs[1].toFloat() / duration).coerceIn(from, 1f)
+        val to = (spanMs[1].toFloat() / duration).coerceIn(0f, 1f)
+        (spanMs[0].toFloat() / duration).coerceIn(minOf(shown, to), to) to to
     } else null
     Column(Modifier.fillMaxWidth()) {
         Box(

@@ -7739,7 +7739,7 @@ impl App {
             let (fade_from, fade_to) = self
                 .mix_span(duration, seconds)
                 .filter(|_| self.mixing().is_mix() && duration > 0.0)
-                .map_or((1.0, 1.0), |(from, to)| ((from / duration).clamp(0.0, 1.0), (to / duration).clamp(0.0, 1.0)));
+                .map_or((1.0, 1.0), |(from, to)| ((from.max(seconds) / duration).clamp(0.0, 1.0), (to / duration).clamp(0.0, 1.0)));
             ui.set_fade_from(fade_from);
             ui.set_fade_to(fade_to);
             let plays = {
@@ -7764,7 +7764,8 @@ impl App {
             }
             // The shine where the device it controls will mix.
             let (from, to) = self.party_remote_mix().or_else(|| self.connect_remote_mix()).unwrap_or((1.0, 1.0));
-            ui.set_fade_from(from);
+            // Starting at the playhead, as this device's own does.
+            ui.set_fade_from(from.max(ui.get_progress()).min(to));
             ui.set_fade_to(to);
             // The device it controls says the count (a Party host doesn't).
             ui.set_lastfm_plays(self.connect_remote_plays().map_or(-1, |n| n.min(i32::MAX as u32) as i32));
@@ -8021,7 +8022,9 @@ impl App {
     fn track_listening(self: &Rc<Self>, generation: u64, playing: bool, duration: f32) {
         use services::Event;
         use tonearm_core::listen::Moment;
-        let moments = self.listen.borrow_mut().tick(generation, playing, duration);
+        let video_id = self.player.borrow().queue.current().and_then(|item| item.video_id.clone()).unwrap_or_default();
+        let position = self.heard_position();
+        let moments = self.listen.borrow_mut().tick(generation, &video_id, playing, duration, position);
         for moment in moments {
             match moment {
                 Moment::Started => {
@@ -8059,27 +8062,28 @@ impl App {
                     }
                 }
                 Moment::Scrobble => self.services.send(Event::Scrobble),
-                Moment::Counted => {
+                Moment::Counted(play) => {
                     let item = {
                         let player = self.player.borrow();
                         player.queue.current().cloned()
                     };
                     if let Some(item) = item {
                         self.remember(&item, 0.75);
-                        // And in the account's YouTube Music history, as a
-                        // play in YouTube Music's own player would be.
-                        // A play from a lossless file counts only with its
-                        // setting on.
-                        let from_file = |id: &String| tonearm_core::local_library::file_for(id).is_some() && !tonearm_core::local_library::counts_in_history();
-                        if let Some(video_id) = item.video_id.clone().filter(|id| self.client.signed_in() && !from_file(id)) {
-                            let client = self.client.clone();
-                            self.api.run(move || {
-                                if let Err(message) = client.add_to_history(&video_id) {
-                                    eprintln!("history: {message}");
-                                }
-                            });
-                        }
                     }
+                    // And in YouTube Music, as a play in its own player
+                    // would be. A play from a lossless file counts only
+                    // with its setting on.
+                    let from_file = tonearm_core::local_library::file_for(&play.video_id).is_some() && !tonearm_core::local_library::counts_in_history();
+                    if self.client.signed_in() && !play.video_id.is_empty() && !from_file {
+                        self.api.run(move || tonearm_core::outbox::keep_play(play));
+                    }
+                }
+                Moment::Ended(play) => {
+                    let client = self.client.clone();
+                    self.api.run(move || {
+                        tonearm_core::outbox::play_ended(play);
+                        tonearm_core::outbox::send_plays(&client);
+                    });
                 }
                 Moment::Paused => {
                     self.services.send(Event::Paused);
@@ -9803,10 +9807,15 @@ fn probe(args: &[String]) {
             }
             return;
         }
-        // Records one play in the account's YouTube Music history:
-        // --probe history <video id>
+        // Records one play in YouTube Music, heard from the start for the
+        // seconds given: --probe history <video id> <seconds>
         "history" => {
-            match client.add_to_history(arg(1)) {
+            let heard = arg(2).parse().unwrap_or(30.0);
+            let play = tonearm_core::listen::Play {
+                heard: vec![(0.0, heard)],
+                ..tonearm_core::listen::Play::new(arg(1), unix_now().saturating_sub(heard as u64))
+            };
+            match client.record_play(&play) {
                 Ok(()) => println!("recorded"),
                 Err(message) => println!("failed: {message}"),
             }

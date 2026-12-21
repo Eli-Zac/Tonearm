@@ -573,6 +573,26 @@ private fun placeOf(core: Core, id: String?, queue: List<uniffi.tonearm_android.
     return if (songs.getOrNull(at)?.videoId == id) at else songs.indexOfFirst { it.videoId == id }
 }
 
+/** A cover image that keeps showing the last one it loaded while a new
+ *  address for it loads: the same song's cover can come first from the
+ *  media session and then from the queue, mid-animation, and a blank frame
+ *  between them flickers. */
+@Composable
+private fun SteadyImage(model: String?) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var shown by remember { mutableStateOf<coil3.memory.MemoryCache.Key?>(null) }
+    val request = remember(model) {
+        coil3.request.ImageRequest.Builder(context).data(model).placeholderMemoryCacheKey(shown).build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+        onSuccess = { shown = it.result.memoryCacheKey },
+    )
+}
+
 /** One cover: the still image, with the album's moving cover over it once
  *  found, for the song playing and the one sliding away. */
 @Composable
@@ -592,20 +612,8 @@ private fun CoverFace(
         // already, under the big one while it comes, so a song that has
         // just arrived (from a remote's device, most often) is never blank.
         val small = song.cover?.let(::smallCover)
-        if (small != null && small != song.cover) {
-            AsyncImage(
-                model = small,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        AsyncImage(
-            model = song.cover,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (small != null && small != song.cover) SteadyImage(small)
+        SteadyImage(song.cover)
         // Settings > Customization can keep the still cover.
         if (moving) {
             val clip by produceState<String?>(null, song.id, Prefs.version) {

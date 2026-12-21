@@ -251,7 +251,7 @@ impl Tonearm {
         let position = playback.position_ms + if playing { self.audio.status.position_age_ms() } else { 0 };
         let next = items.get(1..).unwrap_or_default();
         let heard = HEARD_MS.load(Ordering::Relaxed);
-        let status = if items.is_empty() { String::new() } else { self.play_status() };
+        let status = if items.is_empty() { String::new() } else { self.status_line(false) };
         let mut state = connect_link::state(
             items.first(),
             before.as_ref(),
@@ -580,6 +580,9 @@ impl Tonearm {
     pub(crate) fn connect_remote_status(&self) -> String {
         let link = LINK.lock().unwrap();
         let Some(remote) = link.as_ref().and_then(Link::remote) else { return String::new() };
+        if remote.mixing() {
+            return "Mixing".into();
+        }
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
     }
 

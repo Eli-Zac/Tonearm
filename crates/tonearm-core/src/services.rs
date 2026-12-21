@@ -8,6 +8,7 @@
 //! messy ("Artist - Song (Official Video)"), and Spotify's names match what
 //! most Last.fm libraries already hold.
 
+use crate::outbox::{self, Owed};
 use serde_json::{json, Value};
 #[cfg(not(target_os = "android"))]
 use std::io::{Read, Write};
@@ -242,6 +243,8 @@ impl Services {
                     given_title: String::new(),
                     started_hidden: false,
                     plays: std::collections::HashMap::new(),
+                    // Scrobbles owed from before are sent once running.
+                    scrobbles_due: Some(Instant::now()),
                 };
                 // The Discord SDK on Android runs its callbacks when asked,
                 // and a status shown through the account is kept alive.
@@ -311,7 +314,21 @@ struct Worker {
     /// The user's Last.fm play counts looked up lately, by lowercased artist
     /// and title, with when, so a song played again doesn't ask again.
     plays: std::collections::HashMap<(String, String), (u32, Instant)>,
+    /// When to send the scrobbles owed (`outbox`) again, after Last.fm
+    /// couldn't be reached; None while none wait on it.
+    scrobbles_due: Option<Instant>,
 }
+
+/// How long after Last.fm couldn't be reached the scrobbles owed are sent
+/// again.
+const SCROBBLES_RETRY: Duration = Duration::from_secs(60);
+
+/// The most scrobbles Last.fm takes in one call.
+const SCROBBLE_BATCH: usize = 50;
+
+/// Last.fm's error for a session it no longer knows: the scrobbles wait for
+/// the user to sign in again rather than being let go.
+const LASTFM_INVALID_SESSION: u64 = 9;
 
 /// The playing track's Last.fm play count for the signed in user: the
 /// title as the app started it, and the count. None until looked up.
@@ -372,7 +389,7 @@ impl Worker {
                 });
                 self.started = begun;
                 self.started_hidden = crate::stealth::hidden().lastfm;
-                self.lastfm("track.updateNowPlaying", &meta, None);
+                self.lastfm("track.updateNowPlaying", &meta);
                 self.current = Some(meta.clone());
                 self.presence(Some(begun.saturating_sub(position.round() as u64)));
                 // After the status, which shouldn't wait on it.
@@ -385,17 +402,29 @@ impl Worker {
                 }
                 meta.album = album;
                 let meta = meta.clone();
-                self.lastfm("track.updateNowPlaying", &meta, None);
+                self.lastfm("track.updateNowPlaying", &meta);
                 // Shown again as it is: playing from where it started, or
                 // paused.
                 self.presence(self.showing);
             }
-            Event::Scrobble if self.started_hidden => {}
+            Event::Scrobble if self.started_hidden || crate::stealth::hidden().lastfm => {}
             Event::Scrobble => {
-                if let Some(meta) = self.current.clone() {
-                    if self.lastfm("track.scrobble", &meta, Some(self.started)) {
-                        self.count_play(&meta);
-                    }
+                let Some(meta) = self.current.clone() else { return };
+                if !self.lastfm_signed_in() {
+                    return;
+                }
+                // Every scrobble goes by way of the outbox, so one made
+                // offline goes later with the time it was played.
+                let owed = Owed::Scrobble {
+                    artist: meta.lead.clone(),
+                    track: meta.title.clone(),
+                    album: meta.album.clone(),
+                    duration: meta.seconds as u32,
+                    at: self.started,
+                };
+                outbox::add(owed.clone());
+                if self.send_scrobbles().contains(&owed) {
+                    self.count_play(&meta);
                 }
             }
             Event::Love { title, artist, on } => {
@@ -408,7 +437,7 @@ impl Worker {
                     _ => Meta { title, lead: artist.clone(), artist, album: String::new(), seconds: 0.0, art: String::new() },
                 };
                 let method = if on { "track.love" } else { "track.unlove" };
-                self.lastfm(method, &Meta { album: String::new(), seconds: 0.0, ..meta }, None);
+                self.lastfm(method, &Meta { album: String::new(), seconds: 0.0, ..meta });
             }
             Event::Paused => self.presence(None),
             Event::Resumed { position } => {
@@ -449,35 +478,74 @@ impl Worker {
 
     // ------------------------------------------------------------ Last.fm
 
-    /// Sends a signed call about `meta` for the signed in user. Whether
-    /// Last.fm took it.
-    fn lastfm(&self, method: &str, meta: &Meta, timestamp: Option<u64>) -> bool {
+    fn lastfm_signed_in(&self) -> bool {
+        !self.settings.lastfm_keys().0.is_empty() && !self.settings.lastfm_session.is_empty()
+    }
+
+    /// Sends a signed call about `meta` for the signed in user: what is
+    /// playing, or a like. What doesn't go is let go.
+    fn lastfm(&self, method: &str, meta: &Meta) {
         // Stealth mode keeps what plays off Last.fm; a like is meant.
-        if matches!(method, "track.updateNowPlaying" | "track.scrobble") && crate::stealth::hidden().lastfm {
-            return false;
+        if method == "track.updateNowPlaying" && crate::stealth::hidden().lastfm {
+            return;
+        }
+        if !self.lastfm_signed_in() {
+            return;
         }
         let s = &self.settings;
         let (key, secret) = s.lastfm_keys();
-        if key.is_empty() || s.lastfm_session.is_empty() {
-            return false;
-        }
         let mut params = vec![
-            ("method", method.to_string()),
-            ("api_key", key.to_string()),
-            ("sk", s.lastfm_session.clone()),
-            ("artist", meta.lead.clone()),
-            ("track", meta.title.clone()),
+            ("method".to_string(), method.to_string()),
+            ("api_key".to_string(), key.to_string()),
+            ("sk".to_string(), s.lastfm_session.clone()),
         ];
-        if !meta.album.is_empty() {
-            params.push(("album", meta.album.clone()));
+        params.extend(track_params(&meta.lead, &meta.title, &meta.album, meta.seconds as u32, ""));
+        let _ = lastfm_call(&self.http, secret, params);
+    }
+
+    /// Sends the scrobbles owed, oldest first, in batches as Last.fm takes
+    /// them; those it can't be reached for wait for [`SCROBBLES_RETRY`].
+    /// The ones Last.fm took.
+    fn send_scrobbles(&mut self) -> Vec<Owed> {
+        self.scrobbles_due = None;
+        let mut taken = Vec::new();
+        if !self.lastfm_signed_in() {
+            return taken;
         }
-        if meta.seconds > 0.0 {
-            params.push(("duration", (meta.seconds as u32).to_string()));
+        let (key, secret) = self.settings.lastfm_keys();
+        loop {
+            let batch = outbox::scrobbles(SCROBBLE_BATCH, unix_now());
+            if batch.is_empty() {
+                return taken;
+            }
+            let mut params = vec![
+                ("method".to_string(), "track.scrobble".to_string()),
+                ("api_key".to_string(), key.to_string()),
+                ("sk".to_string(), self.settings.lastfm_session.clone()),
+            ];
+            for (i, owed) in batch.iter().enumerate() {
+                let Owed::Scrobble { artist, track, album, duration, at } = owed else { continue };
+                let at_index = format!("[{i}]");
+                params.extend(track_params(artist, track, album, *duration, &at_index));
+                params.push((format!("timestamp{at_index}"), at.to_string()));
+            }
+            match lastfm_call(&self.http, secret, params) {
+                Ok(_) => {
+                    outbox::settled(&batch);
+                    taken.extend(batch);
+                }
+                Err(LastfmError::Unreachable(_)) => {
+                    self.scrobbles_due = Some(Instant::now() + SCROBBLES_RETRY);
+                    return taken;
+                }
+                Err(LastfmError::Said { code: LASTFM_INVALID_SESSION, .. }) => return taken,
+                // Refused for what they are: sending them again won't help.
+                Err(LastfmError::Said { message, .. }) => {
+                    crate::audio::note(&format!("Last.fm refused {} scrobbles: {message}", batch.len()));
+                    outbox::settled(&batch);
+                }
+            }
         }
-        if let Some(t) = timestamp {
-            params.push(("timestamp", t.to_string()));
-        }
-        lastfm_call(&self.http, secret, params).is_ok()
     }
 
     /// Asks Last.fm how many times the signed in user has played the
@@ -654,6 +722,9 @@ impl Worker {
     /// callbacks, and keeps a status shown through the account alive (or
     /// tries again after a failure).
     fn idle(&mut self) {
+        if self.scrobbles_due.is_some_and(|due| Instant::now() >= due) {
+            self.send_scrobbles();
+        }
         #[cfg(target_os = "android")]
         if let Some(discord) = &self.discord {
             discord.run_callbacks();
@@ -838,23 +909,50 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- Last.fm
 
+/// Why a Last.fm call didn't go.
+#[derive(Debug)]
+enum LastfmError {
+    /// Last.fm couldn't be reached: offline, most likely.
+    Unreachable(String),
+    /// Last.fm answered with an error.
+    Said { code: u64, message: String },
+}
+
+impl From<LastfmError> for String {
+    fn from(error: LastfmError) -> String {
+        match error {
+            LastfmError::Unreachable(message) | LastfmError::Said { message, .. } => message,
+        }
+    }
+}
+
+/// A track's parameters for a Last.fm call, each name followed by `index`
+/// (`[0]` and on in a batch of scrobbles, empty for one track).
+fn track_params(artist: &str, track: &str, album: &str, seconds: u32, index: &str) -> Vec<(String, String)> {
+    let mut params = vec![(format!("artist{index}"), artist.to_string()), (format!("track{index}"), track.to_string())];
+    if !album.is_empty() {
+        params.push((format!("album{index}"), album.to_string()));
+    }
+    if seconds > 0 {
+        params.push((format!("duration{index}"), seconds.to_string()));
+    }
+    params
+}
+
 /// Signs and sends one Last.fm call. The signature is the MD5 of every
 /// parameter in name order, followed by the shared secret.
-fn lastfm_call(
-    http: &ureq::Agent,
-    secret: &str,
-    mut params: Vec<(&str, String)>,
-) -> Result<Value, String> {
-    params.sort_by(|a, b| a.0.cmp(b.0));
+fn lastfm_call<K: Into<String>>(http: &ureq::Agent, secret: &str, params: Vec<(K, String)>) -> Result<Value, LastfmError> {
+    let mut params: Vec<(String, String)> = params.into_iter().map(|(k, v)| (k.into(), v)).collect();
+    params.sort_by(|a, b| a.0.cmp(&b.0));
     let mut signature = String::new();
     for (name, value) in &params {
         signature.push_str(name);
         signature.push_str(value);
     }
     signature.push_str(secret);
-    params.push(("api_sig", format!("{:x}", md5::compute(signature))));
-    params.push(("format", "json".into()));
-    let form: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    params.push(("api_sig".into(), format!("{:x}", md5::compute(signature))));
+    params.push(("format".into(), "json".into()));
+    let form: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let send = |http: &ureq::Agent| http.post("https://ws.audioscrobbler.com/2.0/").send_form(&form);
     let response = match send(http) {
         Ok(r) => r,
@@ -863,12 +961,13 @@ fn lastfm_call(
         Err(ureq::Error::Transport(_)) => match send(&crate::innertube::agent(Duration::from_secs(8))) {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => return Err(format!("Last.fm is unreachable: {e}")),
+            Err(e) => return Err(LastfmError::Unreachable(format!("Last.fm is unreachable: {e}"))),
         },
     };
-    let json: Value = response.into_json().map_err(|e| e.to_string())?;
-    match json.get("message").and_then(Value::as_str) {
-        Some(message) if json.get("error").is_some() => Err(format!("Last.fm: {message}")),
+    // An answer cut off on the way is the network's doing too.
+    let json: Value = response.into_json().map_err(|e| LastfmError::Unreachable(e.to_string()))?;
+    match (json.get("error").and_then(Value::as_u64), json.get("message").and_then(Value::as_str)) {
+        (Some(code), message) => Err(LastfmError::Said { code, message: format!("Last.fm: {}", message.unwrap_or("error")) }),
         _ => Ok(json),
     }
 }

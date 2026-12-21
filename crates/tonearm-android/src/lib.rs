@@ -712,8 +712,15 @@ impl Tonearm {
         if self.remote_view().is_some() {
             return Ok(());
         }
-        // The radio comes after the song has started.
-        let (items, _) = self.client.queue(Some(&id), None)?;
+        // The radio comes after the song has started, which plays on (from
+        // a download or the cache) even when the radio can't be had.
+        let items = match self.client.queue(Some(&id), None) {
+            Ok((items, _)) => items,
+            Err(e) => {
+                tonearm_core::audio::note(&format!("no radio for {id}: {e}"));
+                return Ok(());
+            }
+        };
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| s.video_id != id).collect();
         let mut queue = self.queue.lock().unwrap();
         if queue.items().len() == 1 && queue.current().is_some_and(|s| s.video_id == id) {
@@ -2038,6 +2045,13 @@ pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
 /// A song's bass hits for the pulsing cover, as seconds and strength (0 to
 /// 1) one after the other; empty until the song is analysed, which this asks
 /// for.
+/// How long after the song's place its sound is heard, in ms, as the output
+/// stream measures it; 0 until it has.
+#[uniffi::export]
+pub fn heard_delay_ms() -> u32 {
+    tonearm_core::audio::heard_delay_ms()
+}
+
 #[uniffi::export]
 pub fn bass_hits(video_id: String) -> Vec<f32> {
     tonearm_core::analysis::request(&video_id);

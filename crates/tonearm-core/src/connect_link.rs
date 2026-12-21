@@ -315,6 +315,26 @@ pub struct Remote {
     earlier: Vec<Item>,
 }
 
+impl Remote {
+    /// Whether the active device is mixing now, as its own state times it:
+    /// out of its song (from `mix_ms` to `mix_end_ms`) or into it
+    /// (`mix_in_ms` long, `mix_in_elapsed_ms` in when it said), run on by
+    /// this device's clock. It shows Mixing from that, so the active device
+    /// needn't send a state as each mix starts and ends.
+    pub fn mixing(&self) -> bool {
+        let Some(clock) = &self.clock else { return false };
+        let at = clock.position_ms();
+        let out = match (self.state["mix_ms"].as_u64(), self.state["mix_end_ms"].as_u64()) {
+            (Some(from), Some(to)) => at >= from && at < to,
+            _ => false,
+        };
+        let length = self.state["mix_in_ms"].as_u64().unwrap_or(0);
+        let said = self.state["mix_in_elapsed_ms"].as_u64().unwrap_or(0);
+        let since = self.state["position_ms"].as_u64().map_or(0, |p| at.saturating_sub(p));
+        out || (length > 0 && said + since < length)
+    }
+}
+
 /// The list a remote last sent to the active device, so the play button it
 /// came from knows when it is heard there and pauses it after. Works from the
 /// songs alone, as the device doesn't say where its queue came from.

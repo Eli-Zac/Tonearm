@@ -5848,6 +5848,7 @@ dependencies = [
  "mp3lame-encoder",
  "mp4ameta",
  "native-tls",
+ "oboe",
  "ort",
  "qrcode",
  "rodio",

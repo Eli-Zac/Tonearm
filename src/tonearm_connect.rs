@@ -165,7 +165,7 @@ impl App {
         );
         let mut state = state;
         if !state.is_null() {
-            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()));
+            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()), false);
             if !status.is_empty() {
                 state["status"] = status.into();
             }
@@ -194,7 +194,9 @@ impl App {
 
     /// The line a remote shows under its seek bar: Buffering while the song
     /// opens, then the quality it streams at.
-    pub(crate) fn connect_status(&self, video_id: Option<&str>) -> String {
+    /// Mixing is left out when `mixing` is false: for Tonearm Connect's
+    /// state, whose remotes work it out from the mix's times.
+    pub(crate) fn connect_status(&self, video_id: Option<&str>, mixing: bool) -> String {
         let Some(id) = video_id else { return String::new() };
         if self.ui.get_buffering() {
             return "Buffering".into();
@@ -207,7 +209,7 @@ impl App {
         let counts = |mix: bool| mix || self.mixing().is_mix();
         let handed = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix) && o.started.elapsed() < std::time::Duration::from_millis(2500));
         let shown = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix));
-        if shown && ((length > 0 && elapsed < length) || (length == 0 && handed)) {
+        if mixing && shown && ((length > 0 && elapsed < length) || (length == 0 && handed)) {
             return "Mixing".into();
         }
         let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
@@ -638,6 +640,9 @@ impl App {
     pub(crate) fn connect_remote_status(&self) -> Option<String> {
         let connect = self.connect.borrow();
         let remote = connect.as_ref()?.link.remote()?;
+        if remote.mixing() {
+            return Some("Mixing".into());
+        }
         Some(remote.state["status"].as_str().unwrap_or("").to_string())
     }
 

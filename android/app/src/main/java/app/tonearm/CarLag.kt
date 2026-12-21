@@ -35,12 +35,18 @@ object CarLag {
     @Volatile
     var elsewhere = false
 
-    /** The delay to take off the song's time for the lyrics: the car's, else
-     *  the phone's own output's, 0 while the music plays elsewhere. */
+    /** Before the output stream has measured its delay: an S22 Ultra's
+     *  speaker's (189 ms in `dumpsys media.audio_flinger`). */
+    private const val UNMEASURED_MS = 190L
+
+    /** The delay to take off the song's time for the lyrics, haptics and the
+     *  cover's pulse: the car's, else the phone's own output's, 0 while the
+     *  music plays elsewhere. */
     fun ms(): Long = when {
         elsewhere -> 0
         connected.isNotEmpty() -> LAG_MS
-        // The phone's own output: its buffers, and Bluetooth's delay.
-        else -> OutputLatency.heardMs
+        // The phone's own output, as its stream measures it: Android's
+        // buffers, and Bluetooth's delay.
+        else -> uniffi.tonearm_android.heardDelayMs().toLong().takeIf { it > 0 } ?: UNMEASURED_MS
     }
 }

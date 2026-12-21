@@ -544,7 +544,9 @@ impl Tonearm {
     /// Tells Last.fm what is going on, and keeps the listening history, as
     /// the desktop's `track_listening`.
     fn track_listening(self: &Arc<Self>, generation: u64, playing: bool, duration: f32) {
-        let moments = self.listen.lock().unwrap().tick(generation, playing, duration);
+        let video_id = self.current_song().map(|song| song.video_id).unwrap_or_default();
+        let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        let moments = self.listen.lock().unwrap().tick(generation, &video_id, playing, duration, position);
         for moment in moments {
             match moment {
                 Moment::Started => {
@@ -592,20 +594,24 @@ impl Tonearm {
                     *self.presence.lock().unwrap() = (Some(unix_now().saturating_sub(position.round() as u64)), long_ago);
                 }
                 Moment::Scrobble => self.services.send(services::Event::Scrobble),
-                Moment::Counted => {
-                    let Some(song) = self.current_song() else { continue };
-                    self.remember(&song, 0.75);
-                    // And in the account's YouTube Music history, as a play
-                    // in YouTube Music's own player would be.
-                    if self.client.signed_in() {
-                        let worker = self.clone();
-                        std::thread::spawn(move || {
-                            match worker.client.add_to_history(&song.video_id) {
-                                Ok(()) => worker.history_top_is(&song.video_id),
-                                Err(message) => eprintln!("tonearm: history: {message}"),
-                            }
-                        });
+                Moment::Counted(play) => {
+                    if let Some(song) = self.current_song() {
+                        self.remember(&song, 0.75);
                     }
+                    // And in YouTube Music, as a play in its own player
+                    // would be.
+                    if self.client.signed_in() && !play.video_id.is_empty() {
+                        std::thread::spawn(move || tonearm_core::outbox::keep_play(play));
+                    }
+                }
+                Moment::Ended(play) => {
+                    let worker = self.clone();
+                    std::thread::spawn(move || {
+                        tonearm_core::outbox::play_ended(play);
+                        if let Some(last) = tonearm_core::outbox::send_plays(&worker.client).last() {
+                            worker.history_top_is(last);
+                        }
+                    });
                 }
                 Moment::Paused => {
                     self.services.send(services::Event::Paused);

@@ -556,13 +556,15 @@ pub fn mix_in_span(plan: &Transition) -> (f32, f32) {
 
 /// What the band of light on the seek bar covers at `position` seconds of
 /// the song playing: while it is still mixing in (`mixing_in`, its
-/// `mix_in_span`), what is left of that, the playhead eating into it as
-/// the old song fades; after, the mix into the next song (`next`), if any.
-/// So the band carries on through the mix rather than vanishing as the
-/// new song takes over the bar.
+/// `mix_in_span`), that; after, the mix into the next song (`next`), if
+/// any. So the band carries on through the mix rather than vanishing as
+/// the new song takes over the bar. It stays put while the song plays, so
+/// the devices it is shared with aren't sent it again every tick: each
+/// seek bar starts it at its own playhead, which eats into it as the old
+/// song fades.
 pub fn seek_band(position: f32, mixing_in: Option<(f32, f32)>, next: Option<(f32, f32)>) -> Option<(f32, f32)> {
     match mixing_in {
-        Some((from, to)) if position < to && position > from - 2.0 => Some((position.max(from), to)),
+        Some((from, to)) if position < to && position > from - 2.0 => Some((from, to)),
         _ => next,
     }
 }
@@ -1028,11 +1030,11 @@ mod tests {
     }
 
     #[test]
-    fn the_band_shrinks_under_the_playhead_then_moves_on() {
+    fn the_band_holds_through_the_mix_in_then_moves_on() {
         let mixing_in = Some((5.0, 15.0));
         let next = Some((180.0, 196.0));
-        assert_eq!(seek_band(5.0, mixing_in, next), Some((5.0, 15.0)));
-        assert_eq!(seek_band(10.0, mixing_in, next), Some((10.0, 15.0)));
+        assert_eq!(seek_band(5.0, mixing_in, next), mixing_in);
+        assert_eq!(seek_band(10.0, mixing_in, next), mixing_in);
         assert_eq!(seek_band(15.0, mixing_in, next), next);
         assert_eq!(seek_band(100.0, None, next), next);
         // Seeking back to the start forgets the mix it came in on.

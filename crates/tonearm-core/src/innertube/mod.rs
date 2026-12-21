@@ -359,6 +359,11 @@ impl Session {
     }
 }
 
+/// Whether a request's error says YouTube couldn't be reached at all.
+pub fn unreachable(message: &str) -> bool {
+    message.starts_with("Network error")
+}
+
 /// Why a request failed, so a refused sign in can be told apart.
 enum Refused {
     SignIn(String),
@@ -430,7 +435,7 @@ fn sapisid_hash_for(sapisid: &str, origin: &str) -> String {
 
 /// A client playback nonce: 16 characters the player makes up for each
 /// play, from the 64 that are safe in a URL.
-fn playback_nonce(video_id: &str) -> String {
+pub(crate) fn playback_nonce(video_id: &str) -> String {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     let mut seed = now ^ video_id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -673,7 +678,7 @@ impl Client {
         let result = match self.post_once(endpoint, body.clone()) {
             // The network may have changed under a kept connection: once more
             // on a fresh one before giving up.
-            Err(Refused::Other(e)) if e.starts_with("Network error") => {
+            Err(Refused::Other(e)) if unreachable(&e) => {
                 self.reset_http();
                 self.post_once(endpoint, body)
             }
@@ -793,36 +798,69 @@ impl Client {
         Ok((status, kind, bytes))
     }
 
-    /// Adds a song to the account's YouTube Music history, as the web
-    /// player does when a song plays: the player endpoint gives the song's
-    /// playback stats address, and a ping to it records the play. Does
-    /// nothing when signed out. Blocks, so call it from a worker.
-    pub fn add_to_history(&self, video_id: &str) -> Result<(), String> {
+    /// Tells YouTube Music of a play, as its web player does: the player
+    /// endpoint gives the song's playback and watch time addresses. A ping
+    /// to the first adds the song to the account's history; one to the
+    /// second says which stretches were heard, the listening time YouTube
+    /// Music counts. Does nothing when signed out. Blocks, so call it from
+    /// a worker.
+    pub fn record_play(&self, play: &crate::listen::Play) -> Result<(), String> {
         if !self.signed_in() {
             return Ok(());
         }
-        let response = self.post("player", json!({"videoId": video_id}))?;
-        let url = response
-            .pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl")
-            .and_then(Value::as_str)
-            .ok_or("YouTube Music gave no address to record the play at")?;
+        let response = self.post("player", json!({"videoId": play.video_id}))?;
+        let address = |name: &str| {
+            response.pointer(&format!("/playbackTracking/{name}/baseUrl")).and_then(Value::as_str).map(str::to_string)
+        };
+        let playback = address("videostatsPlaybackUrl").ok_or("YouTube Music gave no address to record the play at")?;
+        let seconds = |s: f32| format!("{s:.3}");
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(play.at);
+        let each = |extra: Vec<(&'static str, String)>| {
+            let mut params = vec![
+                ("ver", "2".to_string()),
+                ("c", "WEB_REMIX".to_string()),
+                ("cver", CLIENT_VERSION.to_string()),
+                ("cpn", play.nonce.clone()),
+                ("rt", since.to_string()),
+            ];
+            params.extend(extra);
+            params
+        };
+        self.stats_ping(&playback, &each(vec![("cmt", seconds(play.heard.first().map_or(0.0, |s| s.0)))]))?;
+        let Some(watchtime) = address("videostatsWatchtimeUrl").filter(|_| !play.heard.is_empty()) else {
+            return Ok(());
+        };
+        let list = |pick: fn(&(f32, f32)) -> f32| play.heard.iter().map(|s| seconds(pick(s))).collect::<Vec<_>>().join(",");
+        self.stats_ping(
+            &watchtime,
+            &each(vec![
+                ("cmt", seconds(play.heard.last().map_or(0.0, |s| s.1))),
+                ("st", list(|s| s.0)),
+                ("et", list(|s| s.1)),
+                ("state", "paused".to_string()),
+                ("final", "1".to_string()),
+            ]),
+        )
+    }
+
+    /// One signed ping to a playback stats address.
+    fn stats_ping(&self, url: &str, params: &[(&str, String)]) -> Result<(), String> {
         // The cookies as they are after the player's answer.
         let Some(auth) = self.session.auth() else {
             return Ok(());
         };
-        let response = self
-            .http()
-            .get(url)
-            .query("ver", "2")
-            .query("c", "WEB_REMIX")
-            .query("cpn", &playback_nonce(video_id))
+        let request = params.iter().fold(self.http().get(url), |request, (name, value)| request.query(name, value));
+        let response = request
             .set("User-Agent", USER_AGENT)
             .set("Origin", ORIGIN)
             .set("Cookie", &auth.cookie)
             .set("Authorization", &sapisid_hash(&auth.sapisid))
             .set("X-Goog-AuthUser", "0")
             .call()
-            .map_err(|e| format!("Recording the play: {e}"))?;
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => format!("YouTube answered with HTTP {code}"),
+                e => format!("Network error: {e}"),
+            })?;
         self.session.take_cookies(&auth.sapisid, &response.all("set-cookie"));
         Ok(())
     }

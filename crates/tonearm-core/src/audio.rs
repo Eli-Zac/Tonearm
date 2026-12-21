@@ -39,7 +39,7 @@ pub fn set_note(write: fn(&str)) {
     let _ = NOTE.set(write);
 }
 
-pub(crate) fn note(text: &str) {
+pub fn note(text: &str) {
     match NOTE.get() {
         Some(write) => write(text),
         None => eprintln!("{text}"),
@@ -1148,10 +1148,86 @@ fn start(
 /// a Party allow for it.
 pub const OUTPUT_BUFFER: Duration = Duration::from_millis(if cfg!(windows) { 120 } else { 0 });
 
+/// How long after the mixer's place its sound is heard, in ms, as the
+/// Android output stream measures it: Android's buffers and the output's
+/// own delay (Bluetooth's included, as far as the device reports it). 0
+/// until measured, and on other systems.
+static HEARD_DELAY_MS: AtomicU32 = AtomicU32::new(0);
+
+pub fn heard_delay_ms() -> u32 {
+    HEARD_DELAY_MS.load(Ordering::Relaxed)
+}
+
+/// How often the Android output stream measures its delay.
+#[cfg(target_os = "android")]
+const MEASURE_EVERY: Duration = Duration::from_millis(500);
+
+/// The Android output: Oboe's stream, opened as cpal opens it, filled from
+/// the mixer. Opened here rather than through cpal so it can say how late
+/// its sound is heard (`HEARD_DELAY_MS`): Oboe works that out from the
+/// frame it last played and when, against the frames written since.
+#[cfg(target_os = "android")]
+struct Fill {
+    source: Arc<Mutex<rodio::dynamic_mixer::DynamicMixer<f32>>>,
+    measured: Option<Instant>,
+}
+
+#[cfg(target_os = "android")]
+impl oboe::AudioOutputCallback for Fill {
+    type FrameType = (f32, oboe::Stereo);
+
+    fn on_audio_ready(
+        &mut self,
+        stream: &mut dyn oboe::AudioOutputStreamSafe,
+        frames: &mut [(f32, f32)],
+    ) -> oboe::DataCallbackResult {
+        let mut source = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        for frame in frames.iter_mut() {
+            *frame = (source.next().unwrap_or(0.0), source.next().unwrap_or(0.0));
+        }
+        drop(source);
+        if self.measured.map_or(true, |at| at.elapsed() >= MEASURE_EVERY) {
+            self.measured = Some(Instant::now());
+            if let Ok(ms) = stream.calculate_latency_millis().map(|ms| ms.round()) {
+                if ms > 0.0 {
+                    HEARD_DELAY_MS.store(ms as u32, Ordering::Relaxed);
+                }
+            }
+        }
+        oboe::DataCallbackResult::Continue
+    }
+}
+
+#[cfg(target_os = "android")]
+type Stream = oboe::AudioStreamAsync<oboe::Output, Fill>;
+#[cfg(not(target_os = "android"))]
+type Stream = rodio::cpal::Stream;
+
+#[cfg(target_os = "android")]
+fn open_output() -> Result<Output, String> {
+    use oboe::AudioStream;
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let device = rodio::cpal::default_host().default_output_device().ok_or("no output device")?;
+    let name = device.name().unwrap_or_default();
+    let rate = device.default_output_config().map_err(|e| e.to_string())?.sample_rate().0;
+    let (mixer, source) = rodio::dynamic_mixer::mixer::<f32>(2, rate);
+    let mut stream = oboe::AudioStreamBuilder::default()
+        .set_output()
+        .set_f32()
+        .set_stereo()
+        .set_sample_rate(rate as i32)
+        .set_callback(Fill { source: Arc::new(Mutex::new(source)), measured: None })
+        .open_stream()
+        .map_err(|e| e.to_string())?;
+    stream.start().map_err(|e| e.to_string())?;
+    Ok(Output { _stream: stream, mixer, rate, name })
+}
+
 /// Opens the default output device at its own rate and remembers that
 /// rate, so the decoder can resample to it and rodio never has to. The
 /// stream is opened here rather than by rodio, which always asks for the
 /// smallest buffer, so it can hold `OUTPUT_BUFFER`.
+#[cfg(not(target_os = "android"))]
 fn open_output() -> Result<Output, String> {
     use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use rodio::cpal::{BufferSize, SampleFormat};
@@ -1196,6 +1272,7 @@ fn open_output() -> Result<Output, String> {
 }
 
 /// A stream on `device` filled from the mixer, in the device's sample type.
+#[cfg(not(target_os = "android"))]
 fn play_into<T>(
     device: &rodio::cpal::Device,
     config: &rodio::cpal::StreamConfig,
@@ -1227,7 +1304,7 @@ const CLOSE_WHEN_PAUSED: bool = cfg!(target_os = "android");
 
 /// An open output device.
 struct Output {
-    _stream: rodio::cpal::Stream,
+    _stream: Stream,
     mixer: Arc<DynamicMixerController<f32>>,
     /// The device's own sample rate.
     rate: u32,

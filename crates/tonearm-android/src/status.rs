@@ -109,6 +109,13 @@ impl Tonearm {
     /// (empty from a device too old to send it); a Party guest's is the
     /// host's, the same way.
     pub fn play_status(&self) -> String {
+        self.status_line(true)
+    }
+
+    /// The line as `play_status` has it, with Mixing left out when
+    /// `mixing` is false: for Tonearm Connect's state, whose remotes work
+    /// Mixing out from the mix's times.
+    pub(crate) fn status_line(&self, mixing: bool) -> String {
         if self.party_remote_view().is_some() {
             return self.party_remote_status();
         }
@@ -120,7 +127,7 @@ impl Tonearm {
         if matches!(playback.state, PlayState::Loading) {
             return "Buffering".into();
         }
-        if self.mix_under_way(false).length_ms > 0 {
+        if mixing && self.mix_under_way(false).length_ms > 0 {
             return "Mixing".into();
         }
         let next = {

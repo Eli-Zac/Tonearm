@@ -36,7 +36,7 @@ impl App {
             return String::new();
         }
         let id = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
-        self.connect_status(id.as_deref())
+        self.connect_status(id.as_deref(), true)
     }
 
     /// The tempo and key this device's mix lets through now, as `Summary`
