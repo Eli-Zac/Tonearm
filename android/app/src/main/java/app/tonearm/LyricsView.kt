@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -622,40 +623,91 @@ private fun Words(
     }
 }
 
+/** How much of [SWELL] a letter the fill crosses at [at] has at [t]: it
+ *  grows just ahead of the fill and settles slowly behind it, so the
+ *  fullest letter is always the one being filled and the swell rolls
+ *  along the line with it. */
+private fun swell(t: Long, at: Long): Float {
+    val k = if (t < at) 1 - (at - t) / SWELL_IN.toFloat() else 1 - (t - at) / SWELL_OUT.toFloat()
+    return k.coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+}
+
+/** A letter's growth at its fullest, and how long it grows ahead of the
+ *  fill and settles behind it, in ms. */
+private const val SWELL = 0.06f
+private const val SWELL_IN = 180L
+private const val SWELL_OUT = 650L
+
+/** The letters of [text], each to swell on its own; one piece for a script
+ *  whose letters join, which split apart would draw broken. */
+private fun letters(text: String): List<String> {
+    val joined = text.any {
+        when (Character.UnicodeScript.of(it.code)) {
+            Character.UnicodeScript.LATIN, Character.UnicodeScript.GREEK, Character.UnicodeScript.CYRILLIC,
+            Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA,
+            Character.UnicodeScript.HANGUL, Character.UnicodeScript.COMMON, Character.UnicodeScript.INHERITED -> false
+            else -> true
+        }
+    }
+    if (joined) return listOf(text)
+    val breaks = java.text.BreakIterator.getCharacterInstance().apply { setText(text) }
+    return generateSequence(breaks.first()) { breaks.next().takeIf { it != java.text.BreakIterator.DONE } }
+        .zipWithNext { a, b -> text.substring(a, b) }
+        .toList()
+}
+
 /** One syllable: faint until sung, then white from the left as far as the
- *  song has got through it. Sung syllables rise a little, the way Apple
- *  Music lifts them. Only the sung line's syllables fill; the rest are
+ *  song has got through it, each letter swelling a touch as the fill
+ *  crosses it ([swell]). Only the sung line's syllables fill; the rest are
  *  drawn whole. */
 @Composable
 private fun SyllableText(syllable: Syllable, fontSize: TextUnit, active: Boolean, time: LongState, unsung: State<Float>) {
     val start = syllable.start.toLong()
     val end = syllable.end.toLong()
     val text = syllable.text.trimEnd()
-    val started by remember(syllable) { derivedStateOf { time.longValue >= start } }
-    val lift by animateFloatAsState(if (active && started) -2f else 0f, tween(350, easing = EaseOut))
-    if (!active && lift == 0f) {
-        Text(text, style = lyricStyle(fontSize, 0))
+    // A line just left still settles its last letters.
+    val moving by remember(syllable) { derivedStateOf { time.longValue > start - SWELL_IN && time.longValue < end + SWELL_OUT } }
+    val style = lyricStyle(fontSize, 0)
+    if (!active && !moving) {
+        Text(text, style = style)
         return
     }
-    Box(Modifier.graphicsLayer { translationY = lift * density }) {
-        Text(
-            text,
-            style = lyricStyle(fontSize, 0),
-            modifier = Modifier.graphicsLayer { if (active) alpha = unsung.value },
-        )
-        if (active) Text(
-            text,
-            style = lyricStyle(fontSize, 0),
-            modifier = Modifier.drawWithContent {
-                val t = time.longValue
-                val progress = when {
-                    t <= start -> 0f
-                    t >= end -> 1f
-                    else -> (t - start).toFloat() / (end - start).coerceAtLeast(1)
-                }
-                if (progress > 0f) clipRect(right = size.width * progress) { this@drawWithContent.drawContent() }
-            },
-        )
+    // The fill crosses each letter in the time its width takes of the
+    // syllable's.
+    val measurer = rememberTextMeasurer()
+    val pieces = remember(text) { letters(text) }
+    val widths = remember(text, fontSize) { pieces.map { measurer.measure(it, style).size.width.toFloat() } }
+    val total = widths.sum().coerceAtLeast(1f)
+    Row {
+        var before = 0f
+        pieces.forEachIndexed { i, piece ->
+            val from = start + ((end - start) * before / total).toLong()
+            before += widths[i]
+            val to = start + ((end - start) * before / total).toLong()
+            Box(
+                Modifier.graphicsLayer {
+                    val grow = 1 + SWELL * swell(time.longValue, (from + to) / 2)
+                    scaleX = grow
+                    scaleY = grow
+                    transformOrigin = TransformOrigin(0.5f, 0.65f)
+                },
+            ) {
+                Text(piece, style = style, modifier = Modifier.graphicsLayer { if (active) alpha = unsung.value })
+                if (active) Text(
+                    piece,
+                    style = style,
+                    modifier = Modifier.drawWithContent {
+                        val t = time.longValue
+                        val progress = when {
+                            t <= from -> 0f
+                            t >= to -> 1f
+                            else -> (t - from).toFloat() / (to - from).coerceAtLeast(1)
+                        }
+                        if (progress > 0f) clipRect(right = size.width * progress) { this@drawWithContent.drawContent() }
+                    },
+                )
+            }
+        }
     }
 }
 
