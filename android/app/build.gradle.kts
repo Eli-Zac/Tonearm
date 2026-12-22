@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 37
         // A release build gets both from the tag (see .github/workflows/android.yml):
-        // -PversionName=0.15.0 -PversionCode=1500.
+        // -PversionName=0.15.0 -PversionCode=150000.
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "0.15.0"
         // The core is built for these two. Discord's SDK also carries 32-bit

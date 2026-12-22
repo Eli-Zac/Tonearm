@@ -71,8 +71,9 @@ jobs:
         run: |
           name="${VERSION#v}"
           IFS=. read -r major minor patch <<< "${name%%[-+]*}"
-          # 0.11.0 becomes 1100: Android wants a whole number that only goes up.
-          code=$(( ${major:-0} * 10000 + ${minor:-0} * 100 + ${patch:-0} ))
+          # 0.31.1 becomes 310100: Android wants a whole number that only goes up,
+          # and the last two digits are left for test builds in between.
+          code=$(( (${major:-0} * 10000 + ${minor:-0} * 100 + ${patch:-0}) * 100 ))
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
