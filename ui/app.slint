@@ -11827,6 +11827,8 @@ export component AppWindow inherits Window {
     in property <bool> track-video;
     // The music video over the whole screen. The app makes the window
     // fullscreen to match and sets this; `video-full-asked` asks it to.
+    // What it covers is not drawn meanwhile: a mix would draw its pair, both
+    // videos and all, a second time underneath.
     in property <bool> video-full;
     callback video-full-asked(bool);
     // The sung line along the bottom of a fullscreen video (Settings >
@@ -13152,7 +13154,7 @@ export component AppWindow inherits Window {
         // One picture, drawn again only when something in it changes: every
         // frame redraws the whole window, the flowing background's too.
         cache-rendering-hint: true;
-        visible: root.full-t < 1;
+        visible: root.full-t < 1 && !root.video-full;
         VerticalLayout {
             padding: Edge.panel;
             // Folded to its icons, the menu keeps them centred.
@@ -13363,7 +13365,7 @@ export component AppWindow inherits Window {
         // a new picture.
         cache-rendering-hint: root.animating || !Scroll.active;
         // Hidden once the editor covers it whole.
-        visible: root.full-t < 1;
+        visible: root.full-t < 1 && !root.video-full;
         VerticalLayout {
             if root.nav != 3 && root.nav != 5 && root.nav != 7: VerticalLayout {
                 // Room above the page, except over a detail page's hero,
@@ -16191,6 +16193,7 @@ export component AppWindow inherits Window {
         height: body-height;
         border-radius: Theme.radius;
         clip: true;
+        visible: !root.video-full;
         // The panel's colour. Under Now playing's cover it starts a little
         // below the cover's top, so it never reaches the rounded corners the
         // cover fills: at those edge pixels it showed through as a pale rim.
@@ -18702,6 +18705,7 @@ export component AppWindow inherits Window {
         y: top-bar;
         width: root.wide-width;
         opacity: root.expand-t;
+        visible: !root.video-full;
         height: body-height;
         border-radius: Theme.radius;
         // None under the wash, which covers it: another layer clipped at
@@ -18751,6 +18755,7 @@ export component AppWindow inherits Window {
     if root.expand-t > 0: Rectangle {
         property <float> t: root.flight-t;
         opacity: root.shown-panel == 3 ? 1 : root.expand-t;
+        visible: !root.video-full;
         // The panel's cover scrolled to the top, as the panel is once the
         // view closes: a scrolled panel would put it over the top bar.
         property <length> from-y: top-bar;
@@ -19026,7 +19031,7 @@ export component AppWindow inherits Window {
     // Lyrics sit at window level so the scroll animation can reach them.
     lyrics-view := Flickable {
         property <bool> wide: root.expand-t > 0;
-        visible: (root.lyrics-t > 0 && root.panel-t > 0) || wide;
+        visible: !root.video-full && ((root.lyrics-t > 0 && root.panel-t > 0) || wide);
         // Fades as the panel closes: drawn at window level, the panel's
         // edge does not clip it.
         opacity: wide ? root.expand-t : root.lyrics-t * root.panel-t;
@@ -19401,6 +19406,7 @@ export component AppWindow inherits Window {
         y: root.height - player-height - strip-space - gap;
         width: root.width - gap * 2;
         height: player-height;
+        visible: !root.video-full;
         border-radius: Theme.radius;
         background: root.performance-choice == 0 && root.track-backdrop.width > 0 ? transparent : root.panel-color;
         clip: true;
