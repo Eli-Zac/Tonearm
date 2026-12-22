@@ -498,18 +498,11 @@ pub struct Row {
 
 /// What a device plays, for its line in the Devices panel.
 pub fn playing_line(state: Option<&Value>) -> String {
-    let Some(state) = state else { return "Not playing".into() };
-    let song = &state["song"];
-    let title = song["title"].as_str().unwrap_or_default();
-    if title.is_empty() {
-        return "Not playing".into();
-    }
-    let by = song["subtitle"].as_str().unwrap_or_default();
-    let what = if by.is_empty() { title.to_string() } else { format!("{title} • {by}") };
+    let Some((state, song)) = state.and_then(|s| Some((s, party::playing_song(s)?))) else { return "Not playing".into() };
     if state["playing"].as_bool().unwrap_or(false) {
-        what
+        song
     } else {
-        format!("Paused • {what}")
+        format!("Paused • {song}")
     }
 }
 
@@ -1379,7 +1372,7 @@ mod tests {
     #[test]
     fn lines_say_what_a_device_plays() {
         assert_eq!(playing_line(None), "Not playing");
-        let s = json!({"song": {"title": "Guide light", "subtitle": "Wisp"}, "playing": false});
+        let s = json!({"song": {"video_id": "v", "title": "Guide light", "subtitle": "Wisp"}, "playing": false});
         assert_eq!(playing_line(Some(&s)), "Paused • Guide light • Wisp");
     }
 }

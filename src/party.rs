@@ -1427,16 +1427,7 @@ impl App {
 
     /// A guest's line under the Party's name: what the host plays.
     fn party_show_line(&self, state: &Value) {
-        let song = &state["song"];
-        let title = song["title"].as_str().unwrap_or_default();
-        let line = if title.is_empty() {
-            String::new()
-        } else {
-            let by = song["subtitle"].as_str().unwrap_or_default();
-            let what = if by.is_empty() { title.to_string() } else { format!("{title} • {by}") };
-            if state["playing"].as_bool().unwrap_or(false) { format!("Playing {what}") } else { format!("Paused on {what}") }
-        };
-        self.ui.set_party_playing(line.into());
+        self.ui.set_party_playing(party::playing_line(state).into());
     }
 
     /// Carries out a guest's request, as host. Only on the account's device
