@@ -399,7 +399,7 @@ document.addEventListener("click", (e) => {
   box.dispatchEvent(new Event("input"));
   box.focus();
 });
-// The dashboard's two changes: an account's Developer switch and settling reports.
+// The dashboard's changes: an account's switches and settling reports.
 async function post(path, payload) {
   const answer = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(payload) });
   if (answer.status === 401) { location.reload(); throw new Error("signed out"); }
@@ -810,14 +810,18 @@ const VIEWS = {
           tile("Last DJ mixes", a.dj_day ? esc(dayLabel(a.dj_day)) : "None", a.dj_day ? a.dj_day.slice(0, 4) : ""),
           tile("Hosting a Party", a.hosting ? "Yes" : "No", a.hosting ? a.hosting.name : ""),
         ].join("") + "</div>" +
-        '<div class="dev-row"><div><strong>Developer</strong><div class="dim">Sees everyone' + "'" + 's mix reports and the Mixes to fix list in the Windows build.</div><div class="dim" id="dev-note" role="status"></div></div>' +
-        '<button class="switch" id="dev" role="switch" aria-checked="' + (a.developer ? "true" : "false") + '" aria-label="Developer"><span></span></button></div>';
-      byId("dev").onclick = async (ev) => {
+        [
+          ["developer", "Developer", "Sees everyone" + "'" + "s mix reports and the Mixes to fix list in the Windows build.", a.developer],
+          ["live-dj", "Tonearm DJ", "May use Tonearm DJ. Turned off, a set already playing carries on until it is started again.", a.live_dj],
+        ].map(([key, name, about, on]) =>
+          '<div class="dev-row"><div><strong>' + name + '</strong><div class="dim">' + about + '</div><div class="dim" id="' + key + '-note" role="status"></div></div>' +
+          '<button class="switch" id="' + key + '" role="switch" aria-checked="' + (on ? "true" : "false") + '" aria-label="' + name + '"><span></span></button></div>').join("");
+      for (const key of ["developer", "live-dj"]) byId(key).onclick = async (ev) => {
         const b = ev.currentTarget, on = b.getAttribute("aria-checked") !== "true";
         b.setAttribute("aria-checked", String(on));
         b.disabled = true;
-        try { await post("/api/accounts/" + encodeURIComponent(a.id) + "/developer", { on: on }); cache.delete("/api/accounts/" + encodeURIComponent(c.id)); }
-        catch (e) { b.setAttribute("aria-checked", String(!on)); byId("dev-note").textContent = "Couldn" + "'" + "t change it: " + e.message; }
+        try { await post("/api/accounts/" + encodeURIComponent(a.id) + "/" + key, { on: on }); cache.delete("/api/accounts/" + encodeURIComponent(c.id)); }
+        catch (e) { b.setAttribute("aria-checked", String(!on)); byId(key + "-note").textContent = "Couldn" + "'" + "t change it: " + e.message; }
         b.disabled = false;
       };
       byId("devs").innerHTML = table(

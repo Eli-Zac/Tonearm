@@ -52,6 +52,9 @@
     // "1" opens AI assistants through the cloud (/mcp) to every account;
     // "0" keeps it to developers (docs/assistants-cloud.md).
     "ASSISTANTS_OPEN": "1",
+    // "1" opens Tonearm DJ to every account not switched off on the
+    // dashboard; "0" keeps it to those switched on (src/live-dj.ts).
+    "LIVE_DJ_OPEN": "1",
     // Where Party links point: the landing page, which opens the app.
     "PARTY_LINK": "https://tonearm.eli-zac.dev/party/",
     // Where shared transition links point: the page that plays the clip.

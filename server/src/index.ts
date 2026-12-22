@@ -8,6 +8,7 @@ import * as discord from "./discord";
 import * as friends from "./friends";
 import * as transitions from "./transitions";
 import * as admin from "./admin";
+import * as liveDj from "./live-dj";
 import * as mixReports from "./mix-reports";
 import * as mixLibrary from "./mix-library";
 import * as mixLessons from "./mix-lessons";
@@ -15,7 +16,7 @@ import * as assistants from "./assistants";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv, assistants.AssistantsEnv {
+interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv, liveDj.LiveDjEnv, assistants.AssistantsEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
@@ -856,6 +857,8 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path.startsWith("/v1/analysis/") && method === "PUT") {
       return writeAnalysis(s, env, req, cleanVideoId(decodeURIComponent(path.slice("/v1/analysis/".length))));
     }
+    // Before a Tonearm DJ set starts.
+    if (path === "/v1/live-dj" && method === "GET") return json({ allowed: await liveDj.allowed(env, s.account_id) });
     if (path === "/v1/dj" && method === "GET") return readDj(s, env);
     if (path === "/v1/dj" && method === "PUT") return writeDj(s, env, req);
     if (path === "/v1/discord" && method === "GET") return discord.linkStatus(s, env);

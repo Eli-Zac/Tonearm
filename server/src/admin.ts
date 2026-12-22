@@ -9,6 +9,7 @@
 // The page (admin-page.ts) is one document for every address below; its
 // script draws the page the address names and fetches its numbers from /api/*.
 import { PAGE, SIGN_IN_PAGE, NOT_ALLOWED_PAGE } from "./admin-page";
+import * as liveDj from "./live-dj";
 import * as mixReports from "./mix-reports";
 
 export interface AdminEnv {
@@ -20,6 +21,7 @@ export interface AdminEnv {
   ADMIN_GITHUB_IDS: string; // comma-separated GitHub user ids
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string; // secret
+  LIVE_DJ_OPEN?: string;
   CF_ACCOUNT_ID: string;
   CF_API_TOKEN?: string; // secret: Account Analytics read, for request counts
 }
@@ -430,7 +432,7 @@ async function account(env: AdminEnv, id: string): Promise<Response> {
     env.DB.prepare("SELECT day FROM dj_mixes WHERE account_id = ?").bind(id).first(),
     env.DB.prepare("SELECT name, started FROM hosting WHERE account_id = ?").bind(id).first(),
   ]);
-  const developer = await mixReports.isDeveloper(env, id);
+  const [developer, live_dj] = await Promise.all([mixReports.isDeveloper(env, id), liveDj.allowed(env, id)]);
   return data({
     ...row,
     devices: devices.results,
@@ -441,10 +443,11 @@ async function account(env: AdminEnv, id: string): Promise<Response> {
     dj_day: dj?.day ?? null,
     hosting: hosting ?? null,
     developer,
+    live_dj,
   });
 }
 
-// ---- The two changes the dashboard makes. Only from the dashboard's own
+// ---- The changes the dashboard makes. Only from the dashboard's own
 // page: a form or script on another site can't send the Origin it checks.
 function sameSite(req: Request, env: AdminEnv): boolean {
   const origin = req.headers.get("origin");
@@ -455,17 +458,20 @@ function sameSite(req: Request, env: AdminEnv): boolean {
   }
 }
 
-async function setDeveloper(req: Request, env: AdminEnv, id: string, login: string): Promise<Response> {
+/** An account's Developer or Tonearm DJ switch. */
+async function setSwitch(req: Request, env: AdminEnv, id: string, which: string, login: string): Promise<Response> {
   let input: any = null;
   try { input = await req.json(); } catch {}
   if (typeof input?.on !== "boolean") return data({ error: "send {on}" }, 400);
   if (!(await env.DB.prepare("SELECT 1 FROM accounts WHERE id = ?").bind(id).first())) return data({ error: "no such account" }, 404);
-  if (input.on) {
+  if (which === "live-dj") {
+    await liveDj.setAllowed(env, id, input.on, login);
+  } else if (input.on) {
     await env.DB.prepare("INSERT OR IGNORE INTO developers (account_id, added, added_by) VALUES (?, ?, ?)").bind(id, Date.now(), login).run();
   } else {
     await env.DB.prepare("DELETE FROM developers WHERE account_id = ?").bind(id).run();
   }
-  return data({ developer: input.on });
+  return data({ on: input.on });
 }
 
 async function settleReports(req: Request, env: AdminEnv): Promise<Response> {
@@ -898,8 +904,8 @@ export async function handle(req: Request, env: AdminEnv): Promise<Response> {
   }
   if (!who) return data({ error: "sign in first" }, 401);
   if (req.method === "POST" && sameSite(req, env)) {
-    const dev = path.match(/^\/api\/accounts\/([^/]+)\/developer$/);
-    if (dev) return setDeveloper(req, env, decodeURIComponent(dev[1]), who.login);
+    const change = path.match(/^\/api\/accounts\/([^/]+)\/(developer|live-dj)$/);
+    if (change) return setSwitch(req, env, decodeURIComponent(change[1]), change[2], who.login);
     if (path === "/api/reports/settle") return settleReports(req, env);
   }
   if (req.method !== "GET") return data({ error: "read-only" }, 405);
