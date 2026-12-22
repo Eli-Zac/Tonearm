@@ -3653,7 +3653,8 @@ fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.u
             if (place == -1) Text(".", style = style)
             var turns = steps
             repeat(place + decimals) { turns /= 10 }
-            OdometerWheel(turns, style)
+            // A new digit in front gets a wheel of its own.
+            androidx.compose.runtime.key(place) { OdometerWheel(turns, style) }
         }
     }
 }

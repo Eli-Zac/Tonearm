@@ -692,6 +692,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         (spanMs[0].toFloat() / duration).coerceIn(minOf(shown, to), to) to to
     } else null
     val status = playStatusLines()
+    val shine = statusShine(playStatusBusy(status.line) || playStatusBusy(status.details.orEmpty()))
     Column(Modifier.fillMaxWidth()) {
         SeekTrack(
             shown,
@@ -703,13 +704,13 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
             Dim(clock(at), 12.sp, modifier = Modifier.align(Alignment.CenterStart))
-            StatusWords(status.line, Modifier.align(Alignment.Center).padding(horizontal = 40.dp), status.heard)
+            StatusWords(status.line, Modifier.align(Alignment.Center).padding(horizontal = 40.dp).shone(shine, 0), status.heard)
             Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
         // What Developer options adds about where the song comes from. Its
         // room is there for as long as any of them is on.
         status.details?.let {
-            Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.Center) { StatusWords(it) }
+            Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.Center) { StatusWords(it, Modifier.shone(shine, 1)) }
         }
     }
 }
@@ -851,31 +852,31 @@ private sealed interface StatusPlace {
     /** A song downloaded by hand gets a mark rather than the word, so its
      *  quality fits between the times. */
     data object Mark : StatusPlace
-    data class Words(val words: String) : StatusPlace
-    data class Tempo(val bpm: Float, val key: String) : StatusPlace
+
+    /** With the tempo and key a mix has now after them, or null. */
+    data class Words(val words: String, val heard: Tempo?) : StatusPlace
 
     /** Whether only numbers differ, which turn where they are. */
     fun turnsInto(next: StatusPlace?) = when (this) {
-        is Words -> next is Words && playStatusSame(words, next.words)
-        is Tempo -> next is Tempo
+        is Words -> next is Words && playStatusSame(words, next.words) && (heard == null) == (next.heard == null)
         Mark -> next == Mark
     }
 }
 
-/** A line's places: the mark, its words, then a mix's tempo; null for none. */
+private data class Tempo(val bpm: Float, val key: String)
+
+/** A line's places: the mark, then its words; null for none. */
 private fun statusPlaces(line: String, heard: uniffi.tonearm_android.SongTempo?): List<StatusPlace?> {
-    val tempo = heard?.bpm?.toFloatOrNull()?.takeIf { line == "Mixing" }?.let { StatusPlace.Tempo(it, heard.key) }
+    val tempo = heard?.bpm?.toFloatOrNull()?.takeIf { line == "Mixing" }?.let { Tempo(it, heard.key) }
     val downloaded = line.startsWith("Downloaded")
     val rest = if (downloaded) line.removePrefix("Downloaded").removePrefix(" • ") else line
     val words = (if (tempo != null) "$rest:" else rest).split(" • ", limit = STATUS_WORDS).filter { it.isNotEmpty() }
     return listOf(StatusPlace.Mark.takeIf { downloaded }) +
-        List(STATUS_WORDS) { i -> words.getOrNull(i)?.let(StatusPlace::Words) } +
-        tempo
+        List(STATUS_WORDS) { i -> words.getOrNull(i)?.let { StatusPlace.Words(it, tempo) } }
 }
 
 /** A status line, each thing on it changing on its own: what goes fades out
- *  where it is, then the rest closes up as what is new comes in. The busy
- *  ones have a band of light running across the words. */
+ *  where it is, then the rest closes up as what is new comes in. */
 @Composable
 private fun StatusWords(line: String, modifier: Modifier = Modifier, heard: uniffi.tonearm_android.SongTempo? = null) {
     val wanted by rememberUpdatedState(statusPlaces(line, heard))
@@ -891,36 +892,7 @@ private fun StatusWords(line: String, modifier: Modifier = Modifier, heard: unif
             leaving = emptySet()
         }
     }
-    // Where the band of light is, 0 to 1 across the words and a little past.
-    // Read only while drawing.
-    val sweep = if (playStatusBusy(line)) {
-        rememberInfiniteTransition(label = "status shine")
-            .animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "shine")
-    } else null
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .graphicsLayer {
-                // Drawn on its own, so the light lands on the words only.
-                if (sweep != null) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-            }
-            .drawWithContent {
-                drawContent()
-                if (sweep == null) return@drawWithContent
-                val band = size.width * 0.35f
-                val x = sweep.value * size.width
-                drawRect(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        0.5f to Color.White,
-                        1f to Color.Transparent,
-                        startX = x - band,
-                        endX = x + band,
-                    ),
-                    blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop,
-                )
-            },
-    ) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
         shown.forEachIndexed { i, (place, turn) ->
             StatusSlot(turn, leaving = i in leaving) {
                 when (place) {
@@ -936,13 +908,49 @@ private fun StatusWords(line: String, modifier: Modifier = Modifier, heard: unif
                             if (part.text.isNotEmpty()) StatusText(part.text)
                             part.percent?.let { Odometer(it.toFloat(), 0, Tonearm.dim, 12.sp, FontWeight.Medium) }
                         }
+                        place.heard?.let { MixHeard(it.bpm, it.key) }
                     }
-                    is StatusPlace.Tempo -> MixHeard(place.bpm, place.key)
                 }
             }
         }
     }
 }
+
+/** The band of light running across both lines while either is busy, at one
+ *  place on the two: 0 to 1 across the wider, and a little past. */
+private class StatusShine(val sweep: State<Float>) {
+    val widths = FloatArray(2)
+}
+
+@Composable
+private fun statusShine(busy: Boolean): StatusShine? {
+    if (!busy) return null
+    val sweep = rememberInfiniteTransition(label = "status shine")
+        .animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "shine")
+    return remember(sweep) { StatusShine(sweep) }
+}
+
+/** [shine] on the words of line [row] of the two, which share a centre. */
+private fun Modifier.shone(shine: StatusShine?, row: Int) = if (shine == null) this else this
+    // Drawn on its own, so the light lands on the words only.
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        shine.widths[row] = size.width
+        val across = shine.widths.max()
+        val band = across * 0.35f
+        val x = size.width / 2 + (shine.sweep.value - 0.5f) * across
+        drawRect(
+            Brush.horizontalGradient(
+                0f to Color.Transparent,
+                0.5f to Color.White,
+                1f to Color.Transparent,
+                startX = x - band,
+                endX = x + band,
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop,
+        )
+    }
 
 /** Room for one place on a status line. Each new [turn] it goes from the
  *  room the last one had to its own, its words cut at its edge, so none

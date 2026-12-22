@@ -843,12 +843,14 @@ component RollChar inherits Rectangle {
 }
 
 // One thing the status line says: words, a percentage (-1 for none) and what
-// follows it. `led` once something is before it, for the dot between. `out`
-// and `dot-out` as they fade away, before the line closes up.
+// follows it, or with `mix` the tempo and key a mix has now. `led` once
+// something is before it, for the dot between. `out` and `dot-out` as they
+// fade away, before the line closes up.
 export struct StatusPart {
     text: string,
     percent: int,
     tail: string,
+    mix: bool,
     led: bool,
     out: bool,
     dot-out: bool,
@@ -949,6 +951,43 @@ component StatusText inherits Text {
         Theme.dim 100%);
 }
 
+// The tempo and key heard as a mix moves them: the tempo in tenths and its
+// whole digits, and the key, a character a slot counted from the right, and
+// whether it last went up.
+export global MixHeard {
+    in property <int> tenths;
+    in property <int> digits;
+    in property <[string]> key;
+    in property <bool> key-up;
+}
+
+component MixTempo inherits HorizontalLayout {
+    in property <color> tint;
+    spacing: 0px;
+    // A space, as wide as the font's.
+    Rectangle { width: 3px; }
+    if MixHeard.digits >= 3: OdoDigit { turns: MixHeard.tenths / 1000; tint: root.tint; }
+    if MixHeard.digits >= 2: OdoDigit { turns: MixHeard.tenths / 100; tint: root.tint; }
+    OdoDigit { turns: MixHeard.tenths / 10; tint: root.tint; }
+    Text {
+        text: ".";
+        font-size: 12px;
+        font-weight: 500;
+        color: root.tint;
+        vertical-alignment: center;
+    }
+    OdoDigit { turns: MixHeard.tenths; tint: root.tint; }
+    Text {
+        text: " BPM";
+        font-size: 12px;
+        font-weight: 500;
+        color: root.tint;
+        vertical-alignment: center;
+    }
+    Rectangle { width: 3px; }
+    for c in MixHeard.key: RollChar { char: c; up: MixHeard.key-up; font-weight: 500; tint: root.tint; }
+}
+
 // A part's words, its percentage turning.
 component StatusWords inherits HorizontalLayout {
     in property <StatusPart> part;
@@ -972,6 +1011,7 @@ component StatusWords inherits HorizontalLayout {
         reach: root.reach;
         glow: root.glow;
     }
+    if root.part.mix: MixTempo { tint: StatusLight.at(self.x + self.width / 2 - root.light, root.reach, root.glow); }
 }
 
 // A part's place on the status line.
@@ -11916,15 +11956,6 @@ export component AppWindow inherits Window {
     in property <string> duration-text: "0:00";
     // The line under the seek bar: Buffering, Mixing, Analysing, or the
     // quality. play-status-downloaded puts a download mark before it.
-    // While Mixing: the tempo heard in tenths and its whole digits, and the
-    // key, a character a slot counted from the right, and whether it last
-    // went up.
-    in property <int> mix-heard-tenths;
-    in property <int> mix-heard-digits;
-    in property <[string]> mix-heard-key;
-    in property <bool> mix-heard-key-up;
-    in property <bool> mix-heard-on;
-    in property <bool> mix-heard-out;
     in property <bool> play-status-downloaded;
     in property <bool> play-status-downloaded-out;
     in property <bool> play-status-busy;
@@ -19639,39 +19670,6 @@ export component AppWindow inherits Window {
                 light: status-line.light - self.x;
                 reach: status-line.reach;
                 glow: status-line.glow;
-            }
-            tempo := Unfolding {
-                property <color> tint: StatusLight.at(self.x + self.width / 2 - status-line.light, status-line.reach, status-line.glow);
-                content: root.mix-heard-on ? heard.preferred-width : 0px;
-                out: root.mix-heard-out;
-                heard := HorizontalLayout {
-                    x: 0;
-                    width: self.preferred-width;
-                    height: parent.height;
-                    spacing: 0px;
-                    // A space, as wide as the font's.
-                    Rectangle { width: 3px; }
-                    if root.mix-heard-digits >= 3: OdoDigit { turns: root.mix-heard-tenths / 1000; tint: tempo.tint; }
-                    if root.mix-heard-digits >= 2: OdoDigit { turns: root.mix-heard-tenths / 100; tint: tempo.tint; }
-                    OdoDigit { turns: root.mix-heard-tenths / 10; tint: tempo.tint; }
-                    Text {
-                        text: ".";
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: tempo.tint;
-                        vertical-alignment: center;
-                    }
-                    OdoDigit { turns: root.mix-heard-tenths; tint: tempo.tint; }
-                    Text {
-                        text: " BPM";
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: tempo.tint;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { width: 3px; }
-                    for c in root.mix-heard-key: RollChar { char: c; up: root.mix-heard-key-up; font-weight: 500; tint: tempo.tint; }
-                }
             }
             for part in root.play-status-details: StatusPlace {
                 part: part;

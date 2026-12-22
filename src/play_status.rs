@@ -2,8 +2,8 @@
 //! it: Buffering, Mixing, Analysing, or the quality the song plays at. Each
 //! thing it says has a place of its own, so one changes without the rest.
 
-use crate::{App, DevSwitch, StatusPart};
-use slint::{Model, ModelRc, VecModel};
+use crate::{App, DevSwitch, MixHeard, StatusPart};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -39,22 +39,22 @@ struct Shown {
     /// word, as on the phone.
     marked: bool,
     places: Vec<StatusPart>,
-    /// Whether the tempo and key follow Mixing.
-    tempo: bool,
     busy: bool,
 }
 
 impl Shown {
+    /// With `tempo`, the tempo and key follow Mixing.
     fn new(line: &str, details: &str, tempo: bool) -> Self {
         let rest = line.strip_prefix("Downloaded");
         let line = if tempo { "Mixing:" } else { rest.map_or(line, |r| r.trim_start_matches(" • ")) };
         let mut places = places(line, PLACES);
+        places[0].mix = tempo;
         places.extend(self::places(details, DETAIL_PLACES));
         let mut led = false;
         for place in places.iter_mut().filter(|p| says_something(p)) {
             place.led = std::mem::replace(&mut led, true);
         }
-        Shown { marked: rest.is_some(), places, tempo, busy: play_status::is_busy(line) || play_status::is_busy(details) }
+        Shown { marked: rest.is_some(), places, busy: play_status::is_busy(line) || play_status::is_busy(details) }
     }
 }
 
@@ -106,11 +106,11 @@ impl App {
     /// Keeps the tempo and key after Mixing up with the mix, each character
     /// in its own slot so it rolls on its own. False with no reading.
     fn tick_mix_heard(&self) -> bool {
-        let ui = &self.ui;
+        let ui = self.ui.global::<MixHeard>();
         let Some((bpm, key)) = self.mix_heard_now() else { return false };
         let Ok(tempo) = bpm.parse::<f32>() else { return false };
-        ui.set_mix_heard_tenths((tempo * 10.0).round() as i32);
-        ui.set_mix_heard_digits((tempo as i32).to_string().len() as i32);
+        ui.set_tenths((tempo * 10.0).round() as i32);
+        ui.set_digits((tempo as i32).to_string().len() as i32);
         let number = |s: &str| s.trim_end_matches(['A', 'B']).parse::<i32>().unwrap_or(0);
         let fill = |model: slint::ModelRc<slint::SharedString>, text: &str| -> Option<i32> {
             let chars: Vec<String> = text.chars().map(String::from).collect();
@@ -130,10 +130,10 @@ impl App {
             Some(number(&was))
         };
         let model = |text: &str| slint::ModelRc::new(slint::VecModel::from(text.chars().map(|c| slint::SharedString::from(c.to_string())).collect::<Vec<_>>()));
-        match fill(ui.get_mix_heard_key(), &key) {
-            Some(was) if was != number(&key) => ui.set_mix_heard_key_up(number(&key) > was),
+        match fill(ui.get_key(), &key) {
+            Some(was) if was != number(&key) => ui.set_key_up(number(&key) > was),
             Some(_) => {}
-            None => ui.set_mix_heard_key(model(&key)),
+            None => ui.set_key(model(&key)),
         }
         true
     }
@@ -155,7 +155,8 @@ impl App {
         let shown = s.since.is_none_or(|since| at - since >= HOLD).then(|| {
             // With its tempo in the same go, so the line slides once. A
             // moment with no reading keeps the last.
-            let tempo = line == "Mixing" && (heard || self.ui.get_mix_heard_on());
+            let had = || self.ui.get_play_status_parts().row_data(0).is_some_and(|p| p.mix);
+            let tempo = line == "Mixing" && (heard || had());
             Shown::new(&line, &details, tempo)
         });
         s.last = (line, details);
@@ -207,11 +208,10 @@ fn rows(ui: &crate::AppWindow) -> Vec<(ModelRc<StatusPart>, usize)> {
 /// everything. A percentage that moves is kept: it turns in place.
 fn fade_away(ui: &crate::AppWindow, next: &Shown) -> bool {
     ui.set_play_status_downloaded_out(ui.get_play_status_downloaded() && !next.marked);
-    ui.set_mix_heard_out(ui.get_mix_heard_on() && !next.tempo);
-    let mut fading = ui.get_play_status_downloaded_out() || ui.get_mix_heard_out();
+    let mut fading = ui.get_play_status_downloaded_out();
     for ((model, row), next) in rows(ui).into_iter().zip(&next.places) {
         let Some(mut place) = model.row_data(row) else { continue };
-        let same = place.text == next.text && place.tail == next.tail && (place.percent >= 0) == (next.percent >= 0);
+        let same = place.text == next.text && place.tail == next.tail && place.mix == next.mix && (place.percent >= 0) == (next.percent >= 0);
         place.out = says_something(&place) && !same;
         place.dot_out = place.led && !next.led;
         if place.out || place.dot_out {
@@ -238,7 +238,5 @@ fn show(ui: &crate::AppWindow, shown: Shown) {
     }
     ui.set_play_status_downloaded(shown.marked);
     ui.set_play_status_downloaded_out(false);
-    ui.set_mix_heard_on(shown.tempo);
-    ui.set_mix_heard_out(false);
     ui.set_play_status_busy(shown.busy);
 }
