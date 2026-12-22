@@ -10,7 +10,7 @@
 //! release has no versioned one.
 
 pub use crate::releases::Release;
-use crate::releases::{download_with_progress, latest_matching, newer};
+use crate::releases::{download_with_progress, latest_matching, newer, REPO};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,8 +20,6 @@ pub const VERSION: &str = match option_env!("TONEARM_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-
-const REPO: &str = "Eli-Zac/tonearm";
 
 /// Whether a release file is the installer.
 fn is_installer(name: &str) -> bool {

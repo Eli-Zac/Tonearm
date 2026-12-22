@@ -425,38 +425,44 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Title("Tonearm $version", size = 16.sp)
-            if (!BuildConfig.SELF_UPDATES) {
-                Dim("Updates come from Google Play.", 14.sp)
-                return@Column
+            if (BuildConfig.SELF_UPDATES) Updates(core, context)
+            else Dim("Updates come from Google Play.", 14.sp)
+            PillButton("Report a problem", modifier = Modifier.padding(top = 4.dp)) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uniffi.tonearm_android.reportLink(version)))) }
             }
-            val state = Updater.state
-            val found = Updater.available
-            val busy = state.busy
-            Dim(updateStatus(), 14.sp, lines = 4)
-            // Room for the bar always, so the buttons never move.
-            UpdateBar(Modifier.padding(vertical = 6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                when {
-                    busy -> PillButton(
-                        when (state) {
-                            Updater.State.Checking -> "Checking…"
-                            Updater.State.Installing -> "Installing…"
-                            else -> "Downloading…"
-                        },
-                    ) {}
-                    found != null -> {
-                        PillButton(if (state is Updater.State.Failed) "Try again" else "Update to $found", primary = true) {
-                            Updater.start(core, context)
-                        }
-                        if (Updater.notes.isNotBlank()) {
-                            Spacer(Modifier.width(10.dp))
-                            PillButton("What's new") { Updater.prompt = true }
-                        }
-                    }
-                    else -> PillButton("Check for updates") {
-                        Prefs.scope.launch { Updater.check(core, context, quiet = false) }
-                    }
+        }
+    }
+}
+
+/** The version card's updates: how the last check went, and what to do next. */
+@Composable
+private fun Updates(core: Core, context: android.content.Context) {
+    val state = Updater.state
+    val found = Updater.available
+    val busy = state.busy
+    Dim(updateStatus(), 14.sp, lines = 4)
+    // Room for the bar always, so the buttons never move.
+    UpdateBar(Modifier.padding(vertical = 6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        when {
+            busy -> PillButton(
+                when (state) {
+                    Updater.State.Checking -> "Checking…"
+                    Updater.State.Installing -> "Installing…"
+                    else -> "Downloading…"
+                },
+            ) {}
+            found != null -> {
+                PillButton(if (state is Updater.State.Failed) "Try again" else "Update to $found", primary = true) {
+                    Updater.start(core, context)
                 }
+                if (Updater.notes.isNotBlank()) {
+                    Spacer(Modifier.width(10.dp))
+                    PillButton("What's new") { Updater.prompt = true }
+                }
+            }
+            else -> PillButton("Check for updates") {
+                Prefs.scope.launch { Updater.check(core, context, quiet = false) }
             }
         }
     }

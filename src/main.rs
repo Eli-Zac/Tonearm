@@ -10745,6 +10745,7 @@ translate: Cell::new(load_translate()),
     on!(on_clear_history, |app| app.clear_history());
     on!(on_logs_open, |app| app.open_logs());
     on!(on_logs_export, |app| app.export_logs());
+    on!(on_report_problem, |_app| services::open_browser(&crate::releases::report_link(update::VERSION)));
     on!(on_item_activated, |app, id| app.activate(id as usize));
     on!(on_item_rested, |app, id| app.item_rested(id as usize));
     on!(on_item_play, |app, id| app.item_play(id as usize));

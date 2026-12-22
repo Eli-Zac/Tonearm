@@ -5,6 +5,17 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+/// Tonearm's own repository.
+pub const REPO: &str = "Eli-Zac/tonearm";
+
+/// The form for reporting a problem, with this build and its `version`
+/// filled in. The fields are named by the ids in
+/// `.github/ISSUE_TEMPLATE/bug.yml`.
+pub fn report_link(version: &str) -> String {
+    let build = if cfg!(target_os = "android") { "Android" } else { "Windows" };
+    format!("https://github.com/{REPO}/issues/new?template=bug.yml&where={build}+build&version={version}")
+}
+
 #[derive(Clone)]
 pub struct Release {
     pub version: String,
@@ -149,7 +160,21 @@ pub fn download_with_progress(
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{newer, report_link};
+
+    #[test]
+    fn the_report_link_fills_in_fields_the_form_has() {
+        let form = include_str!("../../../.github/ISSUE_TEMPLATE/bug.yml");
+        let has = |line: &str| form.lines().any(|l| l.trim() == line);
+        let link = report_link("1.2.3");
+        let fields = link.split_once('?').unwrap().1.split('&').map(|f| f.split_once('=').unwrap());
+        for (id, value) in fields.filter(|(id, _)| *id != "template") {
+            assert!(has(&format!("id: {id}")), "no field {id}");
+            if id == "where" {
+                assert!(has(&format!("- {}", value.replace('+', " "))), "no choice {value}");
+            }
+        }
+    }
 
     #[test]
     fn compares_versions() {

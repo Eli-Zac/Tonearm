@@ -12257,6 +12257,7 @@ export component AppWindow inherits Window {
     in property <bool> update-available;
     in property <bool> update-busy;
     callback check-update();
+    callback report-problem();
     callback install-update();
     // The new-version dialog, as the phone's: the version found, its size
     // ("44.6 MB") and day ("1 Dec 2026"), each empty when not known, and
@@ -12732,9 +12733,9 @@ export component AppWindow inherits Window {
     // A list page's sort by name ("Custom order"), and its view: Compact,
     // its own songs a line each, or the List.
     in property <string> sort-name;
-    in property <bool> list-dense;
     // The sort picked is still being worked out.
     in property <bool> sorting;
+    in property <bool> list-dense;
     // The search in a list page, and what it has typed.
     in-out property <string> page-find;
     callback page-find-edited(string);
@@ -13796,8 +13797,8 @@ export component AppWindow inherits Window {
                                     motion: root.page-motion;
                                     motion-on: root.page-motion-on;
                                     sort-name: root.sort-name;
-                                    dense: root.list-dense;
                                     sorting: root.sorting;
+                                    dense: root.list-dense;
                                     find <=> root.page-find;
                                     find-edited(text) => { root.page-find-edited(text); }
                                     sort-menu(x, y) => { root.show-menu(7, 0, x, y); }
@@ -14344,6 +14345,14 @@ export component AppWindow inherits Window {
                                     color: root.update-available ? Theme.accent : Theme.dim;
                                     font-size: 14px;
                                     wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    padding-top: 6px;
+                                    PillButton {
+                                        text: "Report a problem";
+                                        clicked => { root.report-problem(); }
+                                    }
                                 }
                             }
                             if root.update-busy: VerticalLayout {
