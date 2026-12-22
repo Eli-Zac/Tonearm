@@ -79,7 +79,7 @@ const FASTEST: f32 = 200.0;
 /// the song's is taken to have the song's tempo.
 const STEADY_TEMPO: f64 = 0.04;
 /// A beat more than this far off the grid, in seconds, is off it.
-const ON_GRID: f32 = 0.035;
+pub(crate) const ON_GRID: f32 = 0.035;
 /// Spectral flux peaks this many seconds before the hit that causes it,
 /// as the compressed spectrum jumps while the hit is still at the window's
 /// edge. Measured on drum loops from 92 to 174 BPM.

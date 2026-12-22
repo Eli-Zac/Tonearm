@@ -319,7 +319,11 @@ impl Fixed {
     }
 }
 
-/// The newest way of finding mix points: as 16, with the new song's speed
+/// The newest way of finding mix points: as 17, with the new song's speed
+/// taken from a longer stretch of each song where that keeps their drums
+/// together better (`held`): by 17 a few bars tracked raggedly inside the mix
+/// tilted the speed, and two steady songs slid apart through it.
+/// 17 was as 16, with the new song's speed
 /// fitted to the beats the two songs have tracked through the mix itself, each
 /// old beat to the new song's nearest (`fitted_speed`), not to each song's
 /// tempo where it meets the other: by 16 two songs of the same tempo played
@@ -399,7 +403,7 @@ impl Fixed {
 /// group start. 3 was an Auto length mix as long as the songs let it be
 /// (`AUTO_LENGTHS`), on a phrase; 2 the same always `AUTO_BARS` long, and
 /// 1 the latest steady downbeat.
-pub const TIMING: u8 = 17;
+pub const TIMING: u8 = 18;
 
 /// The song as way `version` reads its beats.
 fn read_as(version: u8, a: &Analysis) -> Cow<'_, Analysis> {
@@ -944,7 +948,7 @@ fn timing_as(
         t
     };
     let t = on_the_kicks(out, inn, t);
-    Ok(if version >= 17 { fitted(out, inn, t) } else { t })
+    Ok(at_speed(version, out, inn, t))
 }
 
 /// The most way 17 may change a speed by fitting the tracked beats: a few
@@ -988,6 +992,76 @@ fn fitted_speed(out: &Analysis, inn: &Analysis, t: &Timing) -> Option<f64> {
     }
     let (_, speed) = crate::analysis::line_through(&pairs)?;
     ((speed / t.speed - 1.0).abs() <= FIT_REACH).then_some(speed)
+}
+
+/// How far either side of a mix a song's beats are read for its tempo there.
+const TEMPO_AROUND: f64 = 30.0;
+
+/// The share of those beats that must sit on one line for it to be the tempo.
+const TEMPO_HELD: f64 = 0.85;
+
+/// Seconds between a song's beats around `from` to `to`, by one line through
+/// them and those `TEMPO_AROUND` either side, where they keep one tempo: a
+/// few bars tracked raggedly there hardly tilt so long a line.
+fn held_beat(a: &Analysis, from: f64, to: f64) -> Option<f64> {
+    let picked: Vec<(f64, f64)> = a
+        .beats
+        .iter()
+        .zip(a.beat_numbers())
+        .map(|(&t, n)| (n as f64, t as f64))
+        .filter(|(_, t)| (from - TEMPO_AROUND..=to + TEMPO_AROUND).contains(t))
+        .collect();
+    if picked.len() < 2 * FIT_BEATS {
+        return None;
+    }
+    let (start, beat) = crate::analysis::line_through(&picked)?;
+    let on = picked.iter().filter(|(n, t)| (t - (start + beat * n)).abs() < crate::analysis::ON_GRID as f64).count();
+    (on as f64 >= TEMPO_HELD * picked.len() as f64).then_some(beat)
+}
+
+/// How much less the drums must slide apart to take the held speed.
+const SLIDE_LESS: f64 = 0.01;
+
+/// How far the new song's drums slide against the old song's from the first
+/// half of `t` to the second, in seconds. None where they don't tell: not
+/// clear enough, or so far that they meet on another hit.
+fn drum_slide(out: &Analysis, inn: &Analysis, t: &Timing) -> Option<f64> {
+    let half = t.length / 2.0;
+    let first = Timing { length: half, ..*t };
+    let second = Timing { out_at: t.out_at + half, in_from: t.in_from + half * t.speed, ..first };
+    let lag = |t: &Timing| hit_lag(out, inn, t, [1.0, 1.0, 0.0]).filter(|(_, clear)| *clear >= KICKS_CLEAR).map(|(lag, _)| lag);
+    let slide = (lag(&second)? - lag(&first)?).abs();
+    (slide < t.beat / 8.0).then_some(slide)
+}
+
+/// `t` at the speed of the two songs' tempos as they hold them around the mix
+/// (`held_beat`), where their drums then slide apart less.
+fn held(out: &Analysis, inn: &Analysis, t: Timing) -> Timing {
+    if t.out_loop.is_some() || tempo_ridden(&t) {
+        return t;
+    }
+    let at_held = || {
+        let old = held_beat(out, t.out_at, t.out_at + t.length)?;
+        let new = held_beat(inn, t.in_from, t.in_from + t.length * t.speed)?;
+        let held = Timing { speed: speed_for(old, new), ..t };
+        // Too close to the speed it has for the drums to tell, or too far.
+        let apart = (held.speed / t.speed - 1.0).abs();
+        if apart * t.length < SLIDE_LESS || apart > FIT_REACH {
+            return None;
+        }
+        (drum_slide(out, inn, &held)? + SLIDE_LESS <= drum_slide(out, inn, &t)?).then_some(held)
+    };
+    at_held().unwrap_or(t)
+}
+
+/// `t` with the new song's speed as way `version` sets it once the mix is
+/// placed.
+fn at_speed(version: u8, out: &Analysis, inn: &Analysis, t: Timing) -> Timing {
+    match version {
+        18.. => held(out, inn, fitted(out, inn, t)),
+        17 => fitted(out, inn, t),
+        _ => t,
+    }
 }
 
 /// `t` at the speed that fits the songs' tracked beats (`fitted_speed`).
@@ -2072,7 +2146,7 @@ fn matched_by(
         from += in_beat;
     }
     t.in_from = from.max(earliest);
-    Some(if way >= 17 { fitted(out, inn, t) } else { t })
+    Some(at_speed(way, out, inn, t))
 }
 
 /// The mix `settings` play, at the exact song times it plays at, keeping
@@ -2889,6 +2963,24 @@ mod tests {
             })
             .collect();
         a
+    }
+
+    /// Two songs whose drums keep one tempo all through, the new one's beats
+    /// tracked later and later over the second half of the mix alone: by way
+    /// 17 its speed follows them and the drums slide apart.
+    #[test]
+    fn beats_tracked_raggedly_in_the_mix_do_not_tilt_its_speed() {
+        let (out, mut inn) = (drums(0.0, 0.0), drums(0.0, 0.0));
+        for b in inn.beats.iter_mut().filter(|b| (36.0..44.0).contains(*b)) {
+            *b += (*b - 36.0) * 0.008;
+        }
+        let t = Timing { out_at: 100.0, in_from: 28.0, length: 16.0, speed: 1.0, beat: 0.5, out_loop: None };
+        let (by_17, by_18) = (at_speed(17, &out, &inn, t), at_speed(18, &out, &inn, t));
+        assert!((by_17.speed - 1.0).abs() > 0.002, "{}", by_17.speed);
+        assert!((by_18.speed - 1.0).abs() < 0.0005, "{}", by_18.speed);
+        // Without drums to tell by, it stays as fitted.
+        inn.waveform.clear();
+        assert_eq!(at_speed(18, &out, &inn, t).speed, by_17.speed);
     }
 
     #[test]
@@ -4304,6 +4396,23 @@ mod tests {
                 mean(&pairs[pairs.len() - n..]),
                 t.length
             );
+        }
+    }
+
+    /// How far the songs' drums slide apart through each saved pair's Auto
+    /// mix (`drum_slide`), and its speed, by way 17 and by the newest.
+    #[test]
+    #[ignore]
+    fn probe_slide() {
+        for (from, to, _) in crate::library::transitions() {
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else { continue };
+            let auto = Settings::auto(Some(&a), Some(&b), true);
+            let by = |way: u8| {
+                let t = matched_by(&auto, way, &a, a.length as f64, &b, 8.0, None)?;
+                let ms = drum_slide(&read_as(way, &a), &read_as(way, &b), &t).map(|s| (s * 1000.0).round());
+                Some((t.speed, ms))
+            };
+            println!("{from}>{to} by 17 {:.5?} by {TIMING} {:.5?}", by(17), by(TIMING));
         }
     }
 
