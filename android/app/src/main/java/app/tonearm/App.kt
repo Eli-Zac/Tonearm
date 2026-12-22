@@ -487,6 +487,9 @@ fun App(core: Core, controller: MediaController?) {
             openForPlay()
             runPlay { core.playListFromPlaylist(items, index.toUInt(), playlistId) }
         }
+        override fun followOrder(items: List<Item>) {
+            scope.launch(Dispatchers.IO) { core.followOrder(items) }
+        }
         // Now Playing opens once the song is found: it may not be there.
         override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {
             val from = playingFromHere()

@@ -88,8 +88,33 @@ impl App {
     /// A sort picked from the sort menu, rising.
     pub(crate) fn pick_sort(self: &Rc<Self>, column: i32) {
         if !self.sort_locked() {
-            self.set_sort((column, false));
+            self.sort_picked((column, false));
         }
+    }
+
+    /// The user sorted the list: the queue follows, if it plays from it.
+    pub(crate) fn sort_picked(self: &Rc<Self>, sort: (i32, bool)) {
+        self.page.borrow_mut().queue_follows = true;
+        self.set_sort(sort);
+    }
+
+    /// Puts the queue in the list's order once the list is all here in a
+    /// sort just picked, if it is this computer's own and plays from it.
+    pub(crate) fn queue_follows_sort(self: &Rc<Self>) {
+        {
+            let mut page = self.page.borrow_mut();
+            if page.continuation.is_some() || !std::mem::take(&mut page.queue_follows) {
+                return;
+            }
+        }
+        let key = self.page_key();
+        if key.is_empty() || self.shown_from() != key || self.connect_showing() {
+            return;
+        }
+        let songs: Vec<Item> = self.page_songs().into_iter().map(|(_, item)| item).collect();
+        self.player.borrow_mut().queue.follow_order(&songs, |song| song.video_id.clone().unwrap_or_default());
+        self.rebuild_queue_model();
+        self.prefetch_next();
     }
 
     /// Puts the list in an order and shows it so. Only its own order has

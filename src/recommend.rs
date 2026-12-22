@@ -254,7 +254,7 @@ impl App {
     /// the playlist has it now, while the page is still open. Not when the
     /// list has more to load (its end is not shown yet, and the song comes
     /// with it) or already shows the song.
-    fn list_added(&self, generation: u64, id: usize, set_video_id: Option<String>) {
+    fn list_added(self: &Rc<Self>, generation: u64, id: usize, set_video_id: Option<String>) {
         if let Some(data) = self.forget_adding(generation, id) {
             self.insert_track(id, data, set_video_id);
         }
@@ -285,7 +285,7 @@ impl App {
     }
 
     /// Puts page item `id`'s row at the end of the track list.
-    fn insert_track(&self, id: usize, mut data: RowData, set_video_id: Option<String>) {
+    fn insert_track(self: &Rc<Self>, id: usize, mut data: RowData, set_video_id: Option<String>) {
         {
             let mut page = self.page.borrow_mut();
             if page.continuation.is_some() || id >= page.items.len() {

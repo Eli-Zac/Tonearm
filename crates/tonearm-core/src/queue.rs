@@ -11,9 +11,8 @@
 //! playing: they sit right after the song playing, ahead of the rest of
 //! the list (or radio). Play next puts a song first among them, Add to
 //! queue last among them, and shuffle and smart shuffle leave them be.
-//!
-//! The Android app uses it. The desktop app still has its own copy of
-//! these rules in main.rs, to move over to this.
+
+use std::collections::{HashMap, VecDeque};
 
 pub use crate::session::Repeat;
 
@@ -272,6 +271,59 @@ impl<T: Clone> Queue<T> {
         self.shuffle = shuffle;
         self.smart = false;
         self.set(items, index);
+    }
+
+    /// The list playing was sorted again, its songs now as in `order`: the
+    /// song playing plays on from its new place, with the songs sorted
+    /// before it behind it and the rest to come. The songs the user queued
+    /// and autoplay's stay where they are, and a song `order` hasn't got
+    /// stays on its side of the song playing. Shuffled, only the order put
+    /// back after changes. `key` is one song's, whichever entry it is.
+    pub fn follow_order(&mut self, order: &[T], key: impl Fn(&T) -> String) {
+        if self.dj || self.items.is_empty() || self.autoplay.is_some_and(|start| start <= self.index) {
+            return;
+        }
+        let autoplay = self.autoplay_start();
+        // A song in the list twice has a place for each.
+        let mut places: HashMap<String, VecDeque<usize>> = HashMap::new();
+        for (place, item) in order.iter().enumerate() {
+            places.entry(key(item)).or_default().push_back(place);
+        }
+        let mut placed = |items: Vec<T>| -> Vec<(Option<usize>, T)> {
+            items.into_iter().map(|item| (places.get_mut(&key(&item)).and_then(VecDeque::pop_front), item)).collect()
+        };
+        let sorted = |mut items: Vec<(Option<usize>, T)>| -> Vec<T> {
+            items.sort_by_key(|(place, _)| place.unwrap_or(usize::MAX));
+            items.into_iter().map(|(_, item)| item).collect()
+        };
+        if let Some(list) = self.unshuffled.take() {
+            self.unshuffled = Some(sorted(placed(list)));
+            return;
+        }
+        let end = self.queued_end();
+        let queued = self.queued();
+        let mut items = std::mem::take(&mut self.items);
+        let tail = items.split_off(autoplay);
+        let after = items.split_off(end);
+        let playing = items.split_off(self.index);
+        // The song playing first, so its place is its own.
+        let playing = placed(playing);
+        let here = playing[0].0;
+        let (before, after) = (placed(items), placed(after));
+        let (mut behind, mut ahead) = (Vec::new(), Vec::new());
+        for (was_behind, song) in before.into_iter().map(|s| (true, s)).chain(after.into_iter().map(|s| (false, s))) {
+            let goes_behind = match (song.0, here) {
+                (Some(place), Some(here)) => place < here,
+                _ => was_behind,
+            };
+            if goes_behind { behind.push(song) } else { ahead.push(song) }
+        }
+        self.items = sorted(behind);
+        self.index = self.items.len();
+        self.end = self.index + 1 + queued;
+        self.items.extend(playing.into_iter().map(|(_, item)| item));
+        self.items.extend(sorted(ahead));
+        self.items.extend(tail);
     }
 
     /// Turns shuffle on or off. `same` tells two entries are one song.
@@ -752,6 +804,44 @@ mod tests {
         assert!(q.wants_autoplay());
         q.repeat = Repeat::All;
         assert!(!q.wants_autoplay());
+    }
+
+    #[test]
+    fn a_list_sorted_while_it_plays_carries_on_in_its_new_order() {
+        let key = |i: &u32| i.to_string();
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![5, 3, 1, 4, 2], 1);
+        q.add(9, |i| *i == 9);
+        q.extend_autoplay([1, 8]);
+        q.follow_order(&[1, 2, 3, 4, 5], key);
+        assert_eq!(q.items(), &[1, 2, 3, 9, 4, 5, 1, 8][..]);
+        assert_eq!((q.current(), q.queued(), q.autoplay_start()), (Some(&3), 1, 6));
+        // On a song queued by hand, each side is sorted on its own.
+        q.go(3);
+        q.follow_order(&[5, 4, 3, 2, 1], key);
+        assert_eq!(q.items(), &[3, 2, 1, 9, 5, 4, 1, 8][..]);
+        // Once autoplay plays, the list is over.
+        q.go(6);
+        q.follow_order(&[1, 2, 3, 4, 5], key);
+        assert_eq!(q.items(), &[3, 2, 1, 9, 5, 4, 1, 8][..]);
+        // A song twice in the list keeps both places, and one the order
+        // hasn't got yet stays on its side.
+        q.set(vec![1, 2, 1, 7], 0);
+        q.follow_order(&[1, 1, 2], key);
+        assert_eq!((q.items(), q.index()), (&[1, 1, 2, 7][..], 0));
+    }
+
+    #[test]
+    fn a_list_sorted_while_shuffled_has_its_new_order_when_shuffle_ends() {
+        let same = |a: &u32, b: &u32| a == b;
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![5, 3, 1, 4, 2], 1);
+        q.set_shuffle(true, same);
+        let shuffled = q.items().to_vec();
+        q.follow_order(&[1, 2, 3, 4, 5], |i| i.to_string());
+        assert_eq!(q.items(), shuffled);
+        q.set_shuffle(false, same);
+        assert_eq!((q.items(), q.current()), (&[1, 2, 3, 4, 5][..], Some(&3)));
     }
 
     #[test]

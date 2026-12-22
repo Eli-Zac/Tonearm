@@ -558,6 +558,8 @@ struct PageState {
     mix_busy: bool,
     /// Play was pressed before that order was ready: starts once it is.
     play_sorted: bool,
+    /// A sort was just picked, for the queue to follow (`sort_picked`).
+    queue_follows: bool,
     /// What the search in the page looks for, lowercase; empty for all.
     find: String,
     /// What that search reads of each item, and whether it leaves it out.
@@ -3839,11 +3841,11 @@ impl App {
             (_, true, false) => (column, true),
             (_, false, _) => (column, false),
         };
-        self.set_sort(next);
+        self.sort_picked(next);
     }
 
     /// Puts the songs under the column titles in the order picked.
-    fn apply_sort(&self) {
+    fn apply_sort(self: &Rc<Self>) {
         let mut page = self.page.borrow_mut();
         let rows = page.rows.clone();
         let count = rows.row_count();
@@ -3911,6 +3913,8 @@ impl App {
                 rows.set_row_data(row, data);
             }
         }
+        drop(page);
+        self.queue_follows_sort();
     }
 
     /// Works out the order that mixes best for `songs` (the track list in

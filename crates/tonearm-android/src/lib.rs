@@ -948,6 +948,17 @@ impl Tonearm {
         self.changed();
     }
 
+    /// The list playing was sorted, its songs now as in `songs`: the queue
+    /// follows. Not a Party's or a remote's, which another device keeps.
+    pub fn follow_order(&self, songs: Vec<Item>) {
+        if self.remote_view().is_some() {
+            return;
+        }
+        let songs = self.list_songs(songs);
+        self.queue.lock().unwrap().follow_order(&songs, |song| song.video_id.clone());
+        self.changed();
+    }
+
     /// Remove from queue: the song at `index` in `queue()`, never the one
     /// playing. A Tonearm Connect remote asks the active device; a Party
     /// guest can't take songs out.

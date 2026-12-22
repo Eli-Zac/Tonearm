@@ -122,6 +122,8 @@ interface Actions {
     fun playList(items: List<Item>, index: Int)
     /** A song on a playlist page, retaining that playlist as queue source. */
     fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) = playList(items, index)
+    /** The list playing was sorted: the queue takes its songs' new order. */
+    fun followOrder(items: List<Item>) {}
     /** A Spotify playlist: from a row, or with none from its start. */
     fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {}
     fun spotifyMatches(id: String, seen: UInt): SpotifyMatches? = null
@@ -3180,6 +3182,14 @@ private fun PageViewBody(
             // Play pressed while the order is worked out: starts once it is,
             // unless something else was played or it took too long.
             var playSorted by remember(key) { mutableStateOf(false) }
+            // A sort just picked: the queue follows once it is worked out for
+            // the whole list, if it plays from here.
+            var queueFollows by remember(key) { mutableStateOf(false) }
+            LaunchedEffect(queueFollows, sorting, whole, sorted) {
+                if (!queueFollows || sorting || !whole) return@LaunchedEffect
+                queueFollows = false
+                if (isPlayingList(pageId, playlistId)) actions.followOrder(listed.songs())
+            }
             val play = shown.header?.let { h ->
                 val start = pagePlay(h, listed.songs(), pageId, actions, sorted = sortPick != 0)
                 LaunchedEffect(playSorted, sorting) {
@@ -3223,7 +3233,10 @@ private fun PageViewBody(
                                     else -> Icons.listNumbers
                                 }
                             }
-                            Choices.open = ChoiceRequest("Sort by", sortNames, sortPick, marks) { sortPick = it }
+                            Choices.open = ChoiceRequest("Sort by", sortNames, sortPick, marks) {
+                                sortPick = it
+                                queueFollows = true
+                            }
                         }
                     } else null
                     // A Spotify playlist has no menu; an artist's is in its row.
