@@ -130,8 +130,8 @@ class PartyUi {
     var members by mutableStateOf(false)
     var menu by mutableStateOf(false)
     var code by mutableStateOf("")
-    /** The queue's Party button was pressed: Start a Party or Join a Party,
-     *  over the queue (PartyChooser). */
+    /** The Party button in the queue or Devices was pressed: Start a Party
+     *  or Join a Party (PartyChooser). */
     var chooser by mutableStateOf(false)
     /** The Party's sheet: the invite, the members and the rest, opened
      *  from the Party button at the top of the queue (PartySheet). */
@@ -626,8 +626,8 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
 }
 
 /**
- * The queue's Party button opens this: Start a Party, or Join a Party with
- * a code, a link or a QR scan. Styled as the join sheet (PartyJoinSheet),
+ * The Party button in the queue or Devices opens this: Start a Party, or Join
+ * a Party with a code, a link or a QR scan. Styled as the join sheet (PartyJoinSheet),
  * which takes over once a code is found. Keep it like the desktop's.
  */
 @Composable

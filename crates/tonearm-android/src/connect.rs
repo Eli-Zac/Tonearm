@@ -44,6 +44,9 @@ pub struct ConnectView {
     pub remote: String,
     pub remote_kind: String,
     pub devices: Vec<ConnectLine>,
+    /// One of the account's computers shares its songs over the home
+    /// network, which Android 17 asks the user about.
+    pub library: bool,
 }
 
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
@@ -186,6 +189,7 @@ impl Tonearm {
                     here: row.id.is_none(),
                 })
                 .collect(),
+            library: tonearm_core::library_share::offered(),
         }
     }
 

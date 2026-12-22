@@ -109,7 +109,6 @@ private fun QueueSheetBody(
         QueuePane(core, party, onMenu, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp))
         PlayerStrip(now, controller, onClose)
     }
-    if (party.chooser) PartyChooser(core, party)
 }
 
 /** The song playing, slim, along the sheet's foot: its cover, name and

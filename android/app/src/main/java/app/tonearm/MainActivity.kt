@@ -2,12 +2,9 @@ package app.tonearm
 
 import android.content.ComponentName
 import android.graphics.Color as AndroidColor
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -97,7 +94,9 @@ class MainActivity : ComponentActivity() {
                     return@TonearmTheme
                 }
                 androidx.compose.foundation.layout.Box {
-                    App(core, controller)
+                    App(core, controller) {
+                        if (!LocalNetwork.allowed) localNetwork.launch(LocalNetwork.PERMISSION)
+                    }
                     // A music video over the whole screen, above everything.
                     VideoFullscreenLayer(core, controller)
                 }
@@ -188,23 +187,22 @@ class MainActivity : ComponentActivity() {
     /** Looks for Cast devices while the app is on screen. */
     private var finder: CastFinder? = null
 
-    /** Android 17 apps need the user's say to reach devices on the
-     *  network, which Cast discovery does. The finder starts once it is
-     *  answered, or at once where nothing is asked. */
     private val localNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        finder?.start()
+        LocalNetwork.refresh(this)
+        findDevices()
+    }
+
+    /** Only when allowed: Android 17 answers a search without it with a
+     *  list of devices of its own over the app. */
+    private fun findDevices() {
+        if (LocalNetwork.allowed) finder?.start()
     }
 
     override fun onStart() {
         super.onStart()
         AppVisible.on = true
-        if (Build.VERSION.SDK_INT >= 37 &&
-            ContextCompat.checkSelfPermission(this, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
-        ) {
-            localNetwork.launch(LOCAL_NETWORK)
-        } else {
-            finder?.start()
-        }
+        LocalNetwork.refresh(this)
+        findDevices()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         controllerFuture = future
@@ -229,8 +227,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
-private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
 /** What the screen shows of the player, kept up to date from the session. */
 class NowPlaying(

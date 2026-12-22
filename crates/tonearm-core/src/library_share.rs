@@ -238,6 +238,11 @@ pub fn learn(devices: &[crate::connect::Device], me: &str) {
     relist();
 }
 
+/// Whether one of the account's computers shares its library.
+pub fn offered() -> bool {
+    !HOMES.lock().unwrap().is_empty()
+}
+
 /// Asks each library that's due for its list, on threads of their own.
 fn relist() {
     let mut homes = HOMES.lock().unwrap();

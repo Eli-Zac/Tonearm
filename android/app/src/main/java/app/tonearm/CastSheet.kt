@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -117,6 +118,7 @@ fun CastSheet(
     onVolume: (Float) -> Unit,
     onConnectPick: (Int) -> Unit,
     onConnectOn: () -> Unit,
+    onSignIn: () -> Unit,
     onParty: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -195,16 +197,23 @@ fun CastSheet(
                     DeviceKind.of(device.kind), false,
                 ) { onPick(i); onClose() }
             }
+            if (!LocalNetwork.allowed) {
+                val context = LocalContext.current
+                CastLine(
+                    "Speakers and TVs", "Allow nearby devices in Android's settings to see them",
+                    DeviceKind.SPEAKER, false,
+                ) { LocalNetwork.openSettings(context) }
+            }
             // Signed out, or Tonearm Connect off: the account's other devices
             // as a line of their own, saying what a tap does.
             if (connect?.signedIn != true || connect.on != true) {
+                val signedIn = connect?.signedIn == true
                 CastLine(
                     "Your other devices",
-                    if (connect?.signedIn != true) "Sign in to a Tonearm account in Settings to see and control them"
+                    if (!signedIn) "Sign in to Tonearm to see and control them"
                     else "Turn on Tonearm Connect to see and control them",
                     DeviceKind.PHONE, false,
-                    // Signed out, the line says where to go; only turning Connect on happens here.
-                    if (connect?.signedIn == true) ({ onConnectOn() }) else null,
+                    if (signedIn) onConnectOn else onSignIn,
                 )
             } else if (others == 0) {
                 // Signed in with nothing to move to: what would make devices show up.

@@ -98,7 +98,7 @@ private fun pageKey(tab: Tab, i: Int, route: Route) = "page:${tab.name}:$i:${rou
  * own stack, so going back to a tab finds it where it was left.
  */
 @Composable
-fun App(core: Core, controller: MediaController?) {
+fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(Tab.Home) }
     // The tabs gone through, so Back from one goes to the tab before it,
@@ -214,6 +214,12 @@ fun App(core: Core, controller: MediaController?) {
         SongSaver.pending = null
         SongSaver.picked = item
         saveLauncher.launch(core.songFileName(item))
+    }
+    // The page to sign in to Tonearm on, from a sheet that needs it.
+    val toTonearmAccount = {
+        nowPlayingOpen = false
+        stacks.getValue(tab).add(Route(SettingsPages.tonearm, null, ""))
+        Unit
     }
     // A friend link or a Friends notification opened the app: Friends, on Home.
     val friendsOpen = FriendLinks.open
@@ -1078,9 +1084,18 @@ fun App(core: Core, controller: MediaController?) {
                 onCancel = { LiveDj.open = false },
                 onSignIn = {
                     LiveDj.open = false
-                    stacks.getValue(tab).add(Route(SettingsPages.tonearm, null, ""))
+                    toTonearmAccount()
                 },
             ) { genres, level -> startDj { core.djStart(genres, level.toUInt()) } }
+        }
+        // Up to date for Devices and the Party's own sheets, with or without
+        // the queue open under them.
+        if (castOpen || partyUi.sheet || partyUi.chooser) {
+            remember { partyUi.refresh(core) }
+            LaunchedEffect(Unit) { partyUi.follow(core) }
+        }
+        LaunchedEffect(castOpen, connect?.library) {
+            if (castOpen || connect?.library == true) onNetworkNeeded()
         }
         // The Devices sheet, the same way: dimmed behind, rising from the bottom.
         Sheet(castOpen, { castOpen = false }) {
@@ -1089,8 +1104,12 @@ fun App(core: Core, controller: MediaController?) {
                     connect,
                     output = rememberOutputDevice(),
                     inParty = partyUi.party != null,
-                    onParty = { castOpen = false; partyUi.sheet = true },
+                    onParty = {
+                        castOpen = false
+                        if (partyUi.party == null) partyUi.chooser = true else partyUi.sheet = true
+                    },
                     onClose = { castOpen = false },
+                    onSignIn = { castOpen = false; toTonearmAccount() },
                     onConnectPick = { index ->
                         scope.launch {
                             val told = withContext(Dispatchers.IO) { runCatching { core.connectPick(index.toUInt()) }.getOrNull() }
@@ -1164,6 +1183,7 @@ fun App(core: Core, controller: MediaController?) {
             PartySheet(core, partyUi)
         }
         androidx.activity.compose.BackHandler(partyUi.sheet) { partyUi.sheet = false }
+        if (partyUi.chooser) PartyChooser(core, partyUi)
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
         val belowDp = with(LocalDensity.current) { below.toDp() }
         FriendsPopups(core, partyUi, Modifier.align(Alignment.BottomCenter).padding(bottom = belowDp + 8.dp)) { toast = it }
