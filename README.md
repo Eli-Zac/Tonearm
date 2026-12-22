@@ -253,6 +253,15 @@ TONEARM_LASTFM_SECRET=the shared secret that comes with it
 
 A build without them works too. Connections then asks for your own keys.
 
+To sign the Android build with a key of your own, add it to the same file:
+
+```
+TONEARM_KEYSTORE=full path to the keystore
+TONEARM_KEYSTORE_PASSWORD=its password
+TONEARM_KEY_ALIAS=the key's alias
+TONEARM_KEY_PASSWORD=the key's password
+```
+
 ### Releases
 
 Push a version tag such as `v0.11.0`. Two workflows run. Release builds

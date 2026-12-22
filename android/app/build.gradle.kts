@@ -28,16 +28,24 @@ android {
         buildConfigField("boolean", "SELF_UPDATES", "true")
     }
 
-    // The release key lives in the environment, never in the repository:
-    // the release workflow sets these from its secrets.
-    val releaseKey = System.getenv("TONEARM_KEYSTORE")?.takeIf { it.isNotBlank() }
+    // The release key is never in the repository: the release workflow sets
+    // these from its secrets, and a computer of ours has them in keys.env,
+    // which git ignores (as tonearm-core's build.rs reads it).
+    val keysFile = rootProject.file("../keys.env")
+    val keys = if (keysFile.exists()) {
+        keysFile.readLines().filter { "=" in it }.associate { it.substringBefore("=").trim() to it.substringAfter("=").trim() }
+    } else {
+        emptyMap()
+    }
+    val secret = { name: String -> (System.getenv(name) ?: keys[name])?.takeIf { it.isNotBlank() } }
+    val releaseKey = secret("TONEARM_KEYSTORE")
     if (releaseKey != null) {
         signingConfigs {
             create("release") {
                 storeFile = file(releaseKey)
-                storePassword = System.getenv("TONEARM_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("TONEARM_KEY_ALIAS")
-                keyPassword = System.getenv("TONEARM_KEY_PASSWORD")
+                storePassword = secret("TONEARM_KEYSTORE_PASSWORD")
+                keyAlias = secret("TONEARM_KEY_ALIAS")
+                keyPassword = secret("TONEARM_KEY_PASSWORD")
             }
         }
     }
