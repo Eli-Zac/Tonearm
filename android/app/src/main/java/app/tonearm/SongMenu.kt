@@ -418,7 +418,7 @@ internal fun MenuEntry(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        icon()
+        Box(Modifier.size(IconRole.Control.size), contentAlignment = Alignment.Center) { icon() }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
             Title(label, size = 16.sp, weight = FontWeight.Medium)
