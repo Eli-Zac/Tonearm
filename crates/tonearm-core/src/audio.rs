@@ -195,6 +195,9 @@ impl Status {
 #[derive(Default)]
 pub struct SeekHold {
     held: Mutex<Option<Held>>,
+    /// Where the song being found starts once it opens. The engine has
+    /// nothing to seek till then.
+    opening: Mutex<Option<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -218,6 +221,32 @@ impl SeekHold {
 
     pub fn clear(&self) {
         *self.held.lock().unwrap() = None;
+        *self.opening.lock().unwrap() = None;
+    }
+
+    /// A song is being found, to start `ms` in.
+    pub fn open_at(&self, ms: u64) {
+        if ms > 0 {
+            self.set_start(ms);
+        }
+        *self.opening.lock().unwrap() = Some(ms);
+    }
+
+    /// A seek to `ms` while a song is being found: it starts there instead.
+    /// False when none is, and the engine takes the seek.
+    pub fn move_start(&self, ms: u64) -> bool {
+        let mut opening = self.opening.lock().unwrap();
+        if opening.is_none() {
+            return false;
+        }
+        *opening = Some(ms);
+        self.set_start(ms);
+        true
+    }
+
+    /// The song is found: where it starts, any seek meanwhile included.
+    pub fn take_start(&self) -> Option<u64> {
+        self.opening.lock().unwrap().take().filter(|ms| *ms > 0)
     }
 
     /// The position to show, from the engine's `reported` one: the place
@@ -2436,6 +2465,24 @@ fn a_song_cut_off_goes_over_to_another_quality_unheard() {
             assert!(off < there * 0.25, "in time {in_time}: {:.2} s in, {off} off of {there}", n as f32 * 0.05);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_seek_while_a_song_is_found_moves_its_start() {
+    let hold = SeekHold::default();
+    assert!(!hold.move_start(5_000), "nothing opening: the engine takes it");
+    hold.open_at(90_000);
+    assert!(hold.move_start(60_000));
+    assert_eq!(hold.apply(0, false), 60_000, "shown there while it loads");
+    assert_eq!(hold.take_start(), Some(60_000));
+    assert!(!hold.move_start(5_000), "open now");
+    hold.open_at(90_000);
+    assert!(hold.move_start(0));
+    assert_eq!(hold.take_start(), None, "back to the top");
+    hold.open_at(90_000);
+    hold.clear();
+    assert!(!hold.move_start(5_000), "another song came on instead");
 }
 
 #[cfg(test)]

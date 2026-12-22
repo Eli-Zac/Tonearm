@@ -5265,13 +5265,14 @@ impl App {
             .resume_at
             .take()
             .filter(|(at, _)| item.video_id.as_ref() == Some(at))
-            .map(|(_, s)| s);
+            .map_or(0.0, |(_, s)| s);
+        self.seek_hold.open_at((resume.max(0.0) * 1000.0) as u64);
         self.extend_with_radio();
         let video_id = item.video_id.unwrap_or_default();
         // A downloaded or cached copy needs no stream lookup and no network.
         if let Some(path) = offline::local_file(&video_id) {
             self.ui.set_buffering(true);
-            self.load_audio(audio::Input::File(path), generation, resume);
+            self.load_audio(audio::Input::File(path), generation);
             self.prefetch_next();
             return;
         }
@@ -5309,11 +5310,11 @@ impl App {
                                 cache_as: Some(video_id),
                             },
                             generation,
-                            resume,
                         );
                         app.prefetch_next();
                     }
                     Err(message) => {
+                        app.seek_hold.clear();
                         app.ui.set_buffering(false);
                         app.toast(message);
                     }
@@ -5322,15 +5323,15 @@ impl App {
         });
     }
 
-    /// Starts a track, from `start` seconds in when given.
-    fn load_audio(&self, input: audio::Input, generation: u64, start: Option<f32>) {
+    /// Starts the track `start_index` was finding, from its place.
+    fn load_audio(&self, input: audio::Input, generation: u64) {
         // Loading drops whatever was opened ahead for a crossfade.
         self.fade_next.borrow_mut().take();
         self.audio.load(input, generation);
         self.apply_gain(generation);
         // Commands run in order, so the seek lands once the track is loaded.
-        if let Some(seconds) = start.filter(|s| *s > 0.0) {
-            self.audio.seek(seconds);
+        if let Some(ms) = self.seek_hold.take_start() {
+            self.audio.seek(ms as f32 / 1000.0);
         }
     }
 
@@ -5815,8 +5816,11 @@ impl App {
         match self.resume_point() {
             Some((id, _)) => self.show_resume_point(id, seconds),
             None => {
-                self.seek_hold.set((seconds.max(0.0) * 1000.0) as u64);
-                self.audio.seek(seconds);
+                let ms = (seconds.max(0.0) * 1000.0) as u64;
+                if !self.seek_hold.move_start(ms) {
+                    self.seek_hold.set(ms);
+                    self.audio.seek(seconds);
+                }
             }
         }
     }

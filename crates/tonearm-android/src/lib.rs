@@ -1316,7 +1316,12 @@ impl Tonearm {
             self.changed();
             return;
         }
-        self.seek_hold.set((seconds.max(0.0) * 1000.0) as u64);
+        let ms = (seconds.max(0.0) * 1000.0) as u64;
+        if self.seek_hold.move_start(ms) {
+            self.changed();
+            return;
+        }
+        self.seek_hold.set(ms);
         self.audio.seek(seconds);
     }
 
@@ -1688,14 +1693,15 @@ impl Tonearm {
             .filter(|(id, _)| *id == song.video_id)
             .map(|(_, ms)| ms);
         // Shown from the first while it loads, never 0 (see `playback`).
-        match start.filter(|ms| *ms > 0) {
-            Some(ms) => self.seek_hold.set_start(ms),
-            None => self.seek_hold.clear(),
-        }
+        self.seek_hold.clear();
         self.note.lock().unwrap().clear();
         // A song changed by hand while another plays crossfades into it,
         // when Settings say so. Not a song put back, which has a place.
         let fade = if start.is_some() { None } else { self.manual_fade_seconds() };
+        // Fading, the song playing still takes the seeks.
+        if fade.is_none() {
+            self.seek_hold.open_at(start.unwrap_or(0));
+        }
         self.loading.store(true, Ordering::SeqCst);
         // A downloaded or cached copy needs no link and no network, so a
         // download plays with no connection at all.
@@ -1761,6 +1767,7 @@ impl Tonearm {
                     },
                     Err(message) => {
                         *self.note.lock().unwrap() = message.clone();
+                        self.seek_hold.clear();
                         self.loading.store(false, Ordering::SeqCst);
                         return Err(message.into());
                     }
@@ -1778,6 +1785,7 @@ impl Tonearm {
             None => input,
         };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let start = self.seek_hold.take_start();
         // A seek held for the last song is not this one's place.
         self.seek_hold.clear();
         // Any song opened ahead was for the last one.
@@ -1786,7 +1794,7 @@ impl Tonearm {
         // The queue's song: a video swapped for its song is that song.
         *self.sounding.lock().unwrap() = self.queue.lock().unwrap().current().map(|s| s.video_id.clone());
         // Commands run in order, so the seek lands once the song is open.
-        if let Some(ms) = start.filter(|ms| *ms > 0) {
+        if let Some(ms) = start {
             self.seek_hold.set(ms);
             self.audio.seek(ms as f32 / 1000.0);
         }
