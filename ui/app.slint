@@ -17836,9 +17836,118 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             opacity: root.mix-t;
+            // One row, as Spotify's, the same in the panel and full
+            // screen: the title, then undo, redo, share, Save, full
+            // screen and close, at Spotify's sizes (32 px buttons,
+            // 16 px icons, a 32 px Save).
+            editor-head := HorizontalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: 32px;
+                spacing: 4px;
+                Text {
+                    text: "Edit transition";
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                // Undo and redo, greyed when there is nothing to go
+                // back or forward to.
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 32px;
+                        height: 32px;
+                        icon: Icons.arrow-u-up-left;
+                        tone: IconTone.idle;
+                        tip: "Undo";
+                        enabled: root.mix-can-undo;
+                        clicked => { root.mix-undo(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 32px;
+                        height: 32px;
+                        icon: Icons.arrow-u-up-right;
+                        tone: IconTone.idle;
+                        tip: "Redo";
+                        enabled: root.mix-can-redo;
+                        clicked => { root.mix-redo(); }
+                    }
+                }
+                // A link to the mix as it sounds now, to send
+                // (docs/transition-share.md).
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 32px;
+                        height: 32px;
+                        icon: Icons.share-network;
+                        tone: IconTone.idle;
+                        tip: "Share transition";
+                        clicked => { root.mix-share(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    // A developer's has a menu after it, to verify the
+                    // mix for everyone as well.
+                    PillButton {
+                        small: true;
+                        text: root.mix-save-label;
+                        primary: root.mix-save-lit;
+                        enabled: root.mix-save-lit;
+                        menu-enabled: root.mix-save-menu-live;
+                        split: root.mix-save-choices.length > 0;
+                        clicked => { root.mix-save-chosen(root.mix-save-act); }
+                        menu-clicked(x, y) => {
+                            root.save-menu-x = x;
+                            root.save-menu-y = y;
+                            root.save-menu-open = true;
+                        }
+                    }
+                }
+                // Over the whole window and back. Beside the expanded
+                // Now playing, that closes first to make the room.
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 32px;
+                        height: 32px;
+                        icon: root.mix-grown ? Icons.collapse : Icons.expand;
+                        tone: IconTone.idle;
+                        tip: root.mix-grown ? "Exit full screen" : "Full screen";
+                        clicked => {
+                            if !root.mix-grown && root.np-shown {
+                                root.np-expanded = false;
+                            }
+                            root.mix-full = !root.mix-grown;
+                        }
+                    }
+                }
+                // As tall as the buttons, and centred on the same line.
+                VerticalLayout {
+                    alignment: center;
+                    CloseButton {
+                        width: 32px;
+                        height: 32px;
+                        // Full screen stays until the editor goes, so the
+                        // question about unsaved changes shows over it.
+                        clicked => { root.leave-mix-panel(3); }
+                    }
+                }
+            }
             editor-flick := Flickable {
+                y: editor-head.y + editor-head.height;
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - self.y;
                 content-height: editor-body.preferred-height;
                 // Up and down only: nothing in it scrolls sideways.
                 content-width: self.width;
@@ -17852,111 +17961,8 @@ export component AppWindow inherits Window {
                     x: 0;
                     width: editor-flick.width;
                     padding: 20px;
+                    padding-top: 14px;
                     spacing: 14px;
-                    // One row, as Spotify's, the same in the panel and full
-                    // screen: the title, then undo, redo, share, Save, full
-                    // screen and close, at Spotify's sizes (32 px buttons,
-                    // 16 px icons, a 32 px Save).
-                    HorizontalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: "Edit transition";
-                            color: Theme.text;
-                            font-size: 17px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1;
-                        }
-                        // Undo and redo, greyed when there is nothing to go
-                        // back or forward to.
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: 32px;
-                                height: 32px;
-                                icon: Icons.arrow-u-up-left;
-                                tone: IconTone.idle;
-                                tip: "Undo";
-                                enabled: root.mix-can-undo;
-                                clicked => { root.mix-undo(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: 32px;
-                                height: 32px;
-                                icon: Icons.arrow-u-up-right;
-                                tone: IconTone.idle;
-                                tip: "Redo";
-                                enabled: root.mix-can-redo;
-                                clicked => { root.mix-redo(); }
-                            }
-                        }
-                        // A link to the mix as it sounds now, to send
-                        // (docs/transition-share.md).
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: 32px;
-                                height: 32px;
-                                icon: Icons.share-network;
-                                tone: IconTone.idle;
-                                tip: "Share transition";
-                                clicked => { root.mix-share(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            // A developer's has a menu after it, to verify the
-                            // mix for everyone as well.
-                            PillButton {
-                                small: true;
-                                text: root.mix-save-label;
-                                primary: root.mix-save-lit;
-                                enabled: root.mix-save-lit;
-                                menu-enabled: root.mix-save-menu-live;
-                                split: root.mix-save-choices.length > 0;
-                                clicked => { root.mix-save-chosen(root.mix-save-act); }
-                                menu-clicked(x, y) => {
-                                    root.save-menu-x = x;
-                                    root.save-menu-y = y;
-                                    root.save-menu-open = true;
-                                }
-                            }
-                        }
-                        // Over the whole window and back. Beside the expanded
-                        // Now playing, that closes first to make the room.
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: 32px;
-                                height: 32px;
-                                icon: root.mix-grown ? Icons.collapse : Icons.expand;
-                                tone: IconTone.idle;
-                                tip: root.mix-grown ? "Exit full screen" : "Full screen";
-                                clicked => {
-                                    if !root.mix-grown && root.np-shown {
-                                        root.np-expanded = false;
-                                    }
-                                    root.mix-full = !root.mix-grown;
-                                }
-                            }
-                        }
-                        // As tall as the buttons, and centred on the same line.
-                        VerticalLayout {
-                            alignment: center;
-                            CloseButton {
-                                width: 32px;
-                                height: 32px;
-                                // Full screen stays until the editor goes, so the
-                                // question about unsaved changes shows over it.
-                                clicked => { root.leave-mix-panel(3); }
-                            }
-                        }
-                    }
                     MixSongLine { song: root.mix-from; }
                     // Both songs over the mix, as Spotify draws it: the card
                     // behind the transition itself, with each song's sound
@@ -17999,9 +18005,9 @@ export component AppWindow inherits Window {
                             }
                         }
                         // Full screen, as tall as the window leaves once
-                        // everything else is in (about 404 px of it), so
+                        // everything else is in (about 352 px of it), so
                         // nothing needs scrolling, as Spotify's.
-                        property <length> fill: max(230px, editor-flick.height - 404px);
+                        property <length> fill: max(230px, editor-flick.height - 352px);
                         height: 230px + (self.fill - 230px) * root.full-t;
                         // The card, with the beat grid on it as Spotify's: a
                         // thin line down it each beat, brighter each bar,

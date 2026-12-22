@@ -11088,7 +11088,10 @@ translate: Cell::new(load_translate()),
     app.show_quick_access();
     app.show_services();
     app.start_settings_sync();
-    app.start_onboarding();
+    // The mix editor under test (test_mix_editor) needs no sign in.
+    if std::env::var_os("TONEARM_TEST_MIX").is_none() {
+        app.start_onboarding();
+    }
     app.ui.set_crossfade_choice(
         CROSSFADE_CHOICES
             .iter()
