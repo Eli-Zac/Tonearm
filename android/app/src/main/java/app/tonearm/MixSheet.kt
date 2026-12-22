@@ -58,7 +58,10 @@ import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.MixEditorChoice
 import uniffi.tonearm_android.MixEditorData
+import uniffi.tonearm_android.MixHistory
 import uniffi.tonearm_android.MixSettings
+import uniffi.tonearm_android.mixHistoryChanged
+import uniffi.tonearm_android.mixHistoryStep
 import uniffi.tonearm_android.Tonearm as Core
 
 /**
@@ -256,10 +259,9 @@ fun MixSheet(
         )
     }
 
-    // Undo and redo, as the desktop's: earlier settings, newest last. A drag
-    // goes in once, when it is let go, so it is one step.
-    val undo = remember(from.videoId, to.videoId) { mutableStateListOf<MixSettings>() }
-    val redo = remember(from.videoId, to.videoId) { mutableStateListOf<MixSettings>() }
+    // Undo and redo, the core's as the desktop's. A drag goes in once, when
+    // it is let go, so it is one step.
+    var history by remember(from.videoId, to.videoId) { mutableStateOf(MixHistory(emptyList(), emptyList())) }
 
     suspend fun show(next: MixSettings) {
         settings = next
@@ -276,10 +278,7 @@ fun MixSheet(
                 val old = settings ?: return@withLock
                 try {
                     val next = withContext(Dispatchers.IO) { change(old) }
-                    if (next != old) {
-                        undo.add(old)
-                        redo.clear()
-                    }
+                    if (next != old) history = mixHistoryChanged(history, old)
                     show(next)
                 } catch (e: Exception) {
                     onError(e.message ?: "Couldn't update the transition")
@@ -293,12 +292,10 @@ fun MixSheet(
         scope.launch {
             mutex.withLock {
                 val current = settings ?: return@withLock
-                val source = if (back) undo else redo
-                val onto = if (back) redo else undo
-                val target = source.removeLastOrNull() ?: return@withLock
-                onto.add(current)
+                val step = mixHistoryStep(history, current, back) ?: return@withLock
+                history = step.history
                 try {
-                    show(target)
+                    show(step.settings)
                 } catch (e: Exception) {
                     onError(e.message ?: "Couldn't update the transition")
                 }
@@ -337,19 +334,7 @@ fun MixSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Greyed when there is nothing to go back or forward to.
-                Box(
-                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = undo.isNotEmpty()) { step(back = true) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.arrowUUpLeft, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (undo.isNotEmpty()) 1f else 0.35f))
-                }
-                Box(
-                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = redo.isNotEmpty()) { step(back = false) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.arrowUUpRight, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (redo.isNotEmpty()) 1f else 0.35f))
-                }
+                UndoRedo(history.past.isNotEmpty(), history.undone.isNotEmpty(), ::step)
                 // A link to the transition as it is on screen, to send.
                 val shareContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
                 var sharing by remember { mutableStateOf(false) }

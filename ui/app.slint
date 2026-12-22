@@ -103,6 +103,22 @@ export struct MixSong {
     warning: string,
 }
 
+// Now playing's About the artist (`ArtistAboutCard`): their page's id,
+// name, audience ("17.1M monthly audience") and words. `pending` until the
+// page comes; not `shown` when the song has no artist page.
+export struct ArtistAbout {
+    shown: bool,
+    pending: bool,
+    id: string,
+    name: string,
+    line: string,
+    about: string,
+    picture: image,
+    has-picture: bool,
+    can-follow: bool,
+    followed: bool,
+}
+
 // One line of the Credits card. From YouTube Music it is a role and its names;
 // from Spotify, a person: `names` is their name and `role` their roles.
 export struct CreditData {
@@ -150,6 +166,9 @@ export struct ItemData {
     short-runs: [Run],
     album: string,
     album-browse: string,
+    // YouTube Music's count of its plays ("10M plays"), on an album's and an
+    // artist's Popular rows, which show it in a column of its own.
+    plays: string,
     duration: string,
     art: image,
     has-art: bool,
@@ -898,6 +917,9 @@ export global Now {
     in property <string> song;
     // The key of the album, playlist, mix or artist the queue came from.
     in property <string> from;
+    // Its name, and its page when it has one, for Now playing's title.
+    in property <string> from-name;
+    in property <string> from-page;
     // The key of the album, playlist or artist page that is open.
     in property <string> page;
     in property <bool> playing;
@@ -1239,6 +1261,13 @@ global Edge {
     out property <length> overlay-text: 28px;
 }
 
+// The side menu. Folding it keeps every cover and icon where it was: it
+// folds to the width of a Quick access cover, a row's room either side.
+global SideMenu {
+    out property <length> art: 48px;
+    out property <length> folded: (Edge.panel + Edge.row) * 2 + self.art;
+}
+
 // The right click menu's size, for what opens it lined up with itself.
 global Menu {
     out property <length> width: 228px;
@@ -1248,6 +1277,8 @@ global Menu {
 global ListColumns {
     // The artist's, in the Compact view.
     out property <float> artist: 0.2;
+    // Plays, on an album and an artist's Popular songs.
+    out property <length> plays: 96px;
 }
 
 component SkeletonCard inherits Rectangle {
@@ -4078,6 +4109,19 @@ component OverlayAction inherits Rectangle {
     }
 }
 
+// The frame of anything raised over the window, as every overlay's card
+// and Edit order's bar are: its corners, border and shadow. Clicks on it
+// stay on it.
+component RaisedCard inherits Rectangle {
+    border-radius: 16px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000099;
+    TouchArea { }
+}
+
 // A card over the window, framed the same way for every overlay: the page
 // dimmed under it, the card's corners, border and shadow, the title and
 // what it is about on `Edge.overlay-text`, and the content (its children)
@@ -4155,7 +4199,7 @@ component Overlay inherits Rectangle {
             }
             reject
         }
-        card := Rectangle {
+        card := RaisedCard {
             width: min(root.card-width, root.width - 48px);
             // As tall as what it holds, but never past the window's edges
             // (24 px clear of each): what doesn't fit scrolls under the
@@ -4172,14 +4216,6 @@ component Overlay inherits Rectangle {
                 : max(24px, min(root.width - self.width - 24px, root.drop ? root.anchor-x : root.anchor-x - self.width));
             y: !root.anchored ? (root.height - self.height) / 2
                 : root.drop ? root.anchor-y + 8px : max(24px, root.anchor-y - self.height - 8px);
-            border-radius: 16px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000099;
-            // Clicks on the card stay on it.
-            TouchArea { }
             // Placed one under another rather than in a layout, as a layout
             // under-counts the lines of wrapped text, and the card came out
             // short.
@@ -5022,6 +5058,129 @@ component CardHeader inherits Rectangle {
     }
 }
 
+// A side panel's title, at its top left, no wider than `most`. A link
+// when it carries a browse id.
+component PanelTitle inherits LinkText {
+    in property <length> most: 100000px;
+    width: min(self.preferred-width, root.most);
+    height: 32px;
+    rest-color: Theme.text;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+// Now playing's About the artist: their picture under the card's title,
+// their name, audience and Follow, and the start of their words. A click
+// opens their page. While it loads, bones keep room for three lines of
+// their words; fewer, or none, then ease the card shorter.
+component ArtistAboutCard inherits Rectangle {
+    in property <ArtistAbout> data;
+    callback open(string);
+    callback follow();
+    property <length> picture-height: round(self.width * 0.62 / 1px) * 1px;
+    property <length> words-y: self.picture-height + 72px;
+    // The words and the room under them, or just the room under the name.
+    property <length> words-room: root.data.pending ? 76px
+        : root.data.about == "" ? 4px
+        : words.height + 16px;
+    animate words-room { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    height: self.words-y + self.words-room;
+    border-radius: 12px;
+    background: #ffffff0d;
+    clip: true;
+    TouchArea {
+        enabled: !root.data.pending;
+        mouse-cursor: Scroll.active || root.data.pending ? default : pointer;
+        clicked => { root.open(root.data.id); }
+    }
+    if root.data.pending: Bone {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.picture-height;
+        corner: 0px;
+    }
+    if root.data.has-picture: Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.picture-height;
+        source: root.data.picture;
+        image-fit: cover;
+    }
+    // A shade under the title, so it reads on a light picture.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 64px;
+        background: @linear-gradient(180deg, #00000080 0%, #00000000 100%);
+    }
+    CardHeader {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        title: "About the artist";
+    }
+    HorizontalLayout {
+        x: 2 * Edge.row;
+        y: root.picture-height + 16px;
+        width: parent.width - 4 * Edge.row;
+        height: 44px;
+        spacing: 12px;
+        VerticalLayout {
+            spacing: 2px;
+            if !root.data.pending: Text {
+                text: root.data.name;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            if !root.data.pending: Text {
+                text: root.data.line;
+                color: Theme.dim;
+                font-size: 14px;
+                overflow: elide;
+            }
+            if root.data.pending: Bone {
+                width: 140px;
+                height: 16px;
+            }
+            if root.data.pending: Bone {
+                width: 110px;
+                height: 12px;
+            }
+        }
+        if root.data.can-follow: VerticalLayout {
+            alignment: center;
+            PillButton {
+                small: true;
+                text: root.data.followed ? "Following" : "Follow";
+                clicked => { root.follow(); }
+            }
+        }
+    }
+    words := Text {
+        visible: !root.data.pending;
+        x: 2 * Edge.row;
+        y: root.words-y;
+        width: parent.width - 4 * Edge.row;
+        height: min(60px, self.preferred-height);
+        text: root.data.about;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    for k in (root.data.pending ? 3 : 0): Bone {
+        x: 2 * Edge.row;
+        y: root.words-y + 4px + k * 20px;
+        width: (parent.width - 4 * Edge.row) * (k == 2 ? 0.6 : 1);
+        height: 12px;
+    }
+}
+
 // A list page's header with no cover: the play button and the title on one
 // line (`PageHeader.slim`), as Spotify's liked songs by an artist.
 component SlimHeader inherits Rectangle {
@@ -5566,6 +5725,9 @@ component SongRow inherits Rectangle {
     property <length> num-w: root.wide-number ? 46px : 28px;
     // The album in a column before the length, for playlists on a wide window.
     in property <bool> show-album;
+    // Plays in a column before the album, on an album and an artist's
+    // Popular songs.
+    in property <bool> show-plays;
     // The Compact view: no art, the title alone on its line, and the
     // artist in a column of its own after it.
     in property <bool> dense;
@@ -5949,6 +6111,14 @@ component SongRow inherits Rectangle {
                     clicked => { root.vote(false); }
                 }
             }
+        }
+        if root.show-plays: Text {
+            width: ListColumns.plays;
+            text: item.plays;
+            color: Theme.dim;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
         }
         if root.show-album: LinkText {
             width: root.width * 0.24;
@@ -6914,13 +7084,16 @@ component CoverHover inherits Rectangle {
     in property <length> left: 20px;
     // Off while something else, such as a mix, is drawn where the cover was.
     in property <bool> masked: true;
+    // The mouse is in the part of the window the cover shows in. A cover
+    // cut off at a panel's foot goes on under what is below it.
+    in property <bool> within: true;
     hover := TouchArea { }
     // Over the cover, whatever link or button is drawn on it: those take the
     // mouse from the TouchArea above, which would hide these buttons the
     // moment the pointer reached one.
     // Copied on change, so the window is drawn when this flips and not on
     // every move of the mouse.
-    property <bool> over: Pointer.over(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+    property <bool> over: root.within && Pointer.over(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
     property <bool> on;
     changed over => { self.on = self.over; }
     init => { self.on = self.over; }
@@ -8854,6 +9027,8 @@ component TrackColumns inherits Rectangle {
     in property <bool> wide-number;
     property <length> num-w: root.wide-number ? 46px : 28px;
     in property <bool> show-album;
+    in property <bool> show-plays;
+    property <length> plays-w: root.show-plays ? ListColumns.plays + 12px : 0px;
     in property <bool> mixing;
     // The Compact view: the artist in a column of its own, as SongRow has.
     in property <bool> dense;
@@ -8872,7 +9047,7 @@ component TrackColumns inherits Rectangle {
     property <length> right: root.width - (root.editing ? 12px + 56px + 12px + 22px : 0px);
     // Where the BPM and key columns start: before the collaborative ones
     // and the album, or before the download slot and the length.
-    property <length> key-x: root.right - 14px - 40px - 12px - 14px - 12px - (root.show-album ? root.width * 0.24 + 12px : 0px) - root.votes-w - root.added-w - 44px;
+    property <length> key-x: root.right - 14px - 40px - 12px - 14px - 12px - (root.show-album ? root.width * 0.24 + 12px : 0px) - root.plays-w - root.votes-w - root.added-w - 44px;
     // The artist's column ends before the tempo, or where the key would.
     property <length> artist-end: root.mixing ? root.key-x - 12px - 52px - 12px : root.key-x + 44px;
     // The column the list is sorted by: 0 #, 1 title, 2 album, 5 length,
@@ -8886,6 +9061,7 @@ component TrackColumns inherits Rectangle {
     // padding, length, the download slot and the gaps between them.
     property <length> album-x: root.right - 14px - 40px - 12px - 14px - 12px - root.added-w - root.width * 0.24;
     property <length> added-x: root.right - 14px - 40px - 12px - 14px - 12px - 96px;
+    property <length> plays-x: root.album-x - root.plays-w + (root.show-album ? 0px : root.width * 0.24);
     property <length> length-x: root.right - 14px - 40px;
     pure function order(column: int) -> int {
         return root.sort-column == column ? (root.sort-descending ? 2 : 1) : 0;
@@ -8898,6 +9074,7 @@ component TrackColumns inherits Rectangle {
     if root.hot && root.mixing: ColumnRule { x: root.bpm-x - 6px; }
     if root.hot && root.mixing: ColumnRule { x: root.key-x - 6px; }
     if root.hot && root.voting: ColumnRule { x: root.votes-x - 6px; }
+    if root.hot && root.show-plays: ColumnRule { x: root.plays-x - 6px; }
     if root.hot && root.show-album: ColumnRule { x: root.album-x - 6px; }
     if root.hot && root.added-by: ColumnRule { x: root.added-x - 6px; }
     if root.hot: ColumnRule { x: root.length-x - 6px; }
@@ -8953,6 +9130,13 @@ component TrackColumns inherits Rectangle {
             height: parent.height;
             text: "Votes";
             centred: true;
+        }
+        if root.show-plays: ColumnTitle {
+            x: root.plays-x;
+            width: ListColumns.plays;
+            height: parent.height;
+            text: "Plays";
+            locked: true;
         }
         if root.show-album: ColumnTitle {
             x: root.album-x;
@@ -9713,6 +9897,8 @@ component MixBand inherits Rectangle {
     in property <bool> on;
     in property <bool> glide;
     in property <length> bar-width;
+    // The track's height, which grows under the mouse.
+    in property <length> thick: 4px;
     property <length> least: 28px;
     property <length> from: clamp(root.bar-width * root.zone-from, 0px, root.bar-width);
     property <length> to: clamp(root.bar-width * max(root.zone-to, root.zone-from), 0px, root.bar-width);
@@ -9732,8 +9918,9 @@ component MixBand inherits Rectangle {
     // The band itself, on the track.
     Rectangle {
         y: (parent.height - self.height) / 2;
-        height: 4px;
-        border-radius: 2px;
+        height: root.thick;
+        border-radius: self.height / 2;
+        transform-rotation: root.thick > 4px && root.thick < 8px ? 0.01deg : 0deg;
         background: @linear-gradient(90deg, #ffffff00 0%, #ffffff 30%, #ffffff 70%, #ffffff00 100%);
     }
 }
@@ -9831,19 +10018,27 @@ component Bar inherits Rectangle {
     height: 16px;
     opacity: enabled ? 1 : 0.35;
     animate opacity { duration: Fade.hover; }
+    property <bool> hot: (touch.has-hover && !Scroll.active) || touch.pressed;
+    // Twice as tall under the mouse, within the bar's own room, so nothing
+    // round it moves: up quickly, down a little softer, on the curve of the
+    // phone's spring, which sets off gently rather than with a jump.
+    property <length> thick: root.hot ? 8px : 4px;
+    animate thick { duration: root.hot ? 360ms : 480ms; easing: cubic-bezier(0.2, 0.2, 0.2, 1); }
     track := Rectangle {
+        // Turned the least bit while it grows, it draws between pixels
+        // rather than stepping.
+        transform-rotation: root.thick > 4px && root.thick < 8px ? 0.01deg : 0deg;
         y: (parent.height - self.height) / 2;
-        height: 4px;
-        border-radius: 2px;
+        height: root.thick;
+        border-radius: self.height / 2;
         background: #ffffff24;
         clip: true;
         Rectangle {
             x: 0;
             width: parent.width * root.shown;
-            border-radius: 2px;
+            border-radius: self.height / 2;
             visible: !root.sweeping;
-            background: (touch.has-hover && !Scroll.active) || touch.pressed ? Theme.accent : Theme.text;
-            animate background { duration: Fade.hover; }
+            background: Theme.text;
         }
         // In the fill's own place, so nothing moves. From just off one end
         // to just off the other.
@@ -9913,6 +10108,7 @@ component Bar inherits Rectangle {
         on: root.a-on;
         glide: root.a-glide;
         bar-width: root.width;
+        thick: root.thick;
     }
     MixBand {
         zone-from: root.b-from;
@@ -9920,16 +10116,7 @@ component Bar inherits Rectangle {
         on: root.b-on;
         glide: root.b-glide;
         bar-width: root.width;
-    }
-    Rectangle {
-        x: clamp(root.width * root.shown - 6px, 0px, root.width - 12px);
-        y: (parent.height - 12px) / 2;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        background: #ffffff;
-        opacity: (touch.has-hover && !Scroll.active) || touch.pressed ? 1 : 0;
-        animate opacity { duration: Fade.hover; }
+        thick: root.thick;
     }
     if root.mix-tip != "": TipSource {
         x: root.band-from;
@@ -10012,10 +10199,9 @@ component NavItem inherits Rectangle {
         opacity: selected ? 1 : 0;
         animate opacity { duration: 150ms; }
     }
-    // Placed by hand, so the label never sizes the item: folded, the item
-    // is only as wide as the icon's square, and the icon sits centred in it.
-    property <length> icon-x: root.collapsed ? (root.width - IconSize.control) / 2 : 12px;
-    animate icon-x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // On the centre line of Quick access's covers, so folding the menu
+    // leaves it where it is.
+    property <length> icon-x: Edge.row + (SideMenu.art - IconSize.control) / 2;
     // The page you are on shows its icon solid.
     IconBeside {
         x: root.icon-x;
@@ -10057,12 +10243,12 @@ component PinnedItem inherits ArtRow {
     callback drag(length, length);
     callback drop();
     callback loose();
-    // The whole row is one target, so its line holds no links; the art is
-    // a play button, folded or open.
+    // The whole row is one target, so its line holds no links; open, the
+    // art is a play button, and folded, the cover alone, which opens it.
     links: false;
     plain: root.kind.folder;
-    playable: !root.kind.folder && !root.raised && !root.lifted;
-    play-button: !root.kind.folder && !root.raised;
+    playable: !root.kind.folder && !root.raised && !root.lifted && !root.collapsed;
+    play-button: !root.kind.folder && !root.raised && !root.collapsed;
     pinned: root.kind.depth == 0;
     line: root.kind.folder
         ? root.kind.count + (root.kind.count == 1 ? " playlist" : " playlists")
@@ -10071,11 +10257,10 @@ component PinnedItem inherits ArtRow {
     words: root.collapsed ? 0 : 1;
     animate words { duration: 160ms; }
     end: root.kind.folder ? 32px : Edge.row;
-    // Folded, the art fills the narrow menu, centred.
-    art-size: root.collapsed ? 40px : 48px;
+    art-size: SideMenu.art;
     // Pins in an open folder sit in from it, by the width of the line that
-    // runs down beside them.
-    art-x: root.collapsed ? (root.width - 40px) / 2 : Edge.row + root.kind.depth * 20px;
+    // runs down beside them; folded, the menu only has room for the covers.
+    art-x: Edge.row + (root.collapsed ? 0 : root.kind.depth * 20px);
     animate art-x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     hovered: (touch.has-hover || root.art-hovered) && !Scroll.active && !touch.dragging;
     clip: !root.raised;
@@ -10114,7 +10299,7 @@ component PinnedItem inherits ArtRow {
     if root.kind.folder: Path {
         x: root.art-x + (root.art-w - self.width) / 2;
         y: (root.height - self.height) / 2;
-        width: root.collapsed ? 18px : 22px;
+        width: 22px;
         height: self.width * 13 / 16;
         viewbox-width: 16;
         viewbox-height: 13;
@@ -10143,6 +10328,8 @@ component SyllableView inherits Rectangle {
     in property <int> time;
     in property <bool> active;
     in property <length> font-size: 24px;
+    // A space, as a share of the font size (`lyrics-space`).
+    in property <float> space;
     // How bright words not yet sung are on the sung line.
     in property <float> unsung: 0.4;
     property <float> progress: !active || time <= syllable.start ? 0 : time >= syllable.end ? 1 : 1.0 * (time - syllable.start) / max(1, syllable.end - syllable.start);
@@ -10160,7 +10347,7 @@ component SyllableView inherits Rectangle {
     property <float> hold: clamp((root.held - 150) / 750, 0, 1);
     property <float> peak: 0.25 + 0.75 * root.hold * root.hold * (3 - 2 * root.hold);
     property <length> lift: time <= syllable.word-start ? 0px : -2px * root.peak * root.along * root.along * (3 - 2 * root.along);
-    width: base.preferred-width + (syllable.space ? root.font-size * 0.3 : 0px);
+    width: base.preferred-width + (syllable.space ? root.font-size * root.space : 0px);
     height: root.font-size * 1.5;
     property <color> waiting: #ffffff.with-alpha(root.unsung);
     // The fill's soft edge, as a share of the word, and where it ends.
@@ -10187,8 +10374,9 @@ component SyllableView inherits Rectangle {
 component SyllableHit inherits Rectangle {
     in property <SyllableData> syllable;
     in property <length> font-size: 24px;
+    in property <float> space;
     callback clicked;
-    width: measure.preferred-width + (syllable.space ? root.font-size * 0.3 : 0px);
+    width: measure.preferred-width + (syllable.space ? root.font-size * root.space : 0px);
     measure := Text {
         text: syllable.text;
         color: transparent;
@@ -10205,6 +10393,8 @@ component SyllableHit inherits Rectangle {
 // A line of text that can be drawn out of focus. Slint cannot blur, so Rust
 // draws the line blurred, a little (`soft`) and a lot (`softer`), and the
 // images are faded over the text by `level`: 0 sharp, 1 soft, 2 softer.
+// Each step's coming picture is whole by halfway and the going one fades
+// after, so the line never dims between them.
 // Until the images arrive the line stays sharp.
 component BlurText inherits Rectangle {
     in property <string> text;
@@ -10238,7 +10428,7 @@ component BlurText inherits Rectangle {
         height: 100%;
         text: root.text;
         color: root.text-color;
-        opacity: root.drawn ? 1 - root.level : 1;
+        opacity: root.drawn ? clamp(2 * (1 - root.level), 0, 1) : 1;
         font-family: root.font-family;
         font-size: root.font-size;
         font-weight: root.font-weight;
@@ -10254,7 +10444,7 @@ component BlurText inherits Rectangle {
         source: root.soft;
         image-fit: fill;
         colorize: root.text-color;
-        opacity: root.level <= 1 ? root.level : 2 - root.level;
+        opacity: clamp(2 * (root.level <= 1 ? root.level : 2 - root.level), 0, 1);
     }
     if root.drawn && root.level > 1: Image {
         x: root.text-x - root.soft-pad;
@@ -10264,7 +10454,7 @@ component BlurText inherits Rectangle {
         source: root.softer;
         image-fit: fill;
         colorize: root.text-color;
-        opacity: root.level - 1;
+        opacity: clamp(2 * (root.level - 1), 0, 1);
     }
 }
 
@@ -10951,6 +11141,8 @@ export component AppWindow inherits Window {
     callback chip-clicked(int);
     callback byline-clicked();
     callback toggle-follow();
+    in property <ArtistAbout> artist-about;
+    callback toggle-follow-about();
     callback toggle-like-page();
     // Mix mode on the open playlist, and the transition chip of a song.
     callback toggle-mix();
@@ -11007,7 +11199,7 @@ export component AppWindow inherits Window {
         if root.panel != 4 {
             return false;
         }
-        if root.mix-full {
+        if root.mix-grown {
             root.mix-full = false;
         } else {
             root.leave-mix-panel(3);
@@ -11654,6 +11846,7 @@ export component AppWindow inherits Window {
     in property <int> ro-count;
     in property <int> ro-moved;
     in property <bool> ro-can-undo;
+    in property <bool> ro-can-redo;
     in property <bool> ro-saving;
     callback ro-dragged(int, int);
     // The page is the user's own playlist: dragging one of its songs opens
@@ -11661,6 +11854,7 @@ export component AppWindow inherits Window {
     in property <bool> ro-can-lift;
     callback ro-lift();
     callback ro-undo();
+    callback ro-redo();
     callback ro-discard();
     callback ro-save();
     // A drag (see `ro-drag`): the song's row as it was picked up, and how
@@ -11687,6 +11881,9 @@ export component AppWindow inherits Window {
     // lyrics: state 0 none, 1 loading, 2 ready, 3 not found
     in property <[LyricRow]> lyrics;
     in property <int> lyrics-state;
+    // The last song's lyrics fading out, before the next song's fade in
+    // (`LYRICS_SWAP` in main.rs).
+    in property <bool> lyrics-leaving;
     in property <bool> lyrics-synced;
     in property <string> lyrics-source;
     in property <int> lyrics-time;
@@ -12237,7 +12434,7 @@ export component AppWindow inherits Window {
     // Dragging an edge: the widths follow the mouse at once, not sliding.
     property <bool> resizing;
     // The side menu's width, sliding between its two sizes.
-    property <length> side: menu-collapsed ? 64px : clamp(menu-width, 180px, 360px);
+    property <length> side: menu-collapsed ? SideMenu.folded : clamp(menu-width, 180px, 360px);
     animate side { duration: root.resizing ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     property <length> panel-width: max(340px, min(clamp(panel-wanted, 340px, 640px), root.width - side - gap * 4 - 420px));
     property <length> player-height: 84px;
@@ -12355,6 +12552,11 @@ export component AppWindow inherits Window {
     // Playlists show the album in its own column when there is room.
     property <bool> show-album: settled-width >= 760px
         && column-room >= votes-w + mixing-w + (fit-added-by ? added-w : 0px) + settled-width * 0.24 + 12px;
+    // Plays in their own column, before the album's, when there is room:
+    // a row beside the artist's column has that much less.
+    property <length> plays-need: votes-w + mixing-w + (fit-added-by ? added-w : 0px)
+        + (show-album ? settled-width * 0.24 + 12px : 0px) + ListColumns.plays + 12px;
+    property <bool> show-plays: list-plays && settled-width >= 760px && column-room >= plays-need;
     // A banner page pulled down past its top (see the page list).
     property <bool> banner-lifted: page-pull > 0 && rows.length > 0 && rows[0].kind == 4 && header.banner && header.has-art;
     property <length> hero-height: Hero.height(header, compact);
@@ -12472,6 +12674,8 @@ export component AppWindow inherits Window {
     // `aside-beside` tall.
     in property <ArtistAside> artist-aside;
     in property <int> aside-row: -1;
+    // A row on the page has its plays in a column of their own.
+    in property <bool> list-plays;
     in property <int> aside-rows;
     in property <length> aside-beside;
     // Scrolls the page list to a row: Rust sets the row, then counts the ask.
@@ -12564,8 +12768,10 @@ export component AppWindow inherits Window {
     property <length> panel-x: root.width - gap - shown-width;
     // How far the transition editor has grown over the whole window (below
     // the top bar, above the player), from 0 to 1.
-    // Not beside the expanded view, which keeps the page.
-    property <float> full-t: root.mix-full && root.panel == 4 && root.shown-panel == 4 && !root.np-shown ? 1 : 0;
+    // Not beside the expanded view, which keeps the page. The editor lays
+    // itself out by whether it has grown, not by the button alone.
+    property <bool> mix-grown: root.mix-full && root.panel == 4 && root.shown-panel == 4 && !root.np-shown;
+    property <float> full-t: root.mix-grown ? 1 : 0;
     animate full-t { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // A big move in flight: the panel sliding, Now playing expanding, the
     // editor growing. The background's waves hold still for it (`wave` in
@@ -12602,14 +12808,32 @@ export component AppWindow inherits Window {
     property <length> lyrics-row: lyrics-font * 1.5;
     // The line being sung stands out larger. Rust breaks lines to fit
     // this size, so a line growing never runs out of room.
-    // A touch, as Apple Music does: it is lit, not much larger.
+    // A touch: it is lit, not much larger.
     out property <float> lyrics-grow: 1.04;
+    // A space in the lyrics' font, as a share of its size: lines drawn word
+    // by word space their words as lines drawn whole do, so a line changing
+    // from one to the other doesn't shift.
+    property <float> lyrics-space: (spaced-measure.preferred-width - tight-measure.preferred-width) / 100px;
+    spaced-measure := Text {
+        visible: false;
+        text: "x x";
+        font-size: 100px;
+        font-family: "Figtree";
+        font-weight: 700;
+    }
+    tight-measure := Text {
+        visible: false;
+        text: "xx";
+        font-size: 100px;
+        font-family: "Figtree";
+        font-weight: 700;
+    }
     // About how wide a character of synced lyrics is, for Rust to break
     // lines to fit `lyrics-width`.
     out property <float> lyrics-char-px: lyrics-wide ? 18 : 13.5;
     // How far the lyrics have scrolled to keep the sung line in view. Each
     // row follows it on its own, a little later the further down it is, so
-    // the lines ripple up the way Apple Music's do.
+    // the lines ripple up.
     in-out property <length> lyrics-scroll;
     // Scrolled by hand: every line sharp, and the view stays put until
     // Sync takes it back to the line being sung.
@@ -12634,15 +12858,43 @@ export component AppWindow inherits Window {
     // The view last moved up the lyrics, as after a seek back, and how far.
     property <bool> lyrics-back;
     property <length> lyrics-moved;
+    // When a row `line` follows the view, as the ripple below the rows
+    // describes: rows the wave reaches first (rel under 0) move at once.
+    pure function lyrics-wait(line: int) -> duration {
+        if root.lyrics-free {
+            return 0ms;
+        }
+        let rel = root.lyrics-back ? root.lyrics-line - line : line - root.lyrics-line;
+        return rel < 0 ? 0ms : 50ms + 1050ms * (1 - pow(1 / 1.05, rel));
+    }
     // A seek far away ripples in from a screen away, not from where the
     // lines really were: the rows' distance left is scaled down by this.
     property <float> lyrics-near: min(1, lyrics-view.height / max(1px, root.lyrics-moved));
-    function follow-lyrics(to: length) {
+    // The view stays pinned to the line it was brought to: rows above it
+    // growing or shrinking (a backing line tucking away after the next line
+    // has started, lines broken anew) move the view with that line, frame
+    // by frame, without a new ripple. `lyrics-drift` is how far it has
+    // moved since the view first followed it, from where it was last seen
+    // (`lyrics-pinned-y`).
+    property <int> lyrics-pinned: -1;
+    property <length> lyrics-pinned-y;
+    property <length> lyrics-drift;
+    changed lyrics-drift => {
+        if !root.lyrics-free {
+            lyrics-view.content-y = -(root.lyrics-scroll + root.lyrics-drift);
+        }
+    }
+    // Brings the row `pin` (a lyric row's own) at `y` a fifth of the way
+    // down, on a whole pixel so lines at rest are sharp.
+    function follow-lyrics(pin: int, y: length) {
+        root.lyrics-pinned = pin;
+        root.lyrics-pinned-y = y;
+        let to = 1px * round(clamp(y - lyrics-view.height * 0.2, 0px, max(0px, lines.preferred-height - lyrics-view.height)) / 1px) - root.lyrics-drift;
         root.lyrics-back = to < root.lyrics-scroll;
         root.lyrics-moved = abs(to - root.lyrics-scroll);
         root.lyrics-scroll = to;
         if !root.lyrics-free {
-            lyrics-view.content-y = -to;
+            lyrics-view.content-y = -(to + root.lyrics-drift);
         }
     }
     // New lyrics start at the top, following along.
@@ -12650,10 +12902,12 @@ export component AppWindow inherits Window {
         root.lyrics-free = false;
         lyrics-view.content-y = 0;
         root.lyrics-scroll = 0;
+        root.lyrics-drift = 0;
+        root.lyrics-pinned = -1;
     }
     function sync-lyrics() {
         lyrics-view.gliding = true;
-        lyrics-view.content-y = -root.lyrics-scroll;
+        lyrics-view.content-y = -(root.lyrics-scroll + root.lyrics-drift);
         lyrics-view.gliding = false;
         root.lyrics-free = false;
     }
@@ -12862,7 +13116,8 @@ export component AppWindow inherits Window {
         IconButton {
             x: root.menu-collapsed ? (parent.width - self.width) / 2 : parent.width - self.width - 12px;
             y: parent.height - self.height - 12px;
-            icon: root.menu-collapsed ? Icons.right : Icons.left;
+            shape: root.menu-collapsed ? Shapes.open-left : Shapes.fold-left;
+            cut-out: true;
             tone: IconTone.idle;
             tip: root.menu-collapsed ? "Expand menu" : "Collapse menu";
             clicked => {
@@ -13142,6 +13397,11 @@ export component AppWindow inherits Window {
                                 // yet, reads as at the top, and the last one made
                                 // won, the thumb half way down a page at its top.
                                 changed in-view => { self.tell-scroll(); }
+                                // Rows above it not made keep their old height in
+                                // the list, so as transitions fold away (Edit
+                                // order) its place moves while it stays put.
+                                property <length> place: root.row-top(row, self.width);
+                                changed place => { self.tell-scroll(); }
                                 if row.kind == 0: SectionHeader {
                                     x: Edge.page - Edge.row;
                                     width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
@@ -13181,6 +13441,7 @@ export component AppWindow inherits Window {
                                     // room, except beside the tempo and key, which
                                     // stand before the album and would move right.
                                     show-album: row.style >= 2 && root.show-album && (row.item.album != "" || root.header.mixing);
+                                    show-plays: row.style >= 1 && root.show-plays && root.column-room - parent.column-room >= root.plays-need;
                                     mixing: root.header.mixing && row.style >= 2 && root.fit-mixing;
                                     addable: row.style == 3;
                                     added-by-column: root.header.collaborative || root.header.people;
@@ -13473,6 +13734,7 @@ export component AppWindow inherits Window {
                                     width: parent.width - 2 * (Edge.page - Edge.row);
                                     show-art: row.style == 2 && !root.list-dense;
                                     show-album: row.style == 2 && root.show-album;
+                                    show-plays: row.style >= 1 && root.show-plays;
                                     mixing: root.header.mixing && root.fit-mixing;
                                     added-by: (root.header.collaborative || root.header.people) && root.fit-added-by;
                                     voting: root.header.voting && root.fit-votes;
@@ -13618,6 +13880,7 @@ export component AppWindow inherits Window {
                             width: parent.width - 32px;
                             show-art: page-box.columns == 2 && !root.list-dense;
                             show-album: page-box.columns == 2 && root.show-album;
+                            show-plays: root.show-plays;
                             mixing: root.header.mixing && root.fit-mixing;
                             added-by: (root.header.collaborative || root.header.people) && root.fit-added-by;
                             voting: root.header.voting && root.fit-votes;
@@ -13739,20 +14002,13 @@ export component AppWindow inherits Window {
                         width: page-list.width - 32px;
                     }
                     // Edit order's bar, floating over the playlist: that it is
-                    // being edited, what has changed, Undo, Discard and Save.
-                        if root.ro-open: Rectangle {
+                    // being edited, what has changed, Undo and Redo as the
+                    // mix editor has them, Discard and Save.
+                        if root.ro-open: RaisedCard {
                             x: (parent.width - self.width) / 2;
                             y: parent.height - self.height - 24px;
                             width: bar.preferred-width;
                             height: 56px;
-                            border-radius: 14px;
-                            background: Theme.raised;
-                            border-width: 1px;
-                            border-color: Theme.line;
-                            drop-shadow-blur: 30px;
-                            drop-shadow-offset-y: 12px;
-                            drop-shadow-color: #000000b0;
-                            TouchArea { }
                             bar := HorizontalLayout {
                                 padding-left: 20px;
                                 padding-right: 10px;
@@ -13779,14 +14035,26 @@ export component AppWindow inherits Window {
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    PillButton {
-                                        text: "Undo";
-                                        opacity: root.ro-can-undo && !root.ro-saving ? 1 : 0.35;
-                                        clicked => {
-                                            if root.ro-can-undo && !root.ro-saving {
-                                                root.ro-undo();
-                                            }
-                                        }
+                                    IconButton {
+                                        width: 32px;
+                                        height: 32px;
+                                        icon: Icons.arrow-u-up-left;
+                                        tone: IconTone.idle;
+                                        tip: "Undo";
+                                        enabled: root.ro-can-undo && !root.ro-saving;
+                                        clicked => { root.ro-undo(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        width: 32px;
+                                        height: 32px;
+                                        icon: Icons.arrow-u-up-right;
+                                        tone: IconTone.idle;
+                                        tip: "Redo";
+                                        enabled: root.ro-can-redo && !root.ro-saving;
+                                        clicked => { root.ro-redo(); }
                                     }
                                 }
                                 VerticalLayout {
@@ -15802,6 +16070,7 @@ export component AppWindow inherits Window {
                     // video's fullscreen button while the pointer is over it.
                     if root.has-track && !root.mix-anim: CoverHover {
                         foot: 80px;
+                        within: root.panel-hovered;
                         video: root.track-video;
                         other: root.track-other;
                         is-video: root.track-is-video;
@@ -15886,56 +16155,88 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                 padding-left: 20px;
                 padding-right: 20px;
-                spacing: 16px;
                 // A few lines from where the song is, straight on the panel.
-                // Opens the lyrics.
-                if root.has-track && root.lyrics-state == 2 && root.lyrics-preview.length > 0: Rectangle {
-                    height: 150px;
-                    // Every line, wrapped, in a window that scrolls so the
-                    // line being sung sits at its top.
-                    preview-window := Rectangle {
-                        clip: true;
-                        VerticalLayout {
-                            y: -root.preview-offset;
-                            width: parent.width;
-                            height: self.preferred-height;
-                            spacing: 8px;
-                            for line[i] in root.lyrics-preview: Text {
-                                property <bool> current: i == max(0, root.lyrics-line);
-                                // How far down the window the line ends.
-                                property <length> bottom: self.y - root.preview-offset + self.height;
-                                changed current => {
-                                    if self.current {
-                                        root.preview-offset = self.y;
-                                    }
-                                }
-                                // Re-wrapped to a new width, it moves: the window follows.
-                                changed y => {
-                                    if self.current {
-                                        root.preview-offset = self.y;
-                                    }
-                                }
-                                init => {
-                                    if self.current {
-                                        root.preview-offset = self.y;
-                                    }
-                                }
-                                text: line;
-                                wrap: word-wrap;
-                                color: !root.lyrics-synced || i == root.lyrics-line ? Theme.text : Theme.text.with-alpha(0.5);
-                                animate color { duration: 300ms; }
-                                // Lines fade out as they reach the bottom.
-                                opacity: clamp(1 - (self.bottom - (preview-window.height - 30px)) / 50px, 0.15, 1);
-                                font-size: 18px;
-                                font-weight: 700;
-                            }
+                // Opens the lyrics. Their room, with the gap under it, eases
+                // open and closed, sliding the cards; it stays while the next
+                // song's lyrics load.
+                lyrics-room := Rectangle {
+                    property <bool> ready: root.has-track && root.lyrics-state == 2 && root.lyrics-preview.length > 0;
+                    property <bool> loading: root.has-track && root.lyrics-state == 1;
+                    property <bool> open;
+                    // The panel is made afresh each time it opens or is
+                    // peeked at: lyrics already there are simply there, and
+                    // only a change slides.
+                    property <bool> slides;
+                    function settle() {
+                        if !self.loading {
+                            self.open = self.ready;
                         }
                     }
-                    TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => { root.show-panel(2); }
+                    init => { self.settle(); }
+                    changed ready => { self.slides = true; self.settle(); }
+                    changed loading => { self.slides = true; self.settle(); }
+                    property <float> shown: self.open ? 1 : 0;
+                    animate shown { duration: self.slides ? 320ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    height: 166px * self.shown;
+                    opacity: self.shown;
+                    clip: true;
+                    for k in (self.loading && self.open ? 4 : 0): Bone {
+                        x: 0;
+                        y: 4px + k * 30px;
+                        width: parent.width * (mod(k, 2) == 0 ? 0.6 : 0.4);
+                        height: 16px;
+                    }
+                    if self.ready: Rectangle {
+                        y: 0;
+                        height: 150px;
+                        // Every line, wrapped, in a window that scrolls so the
+                        // line being sung sits at its top.
+                        preview-window := Rectangle {
+                            clip: true;
+                            VerticalLayout {
+                                y: -root.preview-offset;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                spacing: 8px;
+                                for line[i] in root.lyrics-preview: Text {
+                                    property <bool> current: i == max(0, root.lyrics-line);
+                                    // How far down the window the line ends.
+                                    property <length> bottom: self.y - root.preview-offset + self.height;
+                                    changed current => {
+                                        if self.current {
+                                            root.preview-offset = self.y;
+                                        }
+                                    }
+                                    // Re-wrapped to a new width, it moves: the window follows.
+                                    changed y => {
+                                        if self.current {
+                                            root.preview-offset = self.y;
+                                        }
+                                    }
+                                    init => {
+                                        if self.current {
+                                            root.preview-offset = self.y;
+                                        }
+                                    }
+                                    text: line;
+                                    wrap: word-wrap;
+                                    color: !root.lyrics-synced || i == root.lyrics-line ? Theme.text : Theme.text.with-alpha(0.5);
+                                    animate color { duration: 300ms; }
+                                    // Lines fade out as they reach the bottom.
+                                    opacity: clamp(1 - (self.bottom - (preview-window.height - 30px)) / 50px, 0.15, 1);
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: Scroll.active ? default : pointer;
+                            clicked => { root.show-panel(2); }
+                        }
                     }
                 }
+                VerticalLayout {
+                spacing: 16px;
                 if root.has-track && (root.up-next.length > 1 || root.up-next-loading): Rectangle {
                     height: 112px;
                     border-radius: 12px;
@@ -15962,6 +16263,11 @@ export component AppWindow inherits Window {
                         y: 42px;
                         width: parent.width - 2 * Edge.row;
                     }
+                }
+                if root.has-track && root.artist-about.shown: ArtistAboutCard {
+                    data: root.artist-about;
+                    open(id) => { root.open-browse(id); }
+                    follow => { root.toggle-follow-about(); }
                 }
                 // Who made the song: people with their pictures when Spotify
                 // knows it, else YouTube Music's own credits as text.
@@ -16086,6 +16392,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 }
+                }
             }
         }
         // Dark at the top so the heading reads on any cover. It stays with
@@ -16102,24 +16409,22 @@ export component AppWindow inherits Window {
         }
         // Drawn over the cover, so it comes after it. Moves over for the hide
         // button while the panel is hovered.
-        if root.sheet-t < 1: Text {
+        if root.sheet-t < 1: PanelTitle {
             x: 20px + 32px * min(1, root.np-head-t * 2);
             y: 14px;
-            height: 32px;
             opacity: root.expand-t > 0 ? 0 : 1;
-            text: "Now playing";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 700;
-            vertical-alignment: center;
+            text: Now.from-name != "" ? Now.from-name : "Now playing";
+            browse: Now.from-page;
+            most: root.panel-width - self.x - 20px;
+            open(b) => { root.open-browse(b); }
         }
         // Hides Now playing, back to the rail. Only while the panel is
         // hovered, as in other players.
         if root.sheet-t < 1 && root.np-head-t > 0.5: IconButton {
             x: 10px;
             y: 12px;
-            icon: Icons.sidebar-simple;
-            tone: IconTone.idle;
+            shape: Shapes.fold-right;
+            cut-out: true;
             tip: "Hide Now playing view";
             opacity: root.expand-t > 0 ? 0 : max(0, root.np-head-t * 2 - 1);
             clicked => { root.show-panel(3); }
@@ -16141,38 +16446,23 @@ export component AppWindow inherits Window {
             Wash { source: root.track-backdrop; on: root.performance-choice == 0; canvas-width: root.width; canvas-height: root.height; }
         }
 
-        if root.queue-t > 0: Text {
+        if root.queue-t > 0: PanelTitle {
             x: 20px;
             y: 14px + root.panel-rise(root.queue-t);
-            height: 32px;
             opacity: root.queue-t;
             text: "Queue";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 700;
-            vertical-alignment: center;
         }
-        if root.lyrics-t > 0: Text {
+        if root.lyrics-t > 0: PanelTitle {
             x: 20px;
             y: 14px + root.panel-rise(root.lyrics-t);
-            height: 32px;
             opacity: root.lyrics-t;
             text: "Lyrics";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 700;
-            vertical-alignment: center;
         }
-        if root.cast-t > 0: Text {
+        if root.cast-t > 0: PanelTitle {
             x: 20px;
             y: 14px + root.panel-rise(root.cast-t);
-            height: 32px;
             opacity: root.cast-t;
             text: "Devices";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 700;
-            vertical-alignment: center;
         }
         // Queue, Lyrics and Devices (and the mix editor) go back to Now
         // playing, which shows the lyrics too.
@@ -16189,6 +16479,7 @@ export component AppWindow inherits Window {
             y: 12px + root.panel-rise(root.queue-t);
             opacity: root.queue-t;
             icon: Icons.users-three;
+            tone: IconTone.idle;
             tip: "Party";
             clicked => {
                 root.party-joining = false;
@@ -16385,15 +16676,10 @@ export component AppWindow inherits Window {
             width: root.panel-width;
             height: parent.height;
             opacity: root.party-t;
-            Text {
+            PanelTitle {
                 x: 20px;
                 y: 14px + root.panel-rise(root.party-t);
-                height: 32px;
                 text: root.party-joining ? "Join a Party" : "Party";
-                color: Theme.text;
-                font-size: 20px;
-                font-weight: 700;
-                vertical-alignment: center;
             }
             CloseButton {
                 x: parent.width - self.width - 14px;
@@ -16859,15 +17145,10 @@ export component AppWindow inherits Window {
             width: root.panel-width;
             height: parent.height;
             opacity: root.friends-t;
-            Text {
+            PanelTitle {
                 x: 20px;
                 y: 14px + root.panel-rise(root.friends-t);
-                height: 32px;
                 text: root.friends-adding ? "Add friends" : "Friend activity";
-                color: Theme.text;
-                font-size: 20px;
-                font-weight: 700;
-                vertical-alignment: center;
             }
             if root.friends-state == 3 && !root.friends-adding: PillButton {
                 x: parent.width - self.width - 14px - 36px - 8px;
@@ -17360,8 +17641,8 @@ export component AppWindow inherits Window {
                         Rectangle {
                             horizontal-stretch: 1;
                         }
-                        // Undo and redo, as Spotify's, greyed when there is
-                        // nothing to go back or forward to.
+                        // Undo and redo, greyed when there is nothing to go
+                        // back or forward to.
                         VerticalLayout {
                             alignment: center;
                             IconButton {
@@ -17418,16 +17699,22 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        // Over the whole window and back, as Spotify's.
+                        // Over the whole window and back. Beside the expanded
+                        // Now playing, that closes first to make the room.
                         VerticalLayout {
                             alignment: center;
                             IconButton {
                                 width: 32px;
                                 height: 32px;
-                                icon: root.mix-full ? Icons.collapse : Icons.expand;
+                                icon: root.mix-grown ? Icons.collapse : Icons.expand;
                                 tone: IconTone.idle;
-                                tip: root.mix-full ? "Exit full screen" : "Full screen";
-                                clicked => { root.mix-full = !root.mix-full; }
+                                tip: root.mix-grown ? "Exit full screen" : "Full screen";
+                                clicked => {
+                                    if !root.mix-grown && root.np-shown {
+                                        root.np-expanded = false;
+                                    }
+                                    root.mix-full = !root.mix-grown;
+                                }
                             }
                         }
                         // As tall as the buttons, and centred on the same line.
@@ -17869,7 +18156,7 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                            // Their width, but narrower (down to 8 pixels
+                            // Sharing the row evenly, but narrower (down to 8 pixels
                             // each side) where the panel is too narrow for
                             // all of them, rather than running off its edge.
                             for name[i] in root.mix-presets: Rectangle {
@@ -17877,8 +18164,7 @@ export component AppWindow inherits Window {
                                 height: 36px;
                                 min-width: self.content + 16px;
                                 preferred-width: self.content + 24px;
-                                max-width: root.mix-full ? 100000px : self.content + 24px;
-                                horizontal-stretch: root.mix-full ? 1 : 0;
+                                horizontal-stretch: 1;
                                 border-radius: 10px;
                                 background: i == root.mix-preset ? #f0f0f3 : (preset-touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
                                 animate background { duration: Fade.hover; }
@@ -17907,7 +18193,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     // In the panel, one under another.
-                    if !root.mix-full: VerticalLayout {
+                    if !root.mix-grown: VerticalLayout {
                         spacing: 14px;
                         MixChoice {
                             key: 0;
@@ -17969,8 +18255,8 @@ export component AppWindow inherits Window {
                             toggled => { root.mix-key-lock-toggled(); }
                         }
                     }
-                    // Full screen, three across, as Spotify's.
-                    if root.mix-full: GridLayout {
+                    // Full screen, three across.
+                    if root.mix-grown: GridLayout {
                         spacing: 10px;
                         Row {
                             MixChoice {
@@ -18286,16 +18572,12 @@ export component AppWindow inherits Window {
             }
         }
         // The panel's heading and Add to playlist fade as it leaves.
-        Text {
+        PanelTitle {
             x: root.panel-x + 20px + 32px * min(1, root.np-head-t * 2);
             y: top-bar + 14px;
-            height: 32px;
             opacity: 1 - parent.t;
-            text: "Now playing";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 700;
-            vertical-alignment: center;
+            text: Now.from-name != "" ? Now.from-name : "Now playing";
+            most: root.panel-width - 52px;
         }
         Rectangle {
             x: root.panel-x + panel-width - 52px;
@@ -18410,13 +18692,15 @@ export component AppWindow inherits Window {
 
     // Now playing's Expand / Collapse and More, one of each for the panel and
     // the expanded view: the same spot in both, so hover has nothing to hand
-    // over. Quiet on the panel until the mouse is near it.
+    // over. On the panel they show while the mouse is over it.
     if root.expand-t > 0 || (root.sheet-t < 1 && (root.panel-t > 0 || root.peek-t > 0)): Rectangle {
         property <length> right: root.expand-t > 0 ? root.wide-x + root.wide-width : root.panel-x + panel-width;
         x: self.right - 88px;
         y: top-bar + 12px;
         width: 76px;
         height: 36px;
+        opacity: root.np-expanded || root.panel-hovered ? 1 : 0;
+        animate opacity { duration: Fade.hover; }
         // The playing song's menu, as a right click on the player bar gives.
         IconButton {
             x: 0;
@@ -18425,10 +18709,7 @@ export component AppWindow inherits Window {
             // Only the fill weight has the dots.
             fill: true;
             tip: "More";
-            tone: root.np-expanded ? IconTone.idle : IconTone.strong;
             follow-pointer: true;
-            opacity: root.np-expanded || (root.panel-hovered && self.hovered) ? 1 : root.panel-hovered ? 0.7 : 0;
-            animate opacity { duration: Fade.hover; }
             clicked => { root.show-menu(2, 0, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
         IconButton {
@@ -18436,10 +18717,7 @@ export component AppWindow inherits Window {
             y: 0;
             icon: root.np-expanded ? Icons.collapse : Icons.expand;
             tip: root.np-expanded ? "Collapse" : "Expand";
-            tone: root.np-expanded ? IconTone.idle : IconTone.strong;
             follow-pointer: true;
-            opacity: root.np-expanded || (root.panel-hovered && self.hovered) ? 1 : root.panel-hovered ? 0.7 : 0;
-            animate opacity { duration: Fade.hover; }
             clicked => { root.np-expanded = !root.np-expanded; }
         }
     }
@@ -18468,6 +18746,10 @@ export component AppWindow inherits Window {
             alignment: start;
             padding-top: 8px;
             padding-bottom: 160px;
+            // One song's lyrics fade out, then the next's fade in.
+            property <float> shown: root.lyrics-leaving ? 0 : 1;
+            animate shown { duration: 300ms; easing: ease-in-out; }
+            opacity: self.shown;
             if root.lyrics-state == 1: HorizontalLayout {
                 padding-left: 20px;
                 padding-right: 40px;
@@ -18498,29 +18780,25 @@ export component AppWindow inherits Window {
                     : row.line == root.lyrics-line
                         || (row.syllables.length > 0 && root.lyrics-time >= row.start && root.lyrics-time < row.end));
                 property <int> distance: abs(row.line - root.lyrics-line);
-                // Puts this row a third of the way down the view, from where
-                // the layout really has it.
-                function bring-in() {
-                    // On a whole pixel, so lines at rest are sharp.
-                    root.follow-lyrics(1px * round(clamp(self.y - lyrics-view.height * 0.2, 0px, max(0px, lines.preferred-height - lyrics-view.height)) / 1px));
-                }
+                // Which row the view can be pinned to: a line's first, or the
+                // dots in the wait after it.
+                property <int> pin: row.line * 2 + (row.kind == 2 ? 1 : 0);
                 changed active => {
                     if self.active && row.first {
-                        self.bring-in();
+                        root.follow-lyrics(self.pin, self.y);
                     }
                 }
-                // Lines re-broken for a new width move it: the view follows.
-                // Not for a few pixels: each new target restarts the rows'
-                // delays, and the slide stalled halfway.
+                // The row the view is pinned to moving takes the view with
+                // it, though never above the top of the lyrics.
                 changed y => {
-                    if self.active && row.first
-                        && abs(clamp(self.y - lyrics-view.height * 0.2, 0px, max(0px, lines.preferred-height - lyrics-view.height)) - root.lyrics-scroll) > 6px {
-                        self.bring-in();
+                    if row.first && self.pin == root.lyrics-pinned {
+                        root.lyrics-drift = max(-root.lyrics-scroll, root.lyrics-drift + self.y - root.lyrics-pinned-y);
+                        root.lyrics-pinned-y = self.y;
                     }
                 }
                 init => {
                     if self.active && row.first {
-                        self.bring-in();
+                        root.follow-lyrics(self.pin, self.y);
                     }
                 }
                 // This row's own copy of the scroll. Lines below the sung one
@@ -18529,7 +18807,7 @@ export component AppWindow inherits Window {
                 // How far behind the view the row still is.
                 property <length> slip: root.lyrics-free ? 0px : (root.lyrics-scroll - self.shift) * root.lyrics-near;
                 property <length> scrolled: -lyrics-view.content-y - self.slip;
-                // Apple Music's ripple, as AMLL measures it. Each line rides
+                // The ripple, as AMLL measures it. Each line rides
                 // a spring (mass 0.9, stiffness about 190, damping its root
                 // times 2.2), drawn here as the curve that fits it to within
                 // 1%. The wave starts at the top of the view, not at the sung
@@ -18537,11 +18815,9 @@ export component AppWindow inherits Window {
                 // under it 50 ms after the last, the step shrinking by 5% a
                 // line from the sung one down. Moving back up, it runs from the
                 // bottom, so no line overtakes the one it moves towards.
-                property <int> rel: root.lyrics-back ? root.lyrics-line - row.line : row.line - root.lyrics-line;
                 animate shift {
                     duration: root.lyrics-free ? 0ms : 800ms;
-                    delay: root.lyrics-free || self.rel < 0 ? 0ms
-                        : 50ms + 1050ms * (1 - pow(1 / 1.05, self.rel));
+                    delay: root.lyrics-wait(row.line);
                     easing: cubic-bezier(0.228, 0.481, 0.069, 1.05);
                 }
                 // Lines fade with distance from the one being sung.
@@ -18553,12 +18829,16 @@ export component AppWindow inherits Window {
                 // Where the row is in the view, scrolled by hand or not.
                 property <length> top: self.y - self.scrolled;
                 property <length> half: max(1px, self.height / 2);
-                property <float> edge: clamp((self.top + self.half) / (self.half + min(28px, self.scrolled)), 0, 1)
+                property <float> edge: clamp((self.top + self.half) / (self.half + clamp(self.scrolled, 0px, 28px)), 0, 1)
                     * clamp((lyrics-view.height - self.top - self.height + self.half) / (self.half + 28px), 0, 1);
                 // Synced lines go out of focus with distance from the one
                 // being sung: 0 sharp, 1 a little, 2 a lot.
                 property <float> blur: root.lyrics-synced && !root.lyrics-free && (row.kind == 0 || row.kind == 4) && distance > 1 ? min(2, 0.6 * (distance - 1)) : 0;
                 animate blur { duration: 400ms; easing: ease-out; }
+                // Drawn word by word: the sung line, and a line next to it
+                // once its blur has eased away (words can't blur). The rest
+                // draw whole, so they can blur.
+                property <bool> words: row.syllables.length > 0 && (distance == 0 || (distance == 1 && self.blur == 0));
                 // The sung line grows. Scaled as it is drawn: a font size or
                 // a height changing each frame laid every line out again.
                 property <float> grow: active && row.kind == 0 ? root.lyrics-grow : 1;
@@ -18603,6 +18883,7 @@ export component AppWindow inherits Window {
                     opacity: self.shown * 0.85 * lyric-row.edge;
                     transform-rotation: 0.01deg;
                     for syllable in row.syllables: SyllableView {
+                        space: root.lyrics-space;
                         syllable: syllable;
                         time: root.lyrics-time;
                         active: lyric-row.active;
@@ -18619,13 +18900,12 @@ export component AppWindow inherits Window {
                     };
                     // Drawn between pixels as it slides.
                     transform-rotation: 0.01deg;
-                    // Word by word timing shows only on the sung line. The
-                    // rest draw whole, so they can blur.
-                    if row.syllables.length > 0 && lyric-row.distance == 0: HorizontalLayout {
+                    if lyric-row.words: HorizontalLayout {
                         alignment: lyric-row.lay;
                         padding-left: 20px;
                         padding-right: 20px;
                         for syllable in row.syllables: SyllableView {
+                            space: root.lyrics-space;
                             syllable: syllable;
                             time: root.lyrics-time;
                             active: lyric-row.active;
@@ -18636,7 +18916,7 @@ export component AppWindow inherits Window {
                             unsung: 0.4 / max(0.4, lyric-row.fade);
                         }
                     }
-                    if row.syllables.length == 0 || lyric-row.distance > 0: BlurText {
+                    if !lyric-row.words: BlurText {
                         x: 20px;
                         width: parent.width - 40px;
                         height: 100%;
@@ -18688,6 +18968,7 @@ export component AppWindow inherits Window {
                     padding-left: 20px;
                     padding-right: 20px;
                     for syllable in row.syllables: SyllableHit {
+                        space: root.lyrics-space;
                         syllable: syllable;
                         font-size: root.lyrics-font * (lyric-row.active ? root.lyrics-grow : 1);
                         clicked => { root.lyrics-seek(syllable.word-start); }
@@ -18696,12 +18977,11 @@ export component AppWindow inherits Window {
             }
             if root.lyrics-state == 2: Rectangle {
                 height: 44px;
-                // As a row far under the sung line: a beat after the rest, or
-                // first when the wave runs from the bottom.
+                // As the row after the last line.
                 property <length> shift: root.lyrics-scroll;
                 animate shift {
                     duration: root.lyrics-free ? 0ms : 800ms;
-                    delay: root.lyrics-free || root.lyrics-back ? 0ms : 1100ms;
+                    delay: root.lyrics-wait(root.lyrics.length > 0 ? root.lyrics[root.lyrics.length - 1].line + 1 : 0);
                     easing: cubic-bezier(0.228, 0.481, 0.069, 1.05);
                 }
                 Text {
@@ -21942,6 +22222,7 @@ export component AppWindow inherits Window {
                 transform-rotation: 0.01deg;
                 visible: self.opacity > 0;
                 for syllable in root.lyrics-sung: SyllableView {
+                    space: root.lyrics-space;
                     syllable: syllable;
                     time: root.lyrics-time;
                     active: true;

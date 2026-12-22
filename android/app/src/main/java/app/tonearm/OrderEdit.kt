@@ -38,7 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.MutableSharedFlow
 import uniffi.tonearm_android.Item
+import uniffi.tonearm_android.OrderHistory
 import uniffi.tonearm_android.ReorderDrag
+import uniffi.tonearm_android.orderHistoryChanged
+import uniffi.tonearm_android.orderHistoryStep
 import uniffi.tonearm_android.reorderState
 import kotlin.math.roundToInt
 
@@ -61,12 +64,29 @@ private const val KEY = "order-"
  * [songs] are the page's songs in its order.
  */
 class OrderEdit(val songs: List<Item>) {
-    val drags = mutableStateListOf<ReorderDrag>()
-    val state by derivedStateOf { reorderState(songs.size.toUInt(), drags.toList()) }
+    var drags by mutableStateOf(emptyList<ReorderDrag>())
+        private set
+    /** Undo and redo, the core's as the desktop's. */
+    var history by mutableStateOf(OrderHistory(emptyList(), emptyList()))
+        private set
+    val state by derivedStateOf { reorderState(songs.size.toUInt(), drags) }
     val drag = RowDrag()
     var saving by mutableStateOf(false)
     val moved get() = state.moved.toInt()
     fun shown(): List<Item> = state.order.map { songs[it.toInt()] }
+
+    /** The song at place [from] dropped at [to]. */
+    fun dragged(from: Int, to: Int) {
+        history = orderHistoryChanged(history, drags)
+        drags = drags + ReorderDrag(from.toUInt(), to.toUInt())
+    }
+
+    /** Undo ([back]) or Redo. */
+    fun step(back: Boolean) {
+        val step = orderHistoryStep(history, drags, back) ?: return
+        history = step.history
+        drags = step.drags
+    }
 
     /** A visible item's place among the songs, or -1 for anything else. */
     fun place(info: LazyListItemInfo): Int {
@@ -82,7 +102,7 @@ fun Modifier.orderDrag(edit: OrderEdit?, list: LazyListState): Modifier {
     if (edit == null) return this
     val rowPx = with(LocalDensity.current) { ORDER_ROW.toPx() }
     return rowDrag(edit.drag, list, rowPx, edit.songs.size, enabled = !edit.saving, place = edit::place) { a, b ->
-        edit.drags.add(ReorderDrag(a.toUInt(), b.toUInt()))
+        edit.dragged(a, b)
     }
 }
 
@@ -137,13 +157,11 @@ fun OrderBar(edit: OrderEdit, bottom: Dp, modifier: Modifier = Modifier, onDisca
                 fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1,
             )
         }
-        val canUndo = edit.drags.isNotEmpty() && !edit.saving
-        Box(
-            Modifier.size(44.dp).clip(Tonearm.iconShape)
-                .clickable(enabled = canUndo) { edit.drags.removeAt(edit.drags.lastIndex) }
-                .alpha(if (canUndo) 1f else 0.35f),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.undo, role = IconRole.Control) }
+        UndoRedo(
+            canUndo = edit.history.past.isNotEmpty() && !edit.saving,
+            canRedo = edit.history.undone.isNotEmpty() && !edit.saving,
+            step = edit::step,
+        )
         Spacer(Modifier.width(4.dp))
         PillButton(if (edit.moved == 0) "Close" else "Discard", modifier = Modifier.alpha(if (edit.saving) 0.35f else 1f)) {
             if (!edit.saving) onDiscard()

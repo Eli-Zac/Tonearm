@@ -1384,8 +1384,10 @@ struct Shared {
     /// Set from outside to stop the download, as for a song fetched ahead
     /// that is no longer next.
     stop: Option<Arc<AtomicBool>>,
-    /// Where the file is, for a stretch fetched on a seek.
-    source: Option<(String, Vec<(String, String)>)>,
+    /// The link the file comes from, and its headers: the download in
+    /// order and a stretch fetched on a seek both use it, so a fresh link
+    /// either one gets serves the other too.
+    link: Mutex<Option<Link>>,
     /// Where the reader is in the file, so the download in order waits
     /// while the song plays from a stretch past it.
     reading: std::sync::atomic::AtomicU64,
@@ -1393,9 +1395,28 @@ struct Shared {
     ahead_ids: std::sync::atomic::AtomicU64,
 }
 
+type Link = (String, Vec<(String, String)>);
+
 impl Shared {
     fn stopped(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst) || self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
+    }
+
+    fn link(&self) -> Option<Link> {
+        self.link.lock().unwrap().clone()
+    }
+
+    /// A link in place of `stale`, which YouTube stopped serving partway.
+    /// Held locked while it is found, so when both fetches are refused only
+    /// one asks; the other is handed what it found.
+    fn relink(&self, stale: &str) -> Option<Link> {
+        let mut link = self.link.lock().unwrap();
+        if link.as_ref().is_some_and(|(url, _)| url != stale) {
+            return link.clone();
+        }
+        let fresh = crate::resolver::relink(stale)?;
+        *link = Some((fresh.url, fresh.headers));
+        link.clone()
     }
 }
 
@@ -1457,7 +1478,7 @@ impl HttpSource {
             // gone from the home network (out the door mid song), it fails,
             // and plays on from where it got to as streamed.
             patient: !crate::library_share::is_home(&url),
-            source: Some((url.clone(), headers.clone())),
+            link: Mutex::new(Some((url.clone(), headers.clone()))),
             ..Shared::default()
         });
         let worker = shared.clone();
@@ -1527,12 +1548,24 @@ impl HttpSource {
     }
 }
 
+/// A request for `range` of the file at `url`, with its headers.
+fn ranged(http: &ureq::Agent, url: &str, headers: &[(String, String)], range: &str) -> ureq::Request {
+    let mut request = http.get(url).set("Range", range);
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("User-Agent")) {
+        request = request.set("User-Agent", crate::innertube::USER_AGENT);
+    }
+    for (key, value) in headers {
+        request = request.set(key, value);
+    }
+    request
+}
+
 /// Fetches in ranged chunks. YouTube throttles one long request hard but
 /// serves short ranges at full speed.
 fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<(), String> {
     let http = crate::innertube::agent(Duration::from_secs(20));
     let mut short = 0;
-    let (mut url, mut headers) = (url.to_string(), headers.to_vec());
+    shared.link.lock().unwrap().get_or_insert_with(|| (url.to_string(), headers.to_vec()));
     // A link YouTube stops serving partway (often at its first megabyte) is
     // swapped for a fresh one, from another client, and the song carries on
     // from the same byte. A few times at most, so a song YouTube won't play
@@ -1559,17 +1592,8 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         // where to carry on, after a dropped connection too.
         let offset = shared.buffer.lock().unwrap().data.len() as u64;
         let range = format!("bytes={offset}-{}", offset + CHUNK - 1);
-        let mut request = http.get(&url).set("Range", &range);
-        if !headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("User-Agent"))
-        {
-            request = request.set("User-Agent", crate::innertube::USER_AGENT);
-        }
-        for (key, value) in &headers {
-            request = request.set(key, value);
-        }
-        let response = match request.call() {
+        let Some((url, headers)) = shared.link() else { return Ok(()) };
+        let response = match ranged(&http, &url, &headers, &range).call() {
             Ok(r) => r,
             // Past the end only when what is held reaches the song's length;
             // short of it the server is wrong, and ending here would end the
@@ -1597,9 +1621,8 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
                 note(&format!("audio download: {e} at {offset} bytes"));
                 if refused && offset > 0 && relinks < RELINKS && !shared.stopped() {
                     relinks += 1;
-                    if let Some(fresh) = crate::resolver::relink(&url) {
+                    if shared.relink(&url).is_some() {
                         note(&format!("audio download: carrying on from {offset} bytes with a fresh link"));
-                        (url, headers) = (fresh.url, fresh.headers);
                         continue;
                     }
                 }
@@ -1703,7 +1726,6 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
 /// another seek has asked for a stretch of its own, or until the download in
 /// order has met it and taken it over.
 fn download_ahead(shared: &Shared, id: u64, start: u64) {
-    let Some((url, headers)) = &shared.source else { return };
     let http = crate::innertube::agent(Duration::from_secs(20));
     // Gives the stretch up: the seek then waits for the download in order,
     // as it did before.
@@ -1717,6 +1739,7 @@ fn download_ahead(shared: &Shared, id: u64, start: u64) {
     };
     let mut at = start;
     let mut failures = 0;
+    let mut relinks = 0;
     loop {
         if shared.stopped() {
             return;
@@ -1733,17 +1756,15 @@ fn download_ahead(shared: &Shared, id: u64, start: u64) {
             }
         }
         let range = format!("bytes={at}-{}", at + CHUNK - 1);
-        let mut request = http.get(url).set("Range", &range);
-        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("User-Agent")) {
-            request = request.set("User-Agent", crate::innertube::USER_AGENT);
-        }
-        for (key, value) in headers {
-            request = request.set(key, value);
-        }
-        let response = match request.call() {
+        let Some((url, headers)) = shared.link() else { return give_up() };
+        let response = match ranged(&http, &url, &headers, &range).call() {
             // Only a ranged answer is from where it was asked for.
             Ok(r) if r.status() == 206 => r,
             Ok(_) => return give_up(),
+            Err(ureq::Error::Status(403, _)) if relinks < RELINKS && shared.relink(&url).is_some() => {
+                relinks += 1;
+                continue;
+            }
             Err(_) if failures < 3 => {
                 failures += 1;
                 std::thread::sleep(Duration::from_secs(1));

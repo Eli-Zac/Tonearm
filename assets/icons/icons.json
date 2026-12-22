@@ -353,14 +353,6 @@
       ]
     },
     {
-      "name": "sidebar-simple",
-      "code": "ec24",
-      "weights": [
-        "regular"
-      ],
-      "note": "a panel with its side divided off: Hide Now playing view"
-    },
-    {
       "name": "share-network",
       "code": "e408",
       "weights": [
@@ -705,6 +697,21 @@
       "box": 24,
       "note": "the two sliders alone, their tracks at the icon font's line weight (1.5 of 24) as the icons beside it, each running into its tab with a gap under it: a page's Mix button",
       "path": "M 7 3.75 A 0.75 0.75 0 0 1 8.5 3.75 L 8.5 12 L 7 12 Z M 5 12 L 10.5 12 A 0.75 0.75 0 0 1 11.25 12.75 L 11.25 14.5 A 0.75 0.75 0 0 1 10.5 15.25 L 5 15.25 A 0.75 0.75 0 0 1 4.25 14.5 L 4.25 12.75 A 0.75 0.75 0 0 1 5 12 Z M 7 17.25 L 8.5 17.25 L 8.5 20.25 A 0.75 0.75 0 0 1 7 20.25 Z M 15.5 3.75 A 0.75 0.75 0 0 1 17 3.75 L 17 6.75 L 15.5 6.75 Z M 13.5 6.75 L 19 6.75 A 0.75 0.75 0 0 1 19.75 7.5 L 19.75 9.25 A 0.75 0.75 0 0 1 19 10 L 13.5 10 A 0.75 0.75 0 0 1 12.75 9.25 L 12.75 7.5 A 0.75 0.75 0 0 1 13.5 6.75 Z M 15.5 12 L 17 12 L 17 20.25 A 0.75 0.75 0 0 1 15.5 20.25 Z"
+    },
+    "fold-left": {
+      "box": 24,
+      "note": "a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: the side menu folding to the left",
+      "path": "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 8.25 3.75 L 9.75 3.75 L 9.75 20.25 L 8.25 20.25 Z M 16.27 8.47 L 17.33 9.53 L 14.86 12 L 17.33 14.47 L 16.27 15.53 L 12.74 12 Z"
+    },
+    "open-left": {
+      "box": 24,
+      "note": "a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: the folded side menu opening out",
+      "path": "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 8.25 3.75 L 9.75 3.75 L 9.75 20.25 L 8.25 20.25 Z M 13.73 8.47 L 17.26 12 L 13.73 15.53 L 12.67 14.47 L 15.14 12 L 12.67 9.53 Z"
+    },
+    "fold-right": {
+      "box": 24,
+      "note": "a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: Hide Now playing view, its panel going to the right",
+      "path": "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 14.25 3.75 L 15.75 3.75 L 15.75 20.25 L 14.25 20.25 Z M 7.73 8.47 L 11.26 12 L 7.73 15.53 L 6.67 14.47 L 9.14 12 L 6.67 9.53 Z"
     }
   }
 }

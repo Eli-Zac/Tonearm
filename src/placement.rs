@@ -2,7 +2,7 @@
 //! was maximised. Put back as the window first appears, unless the screen it
 //! was on is gone.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -13,25 +13,51 @@ const NAME: &str = "window-place";
 
 thread_local! {
     static RESTORED: Cell<bool> = const { Cell::new(false) };
+    /// The place saved, and the one seen at the last look.
+    static SAVED: RefCell<String> = const { RefCell::new(String::new()) };
+    static SEEN: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Keeps where the window is now. Full screen, the place it came from.
+/// Keeps where the window is now.
 pub fn save(window: &slint::Window) {
-    let Some(hwnd) = crate::taskbar::hwnd_of(window) else { return };
+    if let Some(place) = place_of(window) {
+        keep(place);
+    }
+}
+
+/// Keeps a new place once the window has come to rest there: looked at now
+/// and then, so an app that is killed rather than closed is remembered too.
+pub fn save_settled(window: &slint::Window) {
+    if !RESTORED.get() {
+        return;
+    }
+    let Some(place) = place_of(window) else { return };
+    if SEEN.replace(place.clone()) == place {
+        keep(place);
+    }
+}
+
+fn keep(place: String) {
+    if SAVED.with_borrow(|saved| *saved != place) && tonearm_core::store::save(NAME, &place).is_ok() {
+        SAVED.set(place);
+    }
+}
+
+/// Where the window is, as it is saved. Full screen, the place it came from.
+fn place_of(window: &slint::Window) -> Option<String> {
+    let hwnd = crate::taskbar::hwnd_of(window)?;
     let placed = match crate::fullscreen::placement_before() {
         Some(placed) => placed,
         None => {
             let mut placed = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-            if unsafe { GetWindowPlacement(hwnd, &mut placed) }.is_err() {
-                return;
-            }
+            unsafe { GetWindowPlacement(hwnd, &mut placed) }.ok()?;
             placed
         }
     };
     // Minimised, it comes back as it was before.
     let maximised = placed.showCmd == SW_SHOWMAXIMIZED.0 as u32 || placed.flags.contains(WPF_RESTORETOMAXIMIZED);
     let r = placed.rcNormalPosition;
-    let _ = tonearm_core::store::save(NAME, &format!("{} {} {} {} {}", r.left, r.top, r.right, r.bottom, u8::from(maximised)));
+    Some(format!("{} {} {} {} {}", r.left, r.top, r.right, r.bottom, u8::from(maximised)))
 }
 
 /// Puts the window back where it was left, once, as soon as it exists.

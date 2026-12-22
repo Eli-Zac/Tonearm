@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
@@ -374,40 +375,6 @@ fun Countdown(releaseAt: Long) {
         }
     }
 }
-
-/** Now playing's top line for a play started on the page `id` titled
- *  `title`, as Spotify writes it: "PLAYING FROM ALBUM" over its name. */
-fun playingFromPage(id: String, title: String): uniffi.tonearm_android.PlayingFrom? {
-    if (title.isBlank()) return null
-    val label = when {
-        id.startsWith("MPREb") || id.startsWith("OLAK") -> "PLAYING FROM ALBUM"
-        id.startsWith("UC") || id.startsWith("MPLAUC") -> "PLAYING FROM ARTIST"
-        id.startsWith("VL") || id.startsWith("PL") || id.startsWith("RD") ||
-            id.startsWith("spotify:") || id == "LM" -> "PLAYING FROM PLAYLIST"
-        else -> "PLAYING FROM"
-    }
-    return uniffi.tonearm_android.PlayingFrom(label, title, listKey(id))
-}
-
-/** Now playing's top line for a card played on its own: the album,
- *  artist or playlist, or a song's radio. */
-fun playingFromItem(item: Item): uniffi.tonearm_android.PlayingFrom? {
-    if (item.title.isBlank()) return null
-    val label = when (item.kind) {
-        ItemKind.ALBUM -> "PLAYING FROM ALBUM"
-        ItemKind.ARTIST -> "PLAYING FROM ARTIST"
-        ItemKind.PLAYLIST -> "PLAYING FROM PLAYLIST"
-        ItemKind.SONG -> return uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "${item.title} Radio")
-        else -> if (item.videoId != null) {
-            return uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "${item.title} Radio")
-        } else "PLAYING FROM"
-    }
-    return uniffi.tonearm_android.PlayingFrom(label, item.title, listKey(item.browseId ?: item.playlistId))
-}
-
-/** Now playing's top line for a search's results. */
-fun playingFromSearch(words: String) =
-    uniffi.tonearm_android.PlayingFrom("PLAYING FROM SEARCH", "“$words” in Search")
 
 // ------------------------------------------------------------------ rows
 
@@ -2620,6 +2587,26 @@ fun PillButton(
     }
 }
 
+/** Undo and Redo, as every editor has them (the mix editor, Edit order),
+ *  greyed when there is nothing to go back or forward to. [step] is told
+ *  which way: back for Undo. */
+@Composable
+fun UndoRedo(canUndo: Boolean, canRedo: Boolean, step: (back: Boolean) -> Unit) {
+    for ((back, can) in listOf(true to canUndo, false to canRedo)) {
+        Box(
+            Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = can) { step(back) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (back) Icons.arrowUUpLeft else Icons.arrowUUpRight,
+                role = IconRole.Control,
+                tone = IconTone.Idle,
+                modifier = Modifier.alpha(if (can) 1f else 0.35f),
+            )
+        }
+    }
+}
+
 /** Developer accounts: how the Auto mix just heard was, in one tap
  *  (docs/automix-plan.md, step 3). Shown in Now playing, in place of its
  *  panel buttons, for 20 seconds after the mix ends. */
@@ -3589,31 +3576,6 @@ private fun WaveMark(color: Color) {
             drawLine(color, Offset(x, size.height / 2 - half), Offset(x, size.height / 2 + half), bar, StrokeCap.Round)
         }
     }
-}
-
-/**
- * A seek bar from 0 to 1: shows `value`, tells `onDrag` where the finger
- * is, and `onDone` when it lets go.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-internal fun SeekSlider(
-    value: Float,
-    colors: androidx.compose.material3.SliderColors,
-    modifier: Modifier = Modifier,
-    onDrag: (Float) -> Unit,
-    onDone: () -> Unit,
-) {
-    val state = remember { androidx.compose.material3.SliderState(value) }
-    LaunchedEffect(value) { state.value = value }
-    val done by rememberUpdatedState(onDone)
-    androidx.compose.material3.Slider(
-        state,
-        onValueChange = { state.value = it; onDrag(it) },
-        modifier = modifier,
-        onValueChangeFinished = { done() },
-        colors = colors,
-    )
 }
 
 /**

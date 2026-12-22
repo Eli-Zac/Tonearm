@@ -374,6 +374,9 @@ impl App {
     /// the functions this computer's own buttons call.
     pub(crate) fn carry_out_command(self: &Rc<Self>, command: Command) {
         let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
+        if matches!(command, Command::Next | Command::Previous | Command::Back | Command::PlayList { .. } | Command::PlayItem { .. }) {
+            self.change_by("another device or a Party guest");
+        }
         match command {
             Command::Play if !playing => self.toggle_play(),
             Command::Pause if playing => self.toggle_play(),
@@ -456,7 +459,7 @@ impl App {
             // transition's play button does here.
             Command::PlayList { items, index, start_ms, mix, transition, preview } => {
                 tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
-                let from = if mix || transition.is_some() { CONNECT_MIX_KEY.to_string() } else { String::new() };
+                let from = crate::PlayingFrom::keyed(if mix || transition.is_some() { CONNECT_MIX_KEY } else { "" });
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair, until a song outside it comes on.
                 let pair = items.get(index).and_then(|i| i.video_id.clone()).zip(items.get(index + 1).and_then(|i| i.video_id.clone()));
@@ -562,7 +565,7 @@ impl App {
                 ui.set_fade_art(ui.get_track_art());
                 ui.set_fade_has_art(ui.get_track_has_art());
             }
-            self.show_track(0);
+            self.change_by("showing another device's song").show_track(0);
             if let Some(seconds) = left {
                 self.ui.invoke_begin_crossfade(seconds);
             }
@@ -607,12 +610,12 @@ impl App {
         session.position = start_ms as f32 / 1000.0;
         session.volume = volume;
         let index = session.index;
-        self.apply_session(session);
+        self.apply_session(session, crate::PlayingFrom::default());
         if let Some(linked) = self.connect.borrow_mut().as_mut() {
             linked.link.took_over(hand.playing);
         }
         if hand.playing {
-            self.play_index(index);
+            self.change_by("moved here").play_index(index);
         }
         if !hand.from_name.is_empty() {
             self.toast(format!("Moved here from {}", hand.from_name));

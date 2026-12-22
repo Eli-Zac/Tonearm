@@ -40,7 +40,7 @@ pub(crate) struct Own {
     queue: tonearm_core::queue::Queue<Item>,
     /// Where in its song, in seconds.
     position: f32,
-    playing_from: String,
+    playing_from: crate::PlayingFrom,
 }
 
 /// The Party this computer is in.
@@ -794,7 +794,7 @@ impl App {
                     ui.set_fade_art(ui.get_track_art());
                     ui.set_fade_has_art(ui.get_track_has_art());
                 }
-                self.show_track(0);
+                self.change_by("showing the Party's song").show_track(0);
                 if let Some(seconds) = left {
                     self.ui.invoke_begin_crossfade(seconds);
                 }
@@ -850,8 +850,7 @@ impl App {
 
     /// The guest's own queue and song again, paused where they were.
     pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
-        *self.playing_from.borrow_mut() = own.playing_from;
-        self.playing_from_name.borrow_mut().clear();
+        self.keep_playing_from(own.playing_from);
         let index = own.queue.index();
         self.player.borrow_mut().queue = own.queue;
         self.rebuild_queue_model();
@@ -872,7 +871,7 @@ impl App {
             ui.set_playing(false);
             return;
         }
-        if let Some((item, _)) = self.show_track(index) {
+        if let Some((item, _)) = self.change_by("queue put back").show_track(index) {
             if let Some(id) = item.video_id {
                 self.show_resume_point(id, own.position);
             }

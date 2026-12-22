@@ -6,7 +6,7 @@
 //! which the phone shares.
 
 use crate::innertube::model::{Header, Item, Kind, PageKind};
-use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry};
+use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry, PlayingFrom};
 use tonearm_core::menu::{self as core_menu, artist_songs, collection_songs, is_collection};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -57,7 +57,7 @@ pub enum Action {
     /// Fetches an album or playlist, then plays or downloads its songs.
     Collection(Item, Then),
     /// Fetches an artist page and plays its shuffle, or its radio.
-    Artist(String, bool),
+    Artist(String, bool, PlayingFrom),
     /// A watch endpoint, such as the shuffle on the artist page open now.
     Endpoint(Item),
     PlayPage(bool),
@@ -313,8 +313,8 @@ impl App {
                 core_menu::Action::Browse(id) => Action::Browse(id),
                 core_menu::Action::FindAlbum => Action::FindAlbum(item.clone()),
                 core_menu::Action::SongRadio => Action::Radio(item.clone()),
-                core_menu::Action::ArtistRadio(id) => Action::Artist(id, false),
-                core_menu::Action::ArtistShuffle(id) => Action::Artist(id, true),
+                core_menu::Action::ArtistRadio(id) => Action::Artist(id.clone(), false, PlayingFrom::artist(item, &id, false)),
+                core_menu::Action::ArtistShuffle(id) => Action::Artist(id.clone(), true, PlayingFrom::artist(item, &id, true)),
                 core_menu::Action::ToggleDownload => Action::ToggleDownload(item.clone()),
                 core_menu::Action::SaveToFile => Action::SaveToFile(item.clone()),
                 core_menu::Action::Like => Action::Like(item.clone()),
@@ -670,8 +670,8 @@ impl App {
             }
             Action::EditNextMix => self.edit_next_mix(),
             Action::Collection(item, then) => self.collection(item, then),
-            Action::Artist(id, shuffle) => self.artist_mix(id, shuffle),
-            Action::Endpoint(endpoint) => self.play_endpoint(endpoint),
+            Action::Artist(id, shuffle, from) => self.artist_mix(id, shuffle, from),
+            Action::Endpoint(endpoint) => self.play_endpoint(endpoint, PlayingFrom::radio(&self.ui.get_header().title)),
             Action::PlayPage(shuffle) => self.play_page(shuffle),
             // Every Add to playlist opens the one picker.
             Action::AddToPlaylist(item) => {
@@ -854,13 +854,14 @@ impl App {
         if let Then::Download = then {
             self.toast(format!("Getting the songs of {}", item.title));
         }
+        let from = PlayingFrom::item(&item);
         let client = self.client.clone();
         self.api.run(move || {
             let result = collection_songs(&client, &item);
             on_ui(move |app| match result {
                 Ok(songs) if !songs.is_empty() => match then {
-                    Then::Play => app.set_queue(songs, 0),
-                    Then::Shuffle => app.set_queue(shuffled(songs), 0),
+                    Then::Play => app.set_queue_from(songs, 0, from),
+                    Then::Shuffle => app.set_queue_from(shuffled(songs), 0, from),
                     Then::Download => app.download_items(songs),
                 },
                 Ok(_) => app.toast("There are no songs in it"),
@@ -871,12 +872,12 @@ impl App {
 
     /// Plays an artist's shuffle or radio, as their page offers it. Falls
     /// back to the top songs when the page has neither.
-    fn artist_mix(self: &Rc<Self>, id: String, shuffle: bool) {
+    fn artist_mix(self: &Rc<Self>, id: String, shuffle: bool, from: PlayingFrom) {
         let client = self.client.clone();
         self.api.run(move || {
             let result = artist_songs(&client, &id, shuffle);
             on_ui(move |app| match result {
-                Ok(items) if !items.is_empty() => app.set_queue(items, 0),
+                Ok(items) if !items.is_empty() => app.set_queue_from(items, 0, from),
                 Ok(_) => app.toast("Nothing to play"),
                 Err(message) => app.toast_problem(message),
             });

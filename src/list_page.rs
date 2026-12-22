@@ -4,11 +4,20 @@
 //! and an artist page's column of the listener's own.
 
 use crate::innertube::model::{Item, PageKind};
+use tonearm_core::liked_by;
+use tonearm_core::spotify::Track;
 use crate::{on_ui, App, ArtistAside, PageState, Place};
 use slint::{ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// The user's liked songs on YouTube Music, and on Spotify when it is
+/// linked.
+struct Liked {
+    youtube: Vec<Item>,
+    spotify: Vec<Track>,
+}
 
 /// How long the liked songs read for an artist's column are trusted.
 const LIKED_FRESH: Duration = Duration::from_secs(30 * 60);
@@ -18,7 +27,10 @@ const LIKED_PAGES: usize = 50;
 
 thread_local! {
     /// The user's liked songs, as last read for an artist's column, and when.
-    static LIKED: RefCell<Option<(Instant, Rc<Vec<Item>>)>> = const { RefCell::new(None) };
+    static LIKED: RefCell<Option<(Instant, Rc<Liked>)>> = const { RefCell::new(None) };
+    /// Spotify likes of the artist on the page are being looked for on
+    /// YouTube Music.
+    static FINDING: Cell<bool> = const { Cell::new(false) };
     /// A read of them is under way.
     static LIKED_READING: Cell<bool> = const { Cell::new(false) };
 }
@@ -27,27 +39,13 @@ thread_local! {
 /// artist's name and channel, tab between.
 pub(crate) const LIKED_BY: &str = "tonearm:liked-by:";
 
-/// The songs among `songs` by the artist: their channel, or their name.
-fn songs_by(songs: &[Item], name: &str, channel: Option<&str>) -> Vec<Item> {
-    let name = name.trim().to_lowercase();
-    songs
-        .iter()
-        .filter(|item| {
-            item.artists.iter().any(|(artist, id)| {
-                (id.is_some() && id.as_deref() == channel) || artist.trim().to_lowercase() == name
-            })
-        })
-        .cloned()
-        .collect()
-}
-
 /// The page for `LIKED_BY`: the liked songs by one artist, from the Liked
 /// Music read for their artist page. None before it was read.
 pub(crate) fn liked_by_page(id: &str) -> Option<crate::innertube::model::Page> {
     use crate::innertube::model::{Header, Page, Shelf};
     let (name, channel) = id.strip_prefix(LIKED_BY)?.split_once('\t')?;
-    let songs = LIKED.with(|liked| liked.borrow().as_ref().map(|(_, songs)| songs.clone()))?;
-    let items = songs_by(&songs, name, Some(channel).filter(|c| !c.is_empty()));
+    let liked = LIKED.with(|liked| liked.borrow().as_ref().map(|(_, liked)| liked.clone()))?;
+    let items = liked_by::songs(&liked.youtube, &liked.spotify, name, Some(channel).filter(|c| !c.is_empty()));
     let title = format!("Liked songs by {name}");
     let header = Header {
         kind: PageKind::Playlist,
@@ -232,14 +230,15 @@ impl App {
             return;
         }
         let fresh = LIKED.with(|liked| {
-            liked.borrow().as_ref().filter(|(at, _)| at.elapsed() < LIKED_FRESH).map(|(_, songs)| songs.clone())
+            liked.borrow().as_ref().filter(|(at, _)| at.elapsed() < LIKED_FRESH).map(|(_, liked)| liked.clone())
         });
-        let Some(songs) = fresh else {
+        let Some(liked) = fresh else {
             self.read_liked();
             return;
         };
         let Some(header) = self.page.borrow().header.clone().filter(|h| h.kind == PageKind::Artist) else { return };
-        let count = songs_by(&songs, &header.title, header.channel_id.as_deref()).len();
+        let count = liked_by::count(&liked.youtube, &liked.spotify, &header.title, header.channel_id.as_deref());
+        self.find_liked_on_spotify(liked, header.title.clone(), header.channel_id.clone());
         let mut aside = self.ui.get_artist_aside();
         if count > 0 {
             aside.songs = format!("{count} {}", if count == 1 { "song" } else { "songs" }).into();
@@ -251,14 +250,37 @@ impl App {
         self.tally_rows();
     }
 
-    /// Reads Liked Music in the background, then counts the artist's songs
-    /// in it for the page up by then.
+    /// Looks in the background for the YouTube Music songs of the artist's
+    /// Spotify likes not looked for yet, so their page can play them, then
+    /// counts again.
+    fn find_liked_on_spotify(self: &Rc<Self>, liked: Rc<Liked>, name: String, channel: Option<String>) {
+        if liked.spotify.is_empty() || FINDING.with(|finding| finding.replace(true)) {
+            return;
+        }
+        let client = self.client.clone();
+        let (youtube, spotify) = (liked.youtube.clone(), liked.spotify.clone());
+        self.api.run(move || {
+            let looked = liked_by::find_missing(&client, &youtube, &spotify, &name, channel.as_deref());
+            on_ui(move |app| {
+                FINDING.with(|finding| finding.set(false));
+                if looked {
+                    app.count_your_songs();
+                }
+            });
+        });
+    }
+
+    /// Reads Liked Music, and Spotify's Liked Songs when it is linked, in
+    /// the background, then counts the artist's songs in them for the page
+    /// up by then.
     fn read_liked(self: &Rc<Self>) {
         if LIKED_READING.with(|reading| reading.replace(true)) {
             return;
         }
         let client = self.client.clone();
+        let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
         self.api.run(move || {
+            let spotify = if cookie.is_empty() { Vec::new() } else { tonearm_core::spotify::liked(&http, &cookie).unwrap_or_default() };
             let mut songs = Vec::new();
             let mut next = client.browse("VLLM", None).map(|page| {
                 songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
@@ -275,7 +297,7 @@ impl App {
             on_ui(move |app| {
                 LIKED_READING.with(|reading| reading.set(false));
                 if read {
-                    LIKED.with(|liked| *liked.borrow_mut() = Some((Instant::now(), Rc::new(songs))));
+                    LIKED.with(|liked| *liked.borrow_mut() = Some((Instant::now(), Rc::new(Liked { youtube: songs, spotify }))));
                     app.count_your_songs();
                 }
             });

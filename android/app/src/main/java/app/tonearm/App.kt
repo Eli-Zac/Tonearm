@@ -69,6 +69,11 @@ import uniffi.tonearm_android.InviteOpened
 import uniffi.tonearm_android.SleepTimer
 import uniffi.tonearm_android.Suggestions
 import uniffi.tonearm_android.isLibraryPage
+import uniffi.tonearm_android.playingFromHome
+import uniffi.tonearm_android.playingFromItem
+import uniffi.tonearm_android.playingFromLibrary
+import uniffi.tonearm_android.playingFromPage
+import uniffi.tonearm_android.playingFromSearch
 import uniffi.tonearm_android.Tonearm as Core
 
 enum class Tab(val label: String, val glyph: String) {
@@ -433,8 +438,8 @@ fun App(core: Core, controller: MediaController?) {
         if (top != null) return playingFromPage(top.id, top.title)
         return when (tab) {
             Tab.Search -> searchedWords?.let { playingFromSearch(it) }
-            Tab.Home -> uniffi.tonearm_android.PlayingFrom("PLAYING FROM", "Home")
-            Tab.Library -> uniffi.tonearm_android.PlayingFrom("PLAYING FROM", "Your library")
+            Tab.Home -> playingFromHome()
+            Tab.Library -> playingFromLibrary()
             else -> null
         }
     }

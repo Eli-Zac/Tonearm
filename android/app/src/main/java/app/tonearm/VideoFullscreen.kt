@@ -329,20 +329,13 @@ private fun FullscreenControls(
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
                 Text(clock(at), color = Color.White, fontSize = 13.sp)
-                val sliderColors = androidx.compose.material3.SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Tonearm.accent,
-                    inactiveTrackColor = Color(0x55FFFFFF),
-                )
-                SeekSlider(
-                    dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
-                    sliderColors,
+                SeekTrack(
+                    dragging ?: if (duration > 0) position.toFloat() / duration else 0f,
                     Modifier.weight(1f),
+                    // Stronger, to read over a light picture.
+                    rest = Color(0x55FFFFFF),
                     onDrag = { shown.poke(); dragging = it },
-                    onDone = {
-                        dragging?.let { controller?.seekTo((it * duration).toLong()) }
-                        dragging = null
-                    },
+                    onSeek = { shown.poke(); controller?.seekTo((it * duration).toLong()) },
                 )
                 Text(clock(duration), color = Color.White, fontSize = 13.sp)
                 // The sung line over the video, on or off; greyed when no

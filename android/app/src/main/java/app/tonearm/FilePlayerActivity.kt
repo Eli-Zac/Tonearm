@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -203,20 +202,11 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
                 }
             }
             val fraction = if (duration > 0) position.toFloat() / duration else 0f
-            val sliderColors = SliderDefaults.colors(
-                thumbColor = Tonearm.text,
-                activeTrackColor = Tonearm.text,
-                inactiveTrackColor = Tonearm.faint,
-            )
-            SeekSlider(
+            SeekTrack(
                 dragging ?: fraction,
-                sliderColors,
                 Modifier.padding(top = 8.dp),
                 onDrag = { dragging = it },
-                onDone = {
-                    dragging?.let { if (duration > 0) player.seekTo((it * duration).toLong()) }
-                    dragging = null
-                },
+                onSeek = { if (duration > 0) player.seekTo((it * duration).toLong()) },
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 val shown = dragging?.let { (it * duration).toLong() } ?: position

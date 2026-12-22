@@ -77,6 +77,12 @@ incremental = true
 strip = false
 panic = "unwind"
 
+# The window's generated code (tens of MB of Rust) was most of a build's time:
+# 20 minutes for any change to it, and about 5 like this.
+[profile.fast.package.tonearm-ui]
+opt-level = 0
+codegen-units = 256
+
 # LAME for shared transitions, with a fix to build it on Windows for Android
 # (third_party/mp3lame-sys/README.md).
 [patch.crates-io]

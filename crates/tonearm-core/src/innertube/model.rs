@@ -63,6 +63,18 @@ pub struct Item {
 }
 
 impl Item {
+    /// YouTube Music's count of its plays, as its line has it: "10M plays".
+    pub fn plays(&self) -> Option<&str> {
+        self.subtitle.split(" \u{2022} ").map(str::trim).find(|part| part.ends_with(" plays"))
+    }
+
+    /// Its line without the count of its plays, for a list that shows that
+    /// in a column of its own.
+    pub fn line_without_plays(&self) -> String {
+        let parts: Vec<&str> = self.subtitle.split(" \u{2022} ").filter(|part| !part.trim().ends_with(" plays")).collect();
+        parts.join(" \u{2022} ")
+    }
+
     /// Its artists as every song line shows them, YouTube Music's way:
     /// "Selena Gomez, benny blanco & The Marías". Empty when none are named.
     pub fn artist_line(&self) -> String {

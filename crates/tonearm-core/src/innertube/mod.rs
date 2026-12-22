@@ -867,7 +867,11 @@ impl Client {
 
     pub fn browse(&self, id: &str, params: Option<&str>) -> Result<Page, String> {
         let mut body = json!({"browseId": id});
-        if let Some(p) = params {
+        // An artist's Popular "Show all" opens their top songs' playlist
+        // with params, which YouTube Music answers without the playlist's
+        // header, and on a signed-in account without its songs. Without
+        // them it is the playlist as any other.
+        if let Some(p) = params.filter(|_| !id.starts_with("VL")) {
             body["params"] = json!(p);
         }
         let mut page = parse::page(&self.post("browse", body)?);
@@ -912,7 +916,10 @@ impl Client {
                 if item.artists.is_empty() {
                     if let Some(artist) = &artist {
                         item.artists = vec![artist.clone()];
-                        item.subtitle = format!("{} • {}", artist.0, album.0);
+                        item.subtitle = match item.plays() {
+                            Some(plays) => format!("{} • {} • {plays}", artist.0, album.0),
+                            None => format!("{} • {}", artist.0, album.0),
+                        };
                     }
                 }
             }
@@ -1820,6 +1827,16 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plays_come_out_of_the_line() {
+        let item = Item { subtitle: "Dice SoHo \u{2022} 10M plays".into(), ..Item::default() };
+        assert_eq!(item.plays(), Some("10M plays"));
+        assert_eq!(item.line_without_plays(), "Dice SoHo");
+        let album = Item { subtitle: "Don Toliver \u{2022} NITROUS".into(), ..Item::default() };
+        assert_eq!(album.plays(), None);
+        assert_eq!(album.line_without_plays(), "Don Toliver \u{2022} NITROUS");
+    }
 
     #[test]
     fn only_a_video_frames_bars_are_cut() {

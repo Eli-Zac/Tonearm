@@ -515,14 +515,36 @@ pub fn translate(lines: &[String], target: &str) -> Option<Vec<String>> {
                 any = true;
                 out.extend(done);
             }
-            None => out.extend(batch.iter().map(|_| String::new())),
+            None => out.extend(batch.iter().map(|_| (String::new(), String::new()))),
         }
         start = end;
     }
-    any.then_some(out)
+    any.then(|| shown_translations(lines, &out, target))
 }
 
-fn translate_batch(http: &ureq::Agent, lines: &[String], target: &str) -> Option<Vec<String>> {
+/// What to show of `translated` ([translation, detected language], one per
+/// line) under `lines`. Words already in `target`, such as an English
+/// chorus, need no second copy; nor does a song mostly in it already,
+/// where a short line guessed as another language ("Stare into") would
+/// otherwise show a wrong translation ("Stay in").
+fn shown_translations(lines: &[String], translated: &[(String, String)], target: &str) -> Vec<String> {
+    let guessed: Vec<&str> = translated.iter().map(|(_, lang)| lang.as_str()).filter(|lang| !lang.is_empty()).collect();
+    let native = guessed.iter().filter(|lang| same_language(lang, target)).count();
+    let song_native = native * 2 > guessed.len();
+    translated
+        .iter()
+        .zip(lines)
+        .map(|((text, lang), line)| {
+            if song_native || same_language(lang, target) || normalized(text) == normalized(line) {
+                String::new()
+            } else {
+                text.trim().to_string()
+            }
+        })
+        .collect()
+}
+
+fn translate_batch(http: &ureq::Agent, lines: &[String], target: &str) -> Option<Vec<(String, String)>> {
     let mut request = http
         .get("https://clients5.google.com/translate_a/t")
         .set("User-Agent", AGENT)
@@ -549,22 +571,12 @@ fn translate_batch(http: &ureq::Agent, lines: &[String], target: &str) -> Option
     Some(
         entries
             .iter()
-            .zip(lines)
-            .map(|(entry, line)| {
-                let (text, detected) = match entry {
-                    Value::String(text) => (text.as_str(), ""),
-                    entry => (
-                        entry.get(0).and_then(Value::as_str).unwrap_or(""),
-                        entry.get(1).and_then(Value::as_str).unwrap_or(""),
-                    ),
-                };
-                // Words already in the language, such as an English
-                // chorus, need no second copy.
-                if same_language(detected, target) || normalized(text) == normalized(line) {
-                    String::new()
-                } else {
-                    text.trim().to_string()
-                }
+            .map(|entry| match entry {
+                Value::String(text) => (text.clone(), String::new()),
+                entry => (
+                    entry.get(0).and_then(Value::as_str).unwrap_or("").to_string(),
+                    entry.get(1).and_then(Value::as_str).unwrap_or("").to_string(),
+                ),
             })
             .collect(),
     )
@@ -917,6 +929,17 @@ mod tests {
           </div></body></tt>"#;
         let aligns: Vec<u8> = parse_ttml(ttml).iter().map(|l| l.align).collect();
         assert_eq!(aligns, [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_song_mostly_in_the_language_shows_no_translations() {
+        let lines: Vec<String> = ["Stare into", "Emptiness", "Turned to miss"].map(String::from).to_vec();
+        let guessed = |pairs: &[(&str, &str)]| pairs.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>();
+        let english = guessed(&[("Stay in", "nl"), ("Emptiness", "en"), ("Turned to miss", "en")]);
+        assert_eq!(shown_translations(&lines, &english, "en"), ["", "", ""]);
+        let korean: Vec<String> = ["사랑해", "보고 싶어", "Baby"].map(String::from).to_vec();
+        let mostly_korean = guessed(&[("I love you", "ko"), ("I miss you", "ko"), ("Baby", "en")]);
+        assert_eq!(shown_translations(&korean, &mostly_korean, "en"), ["I love you", "I miss you", ""]);
     }
 
     #[test]

@@ -221,6 +221,11 @@ impl History {
         self.entries.len() != before
     }
 
+    /// The name of the page or card with this key, once visited.
+    pub fn title(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|entry| entry.item.title.as_str())
+    }
+
     /// A page was opened: its entry takes the name, cover and song count
     /// the page shows now, without counting as another visit. True when
     /// anything changed, so the history is saved.

@@ -2,7 +2,7 @@
 //! links in subtitles that lead to those pages.
 
 use crate::innertube::model::{Header, Item, Page, PageKind};
-use crate::{on_ui, App, PageHeader, Place, Route, Run};
+use crate::{on_ui, App, PageHeader, Place, PlayingFrom, Route, Run};
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 
@@ -224,13 +224,8 @@ impl App {
         if id.is_empty() {
             return;
         }
-        self.open(
-            Route::Browse {
-                id: id.to_string(),
-                params: None,
-            },
-            true,
-        );
+        let route = if id == crate::DOWNLOADS_KEY { Route::Downloads } else { Route::Browse { id: id.to_string(), params: None } };
+        self.open(route, true);
     }
 
     /// An artist page named by words, not yet found: the page opens at once
@@ -272,37 +267,50 @@ impl App {
     /// Follows the artist on this page, or stops. The button flips at once
     /// and flips back if YouTube Music says no.
     pub fn toggle_follow(self: &Rc<Self>) {
-        let (channel, follow, generation) = {
-            let mut page = self.page.borrow_mut();
-            let generation = page.generation;
-            let Some(header) = page.header.as_mut() else { return };
-            let Some(channel) = header.channel_id.clone() else { return };
-            let follow = header.subscribed != Some(true);
-            header.subscribed = Some(follow);
-            (channel, follow, generation)
-        };
-        let mut data = self.ui.get_header();
-        data.followed = follow;
-        self.ui.set_header(data);
+        let wanted = self.page.borrow().header.as_ref().and_then(|header| Some((header.channel_id.clone()?, header.subscribed != Some(true))));
+        if let Some((channel, follow)) = wanted {
+            self.forget_open_page();
+            self.follow(channel, follow);
+        }
+    }
+
+    /// Follows `channel`, or stops, from the artist's page or Now playing's
+    /// About the artist. Both buttons flip at once and flip back if YouTube
+    /// Music says no.
+    pub(crate) fn follow(self: &Rc<Self>, channel: String, follow: bool) {
+        self.show_followed(&channel, follow);
         crate::forget_library_page();
-        self.forget_open_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.subscribe(&channel, follow);
             on_ui(move |app| {
                 if let Err(message) = result {
                     app.toast(message);
-                    if app.page.borrow().generation == generation {
-                        if let Some(h) = app.page.borrow_mut().header.as_mut() {
-                            h.subscribed = Some(!follow);
-                        }
-                        let mut data = app.ui.get_header();
-                        data.followed = !follow;
-                        app.ui.set_header(data);
-                    }
+                    app.show_followed(&channel, !follow);
                 }
             });
         });
+    }
+
+    /// Shows `channel` followed or not wherever it is up: the open page's
+    /// header and Now playing's About the artist.
+    fn show_followed(&self, channel: &str, follow: bool) {
+        let on_page = {
+            let mut page = self.page.borrow_mut();
+            match page.header.as_mut().filter(|header| header.channel_id.as_deref() == Some(channel)) {
+                Some(header) => {
+                    header.subscribed = Some(follow);
+                    true
+                }
+                None => false,
+            }
+        };
+        if on_page {
+            let mut data = self.ui.get_header();
+            data.followed = follow;
+            self.ui.set_header(data);
+        }
+        self.show_followed_about(channel, follow);
     }
 
     /// Saves the album or playlist on this page to the library, or takes it out.
@@ -354,7 +362,7 @@ impl App {
 
     /// Plays what a watch endpoint names, such as an artist's shuffle or
     /// radio, with its params.
-    pub fn play_endpoint(self: &Rc<Self>, endpoint: Item) {
+    pub fn play_endpoint(self: &Rc<Self>, endpoint: Item, from: PlayingFrom) {
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.queue_with(
@@ -363,7 +371,7 @@ impl App {
                 endpoint.params.as_deref(),
             );
             on_ui(move |app| match result {
-                Ok((items, _)) if !items.is_empty() => app.set_queue(items, 0),
+                Ok((items, _)) if !items.is_empty() => app.set_queue_from(items, 0, from),
                 Ok(_) => app.toast("Nothing to play"),
                 Err(message) => app.toast_problem(message),
             });

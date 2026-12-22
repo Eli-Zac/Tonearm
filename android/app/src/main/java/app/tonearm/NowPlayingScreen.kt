@@ -13,7 +13,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -44,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.material3.Text
 import uniffi.tonearm_android.Link
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -601,7 +601,7 @@ private fun ArtistLine(artists: List<Link>, fallback: String, onOpen: (String, S
 enum class Panel { Cover, Lyrics }
 
 /** The desktop's panel views' curve, cubic-bezier(0.22, 1, 0.36, 1). */
-private val panelEasing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+internal val panelEasing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
 private fun PanelButton(glyph: String, tone: IconTone, onClick: () -> Unit) {
@@ -611,11 +611,10 @@ private fun PanelButton(glyph: String, tone: IconTone, onClick: () -> Unit) {
     ) { Icon(glyph, role = IconRole.Secondary, tone = tone) }
 }
 
-/** A thin bar to drag or tap, with the times under it. */
+/** The playing song's bar, with the times under it. */
 @Composable
 fun SeekBar(now: NowPlaying, controller: MediaController) {
     var dragging by remember { mutableStateOf<Float?>(null) }
-    var width by remember { mutableIntStateOf(1) }
     val duration = now.duration.coerceAtLeast(0)
     // Where a tap or drag sent the song. The position read back lags the
     // audio by up to a second, so the bar holds here until it catches up
@@ -687,38 +686,13 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
         (spanMs[0].toFloat() / duration).coerceIn(minOf(shown, to), to) to to
     } else null
     Column(Modifier.fillMaxWidth()) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-                .onSizeChangedWidth { width = it }
-                .pointerInput(duration) {
-                    detectTapGestures { offset ->
-                        if (duration > 0) seek((offset.x / width * duration).toLong())
-                    }
-                }
-                .pointerInput(duration) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragging = it.x / width },
-                        onDragEnd = {
-                            dragging?.let { if (duration > 0) seek((it * duration).toLong()) }
-                            dragging = null
-                        },
-                        onDragCancel = { dragging = null },
-                    ) { change, _ -> dragging = (change.position.x / width).coerceIn(0f, 1f) }
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(Modifier.fillMaxWidth().height(4.dp).clip(Tonearm.barShape).background(Color(0x33FFFFFF))) {
-                // In the bar's own place, so nothing moves.
-                if (waiting && dragging == null) {
-                    LoadingSweep()
-                } else {
-                    Box(Modifier.fillMaxWidth(shown.coerceIn(0f, 1f)).fillMaxHeight().background(Tonearm.text))
-                }
-            }
-            MixMarks(now.id, mark)
-        }
+        SeekTrack(
+            shown,
+            loading = waiting && dragging == null,
+            marks = { thick -> MixMarks(now.id, mark, thick) },
+            onDrag = { dragging = it },
+            onSeek = { if (duration > 0) seek((it * duration).toLong()) },
+        )
         Box(Modifier.fillMaxWidth()) {
             val at = dragging?.let { (it * duration).toLong() } ?: position
             Dim(clock(at), 12.sp, modifier = Modifier.align(Alignment.CenterStart))
@@ -737,7 +711,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
  * of the new song near its end, rather than racing across the bar.
  */
 @Composable
-private fun MixMarks(song: String?, span: Pair<Float, Float>?) {
+private fun MixMarks(song: String?, span: Pair<Float, Float>?, thick: () -> Dp) {
     // Each band's place, latched, so one fading out stays where it was.
     val spans = remember { mutableStateMapOf<Pair<String?, Int>, Pair<Float, Float>>() }
     var turn by remember { mutableIntStateOf(0) }
@@ -758,7 +732,7 @@ private fun MixMarks(song: String?, span: Pair<Float, Float>?) {
         if (spans.size > 4) spans.keys.filter { it != key }.take(spans.size - 2).forEach { spans.remove(it) }
     }
     androidx.compose.animation.Crossfade(key, animationSpec = tween(500), label = "mix marks") { shownKey ->
-        MixMark(if (shownKey == key) span else spans[shownKey])
+        MixMark(if (shownKey == key) span else spans[shownKey], thick)
     }
 }
 
@@ -768,10 +742,10 @@ private fun MixMarks(song: String?, span: Pair<Float, Float>?) {
  * soft at both ends like the loading sweep, with a faint glow round it.
  * Never narrower than 20 dp, so a short mix still shows. It comes in gently
  * once the mix is planned and glides if the plan moves. [span] is the start
- * and end as shares of the bar, null for none.
+ * and end as shares of the bar, null for none, and [thick] the bar's height.
  */
 @Composable
-private fun MixMark(span: Pair<Float, Float>?) {
+private fun MixMark(span: Pair<Float, Float>?, thick: () -> Dp) {
     val shown by androidx.compose.animation.core.animateFloatAsState(if (span != null) 1f else 0f, tween(500), label = "mix mark")
     // Starts where it first shows, never sliding in from the left; moves
     // steadily between reads, every half second, as the playhead eats it.
@@ -806,7 +780,7 @@ private fun MixMark(span: Pair<Float, Float>?) {
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(glow / 2),
         )
         // The band itself, on the track.
-        val h = 4.dp.toPx()
+        val h = thick().toPx()
         drawRoundRect(
             band(1f),
             topLeft = androidx.compose.ui.geometry.Offset(left, y - h / 2),
@@ -932,30 +906,31 @@ private fun MixHeard() {
 internal const val LOADING_AFTER_MS = 200L
 private const val LOADING_SWEEP_MS = 1100
 
-/** A soft band of light running along the seek bar while the audio loads. */
+/** How far through its pass a loading bar's band of light is, 0 to 1. Read
+ *  while drawing, so it moves without recomposing. */
 @Composable
-internal fun LoadingSweep() {
-    // Read while drawing, so it moves without recomposing.
-    val at = rememberInfiniteTransition(label = "loading").animateFloat(
+internal fun rememberLoadingSweep(): androidx.compose.runtime.State<Float> =
+    rememberInfiniteTransition(label = "loading").animateFloat(
         0f, 1f,
         infiniteRepeatable(tween(LOADING_SWEEP_MS, easing = FastOutSlowInEasing)),
         label = "sweep",
     )
-    Box(
-        Modifier.fillMaxSize().drawBehind {
-            val band = size.width * 0.4f
-            // From just off one end to just off the other.
-            val start = at.value * (size.width + band) - band
-            drawRect(
-                Brush.horizontalGradient(
-                    0f to Color.Transparent, 0.5f to Tonearm.text, 1f to Color.Transparent,
-                    startX = start, endX = start + band,
-                ),
-                topLeft = Offset(start, 0f),
-                size = Size(band, size.height),
-            )
-        },
+
+/** The band [at] its place, from just off one end to just off the other. */
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.loadingBand(at: Float): Brush {
+    val band = size.width * 0.4f
+    val start = at * (size.width + band) - band
+    return Brush.horizontalGradient(
+        0f to Color.Transparent, 0.5f to Tonearm.text, 1f to Color.Transparent,
+        startX = start, endX = start + band,
     )
+}
+
+/** A soft band of light running along a bar while something loads. */
+@Composable
+internal fun LoadingSweep() {
+    val at = rememberLoadingSweep()
+    Box(Modifier.fillMaxSize().drawBehind { drawRect(loadingBand(at.value)) })
 }
 
 @Composable
@@ -1029,9 +1004,6 @@ private fun ModeButton(glyph: String, on: Boolean, faint: Boolean = false, onCli
 
 /** "m:ss", worded by the shared core as the desktop words it. */
 fun clock(ms: Long): String = uniffi.tonearm_android.clockText(ms)
-
-private fun Modifier.onSizeChangedWidth(set: (Int) -> Unit) =
-    this.onSizeChanged { set(it.width.coerceAtLeast(1)) }
 
 /** The cover as the full-screen view needs it: songs' links come sized for
  *  lists (544 square), which the screen-wide cover blew up soft. A YouTube

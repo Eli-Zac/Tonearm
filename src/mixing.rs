@@ -9,7 +9,7 @@
 use crate::analysis::Analysis;
 use crate::innertube::model::Item;
 use crate::transition::{self, Preset, Settings};
-use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place, SaveChoice};
+use crate::{credits, library, on_ui, App, AppWindow, MixSong, Place, PlayingFrom, SaveChoice};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,6 +23,7 @@ thread_local! {
 use std::time::Instant;
 
 use tonearm_core::mix_editor::{save_menu, SaveAct, Verified, PREVIEW_LEAD};
+use tonearm_core::undo::History;
 
 /// How long after a preview starts its lead-in still follows the plan.
 const REALIGN_FOR: std::time::Duration = std::time::Duration::from_secs(20);
@@ -31,6 +32,7 @@ const REALIGN_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 /// its two songs alone, and whether it was playing.
 pub struct Held {
     pub session: tonearm_core::session::Session,
+    playing_from: PlayingFrom,
     playing: bool,
 }
 
@@ -58,10 +60,8 @@ pub struct Editing {
     /// As shown, and as saved, to tell whether there is anything to save.
     settings: Settings,
     saved: Settings,
-    /// Earlier settings to go back to, newest last, and those undone to go
-    /// forward to again: the editor's undo and redo.
-    undo: Vec<Settings>,
-    redo: Vec<Settings>,
+    /// The editor's undo and redo.
+    history: History<Settings>,
     /// Opened on a reported mix, where verifying the fix is the usual end.
     from_report: bool,
     /// The verified mix for the pair and whether one is kept here, read
@@ -128,7 +128,7 @@ impl App {
             header.mixing = on;
             self.ui.set_header(header);
         }
-        if *self.playing_from.borrow() == key {
+        if self.playing_from.borrow().key == key {
             self.forget_plan();
         }
         if open {
@@ -438,8 +438,7 @@ impl App {
             to: to.clone(),
             settings: saved,
             saved,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             from_report,
             verified: library::library_mix(a, b),
             has_own: library::transition(a, b).is_some(),
@@ -671,14 +670,14 @@ impl App {
         };
         self.preview_starting(from, to);
         let items: Vec<Item> = songs[n..].iter().map(|(_, item)| item.clone()).collect();
-        let key = self.page_key();
-        self.when_analysed([a, b], move |app| app.play_preview(items, key, None));
+        let from = self.playing_from_here();
+        self.when_analysed([a, b], move |app| app.play_preview(items, from, None));
         self.ui.set_mix_waiting_row(id as i32);
     }
 
     /// Plays `items`' first song from just before it mixes into the second,
-    /// the rest following as the queue from `key`.
-    fn play_preview(self: &Rc<Self>, items: Vec<Item>, key: String, settings: Option<Settings>) {
+    /// the rest following as the queue from `playing_from`.
+    fn play_preview(self: &Rc<Self>, items: Vec<Item>, playing_from: PlayingFrom, settings: Option<Settings>) {
         let (Some(from), Some(to)) = (items.first(), items.get(1)) else {
             return;
         };
@@ -713,7 +712,7 @@ impl App {
         // the pair alone and sets the queue aside; the page's play button
         // starts a queue.
         self.preview_start.set(settings_given);
-        self.start_queue(items, 0, key, false, Some(run.start as f32));
+        self.start_queue(items, 0, playing_from, false, Some(run.start as f32));
     }
 
     /// Where the preview of `from` into `to` starts, in seconds of `from`,
@@ -885,8 +884,9 @@ impl App {
     pub fn preview_row_mix(self: &Rc<Self>, id: usize) {
         match self.editor_on(id) {
             None => self.preview_mix(id),
-            // As it is on screen, changes and all.
-            Some(true) => self.start_editing_preview(),
+            // As it is on screen, changes and all, but not the editor's own:
+            // closing the editor leaves it playing.
+            Some(true) => self.play_editing(),
             Some(false) if self.ask_to_swap(id, true) => {}
             Some(false) => self.swap_mix(id, true),
         }
@@ -908,14 +908,20 @@ impl App {
         self.start_editing_preview();
     }
 
-    /// Plays the transition being edited, as it is on screen: the two songs
-    /// alone, with the queue set aside until the editor closes (`Held`).
+    /// The editor's own preview of the transition being edited: the queue
+    /// stays set aside until the editor closes (`Held`).
     fn start_editing_preview(self: &Rc<Self>) {
+        EDITOR_PLAYED.set(true);
+        self.play_editing();
+    }
+
+    /// Plays the transition being edited, as it is on screen: the two songs
+    /// alone, the queue set aside.
+    fn play_editing(self: &Rc<Self>) {
         let editing = self.editing.borrow().as_ref().map(|e| (e.from.clone(), e.to.clone(), e.settings));
         let Some((from, to, settings)) = editing else {
             return;
         };
-        EDITOR_PLAYED.set(true);
         self.preview_pair(from, to, settings);
     }
 
@@ -929,7 +935,7 @@ impl App {
         };
         let playing = self.audio.status.state.load(std::sync::atomic::Ordering::SeqCst) == crate::audio::PLAYING;
         eprintln!("preview: queue set aside, {} songs, song {} at {:.0} s, playing {playing}", session.queue.len(), session.index, session.position);
-        *self.held.borrow_mut() = Some(Held { session, playing });
+        *self.held.borrow_mut() = Some(Held { session, playing_from: self.playing_from.borrow().clone(), playing });
     }
 
     /// The editor closed: the queue set aside comes back, with its song at
@@ -957,7 +963,7 @@ impl App {
         self.player.borrow_mut().generation += 1;
         let index = held.session.index;
         eprintln!("preview: queue put back, {} songs, song {index} at {:.0} s, playing again {}", held.session.queue.len(), held.session.position, held.playing);
-        self.apply_session(held.session);
+        self.apply_session(held.session, held.playing_from);
         if held.playing {
             self.play_index(index);
         }
@@ -985,8 +991,9 @@ impl App {
             return;
         };
         self.preview_starting(&from, &to);
-        let key = crate::tonearm_connect::CONNECT_MIX_KEY.to_string();
-        self.when_analysed([a, b], move |app| app.play_preview(vec![from, to], key, Some(settings)));
+        self.when_analysed([a, b], move |app| {
+            app.play_preview(vec![from, to], PlayingFrom::keyed(crate::tonearm_connect::CONNECT_MIX_KEY), Some(settings))
+        });
     }
 
     /// About how long mixes last, in seconds.
@@ -1085,8 +1092,7 @@ impl App {
             return;
         }
         if let Some(editing) = self.editing.borrow_mut().as_mut() {
-            editing.undo.push(settings);
-            editing.redo.clear();
+            editing.history.changed(settings);
             editing.settings = changed;
         }
         self.after_mix_change();
@@ -1095,8 +1101,8 @@ impl App {
     /// Undo in the editor: back to the settings before the last change.
     pub fn mix_undo(self: &Rc<Self>) {
         let moved = self.editing.borrow_mut().as_mut().is_some_and(|e| {
-            let Some(back) = e.undo.pop() else { return false };
-            e.redo.push(std::mem::replace(&mut e.settings, back));
+            let Some(back) = e.history.undo(e.settings) else { return false };
+            e.settings = back;
             true
         });
         if moved {
@@ -1107,8 +1113,8 @@ impl App {
     /// Redo in the editor: the change undone last, again.
     pub fn mix_redo(self: &Rc<Self>) {
         let moved = self.editing.borrow_mut().as_mut().is_some_and(|e| {
-            let Some(again) = e.redo.pop() else { return false };
-            e.undo.push(std::mem::replace(&mut e.settings, again));
+            let Some(again) = e.history.redo(e.settings) else { return false };
+            e.settings = again;
             true
         });
         if moved {
@@ -1118,9 +1124,10 @@ impl App {
 
     fn after_mix_change(self: &Rc<Self>) {
         self.show_editor();
-        // A preview playing starts over, to hear the change.
+        // A preview playing starts over, to hear the change, still closing
+        // with the editor only if the editor started it.
         if self.ui.get_mix_previewing() {
-            self.start_editing_preview();
+            self.play_editing();
         }
     }
 
@@ -1262,7 +1269,7 @@ impl App {
             ahead.skip_while(pair).cloned().collect()
         };
         let items = [from, to].into_iter().chain(rest).collect();
-        self.start_queue(items, 0, crate::tonearm_connect::CONNECT_MIX_KEY.to_string(), false, Some(start as f32));
+        self.start_queue(items, 0, PlayingFrom::keyed(crate::tonearm_connect::CONNECT_MIX_KEY), false, Some(start as f32));
     }
 
     /// The editor picture took a new shape on screen (the panel, full
@@ -1320,8 +1327,8 @@ impl App {
         ui.set_mix_key_lock(s.key_lock);
         ui.set_mix_changed(data.changed);
         self.show_save_menu(e);
-        ui.set_mix_can_undo(!e.undo.is_empty());
-        ui.set_mix_can_redo(!e.redo.is_empty());
+        ui.set_mix_can_undo(e.history.can_undo());
+        ui.set_mix_can_redo(e.history.can_redo());
         // Whether the songs could be beat matched at all, whatever the
         // toggle says. When not, the tempos say why and the toggle is off.
         ui.set_mix_can_beatmatch(data.can_beatmatch);

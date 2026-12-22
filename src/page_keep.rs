@@ -89,7 +89,7 @@ pub(crate) fn changed() {
     PAGES.with_borrow_mut(|pages| pages.values_mut().for_each(|kept| kept.stale = true));
 }
 
-fn forget(route: &Route) {
+pub(crate) fn forget(route: &Route) {
     if let Some(key) = key(route) {
         PAGES.with_borrow_mut(|pages| pages.remove(&key));
     }

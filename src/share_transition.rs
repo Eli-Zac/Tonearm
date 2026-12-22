@@ -86,7 +86,7 @@ impl App {
         self.start_queue(
             vec![shared.out, shared.inn],
             0,
-            crate::tonearm_connect::CONNECT_MIX_KEY.to_string(),
+            crate::PlayingFrom::keyed(crate::tonearm_connect::CONNECT_MIX_KEY),
             false,
             Some(shared.start as f32),
         );

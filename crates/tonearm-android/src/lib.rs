@@ -45,6 +45,7 @@ mod sleep;
 mod spotify_library;
 mod status;
 mod stealth;
+mod undo;
 mod updates;
 mod version;
 pub use cast::{CastDevice, CastKind, CastState};

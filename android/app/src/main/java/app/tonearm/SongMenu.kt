@@ -30,6 +30,9 @@ import uniffi.tonearm_android.Trend
 import uniffi.tonearm_android.Tonearm as Core
 import uniffi.tonearm_android.SongVote
 import uniffi.tonearm_android.VoteMine
+import uniffi.tonearm_android.playingFromArtist
+import uniffi.tonearm_android.playingFromItem
+import uniffi.tonearm_android.playingFromRadio
 
 /** What an item's menu needs from the app. */
 interface MenuHost {
@@ -285,8 +288,6 @@ private fun Entries(
     // A page's title until it loads: the artist's or album's name.
     fun titleOf(id: String) = item.artists.firstOrNull { it.id == id }?.name
         ?: if (id == item.albumId) item.album else item.title
-    fun radioOf(name: String) =
-        name.takeIf { it.isNotBlank() }?.let { uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "$it Radio") }
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     fun pick(line: MenuLine) {
         when (val action = line.action) {
@@ -308,9 +309,9 @@ private fun Entries(
                 android.os.Handler(android.os.Looper.getMainLooper()).post { host.open(album.id, album.name) }
                 null
             }
-            is MenuAction.SongRadio -> host.play(radioOf(item.title)) { core.playRadio(item) }
-            is MenuAction.ArtistRadio -> host.play(radioOf(titleOf(action.id))) { core.playArtist(action.id, false) }
-            is MenuAction.ArtistShuffle -> host.play(playingFromPage(action.id, titleOf(action.id))) {
+            is MenuAction.SongRadio -> host.play(playingFromRadio(item.title)) { core.playRadio(item) }
+            is MenuAction.ArtistRadio -> host.play(playingFromArtist(item, action.id, false)) { core.playArtist(action.id, false) }
+            is MenuAction.ArtistShuffle -> host.play(playingFromArtist(item, action.id, true)) {
                 core.playArtist(action.id, true)
             }
             is MenuAction.Like -> item.videoId?.let { id -> host.run { core.like(id); LikeState.note(id, true); "Liked ${item.title}" } }

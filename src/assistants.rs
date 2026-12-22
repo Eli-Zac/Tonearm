@@ -17,7 +17,7 @@
 use crate::innertube::model::{Item, Kind};
 use crate::innertube::Client;
 use crate::transition::{self, Preset, Settings};
-use crate::{analysis, library, on_ui, store, App, ToastIcon};
+use crate::{analysis, library, on_ui, store, App, PlayingFrom, ToastIcon};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -897,8 +897,8 @@ impl Tools {
                     }
                     match action.as_str() {
                         "toggle" => app.toggle_play(),
-                        "next" => app.next(),
-                        "previous" => app.previous(),
+                        "next" => app.change_by("assistant").next(),
+                        "previous" => app.change_by("assistant").previous(),
                         "seek" => app.seek_to(seconds.unwrap_or_default().max(0.0) as f32),
                         "jump" => {
                             // The next time the song comes up, as the card
@@ -1045,13 +1045,14 @@ impl Tools {
                 // play button has it.
                 let mix = flag("mix", false);
                 let from = match ids.as_slice() {
-                    [id] if !is_song_id(id) => self.known(id).as_ref().and_then(crate::history::key_of).unwrap_or_else(|| page_id(id)),
-                    _ => String::new(),
+                    [id] if is_song_id(id) => PlayingFrom::item(first),
+                    [id] => self.known(id).as_ref().map(PlayingFrom::item).unwrap_or_else(|| PlayingFrom::keyed(&page_id(id))),
+                    _ => PlayingFrom::default(),
                 };
                 ask(move |app| {
-                    let mixes = app.mixed_playlists.borrow().contains(&from);
-                    let from = if mix && !mixes { crate::tonearm_connect::CONNECT_MIX_KEY.to_string() } else { from };
-                    app.start_queue(songs, 0, from, false, None);
+                    let mixes = app.mixed_playlists.borrow().contains(&from.key);
+                    let from = if mix && !mixes { from.with_key(crate::tonearm_connect::CONNECT_MIX_KEY) } else { from };
+                    app.change_by("assistant").start_queue(songs, 0, from, false, None);
                 })?;
                 Ok(told)
             }
@@ -1066,8 +1067,8 @@ impl Tools {
                     // The queue mixes from here on, the song playing too,
                     // as if it had been played with mix.
                     if mix && !app.mix_mode() {
-                        *app.playing_from.borrow_mut() = crate::tonearm_connect::CONNECT_MIX_KEY.to_string();
-                        app.playing_from_name.borrow_mut().clear();
+                        let from = app.playing_from.borrow().clone();
+                        app.keep_playing_from(from.with_key(crate::tonearm_connect::CONNECT_MIX_KEY));
                     }
                     if next {
                         // Each goes right after the song playing, so the last
@@ -1121,8 +1122,8 @@ impl Tools {
                         "pause" if playing => app.toggle_play(),
                         "play" => return Ok("Already playing."),
                         "pause" => return Ok("Already paused."),
-                        "next" => app.next(),
-                        "previous" => app.previous(),
+                        "next" => app.change_by("assistant").next(),
+                        "previous" => app.change_by("assistant").previous(),
                         _ => return Err("The action is play, pause, next or previous."),
                     }
                     Ok("Done.")

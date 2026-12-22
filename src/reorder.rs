@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use slint::Model;
 use tonearm_core::reorder;
+use tonearm_core::undo::History;
 
 use crate::{on_ui, App, Place, RowData};
 
@@ -30,6 +31,7 @@ pub(crate) struct Edit {
     /// Each song's place in the playlist (`setVideoId`), in that order.
     places: Vec<String>,
     drags: Vec<(usize, usize)>,
+    history: History<Vec<(usize, usize)>>,
 }
 
 /// Drags not saved when the page was left, to pick up again: the page,
@@ -95,7 +97,7 @@ impl App {
             _ => Vec::new(),
         };
         let resumed = !drags.is_empty();
-        *self.reorder.borrow_mut() = Some(Edit { key, playlist_id, slots, songs: rows, places, drags });
+        *self.reorder.borrow_mut() = Some(Edit { key, playlist_id, slots, songs: rows, places, drags, history: History::default() });
         self.ui.set_ro_count(count as i32);
         self.ui.set_ro_saving(false);
         self.reorder_refresh();
@@ -106,14 +108,15 @@ impl App {
     }
 
     /// Puts the song rows in the order the drags so far give, and the
-    /// count and Undo to match.
+    /// count, Undo and Redo to match.
     fn reorder_refresh(&self) {
         let reorder = self.reorder.borrow();
         let Some(edit) = reorder.as_ref() else { return };
         let state = reorder::after_drags(edit.songs.len(), &edit.drags);
         self.reorder_place(edit, &state.order, &state.was);
         self.ui.set_ro_moved(state.moved as i32);
-        self.ui.set_ro_can_undo(!edit.drags.is_empty());
+        self.ui.set_ro_can_undo(edit.history.can_undo());
+        self.ui.set_ro_can_redo(edit.history.can_redo());
     }
 
     /// Song `order[k]` into the `k`th song row.
@@ -151,6 +154,7 @@ impl App {
             return;
         }
         if let Some(edit) = self.reorder.borrow_mut().as_mut() {
+            edit.history.changed(edit.drags.clone());
             edit.drags.push((from, to));
         }
         self.reorder_refresh();
@@ -158,7 +162,18 @@ impl App {
 
     pub(crate) fn reorder_undo(&self) {
         if let Some(edit) = self.reorder.borrow_mut().as_mut() {
-            edit.drags.pop();
+            if let Some(back) = edit.history.undo(edit.drags.clone()) {
+                edit.drags = back;
+            }
+        }
+        self.reorder_refresh();
+    }
+
+    pub(crate) fn reorder_redo(&self) {
+        if let Some(edit) = self.reorder.borrow_mut().as_mut() {
+            if let Some(again) = edit.history.redo(edit.drags.clone()) {
+                edit.drags = again;
+            }
         }
         self.reorder_refresh();
     }
