@@ -1040,6 +1040,9 @@ fun LazyListScope.shelf(
     mixItems: Map<String, Item> = emptyMap(),
     /** The page's id, when it is a Spotify playlist. */
     spotifyId: String? = null,
+    /** That playlist's songs in its own order, by which a row's song is
+     *  played: the list shown can be sorted or searched. */
+    spotifySongs: List<Item> = emptyList(),
     /** One of the user's own playlists: a song row swiped left asks to
      *  take it out. */
     onRemove: ((Item) -> Unit)? = null,
@@ -1150,8 +1153,8 @@ fun LazyListScope.shelf(
                     onClick = {
                         if (item.unreleased) {
                             actions.notify("${item.title} isn't out yet")
-                        } else if (spotifyId != null) {
-                            actions.spotifyPlay(spotifyId, i, false)
+                        } else if (spotifyId != null && (playlistId == null || item.videoId == null)) {
+                            actions.spotifyPlay(spotifyId, spotifySongs.indexOf(item), false)
                         } else if (item.videoId != null) {
                             if (playlistId != null) actions.playListFromPlaylist(shelf.items, i, playlistId)
                             else actions.playList(shelf.items, i)
@@ -1286,6 +1289,8 @@ class PinnedHeader {
     var search by mutableStateOf<(() -> Unit)?>(null)
     /** The list's Sort by, after the search. */
     var sort by mutableStateOf<(() -> Unit)?>(null)
+    /** The order picked is still being worked out: Sort by spins. */
+    var sorting by mutableStateOf(false)
     /** Whether the page is saved, as its Save button has it now, for the
      *  menu to offer the right way. */
     var saved by mutableStateOf<Boolean?>(null)
@@ -1477,15 +1482,17 @@ object OwnPlaylists {
  *  last items scroll clear of it. */
 val LocalUnderPlayer = androidx.compose.runtime.compositionLocalOf { 0.dp }
 
-/** A page's big play button: what it plays. */
-fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Actions): (() -> Unit)? {
+/** A page's big play button: what it plays. `sorted`, the songs play in
+ *  the order they are shown in, not the list's own. */
+fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Actions, sorted: Boolean = false): (() -> Unit)? {
     val spotify = pageId?.takeIf { it.startsWith("spotify:") }
+    val ordered = (spotify ?: header.playlistId)?.takeIf { (sorted || header.mixLocked) && songs.isNotEmpty() }
     val start: () -> Unit = when {
-        spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
-        header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
         // A Tonearm DJ mix is Tonearm's own, not a YouTube Music
         // playlist: its songs, in the order they mix.
-        header.mixLocked && songs.isNotEmpty() -> { { actions.playListFromPlaylist(songs, 0, header.playlistId!!) } }
+        ordered != null -> { { actions.playListFromPlaylist(songs, 0, ordered) } }
+        spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
+        header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
         header.playlistId != null -> { { actions.playItem(playlistItem(header.playlistId!!, header.title)) } }
         songs.isNotEmpty() -> { { actions.playList(songs, 0) } }
         else -> return null
@@ -1516,9 +1523,10 @@ private fun Modifier.cornerSurface() =
 
 /** One icon in a top corner's surface, 40dp square. */
 @Composable
-private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false) {
+private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false, busy: Boolean = false) {
     Box(Modifier.size(40.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(glyph, role = IconRole.Nav, filled = filled)
+        if (busy) CircularProgressIndicator(color = Tonearm.text, strokeWidth = 2.dp, modifier = Modifier.size(IconRole.Nav.size * 0.8f))
+        else Icon(glyph, role = IconRole.Nav, filled = filled)
     }
 }
 
@@ -1551,7 +1559,7 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             pin.search?.let { CornerIcon(Icons.search, it) }
-            pin.sort?.let { CornerIcon(Icons.viewList, it) }
+            pin.sort?.let { CornerIcon(Icons.viewList, it, busy = pin.sorting) }
             pin.edit?.let { CornerIcon(Icons.edit, it) }
             pin.menu?.let { CornerIcon(Icons.dots, it, filled = true) }
         }
@@ -1611,6 +1619,8 @@ fun PageHeader(
     pageParams: String? = null,
     /** Told where the title and play button are, for `PinnedBar`. */
     pin: PinnedHeader? = null,
+    /** What the play button does; no button without it. */
+    play: (() -> Unit)? = null,
 ) {
     if (pin != null) {
         // Scrolled out of the list: both are above the top.
@@ -1684,7 +1694,6 @@ fun PageHeader(
         // A Spotify playlist's play and shuffle match what they need, so
         // they are there before any song is matched.
         val spotify = pageId?.takeIf { it.startsWith("spotify:") }
-        val play = pagePlay(header, songs, pageId, actions)
         val shuffle: (() -> Unit)? = when {
             spotify != null -> { { actions.spotifyPlay(spotify, null, true) } }
             header.banner -> null
@@ -2701,8 +2710,10 @@ object PageCache {
 }
 
 /** The songs listed down a page, for its play button. */
-fun Page.songs(): List<Item> =
-    shelves.filter { it.layout == ShelfLayout.LIST }.flatMap { it.items }.filter { it.videoId != null }
+fun Page.songs(): List<Item> = shelves.songs()
+
+private fun List<Shelf>.songs(): List<Item> =
+    filter { it.layout == ShelfLayout.LIST }.flatMap { it.items }.filter { it.videoId != null }
 
 /**
  * A page of shelves, loaded with `load`, with more shelves loaded as it is
@@ -2895,20 +2906,30 @@ private fun PageViewBody(
             // The track list in the sort picked, by the shared core's rules,
             // sorted again only when the list or the sort changes. The order
             // that mixes best reads every song's analysis, so it is worked
-            // out off the main thread, the list as it was until it is.
+            // out off the main thread once all the list is here, the list as
+            // it was until it is.
             val sortsByMix = remember(sortPick) { uniffi.tonearm_android.songSortIsMix(sortPick.toUInt()) }
             val sortedNow = remember(shown, sortPick, tracks) {
                 val items = shown.shelves.getOrNull(tracks)?.items.orEmpty()
                 if (sortPick == 0 || sortsByMix) items
                 else uniffi.tonearm_android.songSortOrder(items, sortPick.toUInt()).map { items[it.toInt()] }
             }
-            val sortedByMix by produceState<List<Item>?>(null, shown, sortPick, tracks) {
+            // Each try at the next shelves; a failed one is tried again a
+            // few times, then left to Try again at the end of the list.
+            var moreAttempt by remember(key) { mutableIntStateOf(0) }
+            var moreFailures by remember(key) { mutableIntStateOf(0) }
+            val moreStuck = moreFailures >= MORE_RETRIES
+            val whole = shown.continuation == null || moreStuck
+            // The songs sorted so, and the page they were sorted for.
+            val sortedByMix by produceState<Pair<Page, List<Item>>?>(null, shown, sortPick, tracks, whole) {
                 val items = shown.shelves.getOrNull(tracks)?.items.orEmpty()
-                value = if (!sortsByMix) null else withContext(Dispatchers.Default) {
+                if (!sortsByMix) value = null
+                else if (whole) value = shown to withContext(Dispatchers.Default) {
                     uniffi.tonearm_android.songSortOrder(items, sortPick.toUInt()).map { items[it.toInt()] }
                 }
             }
-            val sorted = sortedByMix ?: sortedNow
+            val sorting = sortsByMix && sortedByMix?.first !== shown
+            val sorted = sortedByMix?.second?.takeIf { sortsByMix } ?: sortedNow
             // The page's shelves as shown: the track list sorted.
             val listed = remember(shown, sorted, sortPick, tracks) {
                 if (tracks < 0 || sortPick == 0) shown.shelves
@@ -2926,6 +2947,9 @@ private fun PageViewBody(
             // A playlist's songs play from it, and a Tonearm DJ mix's, so
             // they mix.
             val sourcePlaylist = playlistId?.takeIf { header.label == "Playlist" || mixLocked }
+            // Sorted, a Spotify playlist's songs play as they are shown too.
+            val sortedPlaylist = sourcePlaylist ?: spotifyPage.takeIf { sortPick != 0 }
+            val spotifySongs = if (spotifyPage != null) shown.shelves.getOrNull(tracks)?.items.orEmpty() else emptyList()
             // The user's own playlist, on YouTube Music or Spotify: songs can come out.
             val canRemove = header?.editable == true && playlistId != null
             var removing by remember(key) { mutableStateOf<Item?>(null) }
@@ -3092,11 +3116,6 @@ private fun PageViewBody(
                     last >= state.layoutInfo.totalItemsCount - 3
                 }
             }
-            // Each try at the next shelves; a failed one is tried again a
-            // few times, then left to Try again at the end of the list.
-            var moreAttempt by remember(key) { mutableIntStateOf(0) }
-            var moreFailures by remember(key) { mutableIntStateOf(0) }
-            val moreStuck = moreFailures >= MORE_RETRIES
             // One loader for the page's life, watching for the end. It sees a
             // load through even while the list scrolls on, then looks again,
             // so a long playlist loads page after page to its last song.
@@ -3158,14 +3177,29 @@ private fun PageViewBody(
                     }
                 }
             }
+            // Play pressed while the order is worked out: starts once it is,
+            // unless something else was played or it took too long.
+            var playSorted by remember(key) { mutableStateOf(false) }
+            val play = shown.header?.let { h ->
+                val start = pagePlay(h, listed.songs(), pageId, actions, sorted = sortPick != 0)
+                LaunchedEffect(playSorted, sorting) {
+                    if (!playSorted || sorting) return@LaunchedEffect
+                    playSorted = false
+                    if (PlayState.starting == listKey(pageId)) start?.invoke()
+                }
+                if (start == null || !sorting || isPlayingList(pageId, h.playlistId)) start
+                else ({
+                    PlayState.starting = listKey(pageId)
+                    playSorted = true
+                })
+            }
             // What the bar shows comes from the page, whether or not its
             // header is drawn.
             shown.header?.let { h ->
-                val songs = shown.songs()
                 SideEffect {
                     pin.title = h.title
-                    val play = pagePlay(h, songs, pageId, actions)
                     pin.play = play
+                    pin.sorting = sorting
                     pin.mixed = mixing == true
                     pin.ids = listOf(pageId, h.playlistId)
                     if (play == null) pin.playTop = Float.NEGATIVE_INFINITY
@@ -3272,6 +3306,7 @@ private fun PageViewBody(
                             pageId = pageId,
                             pageParams = pageParams,
                             pin = pin,
+                            play = play,
                         )
                     }
                 }
@@ -3291,7 +3326,8 @@ private fun PageViewBody(
                         orderShown = true
                         return@forEach
                     }
-                    shelf(it, actions, mixing == true, mixRows, sourcePlaylist, mixItems, spotifyId,
+                    // Only its own order has transitions, as on the desktop.
+                    shelf(it, actions, mixing == true && sortPick == 0, mixRows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
                         onRemove = if (canRemove) ({ removing = it }) else null,
                         artist = shown.header?.label == "Artist", wrap = wrap)
                 }
@@ -3400,7 +3436,9 @@ private fun PageViewBody(
             SideEffect {
                 find.songs = searched
                 find.hint = if (header?.label in ALBUM_LABELS) "Search in album" else "Search in playlist"
-                find.rows = { songs, tapped -> shelf(songs, tapped, playlistId = sourcePlaylist, spotifyId = spotifyId) }
+                find.rows = { songs, tapped ->
+                    shelf(songs, tapped, playlistId = sortedPlaylist, spotifyId = spotifyId, spotifySongs = spotifySongs)
+                }
             }
             if (discardAsk) {
                 ConfirmDialog(

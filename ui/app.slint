@@ -9456,6 +9456,8 @@ component SortButton inherits Rectangle {
     in property <bool> dense;
     // Narrow, the icon alone.
     in property <bool> label-shown: true;
+    // The order picked is still being worked out.
+    in property <bool> busy;
     // Window coordinates for the menu: its left edge, so that it ends
     // level with the button's right, and its top.
     callback clicked(length, length);
@@ -9475,10 +9477,14 @@ component SortButton inherits Rectangle {
             vertical-alignment: center;
         }
         IconBeside {
-            text: root.dense ? Icons.list : Icons.view-list;
+            text: root.busy ? "" : root.dense ? Icons.list : Icons.view-list;
             label-size: 14px;
             role: IconRole.control;
             tone: root.hot ? IconTone.strong : IconTone.idle;
+            if root.busy: Spinner {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
         }
     }
     TipSource {
@@ -9510,6 +9516,8 @@ component DetailHeader inherits Rectangle {
     in property <bool> motion-on;
     // The list's sort, by name, and whether it shows in the Compact view.
     in property <string> sort-name;
+    // The sort picked is still being worked out.
+    in property <bool> sorting;
     in property <bool> dense;
     // What the search in the page has typed.
     in-out property <string> find;
@@ -10021,6 +10029,7 @@ component DetailHeader inherits Rectangle {
         }
         if root.data.has-list: SortButton {
             text: root.sort-name;
+            busy: root.sorting;
             dense: root.dense;
             label-shown: !root.compact;
             clicked(x, y) => { root.sort-menu(x, y); }
@@ -12724,6 +12733,8 @@ export component AppWindow inherits Window {
     // its own songs a line each, or the List.
     in property <string> sort-name;
     in property <bool> list-dense;
+    // The sort picked is still being worked out.
+    in property <bool> sorting;
     // The search in a list page, and what it has typed.
     in-out property <string> page-find;
     callback page-find-edited(string);
@@ -13786,6 +13797,7 @@ export component AppWindow inherits Window {
                                     motion-on: root.page-motion-on;
                                     sort-name: root.sort-name;
                                     dense: root.list-dense;
+                                    sorting: root.sorting;
                                     find <=> root.page-find;
                                     find-edited(text) => { root.page-find-edited(text); }
                                     sort-menu(x, y) => { root.show-menu(7, 0, x, y); }

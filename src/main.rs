@@ -553,6 +553,8 @@ struct PageState {
     mix_places: Option<Vec<usize>>,
     /// That order is being worked out, so it isn't asked for again.
     mix_busy: bool,
+    /// Play was pressed before that order was ready: starts once it is.
+    play_sorted: bool,
     /// What the search in the page looks for, lowercase; empty for all.
     find: String,
     /// What that search reads of each item, and whether it leaves it out.
@@ -1889,6 +1891,7 @@ impl App {
             self.ui.set_rows(ModelRc::new(FilterModel::new(page.rows.clone(), |row: &RowData| !row.hidden)));
             self.ui.set_sort_column(0);
             self.ui.set_sort_descending(false);
+            self.ui.set_sorting(false);
             page.generation
         };
         // A list page's tools and an artist's column start over.
@@ -3851,6 +3854,7 @@ impl App {
             }
         }
         let (column, descending) = page.sort;
+        self.ui.set_sorting(false);
         let mut list = Vec::with_capacity(ids.len());
         for (offset, id) in ids.into_iter().enumerate() {
             let (Some(id), Some(data)) = (id, rows.row_data(start + offset)) else {
@@ -3869,6 +3873,7 @@ impl App {
                     let songs: Vec<Item> = list.iter().map(|(id, _)| page.items[*id].clone()).collect();
                     let whole = page.continuation.is_none();
                     drop(page);
+                    self.ui.set_sorting(true);
                     if whole {
                         self.work_out_mix_order(songs);
                     }
@@ -3914,7 +3919,7 @@ impl App {
         });
     }
 
-    fn mix_order_ready(&self, generation: u64, places: Vec<usize>) {
+    fn mix_order_ready(self: &Rc<Self>, generation: u64, places: Vec<usize>) {
         {
             let mut page = self.page.borrow_mut();
             // The page it was for is gone: the new one asks for its own.
@@ -3926,6 +3931,11 @@ impl App {
         }
         if self.page.borrow().sort.0 == tonearm_core::song_sort::MIX {
             self.apply_sort();
+        }
+        // Unless something else was played since, or it took too long.
+        let asked = !self.ui.get_sorting() && std::mem::take(&mut self.page.borrow_mut().play_sorted);
+        if asked && self.ui.global::<Now>().get_starting() == self.page_key().as_str() {
+            self.play_page(false);
         }
     }
 
@@ -4473,6 +4483,11 @@ impl App {
         // Play on the page that is playing pauses and resumes it.
         if !shuffle && self.is_current(&self.page_key()) {
             self.toggle_play();
+            return;
+        }
+        if !shuffle && self.ui.get_sorting() {
+            self.page.borrow_mut().play_sorted = true;
+            self.set_starting(&self.page_key());
             return;
         }
         let songs: Vec<Item> = self
