@@ -922,13 +922,15 @@ component Unfolding inherits Rectangle {
     in property <length> content;
     // Fades it away with its room kept.
     in property <bool> out;
+    // Keeps its room when the row is too narrow, leaving that to the words.
+    in property <bool> firm;
     // Even pixels, so a centred row rests on whole ones.
     out property <length> grown: ceil(root.content / 2phx) * 2phx;
     animate grown { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     // What a row too narrow for everything takes off it.
     out property <length> squeezed: max(0px, root.grown - self.width);
     preferred-width: root.grown;
-    min-width: 0px;
+    min-width: root.firm ? root.grown : 0px;
     clip: true;
     opacity: root.content > 0px && !root.out ? 1 : 0;
     animate opacity { duration: 200ms; }
@@ -1023,6 +1025,7 @@ component StatusPlace inherits HorizontalLayout {
     spacing: 0px;
     Unfolding {
         content: root.part.led ? dot.preferred-width + 10px : 0px;
+        firm: true;
         out: root.part.dot-out;
         dot := Bullet {
             x: 5px;
@@ -19762,13 +19765,14 @@ export component AppWindow inherits Window {
             property <length> middle: round((side + centre / 2) / 1phx) * 1phx;
             x: self.middle - self.width / 2;
             y: transport-y + 50px;
-            width: min(self.preferred-width, centre - 100px);
+            width: min(self.preferred-width, centre);
             height: 15px;
             spacing: 0px;
             // Slides between pixels.
             transform-rotation: 0.01deg;
             Unfolding {
                 content: root.play-status-downloaded ? saved-mark.width + 5px : 0px;
+                firm: true;
                 out: root.play-status-downloaded-out;
                 saved-mark := IconBeside {
                     x: 0;
