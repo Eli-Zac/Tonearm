@@ -1052,7 +1052,7 @@ impl Tonearm {
             [from, to] => Some((from.max(0) as u64, to.max(0) as u64)),
             _ => None,
         };
-        let status = self.play_status();
+        let status = self.status_line(tonearm_core::play_status::Viewer::Party);
         party::HostState {
             song,
             next,

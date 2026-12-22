@@ -215,8 +215,6 @@ pub struct Tonearm {
     /// Songs `top_up` added past the end of the list played, so Now playing
     /// says "Based on" the list once one of them plays, not "Playing from".
     topped: Mutex<std::collections::HashSet<String>>,
-    /// Lyrics machine translated, by video id and language.
-    translated: Mutex<HashMap<(String, String), Lyrics>>,
     /// Whether songs are liked, by video id, as last read or set.
     liked: Mutex<HashMap<String, bool>>,
     /// Where a seek sent the song, reported until the engine catches up.
@@ -388,7 +386,6 @@ impl Tonearm {
             play_hold: audio::PlayHold::default(),
             suggest: Mutex::new(suggest::Cache::default()),
             recent: Mutex::new(None),
-            translated: Mutex::new(HashMap::new()),
             crossfade: AtomicU32::new(tonearm_core::settings::crossfade()),
             crossfade_manual: AtomicBool::new(tonearm_core::settings::crossfade_manual()),
             crossfade_automix: AtomicBool::new(tonearm_core::settings::crossfade_automix()),
@@ -637,22 +634,12 @@ impl Tonearm {
         if target.is_empty() {
             return None;
         }
-        let key = (video_id.clone(), target.to_string());
-        if let Some(done) = self.translated.lock().unwrap().get(&key) {
-            return Some(done.clone());
-        }
         let mut found = tonearm_core::lyrics::cached(&video_id)?;
         let missing = tonearm_core::lyrics::official_translations(&mut found.lines, target);
         if missing.is_empty() || !tonearm_core::lyrics::translate_missing(&mut found.lines, &missing, target) {
             return None;
         }
-        let done = Lyrics::from(&found);
-        let mut cache = self.translated.lock().unwrap();
-        if cache.len() >= 40 {
-            cache.clear();
-        }
-        cache.insert(key, done.clone());
-        Some(done)
+        Some(Lyrics::from(&found))
     }
 
     // -------------------------------------------------------- moving covers
@@ -743,9 +730,13 @@ impl Tonearm {
 
     /// A card's play button: an album, playlist or mix plays from its
     /// start, an artist plays the songs on their page, a song its radio.
-    pub fn play_item(&self, item: Item) -> Result<(), TonearmError> {
+    pub fn play_item(self: Arc<Self>, item: Item) -> Result<(), TonearmError> {
         if item.video_id.is_some() {
             return self.play_radio(item);
+        }
+        if let Some(id) = item.browse_id.clone().filter(|id| tonearm_core::spotify::is_playlist(id)) {
+            self.spotify_page(&id)?;
+            return self.spotify_play(id, None, false);
         }
         // A Tonearm DJ mix: its songs, kept here, in the order they mix,
         // played from the mix so they mix. YouTube Music has no such
@@ -2018,7 +2009,8 @@ impl Tonearm {
     /// cache, so it starts at once and plays on through a dropped
     /// connection, and the one after it given its stream link. With the
     /// cache off, the next song gets its link only. The next song's lyrics
-    /// are found too, so they show as it starts.
+    /// are found too, with their translation, and its Last.fm play count, so
+    /// they show as it starts.
     fn ready_next(self: &Arc<Self>) {
         let (playing, next, after) = {
             let queue = self.queue.lock().unwrap();
@@ -2035,12 +2027,24 @@ impl Tonearm {
         offline::keep_ahead(&keep);
         tonearm_core::analysis::keep_soon(&keep);
         let resolver = self.resolver.clone();
-        if let Some(song) = next.as_deref().and_then(|id| self.queue.lock().unwrap().items().iter().find(|s| s.video_id == id).cloned()).filter(|s| !s.is_video) {
+        if let Some(song) = next.as_deref().and_then(|id| self.queue.lock().unwrap().items().iter().find(|s| s.video_id == id).cloned()) {
+            self.services.send(tonearm_core::services::Event::Next(playing::service_track(&song, 0.0, 0.0)));
             // Not a video's: lining those up fetches the video and its song whole.
-            let me = self.clone();
-            let _ = std::thread::Builder::new().name("next-lyrics".into()).spawn(move || {
-                me.core_lyrics(song.video_id, song.title, song.artist, 0.0);
-            });
+            if !song.is_video {
+                let me = self.clone();
+                let _ = std::thread::Builder::new().name("next-lyrics".into()).spawn(move || {
+                    tonearm_core::lyrics::prepare(
+                        &me.client,
+                        &tonearm_core::lyrics::Query {
+                            video_id: &song.video_id,
+                            title: &song.title,
+                            artist: &song.artist,
+                            seconds: lyrics::seconds_of(&song.duration),
+                            video: false,
+                        },
+                    );
+                });
+            }
         }
         std::thread::Builder::new()
             .name("ready-next".into())

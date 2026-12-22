@@ -16,6 +16,7 @@
 //! we built this, so it is not wired in yet.
 
 use crate::innertube::{agent, Client};
+use crate::kept::Kept;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -100,46 +101,33 @@ pub struct Query<'a> {
     pub video: bool,
 }
 
-/// Lyrics found this run, newest last, kept by video id so a song's come at
-/// once: looked up ahead while the song before plays, or played again. A
-/// song being looked up has its slot already, so a second ask waits for the
-/// first rather than asking the sources again.
-type Slot = std::sync::Arc<std::sync::OnceLock<Option<Lyrics>>>;
-static FOUND: std::sync::Mutex<Vec<(String, Slot)>> = std::sync::Mutex::new(Vec::new());
-const KEPT: usize = 40;
+/// Lyrics found this run, by video id: looked up ahead while the song before
+/// plays, or for a song played again.
+static FOUND: Kept<Lyrics> = Kept::new(40);
+/// Machine translations made this run, by their lines and language.
+static TRANSLATED: Kept<Vec<String>> = Kept::new(40);
 
 /// The lyrics already found for a song, without asking anyone.
 pub fn cached(video_id: &str) -> Option<Lyrics> {
-    let found = FOUND.lock().unwrap();
-    found.iter().find(|(id, _)| id == video_id).and_then(|(_, slot)| slot.get().cloned().flatten())
+    FOUND.get(video_id)
 }
 
 /// The song's lyrics from the first source that has them, or from those
-/// found already. Blocks; run it ahead for the next song so its lyrics are
-/// there when it starts. None is not kept: the next ask tries again.
+/// found already. Blocks.
 pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
     if q.video_id.is_empty() {
         return look_up(client, q);
     }
-    let slot = {
-        let mut found = FOUND.lock().unwrap();
-        match found.iter().find(|(id, _)| id == q.video_id) {
-            Some((_, slot)) => slot.clone(),
-            None => {
-                if found.len() >= KEPT {
-                    found.remove(0);
-                }
-                let slot = Slot::default();
-                found.push((q.video_id.to_string(), slot.clone()));
-                slot
-            }
-        }
-    };
-    let lyrics = slot.get_or_init(|| look_up(client, q)).clone();
-    if lyrics.is_none() {
-        FOUND.lock().unwrap().retain(|(_, kept)| !std::sync::Arc::ptr_eq(kept, &slot));
-    }
-    lyrics
+    FOUND.get_or(q.video_id, || look_up(client, q))
+}
+
+/// Gets the song up next's lyrics, and their translation where Settings ask
+/// for one, so both are there when it starts. Blocks.
+pub fn prepare(client: &Client, q: &Query) {
+    let target = crate::settings::TRANSLATE_CHOICES[crate::settings::translate()];
+    let Some(mut lyrics) = fetch(client, q).filter(|_| !target.is_empty()) else { return };
+    let missing = official_translations(&mut lyrics.lines, target);
+    translate_missing(&mut lyrics.lines, &missing, target);
 }
 
 /// Synced lyrics also tell automix when someone sings (`vocals::learn`),
@@ -475,11 +463,24 @@ pub fn official_translations(lines: &mut [Line], target: &str) -> Vec<usize> {
 /// Fills the lines `missing` (from `official_translations`) with machine
 /// translations into `target`. False when none could be had. Blocks.
 pub fn translate_missing(lines: &mut [Line], missing: &[usize], target: &str) -> bool {
+    fill_missing(lines, missing, |texts| translate(texts, target))
+}
+
+/// As `translate_missing`, from translations already made. Doesn't block.
+pub fn translate_known(lines: &mut [Line], missing: &[usize], target: &str) -> bool {
+    fill_missing(lines, missing, |texts| TRANSLATED.get(&translation_key(texts, target)))
+}
+
+fn translation_key(texts: &[String], target: &str) -> String {
+    format!("{target}\n{}", texts.join("\n"))
+}
+
+fn fill_missing(lines: &mut [Line], missing: &[usize], translate: impl Fn(&[String]) -> Option<Vec<String>>) -> bool {
     let texts: Vec<String> = missing.iter().filter_map(|&i| lines.get(i)).map(|l| l.text.clone()).collect();
     if texts.is_empty() {
         return false;
     }
-    let Some(translated) = translate(&texts, target) else {
+    let Some(translated) = translate(&texts) else {
         return false;
     };
     for (&index, text) in missing.iter().zip(translated) {
@@ -496,9 +497,24 @@ pub fn translate_missing(lines: &mut [Line], missing: &[usize], target: &str) ->
 /// computer away for a while after a few requests.) A line comes back
 /// empty when it could not be translated, or was already in that language.
 pub fn translate(lines: &[String], target: &str) -> Option<Vec<String>> {
+    // Kept only when every line was had, so the rest are asked for again.
+    let mut part = None;
+    let all = TRANSLATED.get_or(&translation_key(lines, target), || {
+        let (translated, whole) = ask_translate(lines, target)?;
+        if whole {
+            return Some(translated);
+        }
+        part = Some(translated);
+        None
+    });
+    all.or(part)
+}
+
+/// The translations, and whether every batch of lines was answered.
+fn ask_translate(lines: &[String], target: &str) -> Option<(Vec<String>, bool)> {
     let http = agent(Duration::from_secs(10));
     let mut out = Vec::with_capacity(lines.len());
-    let mut any = false;
+    let (mut any, mut whole) = (false, true);
     // Lines go a batch at a time, each its own `q`, keeping the address
     // short enough once Hangul and kana are escaped.
     let mut start = 0;
@@ -515,11 +531,14 @@ pub fn translate(lines: &[String], target: &str) -> Option<Vec<String>> {
                 any = true;
                 out.extend(done);
             }
-            None => out.extend(batch.iter().map(|_| (String::new(), String::new()))),
+            None => {
+                whole = false;
+                out.extend(batch.iter().map(|_| (String::new(), String::new())));
+            }
         }
         start = end;
     }
-    any.then(|| shown_translations(lines, &out, target))
+    any.then(|| (shown_translations(lines, &out, target), whole))
 }
 
 /// What to show of `translated` ([translation, detected language], one per

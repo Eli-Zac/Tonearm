@@ -471,6 +471,14 @@
       ]
     },
     {
+      "name": "code",
+      "code": "e1bc",
+      "weights": [
+        "regular"
+      ],
+      "note": "Developer options"
+    },
+    {
       "name": "connections",
       "code": "e596",
       "weights": [

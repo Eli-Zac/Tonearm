@@ -1,5 +1,8 @@
 package app.tonearm
 
+import uniffi.tonearm_android.playStatusBusy
+import uniffi.tonearm_android.playStatusParts
+import uniffi.tonearm_android.playStatusSame
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.core.Animatable
@@ -699,6 +702,7 @@ fun SeekBar(now: NowPlaying, controller: MediaController) {
             PlayStatus(Modifier.align(Alignment.Center).padding(horizontal = 40.dp))
             Dim(if (duration > 0) clock(duration) else "", 12.sp, modifier = Modifier.align(Alignment.CenterEnd))
         }
+        PlayStatusDetails()
     }
 }
 
@@ -806,23 +810,51 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
             val now = withContext(Dispatchers.IO) { runCatching { core.playStatus() }.getOrDefault("") }
             // Held a moment before it shows, so a song found at once doesn't
             // flash Buffering, nor a quick analysis Analysing.
-            if (now == last) wanted = now
+            if (playStatusSame(now, last)) wanted = now
             last = now
             delay(250)
         }
     }
+    StatusWords(wanted, modifier)
+}
+
+/** Under it, what Developer options adds about where the song comes from.
+ *  Its room is there for as long as any of them is on. */
+@Composable
+private fun PlayStatusDetails() {
+    val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
+    var details by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(core) {
+        while (true) {
+            details = withContext(Dispatchers.IO) { runCatching { core.playStatusDetails() }.getOrNull() }
+            // Often while a percentage counts up, to show each one.
+            delay(if (details?.let(::playStatusBusy) == true) 40 else 250)
+        }
+    }
+    details?.let { words ->
+        Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.Center) { StatusWords(words) }
+    }
+}
+
+/** A status that fades out, changes and fades in on the spot; one whose
+ *  numbers alone move just changes them. */
+@Composable
+private fun StatusWords(wanted: String, modifier: Modifier = Modifier) {
     // The words on show and how visible they are: out to nothing, the
     // words swapped, then back in.
     var shown by remember { mutableStateOf("") }
     val alpha = remember { Animatable(0f) }
     LaunchedEffect(wanted) {
-        if (wanted == shown && alpha.value > 0f) return@LaunchedEffect
+        if (playStatusSame(wanted, shown) && alpha.value == 1f) {
+            shown = wanted
+            return@LaunchedEffect
+        }
         if (shown.isNotEmpty()) alpha.animateTo(0f, tween(200))
         shown = wanted
         if (wanted.isNotEmpty()) alpha.animateTo(1f, tween(240))
     }
     if (shown.isEmpty()) return
-    val busy = shown == "Buffering" || shown == "Mixing" || shown.startsWith("Analysing") || shown.startsWith("Downloading")
+    val busy = remember(shown) { playStatusBusy(shown) }
     // Where the band of light is, 0 to 1 across the words and a little past.
     // Read only while drawing.
     val sweep = if (busy) {
@@ -842,14 +874,9 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
             Icon(Icons.download, role = IconRole.Mark, tone = IconTone.Idle, filled = true)
             if (words.isNotEmpty()) Spacer(Modifier.width(5.dp))
         }
-        if (words.isNotEmpty()) Text(
-            words,
-            color = Tonearm.dim,
-            fontFamily = Tonearm.font,
-            fontSize = 12.sp,
-            fontWeight = if (busy) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        val parts = remember(words) { playStatusParts(words) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .graphicsLayer {
                     // Drawn on its own, so the light lands on the words only.
@@ -872,7 +899,20 @@ private fun PlayStatus(modifier: Modifier = Modifier) {
                         )
                     },
                 ),
-        )
+        ) {
+            for (part in parts) {
+                Text(
+                    part.text,
+                    color = Tonearm.dim,
+                    fontFamily = Tonearm.font,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                part.percent?.let { Odometer(it.toFloat(), 0, Tonearm.dim, 12.sp, FontWeight.Medium) }
+            }
+        }
         if (shown == "Mixing") MixHeard()
         }
     }
@@ -895,11 +935,11 @@ private fun MixHeard() {
     val now = heard ?: return
     val tempo = now.bpm.toFloatOrNull() ?: return
     Bullet(12.sp)
-    Odometer(tempo, 1, Tonearm.dim, 12.sp, FontWeight.SemiBold)
-    Text(" BPM", color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    Odometer(tempo, 1, Tonearm.dim, 12.sp, FontWeight.Medium)
+    Text(" BPM", color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     if (now.key.isNotEmpty()) {
         Spacer(Modifier.width(6.dp))
-        RollingText(now.key, Tonearm.dim, 12.sp, FontWeight.SemiBold)
+        RollingText(now.key, Tonearm.dim, 12.sp, FontWeight.Medium)
     }
 }
 

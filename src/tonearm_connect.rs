@@ -19,26 +19,8 @@ use tonearm_core::audio;
 use tonearm_core::connect::HandOff;
 use tonearm_core::connect_link::{self, Asked, Command, Link, Role, Row, Todo};
 use tonearm_core::innertube::model::Item;
+use tonearm_core::play_status::{self, Now, Viewer};
 use tonearm_core::{account, settings};
-
-thread_local! {
-    /// The song playing's stream quality ("Medium quality • AAC 128 kbps"),
-    /// by video id, noted as its link comes back. For a remote's status line.
-    static STREAM_QUALITY: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// A song's stream link came back: its quality is noted for the status line.
-pub(crate) fn note_stream(video_id: &str, url: &str) {
-    let Some(label) = tonearm_core::resolver::quality(url) else { return };
-    STREAM_QUALITY.with(|q| {
-        let mut q = q.borrow_mut();
-        q.retain(|(id, _)| id != video_id);
-        q.push((video_id.to_string(), label));
-        if q.len() > 8 {
-            q.remove(0);
-        }
-    });
-}
 
 /// The link while signed in and on, with what the desktop keeps beside it.
 pub(crate) struct Linked {
@@ -165,7 +147,7 @@ impl App {
         );
         let mut state = state;
         if !state.is_null() {
-            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()), false);
+            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()), Viewer::Connect);
             if !status.is_empty() {
                 state["status"] = status.into();
             }
@@ -192,15 +174,10 @@ impl App {
         (state, playing)
     }
 
-    /// The line a remote shows under its seek bar: Buffering while the song
-    /// opens, then the quality it streams at.
-    /// Mixing is left out when `mixing` is false: for Tonearm Connect's
-    /// state, whose remotes work it out from the mix's times.
-    pub(crate) fn connect_status(&self, video_id: Option<&str>, mixing: bool) -> String {
+    /// The line under the seek bar for the song playing here, for `viewer`'s
+    /// screen.
+    pub(crate) fn connect_status(&self, video_id: Option<&str>, viewer: Viewer) -> String {
         let Some(id) = video_id else { return String::new() };
-        if self.ui.get_buffering() {
-            return "Buffering".into();
-        }
         // A mix or Automix crossfade the engine is playing, or has been
         // handed and starts on the old song's next downbeat. Paused, it
         // stays Mixing.
@@ -209,49 +186,24 @@ impl App {
         let counts = |mix: bool| mix || self.mixing().is_mix();
         let handed = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix) && o.started.elapsed() < std::time::Duration::from_millis(2500));
         let shown = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix));
-        if mixing && shown && ((length > 0 && elapsed < length) || (length == 0 && handed) || status.mix_settling()) {
-            return "Mixing".into();
-        }
-        let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
-        // A mix waiting on either song's analysis (the next one downloads
-        // and is analysed early in the song): which, and what it waits on.
-        if self.mixing().is_mix() && next.is_some() {
-            let player = self.player.borrow();
-            let song = |id: &str| !player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id) && tonearm_core::innertube::is_video(i));
-            let playing = Some(id).filter(|id| song(id));
-            let next = next.as_deref().filter(|id| song(id));
-            if let Some(line) = tonearm_core::analysis::mix_wait(playing, next) {
-                return line;
-            }
-        }
-        // A song with a lossless file in the library plays from it.
-        if let Some(format) = tonearm_core::local_library::format_for(id).filter(|_| tonearm_core::local_library::file_for(id).is_some()) {
-            return format!("Lossless • {format}");
-        }
-        let streamed = STREAM_QUALITY.with(|q| q.borrow().iter().rev().find(|(at, _)| at == id).map(|(_, label)| label.clone()));
-        // A song the user downloaded plays from the download: said so, with
-        // its quality (a song streamed before plays from the cache, which
-        // counts as streamed).
-        let downloaded = tonearm_core::offline::is_downloaded(id);
-        if streamed.is_some() && !downloaded {
-            return streamed.unwrap_or_default();
-        }
+        let under_way = shown && ((length > 0 && elapsed < length) || (length == 0 && handed) || status.mix_settling());
+        let player = self.player.borrow();
+        let next = player.queue.follows().and_then(|i| player.queue.items().get(i)?.video_id.as_deref());
+        let song = |id: &&str| !player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(*id) && tonearm_core::innertube::is_video(i));
+        let waits = next.filter(|_| self.mixing().is_mix()).map(|next| (Some(id).filter(song), Some(next).filter(song)));
         // Before the song has loaded (just after opening the app, say) the
         // player has no length yet: the queue's for the song then, or the
         // download's quality couldn't be worked out and the mark showed bare.
-        let duration_ms = {
-            let player = self.player.borrow();
-            let listed = player.queue.current().map_or(0.0, |i| i.duration_secs());
-            ((if player.duration > 0.0 { player.duration } else { listed }) * 1000.0) as u64
-        };
-        let quality = tonearm_core::offline::file_quality(id, duration_ms).or(streamed);
-        if !downloaded {
-            return quality.unwrap_or_default();
-        }
-        match quality {
-            Some(quality) => format!("Downloaded • {quality}"),
-            None => "Downloaded".into(),
-        }
+        let listed = player.queue.current().map_or(0.0, |i| i.duration_secs());
+        let seconds = if player.duration > 0.0 { player.duration } else { listed };
+        play_status::line(&Now {
+            video_id: id,
+            loading: self.ui.get_buffering(),
+            mixing: under_way,
+            waits,
+            duration_ms: (seconds * 1000.0) as u64,
+            viewer,
+        })
     }
 
     fn connect_tick(self: &Rc<Self>) {

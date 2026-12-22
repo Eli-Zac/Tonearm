@@ -1012,10 +1012,6 @@ pub struct Credit {
 }
 
 const CREDITS_SERVICE: &str = "https://spclient.wg.spotify.com/track-credits-view/v0/experimental";
-/// How many songs' credits are kept, so playing one again asks for nothing.
-const CREDITS_KEPT: usize = 40;
-/// Credits already asked for, by Spotify song id.
-static CREDITS: Mutex<Vec<(String, Vec<Credit>)>> = Mutex::new(Vec::new());
 
 /// The credits of the Spotify song that is this YouTube Music song. None
 /// when Spotify is not signed in, does not have the song, or says nothing.
@@ -1026,19 +1022,7 @@ pub fn credits_for(http: &ureq::Agent, cookie: &str, item: &Item) -> Option<Vec<
     let said = |e: String| eprintln!("spotify credits: {e}");
     let token = crate::spotify_token::web_token(http, cookie).map_err(said).ok()?;
     let track = find_on_spotify(http, &token, item).map_err(said).ok()??;
-    let kept = CREDITS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(id, _)| *id == track.id).map(|(_, c)| c.clone());
-    let credits = match kept {
-        Some(credits) => credits,
-        None => {
-            let credits = fetch_credits(http, &token, &track.id).map_err(said).ok()?;
-            let mut all = CREDITS.lock().unwrap_or_else(|e| e.into_inner());
-            if all.len() >= CREDITS_KEPT {
-                all.remove(0);
-            }
-            all.push((track.id.clone(), credits.clone()));
-            credits
-        }
-    };
+    let credits = fetch_credits(http, &token, &track.id).map_err(said).ok()?;
     (!credits.is_empty()).then_some(credits)
 }
 

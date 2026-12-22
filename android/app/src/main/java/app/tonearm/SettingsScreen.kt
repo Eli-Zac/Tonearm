@@ -122,6 +122,8 @@ object SettingsPages {
     const val waiting = "tonearm:settings/waiting"
     const val stealth = "tonearm:settings/stealth"
     const val assistants = "tonearm:settings/assistants"
+    const val developer = "tonearm:settings/developer"
+    const val statusLine = "tonearm:settings/status-line"
     const val signIn = "tonearm:settings/sign-in"
     const val spotifySignIn = "tonearm:settings/spotify-sign-in"
 
@@ -170,6 +172,8 @@ fun SettingsScreen(
                 SettingsPages.waiting -> "Waiting to send"
                 SettingsPages.stealth -> "Stealth mode"
                 SettingsPages.assistants -> "AI assistants"
+                SettingsPages.developer -> "Developer options"
+                SettingsPages.statusLine -> "Status line"
                 else -> "Settings"
             },
             onBack = onBack,
@@ -188,6 +192,8 @@ fun SettingsScreen(
                 SettingsPages.waiting -> WaitingPage(core, onToast)
                 SettingsPages.stealth -> StealthPage(core, onToast)
                 SettingsPages.assistants -> AssistantsPage(core, onToast)
+                SettingsPages.developer -> DeveloperPage(onOpen)
+                SettingsPages.statusLine -> StatusLinePage(core)
                 else -> RootPage(core, onOpen)
             }
         }
@@ -411,6 +417,9 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     SettingsPageRow(title = "Stealth mode", logo = R.drawable.ic_stealth) {
         onOpen(SettingsPages.stealth)
     }
+    SettingsPageRow(title = "Developer options", icon = Icons.code) {
+        onOpen(SettingsPages.developer)
+    }
     val context = LocalContext.current
     val version = remember { Updater.current(context) }
     Card {
@@ -545,6 +554,30 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun DeveloperPage(onOpen: (String) -> Unit) {
+    SubpageRow("Status line", "More about the stream, under the seek bar", icon = Icons.text) {
+        onOpen(SettingsPages.statusLine)
+    }
+}
+
+/** What Developer options adds under the seek bar, listed by the core. */
+@Composable
+private fun StatusLinePage(core: Core) {
+    var switches by remember(Prefs.version) { mutableStateOf(uniffi.tonearm_android.devStatusSwitches()) }
+    Card {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            switches.forEachIndexed { index, switch ->
+                SwitchSetting(switch.title, switch.on, subtitle = switch.about) {
+                    uniffi.tonearm_android.setDevStatus(index.toUInt(), it)
+                    switches = uniffi.tonearm_android.devStatusSwitches()
+                    Prefs.syncSoon(core)
+                }
+            }
+        }
     }
 }
 

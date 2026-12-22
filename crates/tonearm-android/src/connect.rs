@@ -251,7 +251,7 @@ impl Tonearm {
         let position = playback.position_ms + if playing { self.audio.status.position_age_ms() } else { 0 };
         let next = items.get(1..).unwrap_or_default();
         let heard = HEARD_MS.load(Ordering::Relaxed);
-        let status = if items.is_empty() { String::new() } else { self.status_line(false) };
+        let status = if items.is_empty() { String::new() } else { self.status_line(tonearm_core::play_status::Viewer::Connect) };
         let mut state = connect_link::state(
             items.first(),
             before.as_ref(),

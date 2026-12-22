@@ -258,6 +258,7 @@ impl App {
                     self.show_cast_parts();
                     self.cast_parts_changed();
                 }
+                key if settings::DEV_STATUS.iter().any(|(k, ..)| *k == key) => self.show_dev_status(),
                 "video-lyrics" => {
                     self.ui.set_video_lyrics(settings::video_lyrics());
                 }

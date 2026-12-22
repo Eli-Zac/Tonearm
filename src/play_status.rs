@@ -1,42 +1,66 @@
 //! The line under the player bar's seek bar, as the phone's Now playing has
-//! it: Buffering, Mixing, Analysing, or the quality the song plays at. It
-//! fades out, swaps, and fades back in place.
+//! it: Buffering, Mixing, Analysing, or the quality the song plays at. Each
+//! thing it says has a place of its own, so one changes without the rest.
 
-use crate::App;
-use slint::{ComponentHandle, Model};
-use std::rc::Rc;
+use crate::{App, DevSwitch, StatusPart};
+use slint::{Model, ModelRc, VecModel};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use tonearm_core::{play_status, settings};
 
 /// How often the line is worked out.
 const EVERY: Duration = Duration::from_millis(250);
-/// How long it takes to fade out before the words change.
-const FADE_OUT: Duration = Duration::from_millis(200);
+/// How long new words must last before they show: a song found at once
+/// doesn't flash Buffering.
+const HOLD: Duration = Duration::from_millis(200);
+/// The places on the line, and after it for Developer options' part: the
+/// last one takes what is over.
+const PLACES: usize = 4;
+const DETAIL_PLACES: usize = 2;
 
 #[derive(Default)]
 pub(crate) struct PlayStatus {
     checked: Option<Instant>,
-    /// The last reading, so a status only shows once read twice running: a
-    /// song found at once doesn't flash Buffering.
-    last: String,
-    swapping: bool,
+    /// The last reading, and since when it has said so.
+    last: (String, String),
+    since: Option<Instant>,
+    mixing: bool,
+    /// A percentage is on its way up, and is read on every tick.
+    pub(crate) counting: bool,
 }
 
 impl App {
-    /// What the line says now: a Party guest's is the host's, a Tonearm
-    /// Connect remote's the playing device's.
-    fn play_status_now(&self) -> String {
-        if let Some(status) = self.party_remote_status() {
-            return status;
-        }
-        if let Some(status) = self.connect_remote_status() {
-            return status;
+    /// What the line says now, and Developer options' part of it: a Party
+    /// guest's is the host's, a Tonearm Connect remote's the playing
+    /// device's.
+    fn play_status_now(&self) -> (String, String) {
+        if let Some(status) = self.party_remote_status().or_else(|| self.connect_remote_status()) {
+            return (status, String::new());
         }
         if !self.ui.get_has_track() {
-            return String::new();
+            return Default::default();
         }
         let id = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
-        self.connect_status(id.as_deref(), true)
+        let line = self.connect_status(id.as_deref(), play_status::Viewer::Here);
+        let dev = settings::dev_status_all().contains(&true);
+        let details = id.filter(|_| dev).map(|id| play_status::details(&id, self.ui.get_buffering()));
+        (line, details.unwrap_or_default())
+    }
+
+    /// Developer options' switches for the line, as saved.
+    pub(crate) fn show_dev_status(&self) {
+        let rows = settings::DEV_STATUS.iter().zip(settings::dev_status_all());
+        let rows = rows.map(|((_, title, about), on)| DevSwitch { title: (*title).into(), about: (*about).into(), on });
+        self.ui.set_dev_status(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));
+    }
+
+    pub(crate) fn set_dev_status(&self, index: usize, on: bool) {
+        let rows = self.ui.get_dev_status();
+        if let Some(row) = rows.row_data(index) {
+            rows.set_row_data(index, DevSwitch { on, ..row });
+        }
+        self.disk.run(move || settings::set_dev_status(index, on));
+        self.sync_settings_soon();
     }
 
     /// The tempo and key this device's mix lets through now, as `Summary`
@@ -54,12 +78,11 @@ impl App {
     /// character in its own slot so it rolls on its own.
     fn tick_mix_heard(&self) {
         let ui = &self.ui;
+        let mixing = self.play_status.borrow().mixing;
         // A moment with no reading keeps the last: the line says Mixing
         // until the mix ends, and this with it.
         let Some((bpm, key)) = self.mix_heard_now() else {
-            if ui.get_play_status() != "Mixing" {
-                ui.set_mix_heard_on(false);
-            }
+            ui.set_mix_heard_on(ui.get_mix_heard_on() && mixing);
             return;
         };
         let Ok(tempo) = bpm.parse::<f32>() else { return };
@@ -89,60 +112,72 @@ impl App {
             Some(_) => {}
             None => ui.set_mix_heard_key(model(&key)),
         }
-        ui.set_mix_heard_on(true);
+        ui.set_mix_heard_on(mixing);
     }
 
     /// Brings the line up to date, a few times a second, from the tick.
-    pub(crate) fn tick_play_status(self: &Rc<Self>) {
+    pub(crate) fn tick_play_status(&self) {
         self.tick_mix_heard();
-        let now = {
-            let mut s = self.play_status.borrow_mut();
-            if s.checked.is_some_and(|at| at.elapsed() < EVERY) || s.swapping {
-                return;
-            }
-            s.checked = Some(Instant::now());
-            let now = self.play_status_now();
-            let last = std::mem::replace(&mut s.last, now.clone());
-            if now != last {
-                return;
-            }
-            now
-        };
-        let ui = &self.ui;
-        let on = ui.get_play_status_on();
-        // As `show` split it: "Downloaded" alone has no words after it.
-        let shown = if ui.get_play_status_downloaded() {
-            let words = ui.get_play_status();
-            if words.is_empty() { "Downloaded".to_string() } else { format!("Downloaded • {words}") }
-        } else {
-            ui.get_play_status().to_string()
-        };
-        if now == shown && on == !now.is_empty() {
+        let mut s = self.play_status.borrow_mut();
+        if !s.counting && s.checked.is_some_and(|at| at.elapsed() < EVERY) {
             return;
         }
-        if !on {
-            show(ui, &now);
-            return;
+        let at = Instant::now();
+        s.checked = Some(at);
+        let (line, details) = self.play_status_now();
+        if !play_status::same_but_numbers(&line, &s.last.0) || !play_status::same_but_numbers(&details, &s.last.1) {
+            s.since = Some(at);
         }
-        // Out, then the new words in.
-        ui.set_play_status_on(false);
-        self.play_status.borrow_mut().swapping = true;
-        let weak = ui.as_weak();
-        let app = Rc::downgrade(self);
-        slint::Timer::single_shot(FADE_OUT, move || {
-            let (Some(ui), Some(app)) = (weak.upgrade(), app.upgrade()) else { return };
-            show(&ui, &now);
-            app.play_status.borrow_mut().swapping = false;
-        });
+        s.counting = play_status::is_busy(&details);
+        if s.since.is_none_or(|since| at - since >= HOLD) {
+            show(&self.ui, &line, &details);
+            s.mixing = line == "Mixing";
+        }
+        s.last = (line, details);
     }
 }
 
-/// Puts `status` on the line: a song downloaded by hand gets the download
-/// mark rather than the word, as on the phone.
-fn show(ui: &crate::AppWindow, status: &str) {
-    let rest = status.strip_prefix("Downloaded");
+/// Puts `words` in their places: what each says is set where it is, so the
+/// rest stay as they are.
+fn fill(model: ModelRc<StatusPart>, words: &str, places: usize, led: &mut bool) -> Option<ModelRc<StatusPart>> {
+    let blank = StatusPart { percent: -1, ..Default::default() };
+    // Empty at first, for the words to come into.
+    if model.row_count() != places {
+        return Some(ModelRc::new(VecModel::from(vec![blank; places])));
+    }
+    let mut things = words.splitn(places, " • ").filter(|s| !s.is_empty());
+    for row in 0..places {
+        let mut place = blank.clone();
+        if let Some(thing) = things.next() {
+            place.led = std::mem::replace(led, true);
+            match play_status::parts(thing).as_slice() {
+                [part, tail @ ..] if tail.len() < 2 && part.percent.is_some() => {
+                    place.text = part.text.as_str().into();
+                    place.percent = part.percent.map_or(-1, |n| n as i32);
+                    place.tail = tail.first().map_or("", |t| t.text.as_str()).into();
+                }
+                _ => place.text = thing.into(),
+            }
+        }
+        if model.row_data(row).as_ref() != Some(&place) {
+            model.set_row_data(row, place);
+        }
+    }
+    None
+}
+
+/// Puts the line up: a song downloaded by hand gets the download mark rather
+/// than the word, as on the phone.
+fn show(ui: &crate::AppWindow, line: &str, details: &str) {
+    let rest = line.strip_prefix("Downloaded");
     ui.set_play_status_downloaded(rest.is_some());
-    let words = rest.map_or(status, |r| r.trim_start_matches(" • "));
-    ui.set_play_status(words.into());
-    ui.set_play_status_on(!status.is_empty());
+    let line = rest.map_or(line, |r| r.trim_start_matches(" • "));
+    let mut led = false;
+    if let Some(places) = fill(ui.get_play_status_parts(), line, PLACES, &mut led) {
+        ui.set_play_status_parts(places);
+    }
+    if let Some(places) = fill(ui.get_play_status_details(), details, DETAIL_PLACES, &mut led) {
+        ui.set_play_status_details(places);
+    }
+    ui.set_play_status_busy(play_status::is_busy(line) || play_status::is_busy(details));
 }

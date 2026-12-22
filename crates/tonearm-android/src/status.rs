@@ -4,69 +4,58 @@
 //! a mix, and otherwise the quality it streams at.
 
 use crate::{PlayState, Tonearm};
-use std::collections::VecDeque;
-use std::sync::Mutex;
-use tonearm_core::{analysis, offline};
+use tonearm_core::play_status::{self, Now, Viewer};
+use tonearm_core::settings;
 
-/// The quality of the songs resolved lately, by video id, newest last.
-static QUALITY: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
-
-/// A song's stream link was resolved: its quality is noted for the line.
+/// A song's stream link was resolved for the player.
 pub(crate) fn note_stream(video_id: &str, url: &str) {
     tonearm_core::library_share::streamed(video_id);
-    let Some(label) = tonearm_core::resolver::quality(url) else { return };
-    let mut known = QUALITY.lock().unwrap();
-    known.retain(|(id, _)| id != video_id);
-    known.push_back((video_id.to_string(), label));
-    while known.len() > 16 {
-        known.pop_front();
-    }
+    play_status::streams_from(video_id, url);
 }
 
-/// The last downloaded song's quality worked out from its file, so the file
-/// isn't looked at four times a second.
-static DOWNLOADED: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+/// Whether a status line is about something under way.
+#[uniffi::export]
+pub fn play_status_busy(line: String) -> bool {
+    play_status::is_busy(&line)
+}
 
-/// What the song streams at, or for a song the user downloaded, that it
-/// plays from the download and at what quality. A song streamed before
-/// plays from the phone's cache, which counts as streamed: its quality is
-/// the stream's.
-fn quality_of(video_id: &str, duration_ms: u64) -> Option<String> {
-    let downloaded = offline::is_downloaded(video_id);
-    // From a computer's lossless library at home (a download plays first).
-    if !downloaded {
-        if let Some(label) = tonearm_core::library_share::label(video_id) {
-            return Some(label);
-        }
-    }
-    let streamed = QUALITY.lock().unwrap().iter().rev().find(|(id, _)| id == video_id).map(|(_, label)| label.clone());
-    if streamed.is_some() && !downloaded {
-        return streamed;
-    }
-    // Not resolved this time (it plays from the download or the cache):
-    // worked out from the file.
-    let from_file = {
-        let mut known = DOWNLOADED.lock().unwrap();
-        match known.as_ref().filter(|(id, _)| id == video_id) {
-            Some((_, label)) => label.clone(),
-            None => {
-                let label = offline::file_quality(video_id, duration_ms);
-                // Kept once its length was known to work it out with.
-                if duration_ms > 0 {
-                    *known = Some((video_id.to_string(), label.clone()));
-                }
-                label
-            }
-        }
-    };
-    let quality = from_file.or(streamed);
-    if !downloaded {
-        return quality;
-    }
-    Some(match quality {
-        Some(quality) => format!("Downloaded • {quality}"),
-        None => "Downloaded".into(),
-    })
+/// Words of a status line, then the percentage after them, if any.
+#[derive(uniffi::Record)]
+pub struct StatusPart {
+    pub text: String,
+    pub percent: Option<u32>,
+}
+
+#[uniffi::export]
+pub fn play_status_parts(line: String) -> Vec<StatusPart> {
+    play_status::parts(&line).into_iter().map(|p| StatusPart { text: p.text, percent: p.percent }).collect()
+}
+
+/// Whether two status lines differ in their numbers alone.
+#[uniffi::export]
+pub fn play_status_same(a: String, b: String) -> bool {
+    play_status::same_but_numbers(&a, &b)
+}
+
+/// One of Developer options' switches.
+#[derive(uniffi::Record)]
+pub struct DevSwitch {
+    pub title: String,
+    pub about: String,
+    pub on: bool,
+}
+
+/// What Developer options can add under the seek bar.
+#[uniffi::export]
+pub fn dev_status_switches() -> Vec<DevSwitch> {
+    let on = settings::dev_status_all();
+    let switches = settings::DEV_STATUS.iter().zip(on);
+    switches.map(|((_, title, about), on)| DevSwitch { title: title.to_string(), about: about.to_string(), on }).collect()
+}
+
+#[uniffi::export]
+pub fn set_dev_status(index: u32, on: bool) {
+    settings::set_dev_status(index as usize, on);
 }
 
 #[uniffi::export]
@@ -109,13 +98,13 @@ impl Tonearm {
     /// (empty from a device too old to send it); a Party guest's is the
     /// host's, the same way.
     pub fn play_status(&self) -> String {
-        self.status_line(true)
+        self.status_line(Viewer::Here)
     }
+}
 
-    /// The line as `play_status` has it, with Mixing left out when
-    /// `mixing` is false: for Tonearm Connect's state, whose remotes work
-    /// Mixing out from the mix's times.
-    pub(crate) fn status_line(&self, mixing: bool) -> String {
+impl Tonearm {
+    /// The line as `play_status` has it, for `viewer`'s screen.
+    pub(crate) fn status_line(&self, viewer: Viewer) -> String {
         if self.party_remote_view().is_some() {
             return self.party_remote_status();
         }
@@ -124,33 +113,40 @@ impl Tonearm {
         }
         let Some(song) = self.current_song() else { return String::new() };
         let playback = self.playback();
-        if matches!(playback.state, PlayState::Loading) {
-            return "Buffering".into();
-        }
-        if mixing && (self.mix_under_way(false).length_ms > 0 || self.audio.status.mix_settling()) {
-            return "Mixing".into();
-        }
-        let next = {
+        let (next, videos) = {
             let queue = self.queue.lock().unwrap();
-            queue.follows().and_then(|i| queue.items().get(i).map(|s| s.video_id.clone()))
+            let next = queue.follows().and_then(|i| queue.items().get(i).map(|s| s.video_id.clone()));
+            let videos: Vec<String> = queue.items().iter().filter(|s| s.is_video).map(|s| s.video_id.clone()).collect();
+            (next, videos)
         };
-        // A mix waiting on either song's analysis (the next one downloads
-        // and is analysed early in the song): which, and what it waits on.
-        if self.mixing().is_mix() && next.is_some() {
-            let videos = {
-                let queue = self.queue.lock().unwrap();
-                queue.items().iter().filter(|s| s.is_video).map(|s| s.video_id.clone()).collect::<Vec<_>>()
-            };
-            let is_song = |id: &&str| !videos.iter().any(|v| v.as_str() == *id);
-            let playing = Some(song.video_id.as_str()).filter(is_song);
-            let next = next.as_deref().filter(is_song);
-            if let Some(line) = analysis::mix_wait(playing, next) {
-                return line;
-            }
+        let is_song = |id: &&str| !videos.iter().any(|v| v.as_str() == *id);
+        let waits = next
+            .as_deref()
+            .filter(|_| self.mixing().is_mix())
+            .map(|next| (Some(song.video_id.as_str()).filter(is_song), Some(next).filter(is_song)));
+        play_status::line(&Now {
+            video_id: &song.video_id,
+            loading: matches!(playback.state, PlayState::Loading),
+            mixing: self.mix_under_way(false).length_ms > 0 || self.audio.status.mix_settling(),
+            waits,
+            duration_ms: playback.duration_ms,
+            viewer,
+        })
+    }
+}
+
+#[uniffi::export]
+impl Tonearm {
+    /// The second line, from what Developer options has on; empty for
+    /// nothing to say, None with them all off. This phone's own playing
+    /// alone has one.
+    pub fn play_status_details(&self) -> Option<String> {
+        if !settings::dev_status_all().contains(&true) {
+            return None;
         }
-        match playback.state {
-            PlayState::Playing | PlayState::Paused => quality_of(&song.video_id, playback.duration_ms).unwrap_or_default(),
-            _ => String::new(),
-        }
+        let here = self.party_remote_view().is_none() && self.connect_remote_view().is_none();
+        let song = self.current_song().filter(|_| here);
+        let loading = matches!(self.playback().state, PlayState::Loading);
+        Some(song.map(|s| play_status::details(&s.video_id, loading)).unwrap_or_default())
     }
 }

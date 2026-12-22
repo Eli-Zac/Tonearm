@@ -207,7 +207,7 @@ struct Home {
     device: String,
     url: String,
     key: String,
-    /// Song id to its format ("FLAC • 16-bit / 44.1 kHz").
+    /// Song id to its format ("FLAC 16-bit 44.1 kHz").
     songs: HashMap<String, String>,
     listed: Option<Instant>,
     /// Asking for the list now.
@@ -281,7 +281,7 @@ static CHOSEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// A song from a library at home, when one has it and answers now: the
 /// address to stream it from, the header with the key, and what to say
-/// ("Lossless • FLAC • 16-bit / 44.1 kHz"). Blocks for up to
+/// ("Quality: Lossless FLAC 16-bit 44.1 kHz"). Blocks for up to
 /// `ANSWER_WITHIN`.
 pub fn song(video_id: &str) -> Option<(String, Vec<(String, String)>, String)> {
     relist();
@@ -299,7 +299,8 @@ pub fn song(video_id: &str) -> Option<(String, Vec<(String, String)>, String)> {
     if chosen.len() > 16 {
         chosen.remove(0);
     }
-    Some((format!("{url}/song/{video_id}"), vec![("X-Tonearm-Key".into(), key)], format!("Lossless • {format}")))
+    crate::play_status::plays_saved(video_id);
+    Some((format!("{url}/song/{video_id}"), vec![("X-Tonearm-Key".into(), key)], crate::resolver::quality_label("Lossless", &format)))
 }
 
 /// The song was streamed after all: it no longer says it's from home.
@@ -325,5 +326,5 @@ pub fn label(video_id: &str) -> Option<String> {
         return None;
     }
     let homes = HOMES.lock().unwrap();
-    homes.iter().find_map(|h| Some(format!("Lossless • {}", h.songs.get(video_id)?)))
+    homes.iter().find_map(|h| Some(crate::resolver::quality_label("Lossless", h.songs.get(video_id)?)))
 }

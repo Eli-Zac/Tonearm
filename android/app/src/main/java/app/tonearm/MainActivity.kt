@@ -115,6 +115,26 @@ class MainActivity : ComponentActivity() {
      *  message): the join sheet asks where to listen, and joins on Join. */
     private fun joinParty(intent: android.content.Intent?) {
         if (intent == null) return
+        voiceAsked(intent)?.let { asked ->
+            intent.action = null
+            val core = tonearmCore
+            lifecycleScope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val pick = core.voicePick(asked)
+                        if (pick.songs.isEmpty()) {
+                            core.resume()
+                        } else {
+                            core.playingFromNext(pick.from)
+                            core.setQueue(pick.songs, 0u)
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.widget.Toast.makeText(this@MainActivity, e.message ?: "Nothing to play", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
         if (intent.getBooleanExtra("preview_update", false)) {
             intent.removeExtra("preview_update")
             Updater.preview(tonearmCore, applicationContext)

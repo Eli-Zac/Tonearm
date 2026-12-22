@@ -194,7 +194,7 @@ pub struct HostState {
     /// Where that mix starts and ends in the playing song, in milliseconds,
     /// for a guest's seek bar. None without a mix.
     pub mix_span_ms: Option<(u64, u64)>,
-    /// The host's line under the seek bar: "Normal quality • AAC 128 kbps",
+    /// The host's line under the seek bar: "Quality: Normal AAC 128 kbps",
     /// "Mixing", "Buffering". Empty when it shows none.
     pub status: String,
 }
@@ -349,7 +349,7 @@ impl HostState {
             "mix": self.mix.map(|m| m.to_json()),
             // As a Tonearm Connect device sends them: where the mix into the
             // next song starts and ends, for the seek bar's shine, and the
-            // line under it (Normal quality, Mixing, Buffering).
+            // line under it (its quality, Mixing, Buffering).
             "mix_ms": self.mix_span_ms.map(|(from, _)| from),
             "mix_end_ms": self.mix_span_ms.map(|(_, to)| to),
             "status": self.status,

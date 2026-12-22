@@ -14,6 +14,8 @@
 
 use rodio::source::SeekError;
 use rodio::Source;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use symphonia::core::audio::{SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
@@ -26,6 +28,101 @@ use symphonia::core::units::{Time, TimeBase};
 
 /// Bad packets in a row before we give up on a track.
 const MAX_BAD_PACKETS: usize = 8;
+
+/// How long a track blends into its stand-in, in seconds. The two are the same
+/// sound, so this only hides where they differ.
+const BLEND: f64 = 0.03;
+
+/// The longest a track that has run out waits for a stand-in on its way.
+const STAND_IN_WAIT: Duration = Duration::from_secs(20);
+
+/// Another file of the same song, at another quality, to carry a track on
+/// with when its own can't be had to the end: opened off the audio thread,
+/// and taken over from inside the track, so what plays it never knows.
+#[derive(Default)]
+pub struct StandIn {
+    /// Something is in `slot`: read on every frame, so kept out of the lock.
+    here: AtomicBool,
+    slot: Mutex<Slot>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+enum Slot {
+    #[default]
+    None,
+    /// For the song streaming from this link.
+    Coming(String),
+    Ready(Box<Ready>),
+}
+
+/// A stand-in ready to take over.
+pub struct Ready {
+    /// Stands where the track it is for is at `from`, both in seconds; its
+    /// own times are `shift` later.
+    pub track: Track,
+    pub from: f64,
+    pub shift: f64,
+    /// The links the song leaves and goes over to.
+    pub links: (String, String),
+}
+
+impl StandIn {
+    /// One is on its way: a track that runs out waits for it.
+    pub fn coming(&self, url: String) {
+        *self.slot.lock().unwrap() = Slot::Coming(url);
+        self.here.store(true, Ordering::SeqCst);
+    }
+
+    /// It is here, or with None, can't be had.
+    pub fn arrive(&self, ready: Option<Ready>) {
+        let here = ready.is_some();
+        *self.slot.lock().unwrap() = ready.map_or(Slot::None, |ready| Slot::Ready(Box::new(ready)));
+        self.here.store(here, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    /// The stand-in once the track is at `now`; with `wait`, whatever the
+    /// time, waiting for one on its way.
+    fn take(&self, now: f64, wait: bool) -> Option<Box<Ready>> {
+        if !self.here.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut slot = self.slot.lock().unwrap();
+        if let (true, Slot::Coming(url)) = (wait, &*slot) {
+            let url = url.clone();
+            crate::play_status::starved(&url, true);
+            slot = self.changed.wait_timeout_while(slot, STAND_IN_WAIT, |slot| matches!(slot, Slot::Coming(_))).unwrap().0;
+            crate::play_status::starved(&url, false);
+        }
+        match &*slot {
+            Slot::Ready(ready) if wait || now >= ready.from => {}
+            _ => return None,
+        }
+        self.here.store(false, Ordering::SeqCst);
+        match std::mem::take(&mut *slot) {
+            Slot::Ready(ready) => Some(ready),
+            _ => None,
+        }
+    }
+}
+
+/// How far into `later` the sound of `this` starts, in samples: where the two
+/// are most alike. None when nowhere is (silence, or another recording).
+pub fn lines_up(this: &[f32], later: &[f32]) -> Option<usize> {
+    let power = |x: &[f32]| x.iter().map(|s| s * s).sum::<f32>();
+    let whole = power(this);
+    if this.is_empty() || later.len() < this.len() || whole < 1e-4 {
+        return None;
+    }
+    let alike = |at: usize| {
+        let there = &later[at..at + this.len()];
+        let both = (whole * power(there)).sqrt();
+        if both <= 0.0 { 0.0 } else { this.iter().zip(there).map(|(a, b)| a * b).sum::<f32>() / both }
+    };
+    let best = (0..=later.len() - this.len()).map(|at| (at, alike(at))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (best.1 > 0.8).then_some(best.0)
+}
 
 pub struct Track {
     format: Box<dyn FormatReader>,
@@ -55,9 +152,61 @@ pub struct Track {
     frame: Vec<f32>,
     channel: usize,
     ended: bool,
+    /// Where in the song the frame at 1 in `input` is, in seconds.
+    at: f64,
+    stand_in: Option<Arc<StandIn>>,
+    /// The track this one stands in for, still heard for the blend, and how
+    /// many frames of it are left.
+    leaving: Option<(Box<Track>, usize)>,
 }
 
 impl Track {
+    /// Where another file to carry on with is put, should this one's fail.
+    pub fn stand_by(&mut self, stand_in: Arc<StandIn>) {
+        self.stand_in = Some(stand_in);
+    }
+
+    /// Where in the song the next frame is, in seconds.
+    fn now(&self) -> f64 {
+        self.at + (self.position - 1.0) / self.spec.rate as f64
+    }
+
+    /// Whether `other` can stand in: a player told the shape of the sound
+    /// once isn't told again.
+    pub fn same_shape(&self, other: &Track) -> bool {
+        (self.channels, self.output_rate) == (other.channels, other.output_rate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stand_in_ready(&self) -> bool {
+        self.stand_in.as_ref().is_some_and(|s| matches!(*s.slot.lock().unwrap(), Slot::Ready(_)))
+    }
+
+    /// Goes on as its stand-in if it is time to. `out`: this one has no more,
+    /// so whatever the time.
+    fn hand_over(&mut self, out: bool) -> bool {
+        let now = self.now();
+        let Some(ready) = self.stand_in.as_ref().and_then(|s| s.take(now, out)) else {
+            return false;
+        };
+        let Ready { track, from, shift, links } = *ready;
+        let mut next = Box::new(track);
+        // It waits at `from`. Further on (sought there, or it came late), it
+        // has to go there too.
+        if (now - from).abs() > 0.001 && next.try_seek(Duration::from_secs_f64((now + shift).max(0.0))).is_err() {
+            return false;
+        }
+        next.set_speed(self.speed);
+        std::mem::swap(self, &mut *next);
+        crate::play_status::switched(&links.0, &links.1);
+        crate::audio::note(&format!("audio: the song carries on in another file from {now:.1} s"));
+        if !out {
+            let frames = (BLEND * self.output_rate as f64) as usize;
+            self.leaving = Some((next, frames));
+        }
+        true
+    }
+
     /// `output_rate` is the device rate. Zero keeps the track's own rate.
     /// A source that says it cannot seek opens from the head of the file
     /// alone. A seekable one has every fragment header read first.
@@ -87,7 +236,9 @@ impl Track {
             .map(|(base, frames)| {
                 let time = base.calc_time(frames);
                 Duration::from_secs_f64(time.seconds as f64 + time.frac)
-            });
+            })
+            // A file put together as it was made says 0.
+            .filter(|length| !length.is_zero());
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(describe)?;
@@ -109,6 +260,9 @@ impl Track {
             frame: Vec::new(),
             channel: 0,
             ended: false,
+            at: 0.0,
+            stand_in: None,
+            leaving: None,
         };
         if !track.restart(0)? {
             return Err("The stream has no audio".into());
@@ -182,6 +336,7 @@ impl Track {
         self.channel = 0;
         self.ended = false;
         self.first_ts = None;
+        self.leaving = None;
         if !self.decode_more(skip_before)? {
             self.ended = true;
             return Ok(false);
@@ -190,6 +345,8 @@ impl Track {
         // ahead of it, so a seek lands on the very frame asked for. Beat
         // matching lines songs up by these positions.
         if let (Some(base), Some(first)) = (self.time_base, self.first_ts) {
+            let start = base.calc_time(first.max(skip_before));
+            self.at = start.seconds as f64 + start.frac;
             if skip_before > first {
                 let early = base.calc_time(skip_before - first);
                 let frames = ((early.seconds as f64 + early.frac) * self.spec.rate as f64).round() as usize;
@@ -221,11 +378,17 @@ impl Track {
 
     /// Computes the next output frame into `self.frame`. False at the end.
     fn next_frame(&mut self) -> bool {
+        self.hand_over(false);
         // The interpolator reads frames i - 1 to i + 2.
         while !self.ended && self.position as usize + 2 >= self.frames() {
             match self.decode_more(0) {
                 Ok(true) => {}
-                _ => self.ended = true,
+                Ok(false) => self.ended = true,
+                Err(_) => {
+                    if !self.hand_over(true) {
+                        self.ended = true;
+                    }
+                }
             }
         }
         let i = self.position as usize;
@@ -245,6 +408,15 @@ impl Track {
             let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
             self.frame.push(((c3 * t + c2) * t + c1) * t + y1);
         }
+        if let Some((mut old, left)) = self.leaving.take() {
+            if left > 0 && old.next_frame() {
+                let old_part = left as f32 / (BLEND * self.output_rate as f64) as f32;
+                for (new, old) in self.frame.iter_mut().zip(&old.frame) {
+                    *new += (old - *new) * old_part;
+                }
+                self.leaving = Some((old, left - 1));
+            }
+        }
         self.position += self.step;
         // Drop frames we no longer need, keeping one behind.
         let used = self.position as usize;
@@ -252,6 +424,7 @@ impl Track {
             let drop = used - 1;
             self.input.drain(..drop * n);
             self.position -= drop as f64;
+            self.at += drop as f64 / self.spec.rate as f64;
         }
         true
     }
@@ -319,6 +492,19 @@ impl Source for Track {
     }
 
     fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
+        let sought = self.seek_here(position);
+        if sought.is_ok() && !self.ended {
+            return sought;
+        }
+        // Past where its own file goes: the stand-in has the rest.
+        self.at = position.as_secs_f64();
+        self.position = 1.0;
+        if self.hand_over(true) { Ok(()) } else { sought }
+    }
+}
+
+impl Track {
+    fn seek_here(&mut self, position: Duration) -> Result<(), SeekError> {
         let mut position = position;
         if let Some(total) = self.duration {
             position = position.min(total.saturating_sub(Duration::from_millis(50)));

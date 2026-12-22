@@ -804,7 +804,8 @@ component RollChar inherits Rectangle {
     animate roll { duration: 420ms; easing: cubic-bezier(0.45, 0, 0.2, 1); }
     // 0 as the change starts, 1 once the new character is in place.
     property <float> along: 1 - (root.turns - root.roll);
-    property <length> wide: now-text.preferred-width;
+    // An empty text is still a space wide.
+    property <length> wide: root.now == "" ? 0px : now-text.preferred-width;
     animate wide { duration: 420ms; easing: cubic-bezier(0.45, 0, 0.2, 1); }
     init => { root.now = root.char; }
     changed char => {
@@ -841,18 +842,32 @@ component RollChar inherits Rectangle {
     }
 }
 
+// One thing the status line says: words, a percentage (-1 for none) and what
+// follows it. `led` once something is before it, for the dot between.
+export struct StatusPart {
+    text: string,
+    percent: int,
+    tail: string,
+    led: bool,
+}
+
 // One wheel of a number that turns as an odometer's does, at `turns` steps
 // of its own digit (the last digit of the count). It eases there, and
 // shows at most one turn of a long way: a jump of many steps rolls its
 // last ten and settles, never a blur.
 component OdoDigit inherits Rectangle {
     in property <int> turns;
+    in property <color> tint: Theme.dim;
     property <float> eased: root.turns;
     animate eased { duration: 450ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
     property <float> pos: clamp(root.eased, root.turns - 10, root.turns + 10);
     property <int> digit: mod(floor(root.pos), 10);
     property <float> along: root.pos - floor(root.pos);
-    preferred-width: zero.preferred-width;
+    // Even room while it turns, so what follows holds still, then its own.
+    property <length> wide: abs(root.eased - root.turns) < 0.01 ? now.preferred-width : zero.preferred-width;
+    animate wide { duration: 200ms; easing: ease-out; }
+    preferred-width: root.wide;
+    min-width: root.wide;
     clip: true;
     zero := Text {
         x: 0;
@@ -860,31 +875,159 @@ component OdoDigit inherits Rectangle {
         height: root.height;
         text: "0";
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
         opacity: 0;
         vertical-alignment: center;
     }
-    Text {
-        x: 0;
+    now := Text {
+        x: (root.width - self.width) / 2;
         y: -root.along * root.height;
         height: root.height;
         text: root.digit;
         font-size: 12px;
-        font-weight: 600;
-        color: Theme.dim;
+        font-weight: 500;
+        color: root.tint;
         vertical-alignment: center;
         transform-rotation: 0.01deg;
     }
     Text {
-        x: 0;
+        x: (root.width - self.width) / 2;
         y: (1 - root.along) * root.height;
         height: root.height;
         text: mod(root.digit + 1, 10);
         font-size: 12px;
-        font-weight: 600;
-        color: Theme.dim;
+        font-weight: 500;
+        color: root.tint;
         vertical-alignment: center;
         transform-rotation: 0.01deg;
+    }
+}
+
+// The band of light over a busy status line: the colour of what is `off`
+// from its middle.
+global StatusLight {
+    public pure function at(off: length, reach: length, glow: float) -> color {
+        return Theme.dim.mix(#ffffff, 1 - glow * max(0, 1 - abs(off / max(1px, reach))));
+    }
+}
+
+// Room in a row for something `content` wide, 0 for nothing: what is around
+// it slides as it comes, goes or changes size.
+component Unfolding inherits Rectangle {
+    in property <length> content;
+    // Even pixels, so a centred row rests on whole ones.
+    out property <length> grown: ceil(root.content / 2phx) * 2phx;
+    animate grown { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    // What a row too narrow for everything takes off it.
+    out property <length> squeezed: max(0px, root.grown - self.width);
+    preferred-width: root.grown;
+    min-width: 0px;
+    clip: true;
+    opacity: root.content > 0px ? 1 : 0;
+    animate opacity { duration: 200ms; }
+}
+
+// Words of the status line, with the light's middle at `light` across them.
+component StatusText inherits Text {
+    in property <length> light;
+    in property <length> reach;
+    in property <float> glow;
+    font-size: 12px;
+    font-weight: 500;
+    overflow: elide;
+    vertical-alignment: center;
+    color: root.glow == 0 ? Theme.dim : @linear-gradient(90deg,
+        Theme.dim 0%,
+        Theme.dim clamp((root.light - root.reach) / max(1px, self.width), 0, 1) * 100%,
+        Theme.dim.mix(#ffffff, 1 - root.glow) clamp(root.light / max(1px, self.width), 0, 1) * 100%,
+        Theme.dim clamp((root.light + root.reach) / max(1px, self.width), 0, 1) * 100%,
+        Theme.dim 100%);
+}
+
+// A part's words, its percentage turning.
+component StatusWords inherits HorizontalLayout {
+    in property <StatusPart> part;
+    in property <length> light;
+    in property <length> reach;
+    in property <float> glow;
+    spacing: 0px;
+    // An empty text is still a space wide.
+    if root.part.text != "": StatusText {
+        text: root.part.text;
+        light: root.light;
+        reach: root.reach;
+        glow: root.glow;
+    }
+    if root.part.percent >= 100: OdoDigit { turns: root.part.percent / 100; tint: StatusLight.at(self.x - root.light, root.reach, root.glow); }
+    if root.part.percent >= 10: OdoDigit { turns: root.part.percent / 10; tint: StatusLight.at(self.x - root.light, root.reach, root.glow); }
+    if root.part.percent >= 0: OdoDigit { turns: root.part.percent; tint: StatusLight.at(self.x - root.light, root.reach, root.glow); }
+    if root.part.tail != "": StatusText {
+        text: root.part.tail;
+        light: root.light - self.x;
+        reach: root.reach;
+        glow: root.glow;
+    }
+}
+
+// A part's place on the status line. New words fade in over the old ones
+// while the room slides to fit; a percentage alone turns where it is.
+component StatusPlace inherits HorizontalLayout {
+    in property <StatusPart> part;
+    in property <length> light;
+    in property <length> reach;
+    in property <float> glow;
+    // The words out and the ones before them, taking turns.
+    property <StatusPart> one: { percent: -1 };
+    property <StatusPart> two: { percent: -1 };
+    property <bool> on-two;
+    property <StatusPart> now: root.on-two ? root.two : root.one;
+    function take() {
+        // New words go to the place that is out of sight.
+        if root.part.text != root.now.text || root.part.tail != root.now.tail {
+            root.on-two = !root.on-two;
+        }
+        if root.on-two {
+            root.two = root.part;
+        } else {
+            root.one = root.part;
+        }
+    }
+    init => { root.take(); }
+    changed part => { root.take(); }
+    spacing: 0px;
+    Unfolding {
+        content: root.part.led ? dot.preferred-width + 10px : 0px;
+        dot := Bullet {
+            x: 5px;
+            height: parent.height;
+            font-size: 12px;
+            color: StatusLight.at(parent.x + self.x - root.light, root.reach, root.glow);
+        }
+    }
+    Unfolding {
+        content: root.on-two ? second.preferred-width : first.preferred-width;
+        first := StatusWords {
+            x: 0;
+            width: self.preferred-width - parent.squeezed;
+            height: parent.height;
+            part: root.one;
+            light: root.light - parent.x;
+            reach: root.reach;
+            glow: root.glow;
+            opacity: root.on-two ? 0 : 1;
+            animate opacity { duration: 200ms; }
+        }
+        second := StatusWords {
+            x: 0;
+            width: self.preferred-width - parent.squeezed;
+            height: parent.height;
+            part: root.two;
+            light: root.light - parent.x;
+            reach: root.reach;
+            glow: root.glow;
+            opacity: root.on-two ? 1 : 0;
+            animate opacity { duration: 200ms; }
+        }
     }
 }
 
@@ -8305,6 +8448,11 @@ component ChipRow inherits Rectangle {
 
 // A speck of dust, a crumb or a breath on the making card's deck, in the
 // deck's 112 x 112 units: a rounded bar or dot, its colour and opacity.
+export struct DevSwitch {
+    title: string,
+    about: string,
+    on: bool,
+}
 export struct DjBit {
     x: float,
     y: float,
@@ -11792,9 +11940,7 @@ export component AppWindow inherits Window {
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
     // The line under the seek bar: Buffering, Mixing, Analysing, or the
-    // quality. It fades with play-status-on; the words change while it's
-    // out. play-status-downloaded puts a download mark before them.
-    in property <string> play-status;
+    // quality. play-status-downloaded puts a download mark before it.
     // While Mixing: the tempo heard in tenths and its whole digits, and the
     // key, a character a slot counted from the right, and whether it last
     // went up.
@@ -11804,7 +11950,13 @@ export component AppWindow inherits Window {
     in property <bool> mix-heard-key-up;
     in property <bool> mix-heard-on;
     in property <bool> play-status-downloaded;
-    in property <bool> play-status-on;
+    in property <bool> play-status-busy;
+    in property <[StatusPart]> play-status-parts;
+    // Developer options' part of it, after the tempo while Mixing.
+    in property <[StatusPart]> play-status-details;
+    // Developer options' switches for that line.
+    in property <[DevSwitch]> dev-status;
+    callback dev-status-changed(int, bool);
     in property <float> volume: 1.0;
     // The cast menu: the devices on the network, the one cast to (-1 for
     // none), whether it has started playing, and its name.
@@ -14134,6 +14286,11 @@ export component AppWindow inherits Window {
                         title: "Stealth mode";
                         clicked => { root.settings-page = 12; }
                     }
+                    SettingsPageRow {
+                        icon: Icons.code;
+                        title: "Developer options";
+                        clicked => { root.settings-page = 13; }
+                    }
                     Rectangle {
                         max-width: 880px;
                         border-radius: 12px;
@@ -14919,6 +15076,48 @@ export component AppWindow inherits Window {
                             options: ["5 minutes without playing", "10 minutes without playing", "30 minutes without playing", "1 hour without playing"];
                             selected <=> root.stealth-off-choice;
                             changed(i) => { root.stealth-off-changed(i); }
+                        }
+                    }
+                }
+            }
+            if root.nav == 3 && (root.settings-page == 13 || root.settings-page == 14): developer-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: developer.preferred-height;
+                developer := VerticalLayout {
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: root.settings-page == 13 ? "Developer options" : "Status line";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    if root.settings-page == 13: SubpageRow {
+                        icon: Icons.text;
+                        title: "Status line";
+                        subtitle: "More about the stream, under the seek bar";
+                        clicked => { root.settings-page = 14; }
+                    }
+                    if root.settings-page == 14: Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        VerticalLayout {
+                            padding: 20px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 8px;
+                            for switch[i] in root.dev-status: SettingRow {
+                                title: switch.title;
+                                subtitle: switch.about;
+                                Switch {
+                                    on: switch.on;
+                                    toggled(on) => { root.dev-status-changed(i, on); }
+                                }
+                            }
                         }
                     }
                 }
@@ -19427,64 +19626,80 @@ export component AppWindow inherits Window {
         // The status line, centred under the timeline. Busy ones have a
         // band of light running over the words: it glides across, easing in
         // and out, brightest in the middle, then rests before the next.
-        status-clock := Pulse { running: status-line.busy; period: 2200ms; }
+        status-clock := Pulse { running: status-line.lit > 0; period: 2200ms; }
         status-line := HorizontalLayout {
-            property <bool> busy: root.play-status == "Buffering" || root.play-status == "Mixing" || root.play-status == "Analysing this song" || root.play-status == "Analysing next song" || root.play-status == "Downloading this song" || root.play-status == "Downloading next song";
+            property <float> lit: root.play-status-busy ? 1 : 0;
+            animate lit { duration: 240ms; }
             // 0 to 1 over a pass's first 1.4 s of 2.2 s, then held at 1.
             property <float> pass: clamp(status-clock.phase / 0.64, 0, 1);
-            // Where the band's middle is, eased, and how bright it is.
-            property <float> sweep: busy ? self.pass * self.pass * (3 - 2 * self.pass) : 0;
-            property <float> glow: busy ? sin(self.pass * 180deg) : 0;
-            x: side + 50px + (centre - 100px - self.width) / 2;
+            // Where the band's middle is, eased, its half width, and how
+            // bright it is.
+            property <length> light: self.pass * self.pass * (3 - 2 * self.pass) * self.width;
+            property <length> reach: 0.3 * self.width;
+            property <float> glow: self.lit * sin(self.pass * 180deg);
+            property <length> middle: round((side + centre / 2) / 1phx) * 1phx;
+            x: self.middle - self.width / 2;
             y: transport-y + 50px;
             width: min(self.preferred-width, centre - 100px);
             height: 15px;
-            spacing: 5px;
-            opacity: root.play-status-on ? 1 : 0;
-            animate opacity { duration: root.play-status-on ? 240ms : 200ms; }
-            if root.play-status-downloaded: IconBeside {
-                text: Icons.download;
-                label-size: 12px;
-                role: IconRole.mark;
-                tone: IconTone.idle;
-            }
-            Text {
-                text: root.play-status;
-                font-size: 12px;
-                font-weight: 500;
-                overflow: elide;
-                vertical-alignment: center;
-                color: !status-line.busy ? Theme.dim : @linear-gradient(90deg,
-                    Theme.dim 0%,
-                    Theme.dim max(0, status-line.sweep - 0.3) * 100%,
-                    Theme.dim.mix(#ffffff, 1 - status-line.glow) status-line.sweep * 100%,
-                    Theme.dim min(1, status-line.sweep + 0.3) * 100%,
-                    Theme.dim 100%);
-            }
-            if root.play-status == "Mixing" && root.mix-heard-on: HorizontalLayout {
-                spacing: 0px;
-                Bullet { font-size: 12px; }
-                Rectangle { width: 5px; }
-                if root.mix-heard-digits >= 3: OdoDigit { turns: root.mix-heard-tenths / 1000; }
-                if root.mix-heard-digits >= 2: OdoDigit { turns: root.mix-heard-tenths / 100; }
-                OdoDigit { turns: root.mix-heard-tenths / 10; }
-                Text {
-                    text: ".";
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: Theme.dim;
-                    vertical-alignment: center;
+            spacing: 0px;
+            // Slides between pixels.
+            transform-rotation: 0.01deg;
+            Unfolding {
+                content: root.play-status-downloaded ? saved-mark.width + 5px : 0px;
+                saved-mark := IconBeside {
+                    x: 0;
+                    height: parent.height;
+                    text: Icons.download;
+                    label-size: 12px;
+                    role: IconRole.mark;
+                    tone: IconTone.idle;
                 }
-                OdoDigit { turns: root.mix-heard-tenths; }
-                Text {
-                    text: " BPM";
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: Theme.dim;
-                    vertical-alignment: center;
+            }
+            for part in root.play-status-parts: StatusPlace {
+                part: part;
+                light: status-line.light - self.x;
+                reach: status-line.reach;
+                glow: status-line.glow;
+            }
+            tempo := Unfolding {
+                property <color> tint: StatusLight.at(self.x + self.width / 2 - status-line.light, status-line.reach, status-line.glow);
+                content: root.mix-heard-on ? heard.preferred-width : 0px;
+                heard := HorizontalLayout {
+                    x: 0;
+                    width: self.preferred-width;
+                    height: parent.height;
+                    spacing: 0px;
+                    Rectangle { width: 5px; }
+                    Bullet { font-size: 12px; color: tempo.tint; }
+                    Rectangle { width: 5px; }
+                    if root.mix-heard-digits >= 3: OdoDigit { turns: root.mix-heard-tenths / 1000; tint: tempo.tint; }
+                    if root.mix-heard-digits >= 2: OdoDigit { turns: root.mix-heard-tenths / 100; tint: tempo.tint; }
+                    OdoDigit { turns: root.mix-heard-tenths / 10; tint: tempo.tint; }
+                    Text {
+                        text: ".";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: tempo.tint;
+                        vertical-alignment: center;
+                    }
+                    OdoDigit { turns: root.mix-heard-tenths; tint: tempo.tint; }
+                    Text {
+                        text: " BPM";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: tempo.tint;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { width: 6px; }
+                    for c in root.mix-heard-key: RollChar { char: c; up: root.mix-heard-key-up; font-weight: 500; tint: tempo.tint; }
                 }
-                Rectangle { width: 6px; }
-                for c in root.mix-heard-key: RollChar { char: c; up: root.mix-heard-key-up; }
+            }
+            for part in root.play-status-details: StatusPlace {
+                part: part;
+                light: status-line.light - self.x;
+                reach: status-line.reach;
+                glow: status-line.glow;
             }
         }
 
@@ -20259,7 +20474,7 @@ export component AppWindow inherits Window {
     // own Back and Forward keys (wheel.rs).
     public function go-back() {
         if root.nav == 3 && root.settings-page != 0 {
-            root.settings-page = (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page != 12)) ? 7 : 0;
+            root.settings-page = root.settings-page == 14 ? 13 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
         } else {
             root.back();
         }

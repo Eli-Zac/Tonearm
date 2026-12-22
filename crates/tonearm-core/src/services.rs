@@ -141,7 +141,7 @@ impl Settings {
 }
 
 /// What we know about the playing track before any lookup.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Track {
     pub title: String,
     pub artist: String,
@@ -159,6 +159,8 @@ pub struct Track {
 pub enum Event {
     Configure(Settings),
     Started(Track),
+    /// The track up next: its names and play count are looked up ahead.
+    Next(Track),
     /// The album of the track named `title`, found after it started without
     /// one (`song_version::album_of`). Ignored when another track plays now
     /// or it already has an album.
@@ -219,6 +221,20 @@ struct Meta {
     art: String,
 }
 
+/// As YouTube Music names it, where Spotify doesn't.
+impl From<Track> for Meta {
+    fn from(track: Track) -> Meta {
+        Meta {
+            title: track.title,
+            lead: if track.lead_artist.is_empty() { track.artist.clone() } else { track.lead_artist },
+            artist: track.artist,
+            album: track.album,
+            seconds: track.seconds,
+            art: track.art,
+        }
+    }
+}
+
 /// The services thread's inbox. Clones send to the same thread, so another
 /// thread can wait on it (`stop_and_wait`) without holding the app.
 #[derive(Clone)]
@@ -246,6 +262,8 @@ impl Services {
                     given_title: String::new(),
                     started_hidden: false,
                     plays: std::collections::HashMap::new(),
+                    next: None,
+                    named: None,
                     // Scrobbles owed from before are sent once running.
                     scrobbles_due: Some(Instant::now()),
                 };
@@ -317,6 +335,10 @@ struct Worker {
     /// The user's Last.fm play counts looked up lately, by lowercased artist
     /// and title, with when, so a song played again doesn't ask again.
     plays: std::collections::HashMap<(String, String), (u32, Instant)>,
+    /// The track up next, and when to look it up.
+    next: Option<(Track, Instant)>,
+    /// The last one looked up, and its names from Spotify if it has it.
+    named: Option<(Track, Option<Meta>)>,
     /// When to send the scrobbles owed (`outbox`) again, after Last.fm
     /// couldn't be reached; None while none wait on it.
     scrobbles_due: Option<Instant>,
@@ -336,6 +358,10 @@ const LASTFM_INVALID_SESSION: u64 = 9;
 /// The playing track's Last.fm play count for the signed in user: the
 /// title as the app started it, and the count. None until looked up.
 static PLAYS: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// The track up next is looked up once it has been so for this long, so
+/// skipping through songs doesn't hold up what the one landed on reports.
+const NEXT_SETTLE: Duration = Duration::from_secs(2);
 
 /// How long a play count looked up is kept before asking Last.fm again.
 const PLAYS_KEPT: Duration = Duration::from_secs(60 * 60);
@@ -382,21 +408,29 @@ impl Worker {
                 let position = track.position;
                 *PLAYS.lock().unwrap() = None;
                 self.given_title = track.title.clone();
-                let meta = self.spotify(&track).unwrap_or(Meta {
-                    title: track.title,
-                    lead: if track.lead_artist.is_empty() { track.artist.clone() } else { track.lead_artist },
-                    artist: track.artist,
-                    album: track.album,
-                    seconds: track.seconds,
-                    art: track.art,
-                });
+                let ahead = self.named.take().filter(|(named, _)| named.title == track.title && named.artist == track.artist);
+                let named = ahead.and_then(|(_, meta)| meta).or_else(|| self.spotify(&track));
+                let meta = named.unwrap_or_else(|| track.into());
                 self.started = begun;
                 self.started_hidden = crate::stealth::hidden().lastfm;
-                self.lastfm("track.updateNowPlaying", &meta);
                 self.current = Some(meta.clone());
+                let known = self.known_plays(&meta);
+                if let Some(count) = known {
+                    *PLAYS.lock().unwrap() = Some((self.given_title.clone(), count));
+                }
+                self.lastfm("track.updateNowPlaying", &meta);
                 self.presence(Some(begun.saturating_sub(position.round() as u64)));
                 // After the status, which shouldn't wait on it.
-                self.look_up_plays(&meta);
+                if known.is_none() {
+                    self.look_up_plays(&meta);
+                }
+            }
+            Event::Next(track) => {
+                let same = |known: &Track| known.title == track.title && known.artist == track.artist;
+                let looked_up = self.named.as_ref().is_some_and(|(named, _)| same(named));
+                if !looked_up && !self.next.as_ref().is_some_and(|(next, _)| same(next)) {
+                    self.next = Some((track, Instant::now() + NEXT_SETTLE));
+                }
             }
             Event::Album { title, album } => {
                 let Some(meta) = self.current.as_mut() else { return };
@@ -561,29 +595,45 @@ impl Worker {
     /// hour is used again. Nothing is shown when Last.fm doesn't say (not
     /// signed in, the track unknown there, or Pro lapsed: error 33).
     fn look_up_plays(&mut self, meta: &Meta) {
-        let user = self.settings.lastfm_user.clone();
-        if user.is_empty() || self.settings.lastfm_session.is_empty() {
-            return;
-        }
-        let key = (meta.lead.to_lowercase(), meta.title.to_lowercase());
-        let count = match self.plays.get(&key) {
-            Some((count, when)) if when.elapsed() < PLAYS_KEPT => Some(*count),
-            _ => {
-                let api_key = if LASTFM_KEY.is_empty() { self.settings.lastfm_keys().0 } else { LASTFM_KEY };
-                let count = lastfm_user_plays(&self.http, api_key, &user, &meta.lead, &meta.title);
-                if let Some(count) = count {
-                    self.plays.insert(key, (count, Instant::now()));
-                }
-                count
-            }
-        };
+        let Some(count) = self.plays_of(meta) else { return };
         // Still the same track: another may have started meanwhile.
-        if let (Some(count), Some(current)) = (count, &self.current) {
-            if current.title == meta.title && current.lead == meta.lead {
-                *PLAYS.lock().unwrap() = Some((self.given_title.clone(), count));
-                self.show_plays_on_discord();
-            }
+        if self.current.as_ref().is_some_and(|current| current.title == meta.title && current.lead == meta.lead) {
+            *PLAYS.lock().unwrap() = Some((self.given_title.clone(), count));
+            self.show_plays_on_discord();
         }
+    }
+
+    fn plays_key(meta: &Meta) -> (String, String) {
+        (meta.lead.to_lowercase(), meta.title.to_lowercase())
+    }
+
+    /// A count kept from the last hour.
+    fn known_plays(&self, meta: &Meta) -> Option<u32> {
+        let (count, when) = self.plays.get(&Self::plays_key(meta))?;
+        (when.elapsed() < PLAYS_KEPT).then_some(*count)
+    }
+
+    fn plays_of(&mut self, meta: &Meta) -> Option<u32> {
+        let user = &self.settings.lastfm_user;
+        if user.is_empty() || self.settings.lastfm_session.is_empty() {
+            return None;
+        }
+        if let Some(count) = self.known_plays(meta) {
+            return Some(count);
+        }
+        let api_key = if LASTFM_KEY.is_empty() { self.settings.lastfm_keys().0 } else { LASTFM_KEY };
+        let count = lastfm_user_plays(&self.http, api_key, user, &meta.lead, &meta.title)?;
+        self.plays.insert(Self::plays_key(meta), (count, Instant::now()));
+        Some(count)
+    }
+
+    /// Looks up the track up next, once it has settled.
+    fn look_ahead(&mut self) {
+        let Some((track, _)) = self.next.take_if(|(_, due)| Instant::now() >= *due) else { return };
+        let named = self.spotify(&track);
+        let meta = named.clone().unwrap_or_else(|| track.clone().into());
+        self.plays_of(&meta);
+        self.named = Some((track, named));
     }
 
     /// The play count came or changed: Discord's hover text gets it, when
@@ -741,6 +791,7 @@ impl Worker {
         if self.showing.is_some() && self.party_button() != self.party_shown {
             self.presence(self.showing);
         }
+        self.look_ahead();
         if !self.via_account {
             return;
         }

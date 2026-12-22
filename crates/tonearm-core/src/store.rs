@@ -46,6 +46,15 @@ pub fn load(name: &str) -> Option<String> {
     String::from_utf8(unprotect(&bytes)?).ok()
 }
 
+/// An on/off setting, kept as "1" or "0"; `unset` until it is first saved.
+pub fn load_switch(name: &str, unset: bool) -> bool {
+    load(name).map_or(unset, |text| if unset { text.trim() != "0" } else { text.trim() == "1" })
+}
+
+pub fn save_switch(name: &str, on: bool) {
+    let _ = save(name, if on { "1" } else { "0" });
+}
+
 pub fn save(name: &str, value: &str) -> Result<(), String> {
     let path = path(name).ok_or("No config folder")?;
     let folder = path.parent().ok_or("No config folder")?;

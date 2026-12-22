@@ -146,6 +146,13 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
 /// The file to play instead of streaming: a download, or a cached copy.
 /// A cache hit counts as a play, so it is the last to be evicted.
 pub fn local_file(video_id: &str) -> Option<PathBuf> {
+    let path = file_here(video_id)?;
+    crate::play_status::plays_saved(video_id);
+    Some(path)
+}
+
+/// As `local_file`, for something other than playing the song.
+pub fn file_here(video_id: &str) -> Option<PathBuf> {
     // A lossless file of the song, in the folder picked, comes first.
     if let Some(path) = crate::local_library::file_for(video_id) {
         return Some(path);
@@ -171,7 +178,7 @@ pub fn saved_file(video_id: &str) -> Option<PathBuf> {
 }
 
 /// The quality of a song's download or cached copy, from the file's size
-/// over the song's length: "Normal quality • AAC 128 kbps". Both are AAC
+/// over the song's length: "Quality: Normal AAC 128 kbps". Both are AAC
 /// (an M4A), at one of YouTube's few AAC rates. None with no whole file on
 /// the phone, or its length unknown. Doesn't count as a play.
 pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
@@ -187,7 +194,7 @@ pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
         128 => "Normal",
         _ => "Low",
     };
-    Some(format!("{level} quality • AAC {rate} kbps"))
+    Some(crate::resolver::quality_label(level, &format!("AAC {rate} kbps")))
 }
 
 /// Whether the song is the user's to keep here: downloaded, or a file in

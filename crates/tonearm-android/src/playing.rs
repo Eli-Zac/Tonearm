@@ -3,7 +3,7 @@
 //! the next song (or starting it gaplessly with crossfade off), and telling
 //! Last.fm and the listening history what was played.
 
-use crate::{song_item, Tonearm};
+use crate::{song_item, Song, Tonearm};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tonearm_core::listen::Moment;
@@ -61,6 +61,26 @@ pub(crate) struct FadeNext {
     video_id: String,
     /// Handed to the engine to start gaplessly when this song ends.
     armed: bool,
+}
+
+/// A song as Last.fm and Discord are told of it. `seconds` is its length as
+/// the player knows it, 0 for as listed.
+pub(crate) fn service_track(song: &Song, seconds: f32, position: f32) -> services::Track {
+    let artists = song_item(song).artists;
+    services::Track {
+        title: song.title.clone(),
+        lead_artist: tonearm_core::listen::lead_artist(&artists, &song.artist),
+        // Every artist, as Spotify lists them on Discord.
+        artist: if artists.len() > 1 {
+            artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+        } else {
+            song.artist.clone()
+        },
+        album: song.album.clone(),
+        seconds: if seconds > 0.0 { seconds } else { crate::lyrics::seconds_of(&song.duration) },
+        art: song.cover.clone(),
+        position,
+    }
 }
 
 impl Tonearm {
@@ -553,23 +573,9 @@ impl Tonearm {
                     let Some(song) = self.current_song() else { continue };
                     self.remember(&song, 0.25);
                     self.played_here(&song.video_id);
-                    let seconds = if duration > 0.0 { duration } else { crate::lyrics::seconds_of(&song.duration) };
                     let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
                     let item = song_item(&song);
-                    self.services.send(services::Event::Started(services::Track {
-                        title: song.title.clone(),
-                        lead_artist: tonearm_core::listen::lead_artist(&item.artists, &song.artist),
-                        // Every artist, as Spotify lists them on Discord.
-                        artist: if item.artists.len() > 1 {
-                            item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-                        } else {
-                            song.artist.clone()
-                        },
-                        album: song.album.clone(),
-                        seconds,
-                        art: song.cover.clone(),
-                        position,
-                    }));
+                    self.services.send(services::Event::Started(service_track(&song, duration, position)));
                     // A song from a search row or a card, or a music video,
                     // comes without its album: Discord and Last.fm get it
                     // once found (`song_version::album_of`).

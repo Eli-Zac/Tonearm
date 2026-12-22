@@ -336,31 +336,21 @@ impl Tonearm {
             // device follows the setting while casting.
             let target = crate::translate_target();
             let missing = tonearm_core::lyrics::official_translations(&mut found.lines, target);
-            if !missing.is_empty() {
-                let cached = self.translated.lock().unwrap().get(&(song.video_id.clone(), target.to_string())).cloned();
-                match cached {
-                    Some(done) => {
-                        for (line, done) in found.lines.iter_mut().zip(&done.lines) {
-                            line.translation = done.translation.clone();
-                        }
+            if !missing.is_empty() && !tonearm_core::lyrics::translate_known(&mut found.lines, &missing, target) {
+                let wanted = format!("{}/{target}", song.video_id);
+                let ask = with(|c| {
+                    let new = c.translation_asked.as_deref() != Some(wanted.as_str());
+                    if new {
+                        c.translation_asked = Some(wanted);
                     }
-                    None => {
-                        let wanted = format!("{}/{target}", song.video_id);
-                        let ask = with(|c| {
-                            let new = c.translation_asked.as_deref() != Some(wanted.as_str());
-                            if new {
-                                c.translation_asked = Some(wanted);
-                            }
-                            new
-                        });
-                        if ask {
-                            let me = self.clone();
-                            let id = song.video_id.clone();
-                            std::thread::spawn(move || {
-                                me.translated_lyrics(id);
-                            });
-                        }
-                    }
+                    new
+                });
+                if ask {
+                    let me = self.clone();
+                    let id = song.video_id.clone();
+                    std::thread::spawn(move || {
+                        me.translated_lyrics(id);
+                    });
                 }
             }
             (

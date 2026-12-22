@@ -129,7 +129,7 @@ fn song_json(item: &Item, length: f64) -> Value {
 /// A song's whole audio: its download or cached copy, or fetched (and
 /// kept in the cache). Blocks on the network.
 fn song_bytes(resolver: &dyn crate::resolver::Resolver, video_id: &str) -> Result<Vec<u8>, String> {
-    if let Some(bytes) = crate::offline::local_file(video_id).and_then(|p| std::fs::read(p).ok()) {
+    if let Some(bytes) = crate::offline::file_here(video_id).and_then(|p| std::fs::read(p).ok()) {
         return Ok(bytes);
     }
     let stream = resolver.resolve(video_id)?;

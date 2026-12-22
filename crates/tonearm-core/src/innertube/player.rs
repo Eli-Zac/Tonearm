@@ -73,6 +73,15 @@ impl Kind {
         }
     }
 
+    /// Its name for people, in the status line.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Visionos => "visionOS",
+            Kind::WebMusic => "YouTube Music",
+            Kind::TvSamsung => "Samsung TV",
+        }
+    }
+
     fn user_agent(self) -> &'static str {
         match self {
             Kind::Visionos => VISIONOS_UA,
@@ -134,7 +143,8 @@ impl Kind {
 }
 
 /// The clients to ask, in order. One whose link was lately cut off
-/// partway goes last.
+/// partway goes last, and of those, the one cut off latest: with more than
+/// one refused, the usual order would ask the same one again and again.
 fn order(signed_in: bool) -> Vec<Kind> {
     let mut kinds = if signed_in {
         vec![Kind::Visionos, Kind::TvSamsung, Kind::WebMusic]
@@ -142,7 +152,7 @@ fn order(signed_in: bool) -> Vec<Kind> {
         vec![Kind::Visionos, Kind::TvSamsung]
     };
     let refused = refused_lately();
-    kinds.sort_by_key(|kind| refused.contains(kind));
+    kinds.sort_by_key(|kind| refused.iter().position(|r| r == kind).map_or(0, |at| at + 1));
     kinds
 }
 
@@ -151,18 +161,18 @@ fn order(signed_in: bool) -> Vec<Kind> {
 /// still opened. For that long the client's links come last.
 const REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// The client each song's last link came from, newest last, and the clients
-/// whose links were cut off, with when.
-static SERVED: std::sync::Mutex<Vec<(String, Kind)>> = std::sync::Mutex::new(Vec::new());
+/// The links given out, each with its song and client, newest last, and the
+/// clients whose links were cut off, with when, the latest last.
+static SERVED: std::sync::Mutex<Vec<(String, String, Kind)>> = std::sync::Mutex::new(Vec::new());
 static REFUSED: std::sync::Mutex<Vec<(Kind, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
 
-fn served(video_id: &str, kind: Kind) {
+fn served(url: &str, video_id: &str, kind: Kind) {
     let mut served = SERVED.lock().unwrap();
-    served.retain(|(id, _)| id != video_id);
     if served.len() >= 64 {
         served.remove(0);
     }
-    served.push((video_id.to_string(), kind));
+    served.push((url.to_string(), video_id.to_string(), kind));
+    crate::play_status::link_given(url, video_id, kind.name());
 }
 
 fn refused_lately() -> Vec<Kind> {
@@ -174,13 +184,27 @@ fn refused_lately() -> Vec<Kind> {
 /// A song's link stopped playing partway: its client's links come last for
 /// a while, so the next resolve, of this song or any, goes to another.
 pub fn link_refused(video_id: &str) {
-    let kind = SERVED.lock().unwrap().iter().find(|(id, _)| id == video_id).map(|(_, kind)| *kind);
+    refuse(video_id, |(_, id, _)| id == video_id);
+}
+
+/// As `link_refused`, for the link itself: another of the song's may have
+/// been given out since, by a client that is fine.
+pub fn url_refused(video_id: &str, url: &str) {
+    refuse(video_id, |(link, ..)| link == url);
+}
+
+fn refuse(video_id: &str, which: impl Fn(&(String, String, Kind)) -> bool) {
+    let kind = SERVED.lock().unwrap().iter().rev().find(|link| which(link)).map(|(.., kind)| *kind);
     if let Some(kind) = kind {
         crate::audio::note(&format!("stream for {video_id}: {} link refused, its links go last for now", kind.label()));
-        let mut refused = REFUSED.lock().unwrap();
-        refused.retain(|(k, _)| *k != kind);
-        refused.push((kind, std::time::Instant::now()));
+        goes_last(kind);
     }
+}
+
+fn goes_last(kind: Kind) {
+    let mut refused = REFUSED.lock().unwrap();
+    refused.retain(|(k, _)| *k != kind);
+    refused.push((kind, std::time::Instant::now()));
 }
 
 // ----------------------------------------------------------------- resolve
@@ -190,6 +214,11 @@ pub fn link_refused(video_id: &str) {
 pub enum Want {
     /// M4A audio, for the audio engine.
     Audio,
+    /// The very audio file another link was for, by its format number and
+    /// length in bytes: a download cut off partway can only carry on in that
+    /// one. Clients differ in what they offer (a Premium account's 256 kbps),
+    /// and the rest of another file is noise where the first left off.
+    File { itag: u64, length: u64 },
     /// The picture of a music video alone, as H.264 in an MP4 (which both
     /// Windows and Android decode on the graphics chip), no taller than
     /// this many lines. These come as fragmented MP4, which Android plays
@@ -199,6 +228,18 @@ pub enum Want {
     /// as YouTube still serves at 360 lines (itag 18): what Windows' own
     /// MP4 reader can open.
     Plain,
+}
+
+impl Want {
+    /// The file `url` is a link to, from what YouTube writes in it.
+    pub fn file_of(url: &str) -> Option<Want> {
+        let number = |name: &str| query_get(url, name)?.parse().ok();
+        Some(Want::File { itag: number("itag")?, length: number("clen")? })
+    }
+
+    fn is_audio(self) -> bool {
+        matches!(self, Want::Audio | Want::File { .. })
+    }
 }
 
 /// Resolves a video id to an M4A audio stream. `cookie` is the raw
@@ -224,18 +265,33 @@ pub fn resolve_for(
     // The first resolve of a run goes out with no visitor id, and a
     // signed out one is then mostly refused. The replies have handed one
     // over by now, so ask again with it.
-    match result {
+    let result = match result {
         Err(_) if !had_visitor && visitor().is_some() => resolve_once(http, cookie, video_id, want),
         result => result,
+    };
+    if want == Want::Audio {
+        crate::play_status::finding(video_id, None);
     }
+    result
 }
 
 fn resolve_once(http: &ureq::Agent, cookie: Option<&str>, video_id: &str, want: Want) -> Result<Stream, Miss> {
     let mut unsupported = Vec::new();
     let mut failed = Vec::new();
     let mut network = false;
-    for kind in order(cookie.is_some()) {
-        match attempt(http, kind, cookie, video_id, want) {
+    let kinds = order(cookie.is_some());
+    for (asked, &kind) in kinds.iter().enumerate() {
+        if want == Want::Audio {
+            crate::play_status::finding(video_id, Some(asked * 100 / kinds.len()));
+        }
+        let started = std::time::Instant::now();
+        let result = attempt(http, kind, cookie, video_id, want);
+        let took = started.elapsed().as_secs_f32();
+        crate::audio::note(&match &result {
+            Ok(_) => format!("stream for {video_id}: {} answered in {took:.2} s", kind.label()),
+            Err(why) => format!("stream for {video_id}: nothing from {} in {took:.2} s: {why}", kind.label()),
+        });
+        match result {
             Ok(stream) => return Ok(stream),
             Err(Miss::Unsupported(why)) => unsupported.push(format!("{}: {why}", kind.label())),
             Err(Miss::Failed(why)) => failed.push(format!("{}: {why}", kind.label())),
@@ -277,9 +333,14 @@ fn attempt(
         challenge::solve(http, player.as_ref().unwrap(), sig, n)
     })?;
     let headers = vec![("User-Agent".to_string(), kind.user_agent().to_string())];
-    verify(http, &url, &headers)?;
-    crate::audio::note(&format!("stream for {video_id}: {} link", kind.label()));
-    served(video_id, kind);
+    verify(http, &url, &headers).inspect_err(|miss| {
+        if let Miss::Failed(_) = miss {
+            goes_last(kind);
+        }
+    })?;
+    let quality = crate::resolver::quality(&url).unwrap_or_default();
+    crate::audio::note(&format!("stream for {video_id}: {} link, {quality}", kind.label()));
+    served(&url, video_id, kind);
     Ok(Stream {
         url,
         duration,
@@ -364,13 +425,16 @@ fn keep_visitor(id: &str) {
     }
 }
 
-/// Tiny ranged GETs, so a link that will not open sends us on to the next
+/// Ranged GETs, so a link that will not open sends us on to the next
 /// client now instead of failing at playback. Some links open at the start
 /// and are refused from 1 MiB on, which ends the song when it is reached
-/// or sought to, so a second range is asked from there.
+/// or sought to, so a second range is asked from there: as long as the
+/// download's own, as a short one is let through. Its answer is enough, and
+/// the bytes are left unread.
 fn verify(http: &ureq::Agent, url: &str, headers: &[(String, String)]) -> Result<(), Miss> {
-    for range in ["bytes=0-1023", "bytes=1048576-1049599"] {
-        let mut request = http.get(url).set("Range", range);
+    const MIB: u64 = 1024 * 1024;
+    for range in ["bytes=0-1023".to_string(), format!("bytes={MIB}-{}", MIB + crate::audio::CHUNK - 1)] {
+        let mut request = http.get(url).set("Range", &range);
         for (key, value) in headers {
             request = request.set(key, value);
         }
@@ -463,7 +527,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
     }
     // A song's own upload is its cover held still over the audio: no music
     // video to show. Not every client says which it is.
-    if want != Want::Audio
+    if !want.is_audio()
         && response["videoDetails"]["musicVideoType"].as_str() == Some("MUSIC_VIDEO_TYPE_ATV")
     {
         return Err(Miss::Unsupported("a song, not a music video".into()));
@@ -488,7 +552,7 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
         mime.starts_with("video/mp4") && mime.contains("avc1") && mime.contains("mp4a")
     };
     let candidates: Vec<&Value> = match want {
-        Want::Audio => formats.iter().copied().filter(aac).collect(),
+        Want::Audio | Want::File { .. } => formats.iter().copied().filter(aac).collect(),
         Want::Video { .. } => formats.iter().copied().filter(h264).collect(),
         // Only the old single-file formats, not the adaptive ones.
         Want::Plain => data["formats"].as_array().into_iter().flatten().filter(plain).collect(),
@@ -496,6 +560,9 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
     let openable_ones = || candidates.iter().copied().filter(openable);
     let chosen = match want {
         Want::Audio => audio_at(openable_ones, crate::settings::quality_now()),
+        Want::File { itag, length } => openable_ones().find(|f| {
+            f["itag"].as_u64() == Some(itag) && f["contentLength"].as_str().and_then(|l| l.parse().ok()) == Some(length)
+        }),
         Want::Video { max_height } => openable_ones()
             .filter(|f| height(f) <= max_height as u64)
             .max_by_key(|f| (height(f), f["bitrate"].as_u64().unwrap_or(0)))
@@ -503,7 +570,9 @@ fn pick(response: &Value, want: Want) -> Result<Pick, Miss> {
         Want::Plain => openable_ones().max_by_key(|f| height(f)),
     };
     let Some(format) = chosen else {
-        return Err(Miss::Unsupported(if !candidates.is_empty() || data["serverAbrStreamingUrl"].is_string() {
+        return Err(Miss::Unsupported(if matches!(want, Want::File { .. }) {
+            "not the same file".into()
+        } else if !candidates.is_empty() || data["serverAbrStreamingUrl"].is_string() {
             "formats come as SABR only".into()
         } else if want == Want::Audio {
             "no M4A audio format".into()
@@ -631,12 +700,36 @@ mod tests {
 
     #[test]
     fn a_client_whose_link_was_cut_off_goes_last() {
-        served("cut-off-song", Kind::Visionos);
+        served("https://a/one", "cut-off-song", Kind::Visionos);
         link_refused("cut-off-song");
         assert_eq!(order(true), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
         assert_eq!(order(false), [Kind::TvSamsung, Kind::Visionos]);
+        // Another refused after it: the first is asked before that one.
+        served("https://a/two", "cut-off-song", Kind::WebMusic);
+        link_refused("cut-off-song");
+        assert_eq!(order(true), [Kind::TvSamsung, Kind::Visionos, Kind::WebMusic]);
+        // The first link refused again, by a second download that had it:
+        // its own client is to blame, not the one given out since.
+        url_refused("cut-off-song", "https://a/one");
+        assert_eq!(order(true), [Kind::TvSamsung, Kind::WebMusic, Kind::Visionos]);
         REFUSED.lock().unwrap().clear();
         assert_eq!(order(false), [Kind::Visionos, Kind::TvSamsung]);
+    }
+
+    #[test]
+    fn a_download_carries_on_only_in_the_same_file() {
+        let format = |itag: u64, length: &str| {
+            json!({ "itag": itag, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": itag, "contentLength": length,
+                "url": format!("https://x/videoplayback?itag={itag}&clen={length}") })
+        };
+        let response = json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": [format(141, "8800"), format(140, "4400")] } });
+        let stale = "https://y/videoplayback?expire=1&itag=140&clen=4400&c=VISIONOS";
+        let want = Want::file_of(stale).unwrap();
+        assert_eq!(want, Want::File { itag: 140, length: 4400 });
+        assert!(pick(&response, want).unwrap().url.contains("itag=140"));
+        // The same format of another upload is another file.
+        assert!(matches!(pick(&response, Want::File { itag: 140, length: 4401 }), Err(Miss::Unsupported(_))));
+        assert_eq!(Want::file_of("https://y/videoplayback?itag=140"), None);
     }
 
     fn fixture(name: &str) -> Value {

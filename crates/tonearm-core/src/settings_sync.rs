@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 20] = [
     // Which setup pages are done (`onboarding`).
     crate::onboarding::KEY,
     // Whether AI assistants may control the account's devices.
@@ -38,6 +38,10 @@ const KEYS: [&str; 16] = [
     "cast-queue",
     // What stealth mode hides and when it turns off (`stealth::config`).
     "stealth",
+    crate::settings::DEV_STATUS[0].0,
+    crate::settings::DEV_STATUS[1].0,
+    crate::settings::DEV_STATUS[2].0,
+    crate::settings::DEV_STATUS[3].0,
 ];
 /// Settings kept inside the services settings (with keys and sign-ins that
 /// never sync): the account key, and the field it is.
@@ -208,6 +212,7 @@ fn write_local(key: &str, value: Option<&str>) {
         if crossfade {
             crate::settings::keep_crossfade();
         }
+        crate::settings::reread(key);
     }
 }
 

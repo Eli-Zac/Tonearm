@@ -55,13 +55,13 @@ pub struct File {
 }
 
 impl File {
-    /// "FLAC • 24-bit / 96 kHz".
+    /// "FLAC 24-bit 96 kHz".
     pub fn format_text(&self) -> String {
         let rate = if self.rate % 1000 == 0 { format!("{} kHz", self.rate / 1000) } else { format!("{:.1} kHz", self.rate as f32 / 1000.0) };
         if self.bits > 0 {
-            format!("{} • {}-bit / {rate}", self.codec, self.bits)
+            format!("{} {}-bit {rate}", self.codec, self.bits)
         } else {
-            format!("{} • {rate}", self.codec)
+            format!("{} {rate}", self.codec)
         }
     }
 
@@ -268,7 +268,7 @@ pub fn songs() -> Vec<(String, String)> {
     with(|l| l.files.iter().filter_map(|f| Some((f.video_id.clone()?, f.format_text()))).collect())
 }
 
-/// A song's lossless file's format, as "FLAC • 24-bit / 96 kHz".
+/// A song's lossless file's format, as "FLAC 24-bit 96 kHz".
 pub fn format_for(video_id: &str) -> Option<String> {
     with(|l| l.by_song.get(video_id).map(|&i| l.files[i].format_text()))
 }
@@ -568,11 +568,11 @@ mod tests {
     #[test]
     fn formats_read_as_people_write_them() {
         let f = File { codec: "FLAC".into(), bits: 24, rate: 96_000, ..File::default() };
-        assert_eq!(f.format_text(), "FLAC • 24-bit / 96 kHz");
+        assert_eq!(f.format_text(), "FLAC 24-bit 96 kHz");
         let f = File { codec: "ALAC".into(), bits: 16, rate: 44_100, ..File::default() };
-        assert_eq!(f.format_text(), "ALAC • 16-bit / 44.1 kHz");
+        assert_eq!(f.format_text(), "ALAC 16-bit 44.1 kHz");
         let f = File { codec: "WAV".into(), bits: 0, rate: 48_000, ..File::default() };
-        assert_eq!(f.format_text(), "WAV • 48 kHz");
+        assert_eq!(f.format_text(), "WAV 48 kHz");
     }
 
     #[test]

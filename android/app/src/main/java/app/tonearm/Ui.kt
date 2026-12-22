@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInVertically
@@ -3643,7 +3644,6 @@ fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.u
         fontFamily = Tonearm.font,
         fontSize = size,
         fontWeight = weight,
-        fontFeatureSettings = "tnum",
     )
     // In steps of the last digit: 120.4 is 1204 tenths.
     val steps = kotlin.math.round(value * 10f.pow(decimals)).toLong()
@@ -3663,13 +3663,15 @@ fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.u
 private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle) {
     val target = turns.toFloat()
     val eased by animateFloatAsState(target, tween(450, easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 1f, 0.68f, 1f)), label = "wheel")
-    Box(Modifier.clipToBounds()) {
-        Text("0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
-        // Read while drawing, so only the wheel's layer redraws.
-        val pos = { eased.coerceIn(target - 10f, target + 10f) }
-        val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
-        val along = { pos() - kotlin.math.floor(pos()) }
-        Text("${digit()}", style = style, modifier = Modifier.graphicsLayer { translationY = -along() * size.height })
-        Text("${(digit() + 1) % 10}", style = style, modifier = Modifier.graphicsLayer { translationY = (1f - along()) * size.height })
+    // Read while drawing, so only the wheel's layer redraws.
+    val pos = { eased.coerceIn(target - 10f, target + 10f) }
+    val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
+    val along = { pos() - kotlin.math.floor(pos()) }
+    Box(Modifier.clipToBounds().animateContentSize(tween(200))) {
+        // Even room while it turns, so what follows holds still, then its own.
+        Text(if (eased == target) "${digit()}" else "0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
+        val face = Modifier.matchParentSize()
+        Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * size.height }.wrapContentWidth(unbounded = true))
+        Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * size.height }.wrapContentWidth(unbounded = true))
     }
 }

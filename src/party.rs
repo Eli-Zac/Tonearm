@@ -592,7 +592,7 @@ impl App {
         };
         let line = {
             let id = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
-            self.connect_status(id.as_deref(), true)
+            self.connect_status(id.as_deref(), tonearm_core::play_status::Viewer::Party)
         };
         let party = self.party.borrow();
         let adders = party.as_ref().map(|h| &h.adders);

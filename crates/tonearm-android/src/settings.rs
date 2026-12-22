@@ -35,7 +35,7 @@ pub fn mesh_backdrop() -> bool {
     if known != 0 {
         return known == 2;
     }
-    let mesh = tonearm_core::store::load("backdrop-style").is_some_and(|text| text.trim() == "1");
+    let mesh = tonearm_core::store::load_switch("backdrop-style", false);
     MESH.store(if mesh { 2 } else { 1 }, Ordering::Relaxed);
     mesh
 }
@@ -279,7 +279,7 @@ impl Tonearm {
     pub fn set_backdrop_style(&self, choice: u32) {
         let mesh = choice == 1;
         MESH.store(if mesh { 2 } else { 1 }, Ordering::Relaxed);
-        let _ = tonearm_core::store::save("backdrop-style", if mesh { "1" } else { "0" });
+        tonearm_core::store::save_switch("backdrop-style", mesh);
     }
 
     /// What Now Playing shows for the cover: the desktop's choice for

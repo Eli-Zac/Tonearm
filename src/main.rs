@@ -66,6 +66,7 @@ mod page_keep;
 mod save_to;
 mod wheel;
 
+use tonearm_core::now_panel;
 use tonearm_core::sleep::Sleep;
 use tonearm_core::settings::{
     cover_choices as load_cover_choices, crossfade as load_crossfade, levelling as load_levelling,
@@ -324,6 +325,7 @@ fn forget_pages() {
     HOME_PAGES.with(|pages| pages.borrow_mut().clear());
     forget_library_page();
     page_keep::forget_all();
+    tonearm_core::now_panel::forget_artists();
 }
 
 fn keep_home_page(key: String, page: &Page) {
@@ -753,7 +755,7 @@ struct HandFade {
 
 /// Whether closing the window keeps Tonearm playing in the tray.
 fn load_close_to_tray() -> bool {
-    store::load("close-to-tray").map_or(true, |text| text.trim() != "0")
+    store::load_switch("close-to-tray", true)
 }
 
 /// Which service a playlist is on, for its badge: 1 YouTube Music, 2
@@ -917,7 +919,7 @@ struct App {
     /// on a worker to tell it is out of date without the UI thread.
     latest_pick: Arc<AtomicU64>,
     /// The artist on Now playing's About the artist.
-    artist_about: RefCell<Option<artist_about::Shown>>,
+    artist_about: RefCell<Option<now_panel::Artist>>,
     /// Set once a music video has played here and till the Song | Video
     /// switch goes back to audio: songs that follow play as their music
     /// video, where a sure one is found, so the video carries on.
@@ -1183,17 +1185,45 @@ fn canvas_keys(s: &services::Settings) -> canvas::Keys {
 }
 
 
+/// How wide a person's picture is on the credits card.
+const CREDIT_PICTURE: u32 = 96;
+
 /// A song's lyrics, from those found already or the sources. Blocks.
 fn find_lyrics(client: &innertube::Client, item: &Item) -> Option<lyrics::Lyrics> {
     let (artist, seconds) = credits(item);
-    let query = lyrics::Query {
+    lyrics::fetch(client, &lyrics_query(item, &artist, seconds))
+}
+
+fn lyrics_query<'a>(item: &'a Item, artist: &'a str, seconds: f32) -> lyrics::Query<'a> {
+    lyrics::Query {
         video_id: item.video_id.as_deref().unwrap_or(""),
         title: &item.title,
-        artist: &artist,
+        artist,
         seconds,
         video: innertube::wide_art(item),
+    }
+}
+
+/// A song as Last.fm and Discord are told of it. `duration` is its length as
+/// the player knows it, 0 for as listed.
+fn service_track(item: &Item, duration: f32, position: f32) -> services::Track {
+    let (artist, album, seconds) = credits_with_album(item);
+    // Every artist, as Spotify lists them on Discord: "Artist 1, Artist 2",
+    // not YouTube Music's "&".
+    let artist = if item.artists.len() > 1 {
+        item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+    } else {
+        artist
     };
-    lyrics::fetch(client, &query)
+    services::Track {
+        title: item.title.clone(),
+        lead_artist: lead_artist(item, &artist),
+        artist,
+        album,
+        seconds: if duration > 0.0 { duration } else { seconds },
+        art: item.thumb.clone(),
+        position,
+    }
 }
 
 fn credits(item: &Item) -> (String, f32) {
@@ -5252,7 +5282,7 @@ impl App {
                 }
                 match result {
                     Ok(stream) => {
-                        crate::tonearm_connect::note_stream(&video_id, &stream.url);
+                        tonearm_core::play_status::streams_from(&video_id, &stream.url);
                         if stream.duration > 0.0 {
                             app.player.borrow_mut().duration = stream.duration;
                             app.ui.set_duration_text(clock_text(stream.duration));
@@ -5479,45 +5509,51 @@ impl App {
         Some((item, generation))
     }
 
-    /// Fetches the song's credits for Now playing: its people from Spotify
-    /// when that is signed in and has the song, else YouTube Music's own
-    /// lines. They clear at once, so the last song's never show under this
-    /// one.
-    fn load_credits(&self, item: &Item, generation: u64) {
+    /// Shows the song's credits in Now playing (`now_panel::credits`). Not
+    /// found ahead, they clear at once, so the last song's never show under
+    /// this one.
+    fn load_credits(self: &Rc<Self>, item: &Item, generation: u64) {
         self.ui.set_credits_open(false);
         self.ui.set_credits_extra(0);
-        let Some(video_id) = item.video_id.clone() else {
+        if item.video_id.is_none() {
             self.ui.set_track_credits(ModelRc::default());
             return;
-        };
+        }
         let cookie = self.settings.borrow().spotify_cookie.clone();
+        if let Some(found) = now_panel::credits_known(item, &cookie) {
+            return self.show_credits(generation, Some(found), item);
+        }
         // The card is there already, with its values still to come: people
         // when Spotify may answer, lines of text otherwise.
         let waiting = CreditData { role: " ".into(), names: " ".into(), pending: true, person: !cookie.is_empty(), ..Default::default() };
         self.ui.set_track_credits(ModelRc::new(VecModel::from(vec![waiting; 3])));
         let (client, http, item) = (self.client.clone(), self.http.clone(), item.clone());
         self.api.run(move || {
-            let people = tonearm_core::spotify::credits_for(&http, &cookie, &item);
-            let lines = if people.is_none() { client.credits(&video_id).unwrap_or_default() } else { Vec::new() };
+            let found = now_panel::credits(&client, &http, &cookie, &item);
             on_ui(move |app| {
-                if app.player.borrow().generation != generation {
-                    return;
+                if app.player.borrow().generation == generation {
+                    app.show_credits(generation, found, &item);
                 }
-                if let Some(people) = people {
-                    return app.show_people(generation, &people, &item);
-                }
-                let rows: Vec<CreditData> = lines
-                    .into_iter()
-                    .map(|(role, names)| CreditData {
-                        foot: role.contains("provided by"),
-                        role: role.into(),
-                        names: names.into(),
-                        ..Default::default()
-                    })
-                    .collect();
-                app.ui.set_track_credits(ModelRc::new(VecModel::from(rows)));
             });
         });
+    }
+
+    fn show_credits(self: &Rc<Self>, generation: u64, found: Option<now_panel::Credits>, item: &Item) {
+        let lines = match found {
+            Some(now_panel::Credits::People(people)) => return self.show_people(generation, &people, item),
+            Some(now_panel::Credits::Lines(lines)) => lines,
+            None => Vec::new(),
+        };
+        let rows: Vec<CreditData> = lines
+            .into_iter()
+            .map(|(role, names)| CreditData {
+                foot: role.contains("provided by"),
+                role: role.into(),
+                names: names.into(),
+                ..Default::default()
+            })
+            .collect();
+        self.ui.set_track_credits(ModelRc::new(VecModel::from(rows)));
     }
 
     /// Spotify's credits as people on the card, each opening their page on
@@ -5525,9 +5561,7 @@ impl App {
     /// stand-in textures, not the person). One of the song's own artists
     /// opens the page the song links: another artist may share the name.
     fn show_people(self: &Rc<Self>, generation: u64, people: &[tonearm_core::spotify::Credit], song: &Item) {
-        let page_of = |name: &str| {
-            song.artists.iter().find(|(artist, _)| artist.trim().to_lowercase() == name.trim().to_lowercase()).and_then(|(_, id)| id.clone())
-        };
+        let page_of = |name: &str| now_panel::page_of(song, name);
         let rows: Vec<CreditData> = people
             .iter()
             .map(|p| CreditData {
@@ -5539,7 +5573,7 @@ impl App {
                 ..Default::default()
             })
             .collect();
-        self.ui.set_credits_extra(rows.len().saturating_sub(3) as i32);
+        self.ui.set_credits_extra(rows.len().saturating_sub(now_panel::CREDITS_SHOWN) as i32);
         self.ui.set_track_credits(ModelRc::new(VecModel::from(rows)));
         let artists: Vec<(String, Option<String>)> = people.iter().map(|p| (p.name.clone(), page_of(&p.name))).collect();
         let (client, latest) = (self.client.clone(), self.latest_pick.clone());
@@ -5552,7 +5586,7 @@ impl App {
                 let Some(thumb) = tonearm_core::youtube_songs::artist_picture(&client, name, page.as_deref()) else { continue };
                 on_ui(move |app| {
                     let target = Target::Credit { generation, index };
-                    if let Some(image) = app.thumb(&thumb, 96, target) {
+                    if let Some(image) = app.thumb(&thumb, CREDIT_PICTURE, target) {
                         app.place_thumb(target, image);
                     }
                 });
@@ -6526,7 +6560,7 @@ impl App {
                 };
                 match result {
                     Ok(stream) => {
-                        crate::tonearm_connect::note_stream(&video_id, &stream.url);
+                        tonearm_core::play_status::streams_from(&video_id, &stream.url);
                         next.duration = stream.duration;
                         app.audio.prepare(
                             audio::Input::Http {
@@ -6692,14 +6726,9 @@ impl App {
         let Some(video_id) = next else {
             return;
         };
-        // Its lyrics too, so they show as it starts. Not a video's: lining
-        // those up fetches the video and its song whole.
         let song = self.player.borrow().queue.items().get(next_index).cloned();
-        if let Some(song) = song.filter(|song| !innertube::wide_art(song)) {
-            let client = self.client.clone();
-            self.api.run(move || {
-                find_lyrics(&client, &song);
-            });
+        if let Some(song) = song {
+            self.warm_panel(song);
         }
         self.look_up_loudness(&video_id);
         if offline::cache_limit_mb() > 0 {
@@ -6707,6 +6736,33 @@ impl App {
         } else if let Some(resolver) = self.resolver.clone() {
             self.api.run(move || resolver.prefetch(&video_id));
         }
+    }
+
+    /// Gets what Now playing shows of the song up next, so its lyrics, play
+    /// count, artist and credits are there as it starts.
+    fn warm_panel(&self, song: Item) {
+        self.services.send(services::Event::Next(service_track(&song, 0.0, 0.0)));
+        // Not a video's lyrics: lining those up fetches the video and its
+        // song whole.
+        if !innertube::wide_art(&song) {
+            let (client, song) = (self.client.clone(), song.clone());
+            self.api.run(move || {
+                let (artist, seconds) = credits(&song);
+                lyrics::prepare(&client, &lyrics_query(&song, &artist, seconds));
+            });
+        }
+        let (client, http, cookie) = (self.client.clone(), self.http.clone(), self.settings.borrow().spotify_cookie.clone());
+        self.api.run(move || {
+            let pictures = now_panel::prepare(&client, &http, &cookie, &song);
+            on_ui(move |app| {
+                if let Some(url) = pictures.artist {
+                    app.wide_thumb(&url, artist_about::PICTURE_WIDTH, Target::Warm);
+                }
+                for url in &pictures.people {
+                    app.thumb(url, CREDIT_PICTURE, Target::Warm);
+                }
+            });
+        });
     }
 
     fn load_cover(self: &Rc<Self>, title: &str, artist: &str, generation: u64) {
@@ -8156,7 +8212,8 @@ impl App {
             || pulsing
             || (lyrics_live && (state == audio::PLAYING || remote_playing))
             || self.ui.get_mix_previewing()
-            || self.ui.get_mix_loading();
+            || self.ui.get_mix_loading()
+            || self.play_status.borrow().counting;
         if fast != self.fast.replace(fast) {
             self.timer
                 .set_interval(if fast { FAST_TICK } else { SLOW_TICK });
@@ -8255,7 +8312,7 @@ impl App {
     fn set_performance_choice(self: &Rc<Self>, choice: i32) {
         self.ui.set_performance_choice(choice);
         self.disk.run(move || {
-            let _ = store::save("performance", if choice == 1 { "1" } else { "0" });
+            store::save_switch("performance", choice == 1);
         });
         self.wave();
     }
@@ -8265,7 +8322,7 @@ impl App {
         self.ui.set_backdrop_style(style);
         self.ui.global::<Mesh>().set_on(style == 1);
         self.disk.run(move || {
-            let _ = store::save("backdrop-style", if style == 1 { "1" } else { "0" });
+            store::save_switch("backdrop-style", style == 1);
         });
         self.show_backdrop();
         self.wave();
@@ -8274,7 +8331,7 @@ impl App {
     fn set_close_to_tray(&self, on: bool) {
         self.close_to_tray.set(on);
         self.disk.run(move || {
-            let _ = store::save("close-to-tray", if on { "1" } else { "0" });
+            store::save_switch("close-to-tray", on);
         });
     }
 
@@ -8294,26 +8351,8 @@ impl App {
                     let player = self.player.borrow();
                     if let Some(item) = player.queue.current() {
                         self.remember(item, 0.25);
-                        let (artist, album, seconds) = credits_with_album(item);
-                        // Every artist, as Spotify lists them on Discord:
-                        // "Artist 1, Artist 2", not YouTube Music's "&".
-                        let artist = if item.artists.len() > 1 {
-                            item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-                        } else {
-                            artist
-                        };
-                        let seconds = if duration > 0.0 { duration } else { seconds };
                         let position = self.heard_position();
-                        let lead_artist = lead_artist(item, &artist);
-                        self.services.send(Event::Started(services::Track {
-                            title: item.title.clone(),
-                            lead_artist,
-                            artist,
-                            album,
-                            seconds,
-                            art: item.thumb.clone(),
-                            position,
-                        }));
+                        self.services.send(Event::Started(service_track(item, duration, position)));
                         // Discord has the song at the player's place in it. If
                         // that is wrong, `keep_presence_true` corrects it.
                         let long_ago = Instant::now()
@@ -10775,7 +10814,7 @@ translate: Cell::new(load_translate()),
     });
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
-            let _ = store::save("menu-collapsed", if collapsed { "1" } else { "0" });
+            store::save_switch("menu-collapsed", collapsed);
         });
     });
     on!(on_toggle_like, |app| app.toggle_like());
@@ -11004,6 +11043,7 @@ translate: Cell::new(load_translate()),
         app.disk.run(move || tonearm_core::settings::set_video_lyrics(on));
         app.sync_settings_soon();
     });
+    on!(on_dev_status_changed, |app, which, on| app.set_dev_status(which as usize, on));
     // detail pages, links and the right click menu
     on!(on_show_all, |app, id| app.show_all(id as usize));
     on!(on_play_shelf, |app, from, count| app.play_shelf(from as usize, count as usize));
@@ -11042,10 +11082,11 @@ translate: Cell::new(load_translate()),
     app.ui.set_video_info(tonearm_core::settings::video_info());
     app.ui.set_cover_pulse(tonearm_core::settings::cover_pulse());
     app.show_cast_parts();
+    app.show_dev_status();
     app.ui.set_levelling_choice(app.levelling.get());
     app.ui.set_videos_choice(tonearm_core::settings::videos());
-    app.ui.set_performance_choice(i32::from(store::load("performance").is_some_and(|text| text.trim() == "1")));
-    let mesh = store::load("backdrop-style").is_some_and(|text| text.trim() == "1");
+    app.ui.set_performance_choice(i32::from(store::load_switch("performance", false)));
+    let mesh = store::load_switch("backdrop-style", false);
     app.ui.set_backdrop_style(i32::from(mesh));
     app.ui.global::<Mesh>().set_on(mesh);
     app.ui.set_quality_wifi_choice(tonearm_core::settings::quality(false));
@@ -11056,7 +11097,7 @@ translate: Cell::new(load_translate()),
     app.ui.set_wide_cover(wide_cover);
     app.ui.set_close_choice(if app.close_to_tray.get() { 0 } else { 1 });
     // The side menu as it was left: folded to its icons, or open.
-    app.ui.set_menu_collapsed(store::load("menu-collapsed").is_some_and(|v| v.trim() == "1"));
+    app.ui.set_menu_collapsed(store::load_switch("menu-collapsed", false));
     // The side panel as it was left: closed, Queue, Lyrics or Now playing.
     if let Some(panel) = store::load("side-panel").and_then(|v| v.trim().parse::<i32>().ok()).filter(|p| (1..=3).contains(p)) {
         app.ui.invoke_restore_panel(panel);

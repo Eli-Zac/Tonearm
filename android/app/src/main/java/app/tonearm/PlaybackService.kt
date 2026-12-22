@@ -287,20 +287,27 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            voiceAsked(mediaItems)?.let { asked ->
+                return work.submit<MediaSession.MediaItemsWithStartPosition> {
+                    val pick = try {
+                        core.voicePick(asked)
+                    } catch (e: Exception) {
+                        android.util.Log.w("Tonearm", "voice: nothing to play: ${e.message}")
+                        throw e
+                    }
+                    if (pick.songs.isEmpty()) return@submit asItIs() ?: throw IllegalStateException("Nothing to play")
+                    core.playingFromNext(pick.from)
+                    player.pending = pick.songs
+                    MediaSession.MediaItemsWithStartPosition(pick.songs.map(TonearmPlayer::mediaItem), 0, C.TIME_UNSET)
+                }
+            }
             val picked = mediaItems.singleOrNull()?.mediaId
             // A Party action (End Party, Remove): done, and the car is handed
             // back the queue as it is, so the music carries on untouched.
             if (picked != null && library.isAction(picked)) {
                 library.act(picked)
-                val queue = core.queue()
-                if (queue.isEmpty()) return Futures.immediateFailedFuture(UnsupportedOperationException("done"))
-                val p = core.playback()
-                player.keepQueue = true
-                return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(
-                        queue.map(TonearmPlayer::mediaItem), p.index.toInt().coerceIn(0, queue.size - 1), p.positionMs.toLong(),
-                    ),
-                )
+                val queue = asItIs() ?: return Futures.immediateFailedFuture(UnsupportedOperationException("done"))
+                return Futures.immediateFuture(queue)
             }
             if (picked == null || !library.knows(picked)) {
                 return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
@@ -311,6 +318,17 @@ class PlaybackService : MediaLibraryService() {
                 player.pending = songs
                 MediaSession.MediaItemsWithStartPosition(songs.map(TonearmPlayer::mediaItem), start, C.TIME_UNSET)
             }
+        }
+
+        /** The queue as it is, from where it is, which the player then leaves
+         *  untouched. Null with no queue. */
+        private fun asItIs(): MediaSession.MediaItemsWithStartPosition? {
+            val queue = core.queue().ifEmpty { return null }
+            val p = core.playback()
+            player.keepQueue = true
+            return MediaSession.MediaItemsWithStartPosition(
+                queue.map(TonearmPlayer::mediaItem), p.index.toInt().coerceIn(0, queue.size - 1), p.positionMs.toLong(),
+            )
         }
 
         /** Songs come by their video id, with no link: the core finds the
