@@ -161,7 +161,7 @@ interface Actions {
     /** An album's moving cover as a local file, when it has one and
      *  Settings shows moving covers. Blocks. */
     fun albumMotion(album: String, artist: String, firstSong: String): String? = null
-    /** Whether Settings lets covers move: Tonearm DJ's strips drift when it does. */
+    /** Whether Settings lets covers move: Tonearm Mixes' strips drift when it does. */
     fun animatedCovers(): Boolean = true
     /** Saves an album or playlist to the library, or takes it out. */
     fun setSaved(playlistId: String, save: Boolean, title: String) {}
@@ -821,7 +821,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     val artHeight = if (wide) width * 9f / 16f else width
     Column(
         Modifier.width(width).combinedClickable(
-            // Tonearm DJ's card while it makes the mixes has nothing to open yet.
+            // Tonearm Mixes' card while it makes the mixes has nothing to open yet.
             onClick = { if (item.browseId != DJ_MAKING) actions.tap(item) },
             // Its menu, on a long press, as the desktop's right click.
             onLongClick = { if (item.browseId != DJ_MAKING) actions.menu(item) },
@@ -856,7 +856,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         // One line, cut short: a shelf is as tall as its tallest card on
         // screen, so a title wrapping to two would make it jump as that
         // card scrolled into view.
-        // Tonearm DJ's card while it makes today's mixes says what it is
+        // Tonearm Mixes' card while it makes today's mixes says what it is
         // up to, a line that changes every few seconds.
         val title = if (item.browseId == DJ_MAKING) {
             val line by produceState(item.title) {
@@ -878,13 +878,13 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     }
 }
 
-/** The browse id of Tonearm DJ's card while today's mixes are being made. */
+/** The browse id of Tonearm Mixes' card while today's mixes are being made. */
 const val DJ_MAKING = "tonearm:dj:making"
 /** The card's subtitle while today's mixes are made (`dj::MAKING_SUBTITLE`); the
  *  strip otherwise. */
 const val DJ_MAKING_NOW = "Making today's mixes"
 
-/** Today's Tonearm DJ row, once made while Home showed the card for them:
+/** Today's Tonearm Mixes row, once made while Home showed the card for them:
  *  swapped in where the card was. Home sets it; a Home showing the card
  *  again (a new day) clears it. */
 object DjFresh {
@@ -1051,7 +1051,7 @@ fun LazyListScope.shelf(
     /** The page's only shelf: its cards wrap down the page. */
     wrap: Boolean = false,
 ) {
-    // Tonearm DJ making today's mixes: a card of its own across the page,
+    // Tonearm Mixes making today's mixes: a card of its own across the page,
     // nothing to tap, above the mixes there were.
     val making = shelf.items.firstOrNull { it.browseId == DJ_MAKING }
     if (making != null) {
@@ -1488,7 +1488,7 @@ fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Action
     val spotify = pageId?.takeIf { it.startsWith("spotify:") }
     val ordered = (spotify ?: header.playlistId)?.takeIf { (sorted || header.mixLocked) && songs.isNotEmpty() }
     val start: () -> Unit = when {
-        // A Tonearm DJ mix is Tonearm's own, not a YouTube Music
+        // A Tonearm mix is Tonearm's own, not a YouTube Music
         // playlist: its songs, in the order they mix.
         ordered != null -> { { actions.playListFromPlaylist(songs, 0, ordered) } }
         spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
@@ -1773,7 +1773,7 @@ fun PageHeader(
             }
             Spacer(Modifier.weight(1f))
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
-            // A Tonearm DJ mix always mixes: no button to turn it off.
+            // A Tonearm mix always mixes: no button to turn it off.
             if (canMix && !header.mixLocked) {
                 if (mixing == null) {
                     Bone(Modifier.padding(end = 4.dp).size(48.dp), CircleShape)
@@ -2034,7 +2034,7 @@ fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Compo
 }
 
 /**
- * A Tonearm DJ mix's art (docs/tonearm-dj.md, "The cover: strips"): its
+ * A Tonearm mix's art (docs/tonearm-dj.md, "The cover: strips"): its
  * three strips side by side over the scene's deep colour, each drifting up
  * and down without ever pausing, all the same way at the same pace, each a
  * beat behind the one before (7 s each way, 1.6 s apart, started part way
@@ -2108,8 +2108,8 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
     }
 }
 
-/** The line above a Tonearm DJ mix's title: the Tonearm bars, then
- *  "TONEARM DJ • BEDROOM POP" in small spaced capitals. */
+/** The line above a Tonearm mix's title: the Tonearm bars, then
+ *  "TONEARM MIX • BEDROOM POP" in small spaced capitals. */
 @Composable
 fun DjEyebrow(text: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -2942,9 +2942,9 @@ private fun PageViewBody(
             val spotifyPage = pageId?.takeIf { it.startsWith("spotify:") && header != null }
             val mixId = playlistId ?: spotifyPage
             val canMix = (header?.canMix == true || spotifyPage != null) && mixId != null
-            // Tonearm DJ's mixes always mix.
+            // Tonearm Mixes always mix.
             val mixLocked = header?.mixLocked == true
-            // A playlist's songs play from it, and a Tonearm DJ mix's, so
+            // A playlist's songs play from it, and a Tonearm mix's, so
             // they mix.
             val sourcePlaylist = playlistId?.takeIf { header.label == "Playlist" || mixLocked }
             // Sorted, a Spotify playlist's songs play as they are shown too.

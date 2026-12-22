@@ -540,6 +540,7 @@ impl Tonearm {
             status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0,
             status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0
         ));
+        self.dj_over(1.0, 1.0);
         {
             let mut queue = self.queue.lock().unwrap();
             queue.go(index);

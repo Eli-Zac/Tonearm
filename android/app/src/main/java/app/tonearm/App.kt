@@ -446,7 +446,8 @@ fun App(core: Core, controller: MediaController?) {
 
     // Every play runs the core off the main thread, and says why if it fails.
     // `from` is the "Playing from" line it brings, said just before.
-    fun runPlay(from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(), call: () -> Unit) {
+    // `onStarted` is for a play that may not start: Now playing opens then.
+    fun runPlay(from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(), onStarted: () -> Unit = {}, call: () -> Unit) {
         PlayState.starting = from?.key.orEmpty()
         scope.launch {
             try {
@@ -454,6 +455,7 @@ fun App(core: Core, controller: MediaController?) {
                     core.playingFromNext(from)
                     call()
                 }
+                onStarted()
             } catch (e: Exception) {
                 PlayState.starting = ""
                 toast = e.message ?: "Couldn't play that"
@@ -461,8 +463,18 @@ fun App(core: Core, controller: MediaController?) {
         }
     }
 
+    fun startDj(call: () -> Unit) {
+        LiveDj.open = false
+        core.djGettingReady()?.let { toast = it }
+        runPlay(playingFromPage(DJ_LIVE, "Tonearm DJ"), ::openForPlay, call)
+    }
+
     val actions = object : Actions {
         override fun open(id: String, params: String?, title: String) {
+            if (id == DJ_LIVE) {
+                LiveDj.open = true
+                return
+            }
             stacks.getValue(tab).add(Route(id, params, title))
         }
         override fun browse(id: String, params: String?) = runCatching { core.browse(id, params) }.getOrNull()
@@ -501,6 +513,11 @@ fun App(core: Core, controller: MediaController?) {
         // Anything starting to play opens Now Playing too. A card's own
         // play button plays the card: its album, playlist or artist.
         override fun playItem(item: Item) {
+            if (item.browseId == DJ_LIVE) {
+                // Signed out, the picker says it needs an account.
+                if (core.djChoices().open) startDj { core.playItem(item) } else LiveDj.open = true
+                return
+            }
             openForPlay()
             if (item.videoId != null) return playRadio(item)
             runPlay(playingFromItem(item) ?: playingFromHere()) { core.playItem(item) }
@@ -641,9 +658,10 @@ fun App(core: Core, controller: MediaController?) {
         }
         override fun play(from: uniffi.tonearm_android.PlayingFrom?, call: () -> Unit) {
             openForPlay()
-            runPlay(from, call)
+            runPlay(from, call = call)
         }
         override fun open(id: String, title: String, params: String?) {
+            if (id == DJ_LIVE) return actions.open(id, params, title)
             nowPlayingOpen = false
             stacks.getValue(tab).add(Route(id, params, title))
         }
@@ -658,7 +676,7 @@ fun App(core: Core, controller: MediaController?) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || sleepOpen || SoundSync.open || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || sleepOpen || SoundSync.open || LiveDj.open || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
@@ -668,6 +686,7 @@ fun App(core: Core, controller: MediaController?) {
             editOpen != null -> editOpen = null
             castOpen -> castOpen = false
             SaveTo.open != null -> SaveTo.open = null
+            LiveDj.open -> LiveDj.open = false
             MixReport.open != null -> MixReport.open = null
             sleepOpen -> sleepOpen = false
             SoundSync.open -> SoundSync.open = false
@@ -1043,6 +1062,16 @@ fun App(core: Core, controller: MediaController?) {
                 }
             }
         }
+        Sheet(LiveDj.open, { LiveDj.open = false }) {
+            LiveDjSheet(
+                core,
+                onCancel = { LiveDj.open = false },
+                onSignIn = {
+                    LiveDj.open = false
+                    stacks.getValue(tab).add(Route(SettingsPages.tonearm, null, ""))
+                },
+            ) { genres, level -> startDj { core.djStart(genres, level.toUInt()) } }
+        }
         // The Devices sheet, the same way: dimmed behind, rising from the bottom.
         Sheet(castOpen, { castOpen = false }) {
                 CastSheet(
@@ -1338,7 +1367,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
     val chipsScroll = rememberLazyListState()
     // The picture showing, kept here for the same reason.
     val backdropState = remember { Backdrop() }
-    // Tonearm DJ making today's mixes: Home shows its card, and once they
+    // Tonearm Mixes making today's mixes: Home shows its card, and once they
     // are made its row alone is fetched and fades in where the card was.
     var djWaiting by remember { mutableStateOf(false) }
     LaunchedEffect(djWaiting) {

@@ -84,7 +84,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /*
- * Tonearm DJ making today's mixes, across Home: a record spinning on a
+ * Tonearm Mixes making today's mixes, across Home: a record spinning on a
  * turntable at the right, the official red Tonearm label on it, the arm
  * sitting as a real one does; a playful word typed out and untyped
  * ("Cooking…"), the plain line under it fading in and out ("up today's
@@ -314,7 +314,7 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
         0
     }
 
-    // How the making is going, from Tonearm DJ.
+    // How the making is going, from Tonearm Mixes.
     LaunchedEffect(Unit) {
         while (true) {
             val next = withContext(Dispatchers.IO) { runCatching { uniffi.tonearm_android.djProgress() }.getOrNull() }

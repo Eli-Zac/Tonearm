@@ -77,6 +77,9 @@ pub enum Part {
     List,
     /// Songs autoplay added after the list, to keep the music going.
     Autoplay,
+    /// What Tonearm DJ picked, never shown: the queue view says it is
+    /// picking instead. There as long as it plays, with a pick or none.
+    Dj,
 }
 
 impl Part {
@@ -87,6 +90,7 @@ impl Part {
             (Part::List, Some(name)) => format!("Next from: {name}"),
             (Part::List, None) => "Next up".into(),
             (Part::Autoplay, _) => "Autoplay".into(),
+            (Part::Dj, _) => format!("Next from: {}", crate::dj::live::NAME),
         }
     }
 }
@@ -108,6 +112,8 @@ pub struct Queue<T> {
     /// Where the songs autoplay added begin, once it has added some. Read
     /// through `autoplay_start`, which keeps it in range.
     autoplay: Option<usize>,
+    /// Tonearm DJ is playing: the songs after the queued ones are its picks.
+    dj: bool,
 }
 
 impl<T> Default for Queue<T> {
@@ -121,6 +127,7 @@ impl<T> Default for Queue<T> {
             smart: false,
             unshuffled: None,
             autoplay: None,
+            dj: false,
         }
     }
 }
@@ -269,7 +276,8 @@ impl<T: Clone> Queue<T> {
 
     /// Turns shuffle on or off. `same` tells two entries are one song.
     pub fn set_shuffle(&mut self, on: bool, same: impl Fn(&T, &T) -> bool) {
-        if on == self.shuffle {
+        // A DJ's picks have no order to shuffle.
+        if on == self.shuffle || self.dj {
             return;
         }
         self.shuffle = on;
@@ -316,7 +324,52 @@ impl<T> Queue<T> {
         self.index = index.min(items.len().saturating_sub(1));
         self.end = self.index + 1;
         self.autoplay = None;
+        self.dj = false;
         self.items = items;
+    }
+
+    /// Tonearm DJ takes over from the song playing: what was still to come
+    /// goes, other than the songs the user queued.
+    pub fn start_dj(&mut self) {
+        self.items.truncate(self.queued_end());
+        self.unshuffled = None;
+        self.autoplay = None;
+        self.dj = true;
+    }
+
+    /// The queue as a session keeps it: Tonearm DJ's picks are left out, to
+    /// be picked again.
+    pub fn kept(&self) -> &[T] {
+        if self.dj { &self.items[..self.queued_end()] } else { &self.items }
+    }
+
+    /// Tonearm DJ takes up a queue put back from `kept`: what is to come
+    /// are the songs the user queued.
+    pub fn resume_dj(&mut self) {
+        self.end = self.items.len();
+        self.start_dj();
+    }
+
+    /// Tonearm DJ stops: autoplay carries on from here.
+    pub fn end_dj(&mut self) {
+        self.dj = false;
+    }
+
+    /// Whether Tonearm DJ is picking the songs.
+    pub fn dj(&self) -> bool {
+        self.dj
+    }
+
+    /// Whether Tonearm DJ should pick a song now: one is always ready, so
+    /// that it can be mixed into.
+    pub fn wants_pick(&self) -> bool {
+        self.dj && !self.items.is_empty() && self.queued_end() == self.items.len()
+    }
+
+    /// Takes the DJ's picks out, to be picked again: one mixes out of the
+    /// song before it, and that has changed.
+    pub fn take_picks(&mut self) -> Vec<T> {
+        if self.dj { self.items.split_off(self.queued_end()) } else { Vec::new() }
     }
 
     /// The place after the last song the user queued: where Add to queue
@@ -365,21 +418,22 @@ impl<T> Queue<T> {
     /// Whether autoplay should add the last song's radio now: repeat is off
     /// and fewer than [`AUTOPLAY_AHEAD`] songs are still to come.
     pub fn wants_autoplay(&self) -> bool {
-        self.repeat == Repeat::Off && !self.items.is_empty() && self.items.len() - (self.index + 1) < AUTOPLAY_AHEAD
+        !self.dj && self.repeat == Repeat::Off && !self.items.is_empty() && self.items.len() - (self.index + 1) < AUTOPLAY_AHEAD
     }
 
     /// What is still to come, in its parts and their places, in order; a
     /// part with nothing in it is left out.
     pub fn parts(&self) -> Vec<(Part, std::ops::Range<usize>)> {
         let (queued, autoplay) = (self.queued_end(), self.autoplay_start());
-        [
-            (Part::Queued, (self.index + 1).min(queued)..queued),
-            (Part::List, queued..autoplay),
-            (Part::Autoplay, autoplay..self.items.len()),
-        ]
-        .into_iter()
-        .filter(|(_, places)| !places.is_empty())
-        .collect()
+        let after = if self.dj {
+            [(Part::Dj, queued..self.items.len()), (Part::List, 0..0)]
+        } else {
+            [(Part::List, queued..autoplay), (Part::Autoplay, autoplay..self.items.len())]
+        };
+        std::iter::once((Part::Queued, (self.index + 1).min(queued)..queued))
+            .chain(after)
+            .filter(|(part, places)| *part == Part::Dj || !places.is_empty())
+            .collect()
     }
 
     /// A song went in (`added`) at `at`, or came out from there: autoplay's
@@ -554,7 +608,7 @@ impl<T> Queue<T> {
         let next = self.index + 1;
         if next < self.items.len() {
             Step::Play(next)
-        } else if self.repeat != Repeat::Off && !self.items.is_empty() {
+        } else if self.repeat != Repeat::Off && !self.items.is_empty() && !self.dj {
             Step::Play(0)
         } else {
             Step::Stop
@@ -654,6 +708,39 @@ mod tests {
         // A new list has none.
         q.set(vec![1], 0);
         assert_eq!(q.parts(), vec![]);
+    }
+
+    #[test]
+    fn a_dj_picks_after_the_songs_queued() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2, 3], 1);
+        q.add(9, |i| *i == 9);
+        q.start_dj();
+        assert_eq!(q.items(), &[1, 2, 9][..]);
+        assert!(q.wants_pick() && !q.wants_autoplay());
+        assert_eq!(q.parts(), vec![(Part::Queued, 2..3), (Part::Dj, 3..3)]);
+        q.extend([20]);
+        assert!(!q.wants_pick());
+        // One more queued goes before the pick, which is picked again.
+        q.add(10, |i| *i == 10);
+        assert_eq!(q.items(), &[1, 2, 9, 10, 20][..]);
+        assert_eq!(q.take_picks(), vec![20]);
+        assert!(q.wants_pick());
+        // Its last pick playing, the next is wanted.
+        q.extend([21]);
+        q.go(4);
+        assert!(q.wants_pick());
+        // Put back after a restart, the songs queued are still to come.
+        q.add(11, |i| *i == 11);
+        q.extend([22]);
+        let (kept, index) = (q.kept().to_vec(), q.index());
+        q.restore(kept, index, false);
+        q.resume_dj();
+        assert_eq!(q.items(), &[1, 2, 9, 10, 21, 11][..]);
+        assert_eq!(q.parts(), vec![(Part::Queued, 5..6), (Part::Dj, 6..6)]);
+        // A list played ends it.
+        q.set(vec![1, 2], 0);
+        assert!(!q.dj() && q.take_picks().is_empty());
     }
 
     #[test]

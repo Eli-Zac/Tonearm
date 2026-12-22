@@ -5,6 +5,7 @@
 //! Also the fetching a line leads to that isn't one call: an album's or
 //! playlist's songs, and an artist's shuffle or radio.
 
+use crate::dj::live;
 use crate::innertube::model::{Item, Kind, Page};
 use crate::innertube::Client;
 use crate::{offline, spotify};
@@ -106,9 +107,10 @@ pub struct Line {
 /// Music. A Spotify playlist cannot: its songs are matched as its page
 /// opens, so its menu offers Open instead.
 pub fn is_collection(item: &Item) -> bool {
-    let spotify = item.browse_id.as_deref().is_some_and(|id| id.starts_with(spotify::PREFIX));
+    // Tonearm DJ has no list either.
+    let no_songs = item.browse_id.as_deref().is_some_and(|id| id.starts_with(spotify::PREFIX) || id == live::ID);
     item.video_id.is_none()
-        && !spotify
+        && !no_songs
         && (matches!(item.kind, Kind::Album | Kind::Playlist)
             || item.browse_id.as_deref().is_some_and(|id| {
                 id.starts_with("MPREb_") || id.starts_with("VL") || id.starts_with("OLAK")
@@ -451,5 +453,6 @@ mod tests {
             ..Item::default()
         };
         assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle", "Share"]);
+        assert_eq!(labels(&live::card(), &Context::default()), ["Open"]);
     }
 }

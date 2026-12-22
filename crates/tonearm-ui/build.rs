@@ -434,7 +434,7 @@ fn check_centred(path: &str) {
     // Layouts, and the components that lay out their children: built on
     // a layout, or with `@children` straight in one.
     let mut layouts: Vec<String> =
-        ["HorizontalLayout", "VerticalLayout", "GridLayout", "Row", "ListView"].iter().map(|s| s.to_string()).collect();
+        ["HorizontalLayout", "VerticalLayout", "GridLayout", "FlexboxLayout", "Row", "ListView"].iter().map(|s| s.to_string()).collect();
     let mut current: Option<String> = None;
     let mut open: Vec<(usize, String)> = Vec::new();
     for l in &lines {

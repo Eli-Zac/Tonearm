@@ -1,4 +1,4 @@
-//! Tonearm DJ's covers (docs/tonearm-dj.md, "The cover: strips"): three of
+//! Tonearm Mixes' covers (docs/tonearm-dj.md, "The cover: strips"): three of
 //! the mix's artists side by side in strips, a thin gap of the scene's deep
 //! colour between, each photo a duotone, shadows the deep colour and
 //! highlights light, mid, light, with the mix's number at the top right.
@@ -34,6 +34,19 @@ const NUMBERS: [(&str, &[u8]); 6] = [
     ("05", include_bytes!("../../../assets/dj/num-05.png")),
     ("radio", include_bytes!("../../../assets/dj/num-radio.png")),
 ];
+
+/// Tonearm DJ's cover, put beside the drawn ones the first time it's asked
+/// for. Empty where there is no folder for it.
+pub fn live() -> String {
+    const COVER: &[u8] = include_bytes!("../../../assets/dj/live.png");
+    let Some(folder) = crate::store::data_dir().map(|d| d.join("dj")) else { return String::new() };
+    // By its size too, so a new drawing replaces the old.
+    let file = folder.join(format!("live-{}.png", COVER.len()));
+    if !file.exists() && std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, COVER)).is_err() {
+        return String::new();
+    }
+    format!("file:{}", file.display())
+}
 
 /// What a cover is drawn from.
 #[derive(Clone, Debug, PartialEq)]
@@ -223,7 +236,7 @@ pub fn draw_counting(looks: &[Look], done: impl Fn(usize)) {
         let strips: Vec<PathBuf> = (0..3).map(|n| strip_file(&file, n)).collect();
         if again || !file.exists() || !strips.iter().all(|s| s.exists()) {
             if let Err(e) = draw(&http, look, &file) {
-                eprintln!("Tonearm DJ cover {}: {e}", look.label);
+                eprintln!("Tonearm Mixes cover {}: {e}", look.label);
             }
         }
         keep.insert(file);

@@ -185,7 +185,7 @@ class AutoLibrary(private val core: Core) {
     private fun tabPage(tab: String): Page {
         pages[tab]?.let { (at, page) -> if (System.currentTimeMillis() - at < 120_000) return page }
         val page = when (tab) {
-            // Without Tonearm DJ's card while it makes the mixes: nothing to play.
+            // Without Tonearm Mixes' card while it makes the mixes: nothing to play.
             "home" -> core.home().let { home ->
                 home.copy(shelves = home.shelves.map { s -> s.copy(items = s.items.filter { it.browseId != DJ_MAKING }) }.filter { it.items.isNotEmpty() })
             }
@@ -216,6 +216,8 @@ class AutoLibrary(private val core: Core) {
                     item.videoId != null -> playable(
                         item, if (shelf.layout == ShelfLayout.LIST) How.List else How.Radio, shelf.items, i, group, style,
                     )
+                    // No list to open: it plays, in the style picked last.
+                    item.browseId == DJ_LIVE -> playable(item, How.Item, listOf(item), 0, group, style)
                     item.browseId != null -> {
                         val id = keep(PageNode(item.browseId!!, item.params))
                         folder(id, item.title, item.line(), item.thumb, hint = GRID, group = group, single = style)

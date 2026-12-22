@@ -505,6 +505,14 @@
       ]
     },
     {
+      "name": "magic-wand",
+      "code": "e6b6",
+      "weights": [
+        "regular"
+      ],
+      "note": "Switch it up, while Tonearm DJ plays"
+    },
+    {
       "name": "seal-check",
       "code": "e606",
       "weights": [

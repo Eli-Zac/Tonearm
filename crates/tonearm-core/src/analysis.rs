@@ -994,7 +994,7 @@ pub fn request_at(video_id: &str, priority: Priority) {
 
 /// Analyzes a song on the calling thread, from a whole copy of its file,
 /// and keeps and shares it as the worker does; whether it has one now. For
-/// Tonearm DJ, which waits on it, so it runs even where analysis is off.
+/// Tonearm Mixes, which waits on it, so it runs even where analysis is off.
 pub fn analyze_now(video_id: &str, bytes: Vec<u8>) -> bool {
     if crate::library::has_analysis(video_id) || crate::analysis_share::fetch_now(video_id) {
         return true;

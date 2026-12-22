@@ -38,7 +38,7 @@ fn decayed(score: f64, at: u64, now: u64) -> f64 {
 }
 
 /// An item as it was kept, with a cover that is still there. One kept as a
-/// file goes when its download is removed, and a Tonearm DJ mix's is drawn
+/// file goes when its download is removed, and a Tonearm mix's is drawn
 /// anew each day and the old one dropped.
 fn with_cover(mut item: Item) -> Item {
     if let Some(id) = item.browse_id.as_deref().filter(|id| crate::dj::is_dj(id)) {

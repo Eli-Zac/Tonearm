@@ -22,6 +22,7 @@ mod home_fade;
 mod friends;
 mod images;
 mod list_page;
+mod live_dj;
 mod lyrics_clock;
 mod local_files;
 #[cfg(windows)]
@@ -111,7 +112,9 @@ fn is_song_key(key: &str) -> bool {
 /// a radio, a search, a song or a Tonearm Connect mix.
 fn page_of_key(key: &str) -> Option<String> {
     let starts = |with: &[&str]| with.iter().any(|start| key.starts_with(start));
-    let own = key == DOWNLOADS_KEY || tonearm_core::dj::is_dj(key) || starts(&[spotify::PREFIX, list_page::LIKED_BY]);
+    // Tonearm DJ has no list to open.
+    let dj = tonearm_core::dj::is_dj(key) && key != live::ID;
+    let own = key == DOWNLOADS_KEY || dj || starts(&[spotify::PREFIX, list_page::LIKED_BY]);
     if own || is_page_key(key) {
         Some(key.to_string())
     } else if !is_song_key(key) && (key == "LM" || starts(&["PL", "RD", "OLAK"])) {
@@ -187,7 +190,7 @@ thread_local! {
     static HOME_BACKDROP: RefCell<HomeBackdropState> = RefCell::new(HomeBackdropState::default());
 }
 
-/// Tonearm DJ's card on Home while it makes today's mixes.
+/// Tonearm Mixes' card on Home while it makes today's mixes.
 /// After `after`, places the pointer again where it already is. Windows
 /// sends nothing when what is under a pointer that has not moved changes (a
 /// window resizing, a view closing, a button hiding and showing again), so
@@ -208,7 +211,7 @@ fn is_dj_making(item: &Item) -> bool {
     item.browse_id.as_deref() == Some("tonearm:dj:making")
 }
 
-/// Tonearm DJ's card while it says today's mixes are being made, not the
+/// Tonearm Mixes' card while it says today's mixes are being made, not the
 /// strip it is otherwise.
 fn is_dj_making_now(item: &Item) -> bool {
     is_dj_making(item) && item.subtitle == tonearm_core::dj::MAKING_SUBTITLE
@@ -581,7 +584,8 @@ struct Player {
     /// row: the queue panel's "Next up". One model for the app's life, so
     /// the list keeps its place.
     up_next: Rc<VecModel<ItemData>>,
-    /// Each row of `up_next`'s place in the queue, -1 for a heading.
+    /// Each row of `up_next`'s place in the queue, -1 for a heading, or
+    /// `DJ_ROW`.
     up_next_at: Rc<VecModel<i32>>,
     extending: bool,
     /// Where to start a song restored from the last run, by its video id
@@ -668,7 +672,11 @@ fn same_item(a: &Item, b: &Item) -> bool {
 }
 
 pub use session::Repeat;
-use tonearm_core::queue::{Added, Queue, Step};
+use tonearm_core::dj::live;
+use tonearm_core::queue::{Added, Part, Queue, Step};
+
+/// The row of "Next up" that stands for Tonearm DJ's picks.
+const DJ_ROW: i32 = -2;
 
 /// A row's or line's timed syllables for the view.
 fn syllable_data(syllables: &[lyrics::Syllable]) -> ModelRc<SyllableData> {
@@ -775,7 +783,7 @@ fn service_of(browse_id: Option<&str>, playlist: bool) -> i32 {
 /// up is not slowed, then every 15 minutes.
 const SYNC_FIRST: Duration = Duration::from_secs(60);
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
-/// How often to look for a new day's Tonearm DJ mixes.
+/// How often to look for a new day's Tonearm Mixes.
 const DJ_CHECK: Duration = Duration::from_secs(15 * 60);
 /// How often synced playlists are checked for changes, which then sync.
 const SYNC_CHECK: Duration = Duration::from_secs(60);
@@ -1827,6 +1835,10 @@ impl App {
         // Edit order closes, offering to come back to unsaved moves.
         self.reorder_leave();
         // Library's "Connect Spotify" card: Spotify's sign in, in a window.
+        if matches!(&route, Route::Browse { id, .. } if id == live::ID) {
+            self.dj_show();
+            return;
+        }
         if matches!(&route, Route::Browse { id, .. } if id == spotify::CONNECT) {
             sign_in::open_for(self, sign_in::Service::Spotify);
             return;
@@ -1968,7 +1980,7 @@ impl App {
                 self.open_spotify(generation, &route, id.clone());
                 return;
             }
-            // A Tonearm DJ mix: today's, kept since Home asked for them.
+            // A Tonearm mix: today's, kept since Home asked for them.
             if tonearm_core::dj::is_dj(id) {
                 self.show(generation, tonearm_core::dj::page(id));
                 return;
@@ -2086,7 +2098,7 @@ impl App {
                 let parts = home::fetch(&client);
                 on_ui(move |app| {
                     let page = home::compose(parts, &app.taste.borrow());
-                    // While Tonearm DJ makes today's mixes Home isn't kept:
+                    // While Tonearm Mixes makes today's mixes Home isn't kept:
                     // it is fetched again once they're made.
                     let making = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making_now)));
                     let card = page.as_ref().is_ok_and(|p| p.shelves.iter().any(|s| s.items.iter().any(is_dj_making)));
@@ -2497,7 +2509,7 @@ impl App {
         });
     }
 
-    /// Tonearm DJ's new mixes each day, from the tray too: every 15 minutes
+    /// The new Tonearm Mixes each day, from the tray too: every 15 minutes
     /// a look at the date, and on a new day the mixes are made (or fetched,
     /// if another computer made them first) and sent to the account, so a
     /// phone has them in the morning. Home, hidden in the tray, is redrawn
@@ -2527,7 +2539,7 @@ impl App {
         });
     }
 
-    /// Another of the account's devices began making Tonearm DJ's mixes:
+    /// Another of the account's devices began making Tonearm Mixes:
     /// Home, if it shows without the card, loads again to show it.
     pub(crate) fn dj_making_elsewhere(self: &Rc<Self>) {
         let home = matches!(self.history.borrow().last(), Some(Route::Home));
@@ -2537,8 +2549,8 @@ impl App {
         }
     }
 
-    /// While Home shows Tonearm DJ's card for the mixes being made: its
-    /// title says what Tonearm DJ is up to, each second, and Home is fetched
+    /// While Home shows Tonearm Mixes' card for the mixes being made: its
+    /// title says what Tonearm Mixes is up to, each second, and Home is fetched
     /// again once they're made.
     fn tick_dj_card(self: &Rc<Self>) {
         let (showing, covered, done) = (Rc::downgrade(self), Rc::downgrade(self), Rc::downgrade(self));
@@ -2557,7 +2569,7 @@ impl App {
         );
     }
 
-    /// Today's Tonearm DJ mixes made while Home showed the card for them:
+    /// Today's Tonearm Mixes made while Home showed the card for them:
     /// the card, and the mixes there were under it, fade out, and today's
     /// fade in in their place. The rest of Home stays as it is.
     fn swap_dj_row(self: &Rc<Self>) {
@@ -3070,7 +3082,7 @@ impl App {
             data.listeners = self.header_listeners(generation, &header.listeners);
         }
         self.show_mix_header(&mut data, header.kind == PageKind::Playlist);
-        // A Tonearm DJ mix: its strips, moving as moving covers are allowed,
+        // A Tonearm mix: its strips, moving as moving covers are allowed,
         // and its line above the title in the label's place.
         if let Some(dj) = &header.dj {
             let strips: Vec<Image> = dj
@@ -3237,13 +3249,13 @@ impl App {
                 17 => 104.0,
                 // A podcast's episode.
                 21 => 206.0,
-                // Tonearm DJ's card, shrunk to its strip once made.
+                // Tonearm Mixes' card, shrunk to its strip once made.
                 18 if row.style >= 2 => 72.0,
                 12 => 52.0,
                 // The hero, wrapped cards and an artist's column vary;
                 // counted below.
                 4 | 13 | 20 => 0.0,
-                // A row taken off in place, as Tonearm DJ's old mixes.
+                // A row taken off in place, as yesterday's Tonearm Mixes.
                 19 => 0.0,
                 _ => 120.0,
             };
@@ -3407,7 +3419,7 @@ impl App {
                     mores += 1;
                 }
             }
-            // Tonearm DJ's card, a row of its own across the page, nothing to
+            // Tonearm Mixes' card, a row of its own across the page, nothing to
             // click, above the mixes: making today's, or (style 3) the strip
             // counting down to the next. Style 2 is the card shrinking to it.
             let mut shelf = shelf;
@@ -4650,6 +4662,12 @@ impl App {
         if self.toggle_if_current(&item) {
             return;
         }
+        if item.browse_id.as_deref() == Some(live::ID) {
+            self.remember(&item, 0.5);
+            // Signed out, the picker says it needs an account.
+            if live::open() { self.dj_start(live::last_style()) } else { self.dj_show() }
+            return;
+        }
         let from = PlayingFrom::item(&item);
         self.set_starting(&from.key);
         // A Spotify playlist's card: plays where it is, without opening it.
@@ -4662,7 +4680,7 @@ impl App {
         if item.kind == Kind::Song && item.browse_id.is_none() && item.playlist_id.is_none() {
             return;
         }
-        // A Tonearm DJ mix's card: its songs, kept here, in the order they
+        // A Tonearm mix's card: its songs, kept here, in the order they
         // mix. YouTube Music has no such playlist.
         if let Some(browse) = item.browse_id.clone().filter(|b| tonearm_core::dj::is_dj(b)) {
             self.remember(&item, 0.5);
@@ -4825,6 +4843,7 @@ impl App {
         if preview {
             self.hold_queue();
         }
+        let dj = from.key == live::ID;
         self.keep_playing_from(from);
         // A song picked by hand sets the mode for what follows: a video
         // carries on as videos, a song as songs.
@@ -4850,6 +4869,9 @@ impl App {
             }
             player.queue.index()
         };
+        if dj {
+            self.dj_took_over();
+        }
         self.rebuild_queue_model();
         self.play_index(index);
     }
@@ -4928,7 +4950,8 @@ impl App {
             }
         }
         let appended = self.ui.get_up_next_adders();
-        let same_part = last_part.is_some() && self.player.borrow().queue.parts().last().map(|p| p.0) == last_part;
+        let shown = last_part.is_some_and(|part| part != Part::Dj);
+        let same_part = shown && self.player.borrow().queue.parts().last().map(|p| p.0) == last_part;
         match appended.as_any().downcast_ref::<VecModel<PartyAdder>>().filter(|_| start > 0 && same_part) {
             Some(list) => {
                 let player = self.player.borrow();
@@ -4961,6 +4984,12 @@ impl App {
             rows.push(ItemData { title: part.heading(Some(from.name.as_str())).into(), ..Default::default() });
             at.push(-1);
             adders.push(PartyAdder::default());
+            if part == Part::Dj {
+                rows.push(self.dj_row());
+                at.push(DJ_ROW);
+                adders.push(PartyAdder::default());
+                continue;
+            }
             for i in places {
                 let (Some(data), Some(item)) = (player.model.row_data(i), player.queue.items().get(i)) else { continue };
                 rows.push(data);
@@ -4969,6 +4998,7 @@ impl App {
                 adders.push(self.party_adder(item));
             }
         }
+        self.ui.set_dj_playing(player.queue.dj());
         // Nothing after this song yet, but a radio is on its way for it.
         self.ui.set_up_next_loading(rows.is_empty() && player.extending);
         player.up_next.set_vec(rows);
@@ -5387,6 +5417,11 @@ impl App {
 
     fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
         self.log_change(index);
+        if index != self.player.borrow().queue.index() {
+            let seconds = |ms: &AtomicU64| ms.load(Ordering::SeqCst) as f32 / 1000.0;
+            let status = &self.audio.status;
+            self.dj_over(seconds(&status.position_ms), seconds(&status.duration_ms));
+        }
         let (item, generation) = {
             let mut player = self.player.borrow_mut();
             let item = player.queue.items().get(index).cloned()?;
@@ -5694,7 +5729,7 @@ impl App {
                 _ => 0.0,
             };
             Some(session::Session {
-                queue: player.queue.items().to_vec(),
+                queue: player.queue.kept().to_vec(),
                 index: player.queue.index(),
                 position,
                 volume: self.local_volume(),
@@ -5740,6 +5775,10 @@ impl App {
         // isn't known here as mixed.
         let mixed_here = self.mixed_playlists.borrow().contains(&saved.from);
         let key = if saved.mix && !mixed_here { tonearm_connect::CONNECT_MIX_KEY } else { saved.from.as_str() };
+        if saved.from == live::ID {
+            self.player.borrow_mut().queue.resume_dj();
+            self.dj_took_over();
+        }
         self.keep_playing_from(if from.key == key || from.key == saved.from { from.with_key(key) } else { PlayingFrom::keyed(key) });
         self.planned.borrow_mut().forget();
         self.rebuild_queue_model();
@@ -5832,6 +5871,10 @@ impl App {
     fn toggle_shuffle(self: &Rc<Self>) {
         // A Party guest's queue is the host's, to look at.
         if self.party_showing() || self.connect_remote_shuffle() {
+            return;
+        }
+        // Tonearm DJ's picks have no order to shuffle.
+        if self.player.borrow().queue.dj() {
             return;
         }
         // Off, then shuffle, then smart shuffle, then off again.
@@ -6656,6 +6699,8 @@ impl App {
         let Some((index, duration)) = next else {
             return;
         };
+        // Played to its end: the engine's clock is the new song's already.
+        self.dj_over(1.0, 1.0);
         self.moved_on(index, duration, |app, generation| app.audio.adopt(generation));
     }
 
@@ -6719,6 +6764,7 @@ impl App {
     /// skipping to it, or reaching it, starts at once. With the cache off,
     /// it still resolves the stream link to skip the lookup's wait.
     fn prefetch_next(self: &Rc<Self>) {
+        self.dj_check();
         // A music video next that wouldn't show is swapped for its song
         // first, well before a crossfade or a gapless start opens it.
         // The song that follows, as `next` picks it: the first again at the
@@ -7470,6 +7516,9 @@ impl App {
             return;
         }
         let step = self.player.borrow().queue.next();
+        if step == Step::Stop {
+            self.dj_hurry();
+        }
         self.take_step(step);
     }
 
@@ -9385,7 +9434,7 @@ fn probe(args: &[String]) {
             }
             return;
         }
-        // The Tonearm DJ mixes this computer would make today, without
+        // The Tonearm Mixes this computer would make today, without
         // sending them to the account. --probe dj
         // Today, and the day of the mixes kept here and on the account.
         // --probe dj-days
@@ -10398,7 +10447,7 @@ fn main() -> Result<(), slint::PlatformError> {
         probe(&args[1..]);
         return Ok(());
     }
-    // For testing the card shown while Tonearm DJ makes today's mixes:
+    // For testing the card shown while Tonearm Mixes makes today's mixes:
     // they're made again (`tonearm --dj-remake`).
     if args.iter().any(|a| a == "--dj-remake") {
         tonearm_core::dj::remake();
@@ -10839,6 +10888,9 @@ translate: Cell::new(load_translate()),
     });
     on!(on_toggle_like, |app| app.toggle_like());
     on!(on_toggle_shuffle, |app| app.toggle_shuffle());
+    on!(on_dj_toggle_genre, |app, index| app.dj_toggle_genre(index.max(0) as usize));
+    on!(on_dj_start, |app| app.dj_start_picked());
+    on!(on_dj_switch, |app| app.dj_switch());
     on!(on_cycle_repeat, |app| app.cycle_repeat());
     on!(on_canvas_unlink, |app| app.canvas_unlink());
     // The drop comes from inside the dragged row's own event, and moving

@@ -1220,7 +1220,7 @@ impl Tools {
                 let key = page_id(text("playlist_id").ok_or("No playlist given.")?);
                 let on = arguments["on"].as_bool().ok_or("Say whether it goes on or off.")?;
                 if tonearm_core::dj::is_dj(&key) {
-                    return Err("Tonearm DJ's mixes always mix.".into());
+                    return Err("Tonearm Mixes always mix.".into());
                 }
                 if !key.starts_with("VL") {
                     return Err("Only playlists have mix mode.".into());

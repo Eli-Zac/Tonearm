@@ -76,7 +76,7 @@ pub struct Item {
     /// under a daily discover card. Empty when there is nothing to say.
     #[uniffi(default = "")]
     pub because: String,
-    /// A playlist with mix mode on, on the account or as a Tonearm DJ mix:
+    /// A playlist with mix mode on, on the account or as a Tonearm mix:
     /// its row shows the mixed mark before its line.
     #[uniffi(default = false)]
     pub mixed: bool,
@@ -173,7 +173,7 @@ pub struct Header {
     /// Whether it is a playlist, which mix mode can be turned on for: any
     /// playlist, as on the desktop, the user's own or not (Replay Mix).
     pub can_mix: bool,
-    /// A Tonearm DJ mix, which always mixes: its Mix button stays on.
+    /// A Tonearm mix, which always mixes: its Mix button stays on.
     pub mix_locked: bool,
     /// What the play and shuffle buttons start, for an artist.
     pub shuffle: Option<Item>,
@@ -201,14 +201,14 @@ pub struct Header {
     /// A release not out yet: when it comes out, in milliseconds since
     /// 1970, which the page counts down to.
     pub release_at: Option<i64>,
-    /// A Tonearm DJ mix's moving art and the line above its title.
+    /// A Tonearm mix's moving art and the line above its title.
     pub dj: Option<DjHeader>,
 }
 
-/// A Tonearm DJ mix's header: see `tonearm_core::innertube::model::DjHeader`.
+/// A Tonearm mix's header: see `tonearm_core::innertube::model::DjHeader`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct DjHeader {
-    /// "TONEARM DJ • BEDROOM POP".
+    /// "TONEARM MIX • BEDROOM POP".
     pub eyebrow: String,
     /// "01", or "Radio".
     pub number: String,
@@ -286,7 +286,7 @@ fn art(url: &str, px: u32) -> String {
     if url.is_empty() {
         return String::new();
     }
-    // A picture on the phone, as a Tonearm DJ cover: its path, which the
+    // A picture on the phone, as a Tonearm Mixes cover: its path, which the
     // image loader reads as it is.
     if let Some(path) = url.strip_prefix("file:") {
         return path.to_string();

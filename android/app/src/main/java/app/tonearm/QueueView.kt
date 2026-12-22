@@ -138,11 +138,12 @@ private fun PlayerStrip(now: NowPlaying, controller: MediaController, onOpen: ()
  *  playing. */
 private const val LEAD = 2
 
-/** A row of what is up next: a part's heading, or a song at its [place] in
- *  the queue. */
+/** A row of what is up next: a part's heading, a song at its [place] in
+ *  the queue, or the one standing for Tonearm DJ's picks. */
 private sealed interface UpNext {
     data class Heading(val text: String) : UpNext
     data class Track(val place: Int, val song: Song) : UpNext
+    data object Dj : UpNext
 }
 
 /** What is to come after [index], each part under its heading. Another
@@ -151,6 +152,7 @@ private fun upNextRows(songs: List<Song>, index: Int, parts: List<QueuePart>): L
     val heads = parts.filter { it.start.toInt() > index }
         .ifEmpty { listOf(QueuePart("Next up", (index + 1).toUInt(), songs.size.toUInt())) }
     return heads.flatMap { part ->
+        if (part.dj) return@flatMap listOf(UpNext.Heading(part.heading), UpNext.Dj)
         val places = part.start.toInt() until minOf(part.end.toInt(), songs.size)
         if (places.isEmpty()) emptyList()
         else listOf(UpNext.Heading(part.heading)) + places.map { UpNext.Track(it, songs[it]) }
@@ -291,6 +293,10 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                         Box(Modifier.rowShift(drag, i, rowPx).height(ROW), contentAlignment = Alignment.BottomStart) { SectionLabel(row.text) }
                         return@itemsIndexed
                     }
+                    if (row is UpNext.Dj) {
+                        DjQueueRow(core, Modifier.rowShift(drag, i, rowPx))
+                        return@itemsIndexed
+                    }
                     val (place, song) = row as UpNext.Track
                     // Swiped right to left it goes, as Spotify's queue: gone
                     // from the list at once, the core catching up off the
@@ -346,6 +352,21 @@ private fun SectionLabel(text: String) {
         style = TextStyle(fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Tonearm.text),
         modifier = Modifier.padding(start = 4.dp, bottom = 4.dp).height(24.dp).wrapContentHeight(Alignment.CenterVertically),
     )
+}
+
+/** Tonearm DJ's picks: not shown, only that it is picking, and in what
+ *  style. */
+@Composable
+private fun DjQueueRow(core: Core, modifier: Modifier) {
+    val row = remember { core.djRow() }
+    ArtRow(
+        row.title,
+        row.line,
+        art = { Art(row.cover, 48.dp, Tonearm.artShape(48.dp)) },
+        modifier = modifier.height(ROW).padding(start = 4.dp),
+    ) {
+        PillButton("Switch it up", small = true) { core.djSwitch() }
+    }
 }
 
 /** A song in the queue: its art, title, artist and length, its key over its

@@ -245,7 +245,7 @@ export class ConnectHub extends DurableObject {
   /** A device is gone: forget what it played, and tell the others. */
   private async forget(id: string, skip?: (ws: any) => boolean) {
     await this.ctx.storage.delete(`state:${id}`);
-    // It was making Tonearm DJ's mixes: the others stop waiting on it.
+    // It was making Tonearm Mixes: the others stop waiting on it.
     const dj = await this.ctx.storage.get<{ from: string }>("dj");
     if (dj?.from === id) {
       await this.ctx.storage.delete("dj");
@@ -725,7 +725,7 @@ export class ConnectHub extends DurableObject {
         return;
       }
 
-      // How the device making Tonearm DJ's mixes is getting on (null: done),
+      // How the device making Tonearm Mixes is getting on (null: done),
       // so the account's other devices show the same card meanwhile.
       case "dj": {
         const m = message.making;

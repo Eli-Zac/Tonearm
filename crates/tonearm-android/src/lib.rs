@@ -26,6 +26,7 @@ mod collab;
 mod connect;
 mod downloads;
 mod friends;
+mod live_dj;
 mod lyrics;
 mod mix;
 mod menu;
@@ -139,6 +140,9 @@ pub struct QueuePart {
     pub heading: String,
     pub start: u32,
     pub end: u32,
+    /// Tonearm DJ's picks, which aren't shown: `dj_row` stands for them.
+    #[uniffi(default = false)]
+    pub dj: bool,
 }
 
 /// Where playback stands, for the app to poll.
@@ -197,6 +201,8 @@ pub struct Tonearm {
     resolver: Arc<dyn resolver::Resolver>,
     audio: audio::Audio,
     queue: Mutex<Queue<Song>>,
+    /// What Tonearm DJ keeps while it plays. Locked after `queue`.
+    desk: Mutex<tonearm_core::dj::live::Desk>,
     /// Counts songs loaded, so the engine can tell them apart.
     generation: AtomicU64,
     /// Counts requests to play a song. A request that finds a newer one
@@ -420,6 +426,7 @@ impl Tonearm {
             sleep: Mutex::new((tonearm_core::sleep::Sleep::Off, 0)),
             sleep_stops: AtomicU64::new(0),
             suggested: Mutex::new(std::collections::HashSet::new()),
+            desk: Mutex::default(),
         });
         // The session's cookies change as it is used and rotated: keep the
         // newest, here and for the resolver, or the saved one falls behind
@@ -530,7 +537,7 @@ impl Tonearm {
         Ok(pages::page(&composed))
     }
 
-    /// Home's Tonearm DJ row on its own, with today's mixes once made: Home
+    /// Home's Tonearm Mixes row on its own, with today's mixes once made: Home
     /// swaps it in where the card for the mixes being made was. Blocks on
     /// the network the first time.
     pub fn dj_shelf(&self) -> Option<pages::Shelf> {
@@ -581,7 +588,7 @@ impl Tonearm {
         if id.starts_with(tonearm_core::spotify::PREFIX) {
             return self.spotify_page(&id);
         }
-        // A Tonearm DJ mix: today's, kept since Home asked for them.
+        // A Tonearm mix: today's, kept since Home asked for them.
         if tonearm_core::dj::is_dj(&id) {
             return Ok(pages::page(&tonearm_core::dj::page(&id)?));
         }
@@ -738,10 +745,13 @@ impl Tonearm {
             self.spotify_page(&id)?;
             return self.spotify_play(id, None, false);
         }
-        // A Tonearm DJ mix: its songs, kept here, in the order they mix,
+        // A Tonearm mix: its songs, kept here, in the order they mix,
         // played from the mix so they mix. YouTube Music has no such
         // playlist, and answered 400.
         let dj = [&item.browse_id, &item.playlist_id].into_iter().flatten().find(|id| tonearm_core::dj::is_dj(id));
+        if dj.is_some_and(|id| id == tonearm_core::dj::live::ID) {
+            return self.dj_begin(tonearm_core::dj::live::last_style());
+        }
         if let Some(id) = dj.cloned() {
             let page = tonearm_core::dj::page(&id)?;
             let songs: Vec<Song> = songs_of(&page).iter().filter_map(song).collect();
@@ -831,6 +841,7 @@ impl Tonearm {
         if mix {
             tonearm_core::analysis::set_enabled(true);
         }
+        let dj = playlist_id.as_deref() == Some(tonearm_core::dj::live::ID);
         *self.playlist_origin.lock().unwrap() = playlist_id;
         self.analyze_when_needed();
         // Loading before the queue moves, so the new song is never shown at
@@ -840,6 +851,9 @@ impl Tonearm {
             self.queue.lock().unwrap().replace(songs, index as usize);
         } else {
             self.queue.lock().unwrap().start(songs, index as usize);
+        }
+        if dj {
+            self.dj_took_over();
         }
         // A preview stops after its pair; `held` keeps the repeat mode.
         if self.held.lock().unwrap().is_some() {
@@ -1227,6 +1241,7 @@ impl Tonearm {
                 heading: part.heading(from.as_deref()),
                 start: places.start as u32,
                 end: places.end as u32,
+                dj: part == tonearm_core::queue::Part::Dj,
             })
             .collect()
     }
@@ -1644,13 +1659,14 @@ impl Tonearm {
         }
     }
 
-    fn step(&self, step: Step) -> Result<(), TonearmError> {
+    pub(crate) fn step(&self, step: Step) -> Result<(), TonearmError> {
         match step {
             Step::Play(index) => {
                 // Loading first: between the queue moving on and the new
                 // stream loading, the engine still reports the last song's
                 // place, which the app would show (and run lyrics from) as
                 // the new song's.
+                self.dj_leaving(index);
                 self.loading.store(true, Ordering::SeqCst);
                 self.queue.lock().unwrap().go(index);
                 self.changed();
@@ -1664,13 +1680,16 @@ impl Tonearm {
                 self.audio.play();
                 Ok(())
             }
-            Step::Stop => Ok(()),
+            Step::Stop => {
+                self.dj_hurry();
+                Ok(())
+            }
         }
     }
 
     /// Whether the queue's song is loaded in the engine: not still being
     /// found, and not failed.
-    fn song_started(&self) -> bool {
+    pub(crate) fn song_started(&self) -> bool {
         !self.loading.load(Ordering::SeqCst)
             && self.note.lock().unwrap().is_empty()
             && self.audio.status.state.load(Ordering::SeqCst) != audio::FAILED
@@ -1900,6 +1919,7 @@ fn watch(tonearm: Weak<Tonearm>) {
                 if guest {
                     continue;
                 }
+                tonearm.dj_check();
                 let status = &tonearm.audio.status;
                 tonearm.save_session(status.state.load(Ordering::SeqCst));
                 let generation = status.generation.load(Ordering::SeqCst);
@@ -1960,6 +1980,10 @@ impl Tonearm {
         }
         let (shuffle, smart) = {
             let queue = self.queue.lock().unwrap();
+            // Tonearm DJ's picks have no order to shuffle.
+            if queue.dj() {
+                return;
+            }
             (queue.shuffle(), queue.smart())
         };
         if shuffle && !smart {
@@ -2168,15 +2192,15 @@ pub fn bass_hits(video_id: String) -> Vec<f32> {
     tonearm_core::library::analysis(&video_id).map_or_else(Vec::new, |a| a.bass_hits().into_iter().flat_map(|(t, s)| [t, s]).collect())
 }
 
-/// What Tonearm DJ is up to while it makes today's mixes ("Beatmatching…"),
+/// What Tonearm Mixes is up to while it makes today's mixes ("Beatmatching…"),
 /// changing every few seconds; None when it isn't making them. Home's
-/// Tonearm DJ card reads it each second while it shows.
+/// Tonearm Mixes card reads it each second while it shows.
 #[uniffi::export]
 pub fn dj_making() -> Option<String> {
     tonearm_core::dj::making()
 }
 
-/// How Tonearm DJ's making of today's mixes is going: the part, 0 to 4
+/// How Tonearm Mixes' making of today's mixes is going: the part, 0 to 4
 /// (your music, radios, checking new artists, mixing, covers), and for a
 /// part that counts, how many are done of how many (of 0: not counted).
 #[derive(uniffi::Record)]
@@ -2191,7 +2215,7 @@ pub fn dj_progress() -> Option<DjProgress> {
     tonearm_core::dj::progress().map(|(part, done, of)| DjProgress { part, done, of })
 }
 
-/// Seconds until the next Tonearm DJ mixes, at midnight UTC.
+/// Seconds until the next Tonearm Mixes, at midnight UTC.
 #[uniffi::export]
 pub fn dj_seconds_to_next() -> u64 {
     tonearm_core::dj::seconds_to_next()
@@ -2204,7 +2228,7 @@ pub fn dj_next_in_words() -> String {
     tonearm_core::dj::next_in_words()
 }
 
-/// What Tonearm DJ says it's doing in a part: a playful word and the
+/// What Tonearm Mixes says it's doing in a part: a playful word and the
 /// plain line under it.
 #[derive(uniffi::Record)]
 pub struct DjLine {
@@ -2217,7 +2241,7 @@ pub fn dj_lines(part: u8) -> Vec<DjLine> {
     tonearm_core::dj::lines(part).iter().map(|(w, l)| DjLine { word: w.to_string(), line: l.to_string() }).collect()
 }
 
-/// Whether today's Tonearm DJ mixes aren't in yet: Home is fetched again
+/// Whether today's Tonearm Mixes aren't in yet: Home is fetched again
 /// once this turns false after making.
 #[uniffi::export]
 pub fn dj_is_new_day() -> bool {

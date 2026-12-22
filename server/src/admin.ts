@@ -699,7 +699,7 @@ async function sharedTransitions(env: AdminEnv, url: URL): Promise<Response> {
   });
 }
 
-// Each account's latest Tonearm DJ mixes: the day, its scenes and their sizes. Never the songs.
+// Each account's latest Tonearm Mixes: the day, its scenes and their sizes. Never the songs.
 async function djMixes(env: AdminEnv, url: URL): Promise<Response> {
   const at = pageOf(url);
   const [rows, total] = await Promise.all([
@@ -821,7 +821,7 @@ const TABLES: [string, string][] = [
   ["discord_pending", "Discord links being made"],
   ["analyses", "Old per-account analyses (no longer written)"],
   ["community_analyses", "Shared song analyses"],
-  ["dj_mixes", "Each account's Tonearm DJ mixes"],
+  ["dj_mixes", "Each account's Tonearm Mixes"],
   ["transitions", "Shared transition links"],
   ["mix_library", "Verified mixes, played for everyone"],
   ["daily_stats", "The dashboard's daily snapshots"],

@@ -90,7 +90,7 @@ impl App {
     /// Marks a playlist's header as able to mix, and whether it does.
     pub fn show_mix_header(&self, data: &mut crate::PageHeader, playlist: bool) {
         let key = self.page_key();
-        // Tonearm DJ's mixes always mix: the button stays on.
+        // Tonearm Mixes always mix: the button stays on.
         data.mix_locked = playlist && tonearm_core::dj::is_dj(&key);
         data.can_mix = playlist;
         data.mixing = playlist && (data.mix_locked || self.mixed_playlists.borrow().contains(&key));

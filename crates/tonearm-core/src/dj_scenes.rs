@@ -1,4 +1,4 @@
-//! Tonearm DJ's scenes (docs/tonearm-dj.md): the artists you play, grouped
+//! Tonearm Mixes' scenes (docs/tonearm-dj.md): the artists you play, grouped
 //! into sounds that listeners treat as one, by YouTube Music's related
 //! artists ("Fans might also like") and Last.fm's tags, each named after
 //! its tags. What is known of an artist is kept on the device for a month.
@@ -17,7 +17,7 @@ const FRESH_DAYS: u64 = 30;
 /// Two groups of artists this alike, on average, become one scene.
 const ALIKE: f32 = 0.3;
 
-/// What Tonearm DJ knows of an artist.
+/// What Tonearm Mixes knows of an artist.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Artist {
     /// As written.

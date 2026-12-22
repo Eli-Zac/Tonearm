@@ -1,4 +1,4 @@
-//! Tonearm DJ's making card on Windows, as the phone's (DjMakingCard.kt):
+//! Tonearm Mixes' making card on Windows, as the phone's (DjMakingCard.kt):
 //! a record spinning at the right, the arm moving in as the work gets
 //! done, a playful word typed out and untyped with the plain line under it
 //! fading, and a bar for each step, filling as it really gets done.

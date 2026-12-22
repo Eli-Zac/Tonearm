@@ -278,12 +278,12 @@ pub enum PageKind {
     Other,
 }
 
-/// A Tonearm DJ mix's header (docs/tonearm-dj.md, "The cover: strips"):
+/// A Tonearm mix's header (docs/tonearm-dj.md, "The cover: strips"):
 /// the line above the title, the number on the art, and the art's three
 /// strips, which the page slides up and down over the deep colour.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DjHeader {
-    /// "TONEARM DJ • BEDROOM POP".
+    /// "TONEARM MIX • BEDROOM POP".
     pub eyebrow: String,
     /// "01", or "Radio".
     pub number: String,
@@ -342,7 +342,7 @@ pub struct Header {
     /// A release not out yet: when it comes out here, in milliseconds
     /// since 1970, which the page counts down to (see `upcoming`).
     pub release_at: Option<i64>,
-    /// Some for a Tonearm DJ mix.
+    /// Some for a Tonearm mix.
     pub dj: Option<DjHeader>,
 }
 

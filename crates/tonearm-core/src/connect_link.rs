@@ -63,7 +63,7 @@ pub enum Todo {
     /// Another device changed synced settings (Quick access, mixes and the
     /// rest): the app syncs now rather than at its next turn.
     SyncSettings,
-    /// Another device began making Tonearm DJ's mixes: Home shows the card.
+    /// Another device began making Tonearm Mixes: Home shows the card.
     DjMaking,
     /// An AI assistant's tool call through the cloud, for the desktop to
     /// carry out and answer with [`Link::assistant_reply`].
@@ -548,7 +548,7 @@ pub struct Link {
     /// set while the hub couldn't hear (sent once welcomed, as the Party).
     stealth: bool,
     stealth_unsent: bool,
-    /// This device's making of Tonearm DJ's mixes as last sent, and when.
+    /// This device's making of Tonearm Mixes as last sent, and when.
     dj_sent: Option<(u8, u32, u32)>,
     dj_sent_at: std::time::Instant,
     /// A skip sent as a remote and shown at once: the song it went to, and
@@ -646,7 +646,7 @@ impl Link {
         }
     }
 
-    /// Another device's making of Tonearm DJ's mixes, unless this one is
+    /// Another device's making of Tonearm Mixes, unless this one is
     /// making them itself.
     fn dj_from_hub(&mut self, making: Option<(u8, u32, u32)>, todo: &mut Vec<Todo>) {
         if crate::dj::own_progress().is_some() {
@@ -657,7 +657,7 @@ impl Link {
         }
     }
 
-    /// This device's making of Tonearm DJ's mixes, told to the others: each
+    /// This device's making of Tonearm Mixes, told to the others: each
     /// new part at once, counts at most once a second, and the end.
     fn send_dj(&mut self) {
         if !self.live_now {

@@ -38,7 +38,9 @@ impl PlayingFrom {
     /// The page with this id and title.
     pub fn page(id: &str, title: &str) -> Self {
         let starts = |with: &[&str]| with.iter().any(|w| id.starts_with(w));
-        let kind = if starts(&["MPREb", "OLAK"]) {
+        let kind = if id == crate::dj::live::ID {
+            ""
+        } else if starts(&["MPREb", "OLAK"]) {
             "ALBUM"
         } else if starts(&["UC", "MPLAUC"]) {
             "ARTIST"

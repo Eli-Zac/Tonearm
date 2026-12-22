@@ -63,7 +63,7 @@ Decisions (2026-12-12):
 | get_queue | The song playing and up to 50 after it | queue |
 | search | YouTube Music search, 25 results, by type | none |
 | show_songs | Shows 1 to 50 items as a card | list |
-| list_songs | Songs of an album, playlist, artist or Tonearm DJ mix (up to 500) | none |
+| list_songs | Songs of an album, playlist, artist or Tonearm mix (up to 500) | none |
 | list_playlists | The library's playlists, Liked Music first (needs YouTube Music sign-in) | none |
 | listening_history | 50 recent songs, 20 top artists | none |
 | play | Replaces the queue; shuffle and mix options; a playlist with mix mode always mixes | player |

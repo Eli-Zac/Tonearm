@@ -60,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.CastState
+import uniffi.tonearm_android.DjState
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.Tonearm as Core
 
@@ -1050,11 +1051,13 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
         // desktop's button does.
         var shuffle by remember(core) { mutableStateOf(core.playback().shuffle) }
         var smart by remember(core) { mutableStateOf(core.playback().smart) }
+        var dj by remember(core) { mutableStateOf(core.djState()) }
         LaunchedEffect(core) {
             while (true) {
                 val p = core.playback()
                 shuffle = p.shuffle
                 smart = p.smart
+                dj = core.djState()
                 delay(500)
             }
         }
@@ -1062,7 +1065,13 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
         // of reach, shown faint. A Tonearm Connect remote's reach the
         // device playing.
         val guest = now.party.isNotEmpty() && !now.connect
-        ModeButton(if (smart) Icons.sparkle else Icons.shuffle, shuffle && !guest, faint = guest) {
+        if (dj != DjState.OFF) {
+            // Tonearm DJ has no order to shuffle: "Switch it up" instead.
+            ModeButton(Icons.magicWand, dj == DjState.SWITCHING) {
+                dj = DjState.SWITCHING
+                core.djSwitch()
+            }
+        } else ModeButton(if (smart) Icons.sparkle else Icons.shuffle, shuffle && !guest, faint = guest) {
             if (shuffle && !smart) {
                 smart = true
             } else {
@@ -1081,6 +1090,14 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
         Spacer(Modifier.width(18.dp))
         IconButton(Icons.fastForward, IconRole.Transport) { controller.seekToNext() }
         Spacer(Modifier.weight(1f))
+        if (dj != DjState.OFF) {
+            // Nor anything to repeat: its picker, for another style.
+            val cover = remember { core.djRow().cover }
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable { LiveDj.open = true }, contentAlignment = Alignment.Center) {
+                Art(cover, 36.dp, CircleShape)
+            }
+            return@Row
+        }
         val repeat = controller.repeatMode
         ModeButton(if (repeat == Player.REPEAT_MODE_ONE) Icons.repeatOne else Icons.repeat, repeat != Player.REPEAT_MODE_OFF && !guest, faint = guest) {
             controller.repeatMode = when (repeat) {

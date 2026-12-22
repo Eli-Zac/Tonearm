@@ -417,7 +417,7 @@ export struct PageHeader {
     // A playlist, which can be played in mix mode, and whether it is.
     can-mix: bool,
     mixing: bool,
-    // A Tonearm DJ mix, which always mixes: the Mix button stays on.
+    // A Tonearm mix, which always mixes: the Mix button stays on.
     mix-locked: bool,
     // The download button: 0 none, 1 not all saved, 2 downloading,
     // 3 every song saved. download-progress is how many are saved (0 to 1).
@@ -448,7 +448,7 @@ export struct PageHeader {
     // and seconds as two digits. The day is empty for any other page.
     countdown-day: string,
     countdown: [string],
-    // A Tonearm DJ mix (docs/tonearm-dj.md, "The cover: strips"): its
+    // A Tonearm mix (docs/tonearm-dj.md, "The cover: strips"): its
     // art's three strips, each 15% taller than it shows, sliding over the
     // scene's deep colour while dj-moving, and the number on it ("01",
     // "Radio"). The label is its line above the title, after the bars.
@@ -7417,6 +7417,24 @@ component QueueRow inherits ArtRow {
     }
 }
 
+// Tonearm DJ in the queue, where its picks would be: what it plays, and
+// "Switch it up".
+component DjRow inherits ArtRow {
+    // Another vibe is on its way.
+    in property <bool> switching;
+    callback switch-up;
+    links: false;
+    end: switch-button.width + Edge.row + 10px;
+    switch-button := PillButton {
+        x: parent.width - self.width - Edge.row;
+        y: (parent.height - self.height) / 2;
+        small: true;
+        text: "Switch it up";
+        enabled: !root.switching;
+        clicked => { root.switch-up(); }
+    }
+}
+
 // A key drawn as a small outlined cap, for the hints atop the search list.
 // arrow 1 draws an up arrow, 2 a down arrow, 0 shows the label.
 component KeyCap inherits Rectangle {
@@ -8502,6 +8520,12 @@ component ChipRow inherits Rectangle {
     }
 }
 
+// A genre Tonearm DJ's picker offers.
+export struct DjGenre {
+    name: string,
+    on: bool,
+}
+
 // A speck of dust, a crumb or a breath on the making card's deck, in the
 // deck's 112 x 112 units: a rounded bar or dot, its colour and opacity.
 export struct DevSwitch {
@@ -8549,7 +8573,7 @@ export global DjCard {
     callback poke();
 }
 
-// Tonearm DJ making today's mixes, across Home: a record spinning on a
+// Tonearm Mixes making today's mixes, across Home: a record spinning on a
 // turntable at the right, the arm where a real one sits, a playful word
 // typed out and the plain line under it, and a bar for each step, filling
 // as the work really gets done. As the phone's card (DjMakingCard.kt).
@@ -9721,7 +9745,7 @@ component DetailHeader inherits Rectangle {
                 background: @radial-gradient(circle, #ffffff 0%, #ffffffb0 30%, transparent 50%);
             }
         }
-        // A Tonearm DJ mix's strips, each drifting up and down without
+        // A Tonearm mix's strips, each drifting up and down without
         // ever pausing, all the same way at the same pace, each 1.6 s
         // behind the one before, 7 s each way, started part way through.
         if root.data.dj && root.data.dj-strips.length >= 3: Rectangle {
@@ -9804,7 +9828,7 @@ component DetailHeader inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     service: root.data.service;
                 }
-                // A Tonearm DJ mix's line: the Tonearm bars, then the
+                // A Tonearm mix's line: the Tonearm bars, then the
                 // scene in small spaced capitals.
                 if root.data.dj: Image {
                     width: 15px;
@@ -9983,7 +10007,7 @@ component DetailHeader inherits Rectangle {
                 clicked => { root.shuffle(); }
             }
         }
-        // A Tonearm DJ mix always mixes: no button to turn it off.
+        // A Tonearm mix always mixes: no button to turn it off.
         if root.data.can-mix && !root.data.mix-locked && root.show2: VerticalLayout {
             alignment: center;
             mix-button := HeroIcon {
@@ -11995,7 +12019,8 @@ export component AppWindow inherits Window {
     // The queue after the playing song, for "Next up".
     in property <[ItemData]> up-next;
     // Each row of up-next's place in the queue, or -1 for a part's
-    // heading ("Next in queue", "Next from: ...", "Autoplay"), its title.
+    // heading ("Next in queue", "Next from: ...", "Autoplay"), its title,
+    // or -2 for Tonearm DJ's row, which stands for its picks.
     // A heading leads up-next whenever a song follows.
     in property <[int]> up-next-at;
     // Who in the Party added each song up next, row for row, and the one
@@ -12115,6 +12140,19 @@ export component AppWindow inherits Window {
     callback play-page(bool);
     callback toggle-play();
     callback toggle-shuffle();
+    // Tonearm DJ (src/live_dj.rs): playing, and another vibe on its way.
+    in property <bool> dj-playing;
+    in property <bool> dj-switching;
+    callback dj-switch();
+    // Its picker: genres to keep to, and how much is new (0 Familiar, 1
+    // Balanced, 2 Discover).
+    in-out property <bool> dj-open;
+    in property <[DjGenre]> dj-genres;
+    // Why the genres will take a while, when they will.
+    in property <string> dj-wait;
+    in-out property <int> dj-discover: 1;
+    callback dj-toggle-genre(int);
+    callback dj-start();
     // A key pressed while no text box has focus: its text, then whether
     // Control, Shift and Alt were held. True when it was a shortcut.
     callback hotkey(string, bool, bool, bool) -> bool;
@@ -12128,7 +12166,7 @@ export component AppWindow inherits Window {
         || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0 || root.video-menu-open;
+        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open;
     // The fullscreen video's settings menu. It closes with the fullscreen.
     in-out property <bool> video-menu-open;
     changed video-full => {
@@ -12839,9 +12877,9 @@ export component AppWindow inherits Window {
             : kind == 12 ? 52px
             : kind == 16 ? 56px
             : kind == 17 ? 104px
-            // Tonearm DJ's making card, shrinking to its strip when made.
+            // Tonearm Mixes' making card, shrinking to its strip when made.
             : kind == 18 ? (style == 3 ? 72px : 120px - 48px * DjCard.small)
-            // A row taken off in place, as Tonearm DJ's old mixes.
+            // A row taken off in place, as yesterday's Tonearm Mixes.
             : kind == 19 ? 0px
             : kind == 20 ? root.aside-room
             : kind == 21 ? 206px
@@ -13750,7 +13788,7 @@ export component AppWindow inherits Window {
                                     opacity: row.style == 1 ? 0 : 1;
                                     animate opacity { duration: 340ms; easing: ease-in; }
                                 }
-                                // Style 9 fades out (Tonearm DJ's mixes before
+                                // Style 9 fades out (Tonearm Mixes before
                                 // today's), style 8 fades in (today's).
                                 if row.kind == 2: Carousel {
                                     property <bool> shown: row.style != 8;
@@ -16487,7 +16525,15 @@ export component AppWindow inherits Window {
                         link: "Open queue";
                         link-clicked => { root.show-panel(1); }
                     }
-                    if root.up-next.length > 1: QueueRow {
+                    if root.up-next.length > 1 && root.up-next-at[1] == -2: DjRow {
+                        x: Edge.row;
+                        y: 42px;
+                        width: parent.width - 2 * Edge.row;
+                        item: root.up-next[1];
+                        switching: root.dj-switching;
+                        switch-up => { root.dj-switch(); }
+                    }
+                    if root.up-next.length > 1 && root.up-next-at[1] != -2: QueueRow {
                         x: Edge.row;
                         y: 42px;
                         width: parent.width - 2 * Edge.row;
@@ -16871,10 +16917,18 @@ export component AppWindow inherits Window {
                 // as it steps past a song.
                 for entry[index] in root.up-next: Rectangle {
                     height: 60px;
-                    if root.up-next-at[index] < 0: SectionLabel {
+                    if root.up-next-at[index] == -1: SectionLabel {
                         x: Edge.row;
                         y: parent.height - self.height - 4px;
                         text: entry.title;
+                    }
+                    if root.up-next-at[index] == -2: DjRow {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        item: entry;
+                        switching: root.dj-switching;
+                        switch-up => { root.dj-switch(); }
                     }
                     if root.up-next-at[index] >= 0: QueueRow {
                         x: 0;
@@ -19577,13 +19631,21 @@ export component AppWindow inherits Window {
             y: transport-y;
             width: 32px;
             height: 32px;
-            icon: root.smart-shuffle ? Icons.sparkle : Icons.shuffle;
+            // Tonearm DJ has no order to shuffle: its "Switch it up" is here.
+            icon: root.dj-playing ? Icons.magic-wand : root.smart-shuffle ? Icons.sparkle : Icons.shuffle;
             // A Party guest's queue is the host's: shuffle is out of reach.
-            tone: root.party-line != "" ? IconTone.off : root.shuffle ? IconTone.on : IconTone.idle;
-            dot: root.shuffle && root.party-line == "";
+            tone: root.dj-playing ? (root.dj-switching ? IconTone.on : IconTone.idle)
+                : root.party-line != "" ? IconTone.off : root.shuffle ? IconTone.on : IconTone.idle;
+            dot: root.shuffle && root.party-line == "" && !root.dj-playing;
             // Off, then shuffle, then smart shuffle: the tip names the next.
-            tip: root.smart-shuffle ? "Turn off shuffle" : root.shuffle ? "Smart shuffle" : "Shuffle";
-            clicked => { root.toggle-shuffle(); }
+            tip: root.dj-playing ? "Switch it up" : root.smart-shuffle ? "Turn off shuffle" : root.shuffle ? "Smart shuffle" : "Shuffle";
+            clicked => {
+                if root.dj-playing {
+                    root.dj-switch();
+                } else {
+                    root.toggle-shuffle();
+                }
+            }
         }
         IconButton {
             x: parent.width / 2 - 48px - 16px;
@@ -20813,6 +20875,74 @@ export component AppWindow inherits Window {
             has-art: row.has-art;
             on: row.on;
             clicked => { root.save-toggle(row.id); }
+        }
+    }
+
+    // Tonearm DJ's picker, from its card on Home. Signed out it says what
+    // it needs instead.
+    if root.dj-open: Overlay {
+        property <bool> signed-in: root.tonearm-email != "";
+        width: root.width;
+        height: root.height;
+        title: "Tonearm DJ";
+        about: self.signed-in
+            ? "Picks songs you'll like and mixes them as it goes. Choose genres to keep to, or none for anything you like."
+            : "Picks songs you'll like and mixes them as it goes. Sign in to a Tonearm account to use it.";
+        card-width: 480px;
+        // Room for the genres before they come, so nothing moves.
+        body-height: self.signed-in ? 208px : 0px;
+        lines: false;
+        primary-text: self.signed-in ? "Start" : "Sign in";
+        secondary-text: "Cancel";
+        closed => { root.dj-open = false; }
+        secondary => { root.dj-open = false; }
+        primary => {
+            root.dj-open = false;
+            if self.signed-in {
+                root.dj-start();
+            } else {
+                root.open-tonearm-account();
+            }
+        }
+        if root.tonearm-email != "": OverlayWords {
+            height: 128px;
+            FlexboxLayout {
+                spacing: 8px;
+                cross-axis-line-alignment: start;
+                for genre[i] in root.dj-genres: Chip {
+                    text: genre.name;
+                    on: genre.on;
+                    clicked => { root.dj-toggle-genre(i); }
+                }
+                if root.dj-genres.length == 0 && root.dj-wait != "": Text {
+                    text: root.dj-wait;
+                    color: Theme.dim;
+                    font-size: 14px;
+                }
+                for i in root.dj-genres.length > 0 || root.dj-wait != "" ? 0 : 9: Bone {
+                    width: 72px + mod(i * 37, 60) * 1px;
+                    height: 32px;
+                    corner: 8px;
+                }
+            }
+        }
+        if root.tonearm-email != "": OverlayWords {
+            height: 48px;
+            Text {
+                text: "New music";
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        if root.tonearm-email != "": OverlayWords {
+            height: 32px;
+            StepSlider {
+                labels: ["Familiar", "Balanced", "Discover"];
+                value: root.dj-discover;
+                picked(i) => { root.dj-discover = i; }
+            }
         }
     }
 

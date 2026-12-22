@@ -328,7 +328,7 @@ pub(crate) fn fetch_now(video_id: &str) -> bool {
 }
 
 /// Asks the community for the analyses of many songs at once, those not
-/// here yet, and waits: Tonearm DJ's candidates. Signed out, asks nothing.
+/// here yet, and waits: Tonearm Mixes' candidates. Signed out, asks nothing.
 pub fn fetch_many(video_ids: &[String]) {
     let ids: Vec<String> = video_ids.iter().filter(|id| worth_asking(id)).cloned().collect();
     if !ids.is_empty() {

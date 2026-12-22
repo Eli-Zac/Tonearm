@@ -188,6 +188,12 @@ pub fn played_mix(from: &str, to: &str) -> Option<Settings> {
     transition(from, to).or_else(|| library_mix(from, to))
 }
 
+/// Whether the mix from one song into another was made by hand: the
+/// listener's own saved one, or the correction library's.
+pub fn has_made_mix(from: &str, to: &str) -> bool {
+    has_library_mix(from, to) || transition(from, to).is_some()
+}
+
 /// Keeps the library's mixes out of `from_ids` as just fetched, `mixes`
 /// being (from, to, settings JSON): those songs' older rows go, so a mix
 /// taken out of the library stops playing.
@@ -481,7 +487,7 @@ pub fn summaries(video_ids: &[String]) -> HashMap<String, Summary> {
     found
 }
 
-/// What Tonearm DJ picks songs by: tempo, key and how driving a song is.
+/// What Tonearm Mixes picks songs by: tempo, key and how driving a song is.
 #[derive(Clone, Copy, Debug)]
 pub struct Feel {
     pub bpm: f32,

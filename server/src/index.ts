@@ -643,7 +643,7 @@ async function writeDj(s: Session, env: Env, req: Request): Promise<Response> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Fail(400, "bad day");
   const data = typeof input.data === "string" ? input.data : JSON.stringify(input.data ?? null);
   if (data.length > MAX_DJ) throw new Fail(413, "mixes too large");
-  // Mixes with covers (Tonearm DJ's themed mixes) replace the same day's
+  // Mixes with covers (Tonearm Mixes) replace the same day's
   // mood mixes of an older Tonearm, which newer ones can't read; mixes made
   // again on purpose replace the day's for every device.
   const old = await env.DB.prepare("SELECT day, data, remade_day, remakes FROM dj_mixes WHERE account_id = ?")

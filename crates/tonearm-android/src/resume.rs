@@ -71,7 +71,11 @@ impl Tonearm {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(songs, start, saved.shuffle);
             queue.repeat = saved.repeat;
+            if saved.from == tonearm_core::dj::live::ID {
+                queue.resume_dj();
+            }
         }
+        self.desk.lock().unwrap().start();
         *self.resume_at.lock().unwrap() = Some((current.video_id, ms));
         // Still a mix if it was one, after a restart or a move from another
         // device: mixing as the playlist says now, else as saved.
@@ -146,7 +150,7 @@ impl Tonearm {
             if queue.items().is_empty() {
                 return None;
             }
-            let mut items: Vec<Item> = queue.items().iter().map(to_saved).collect();
+            let mut items: Vec<Item> = queue.kept().iter().map(to_saved).collect();
             if let (Some(length), Some(current)) = (measured, items.get_mut(queue.index())) {
                 if current.duration.is_empty() {
                     current.duration = length;
