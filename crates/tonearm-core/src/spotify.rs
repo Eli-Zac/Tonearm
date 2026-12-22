@@ -386,6 +386,7 @@ pub fn liked(http: &ureq::Agent, cookie: &str) -> Result<Vec<Track>, String> {
         };
         tracks.extend(track_of(&wrapper["data"], &uri));
     })?;
+    with_songs(|songs| songs.insert(LIKED.to_string(), (Instant::now(), tracks.clone())));
     Ok(tracks)
 }
 
@@ -436,8 +437,8 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
     Ok((head, tracks))
 }
 
-/// Each playlist's songs as last read, by its id, for the ticks in Add to
-/// playlist. One changed here is read again.
+/// Each playlist's songs as last read, by its id ([`LIKED`] for Liked
+/// Songs), for the ticks in Add to playlist. One changed here is read again.
 static SONGS: Mutex<Option<HashMap<String, (Instant, Vec<Track>)>>> = Mutex::new(None);
 const SONGS_FRESH: Duration = Duration::from_secs(10 * 60);
 
@@ -449,24 +450,26 @@ fn songs_cached(http: &ureq::Agent, cookie: &str, id: &str) -> Result<Vec<Track>
     let kept = with_songs(|songs| songs.get(id).filter(|(at, _)| at.elapsed() < SONGS_FRESH).map(|(_, t)| t.clone()));
     match kept {
         Some(tracks) => Ok(tracks),
+        None if id == LIKED => liked(http, cookie),
         None => playlist(http, cookie, id).map(|(_, tracks)| tracks),
     }
 }
 
-/// The places of a song in a playlist: every copy of the Spotify song it
-/// is, or else the one that is the same song under another id.
-fn places_of(tracks: &[Track], item: &Item, spotify_id: Option<&str>) -> Vec<String> {
-    let same: Vec<String> = tracks.iter().filter(|t| Some(t.id.as_str()) == spotify_id).map(|t| t.uid.clone()).collect();
+/// A song's copies in a playlist: every one of the Spotify song it is, or
+/// else the one that is the same song under another id.
+fn copies_of<'a>(tracks: &'a [Track], item: &Item, spotify_id: Option<&str>) -> Vec<&'a Track> {
+    let same: Vec<&Track> = tracks.iter().filter(|t| Some(t.id.as_str()) == spotify_id).collect();
     if !same.is_empty() {
         return same;
     }
-    same_song_in(tracks, item).map(|n| tracks[n].uid.clone()).into_iter().collect()
+    same_song_in(tracks, item).map(|n| &tracks[n]).into_iter().collect()
 }
 
-/// Calls `found` with each of the user's own playlists (as `playlist_key`)
-/// that has the song, as they are read, a few at a time.
+/// Calls `found` with Liked Songs and each of the user's own playlists (as
+/// `playlist_key`) that has the song, as they are read, a few at a time.
 pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), String> {
-    let lists = own_playlist_details()?;
+    let mut lists = vec![(LIKED.to_string(), LIKED.to_string())];
+    lists.extend(own_playlist_details()?.into_iter().map(|l| (playlist_key(&l.id), l.id)));
     let (http, cookie) = session()?;
     let token = crate::spotify_token::web_token(&http, &cookie)?;
     let track = find_on_spotify(&http, &token, item).ok().flatten();
@@ -474,10 +477,10 @@ pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), 
     std::thread::scope(|scope| {
         for _ in 0..3 {
             scope.spawn(|| {
-                while let Some(list) = lists.get(next.fetch_add(1, Ordering::SeqCst)) {
-                    let Ok(tracks) = songs_cached(&http, &cookie, &list.id) else { continue };
-                    if !places_of(&tracks, item, track.as_ref().map(|t| t.id.as_str())).is_empty() {
-                        found(playlist_key(&list.id));
+                while let Some((key, id)) = lists.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    let Ok(tracks) = songs_cached(&http, &cookie, id) else { continue };
+                    if !copies_of(&tracks, item, track.as_ref().map(|t| t.id.as_str())).is_empty() {
+                        found(key.clone());
                     }
                 }
             });
@@ -486,18 +489,21 @@ pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), 
     Ok(())
 }
 
-/// Takes a song out of a Spotify playlist, by the song: Add to playlist's
-/// untick. Read afresh first, so it is the place it has now.
+/// Takes a song out of a Spotify playlist or Liked Songs, by the song: Add
+/// to playlist's untick. Read afresh first, so it is the place it has now.
 pub fn remove_item(playlist: &str, item: &Item) -> Result<(), String> {
-    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
     let (http, cookie) = session()?;
     let token = crate::spotify_token::web_token(&http, &cookie)?;
     let track = find_on_spotify(&http, &token, item)?;
-    let (_, tracks) = self::playlist(&http, &cookie, id)?;
-    let places = places_of(&tracks, item, track.as_ref().map(|t| t.id.as_str()));
-    if places.is_empty() {
-        return Ok(());
+    let spotify_id = track.as_ref().map(|t| t.id.as_str());
+    if playlist == LIKED {
+        let tracks = liked(&http, &cookie)?;
+        let ids: Vec<String> = copies_of(&tracks, item, spotify_id).iter().map(|t| t.id.clone()).collect();
+        return like_tracks(&http, &cookie, &ids, false);
     }
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (_, tracks) = self::playlist(&http, &cookie, id)?;
+    let places: Vec<String> = copies_of(&tracks, item, spotify_id).iter().map(|t| t.uid.clone()).collect();
     remove_tracks(&http, &cookie, id, &places)
 }
 
@@ -634,6 +640,7 @@ pub fn remove_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, uids: 
 
 /// Likes songs, or takes them out of Liked Songs.
 pub fn like_tracks(http: &ureq::Agent, cookie: &str, ids: &[String], like: bool) -> Result<(), String> {
+    with_songs(|songs| songs.remove(LIKED));
     let token = crate::spotify_token::web_token(http, cookie)?;
     for batch in ids.chunks(50) {
         let (op, vars) = if like {
@@ -784,15 +791,19 @@ pub fn playlist_key(id: &str) -> String {
     format!("{PREFIX}playlist:{id}")
 }
 
-/// Adds a YouTube Music song to a Spotify playlist, as the Spotify song
-/// it is. Gives its place (`Track::uid`), or None when it was in there
-/// already, so not added again.
+/// Adds a YouTube Music song to a Spotify playlist or Liked Songs, as the
+/// Spotify song it is. Gives its place (`Track::uid`), or None when it was
+/// in there already, so not added again, and for Liked Songs, which has no
+/// places.
 pub fn add_song(playlist: &str, item: &Item) -> Result<Option<String>, String> {
-    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
     let (http, cookie) = session()?;
     let token = crate::spotify_token::web_token(&http, &cookie)?;
     let track = find_on_spotify(&http, &token, item)?
         .ok_or_else(|| format!("Spotify doesn\u{2019}t have {}", item.title))?;
+    if playlist == LIKED {
+        return like_tracks(&http, &cookie, std::slice::from_ref(&track.id), true).map(|()| None);
+    }
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
     let (head, tracks) = self::playlist(&http, &cookie, id)?;
     if tracks.iter().any(|t| t.id == track.id) {
         return Ok(None);
@@ -1101,8 +1112,6 @@ fn title_case(words: &str) -> String {
         .join(" ")
 }
 
-/// A title's words without its brackets and " - " part, for a second
-/// search: "Uprising (Live)" is "Uprising".
 /// Which of `tracks` a YouTube Music song is, if one fits well enough:
 /// the same song in another version or upload still counts as the one
 /// already there, so sync does not bring in a second copy.
@@ -1120,6 +1129,8 @@ pub fn same_song_in(tracks: &[Track], item: &Item) -> Option<usize> {
         .map(|(n, _)| n)
 }
 
+/// A title's words without its brackets and " - " part, for a second
+/// search: "Uprising (Live)" is "Uprising".
 fn core_title_words(title: &str) -> String {
     let base = title.split(" - ").next().unwrap_or(title);
     let mut out = String::new();
@@ -2104,10 +2115,11 @@ mod tests {
         let tracks = [track("a", "1", "Everlong"), track("b", "2", "Monkey Wrench"), track("a", "3", "Everlong")];
         let song = as_result(&tracks[0]);
         // Every copy of it, and nothing else.
-        assert_eq!(places_of(&tracks, &song, Some("a")), ["1", "3"]);
+        let places = |tracks: &[Track], id: &str| copies_of(tracks, &song, Some(id)).iter().map(|t| t.uid.clone()).collect::<Vec<_>>();
+        assert_eq!(places(&tracks, "a"), ["1", "3"]);
         // Under another id there, it is still the same song.
-        assert_eq!(places_of(&tracks[..2], &song, Some("other")), ["1"]);
-        assert!(places_of(&tracks[1..2], &song, Some("a")).is_empty());
+        assert_eq!(places(&tracks[..2], "other"), ["1"]);
+        assert!(places(&tracks[1..2], "a").is_empty());
     }
 
     /// Changes a real playlist and puts it back: renames it, adds a song,

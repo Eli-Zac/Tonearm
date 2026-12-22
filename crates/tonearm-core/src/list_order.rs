@@ -44,7 +44,8 @@ pub fn sort(items: &mut [Item], order: Order) {
     }
 }
 
-/// Puts playlists to pick from in order: Liked Music, then those `has`
+/// Puts playlists to pick from in order: Liked Music, Spotify's Liked
+/// Songs, then those `has`
 /// says already hold the song, then the rest, each part as `Order::Recent`.
 pub fn sort_choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str, has: impl Fn(&T) -> bool) {
     choices(lists, id, has, &times());
@@ -100,7 +101,7 @@ fn recent(items: &mut [Item], played: &HashMap<String, i64>) {
 }
 
 fn choices<T>(lists: &mut [T], id: impl Fn(&T) -> &str, has: impl Fn(&T) -> bool, played: &HashMap<String, i64>) {
-    lists.sort_by_key(|list| (id(list) != "LM", !has(list), Reverse(last(id(list), played))));
+    lists.sort_by_key(|list| (id(list) != "LM", id(list) != crate::spotify::LIKED, !has(list), Reverse(last(id(list), played))));
 }
 
 /// The artist, else the part of the line under the title after its kind

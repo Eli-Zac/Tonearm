@@ -1436,7 +1436,7 @@ impl Client {
     /// Adds a song to a playlist of either service, giving its place as
     /// `add_to_playlist_placed` does.
     pub fn add_song_placed(&self, playlist_id: &str, item: &Item) -> Result<Option<String>, String> {
-        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+        if crate::spotify::is_playlist(playlist_id) {
             return crate::spotify::add_song(playlist_id, item);
         }
         let video_id = item.video_id.as_deref().ok_or("That has no song to add")?;
@@ -1585,7 +1585,7 @@ impl Client {
     /// own check can't see a music-only track, so when it ticked no playlist
     /// of its own, those are read too. Blocks until both are done.
     pub fn playlists_holding(&self, item: &Item, targets: &[SaveTarget], found: impl Fn(String) + Sync) {
-        let on_spotify = |t: &SaveTarget| crate::spotify::playlist_id_of(&t.id).is_some();
+        let on_spotify = |t: &SaveTarget| crate::spotify::is_playlist(&t.id);
         let ticked_here = targets.iter().any(|t| t.contains && t.id != "LM" && !on_spotify(t));
         std::thread::scope(|scope| {
             if targets.iter().any(on_spotify) {
@@ -1608,7 +1608,7 @@ impl Client {
     pub fn youtube_playlists_with(&self, video_id: &str, targets: &[SaveTarget], found: impl Fn(String) + Sync) {
         let lists: Vec<&SaveTarget> = targets
             .iter()
-            .filter(|t| t.id != "LM" && t.id != "WL" && crate::spotify::playlist_id_of(&t.id).is_none())
+            .filter(|t| t.id != "LM" && t.id != "WL" && !crate::spotify::is_playlist(&t.id))
             .collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
@@ -1650,12 +1650,11 @@ impl Client {
         Ok(songs)
     }
 
-    /// Takes every copy of a song out of a playlist, by the song alone.
     /// Every playlist Add to playlist offers for `item`: for a YouTube
     /// song, Liked Music and the user's playlists with ticks where it is
     /// already ([`Self::save_targets`]); for anything else (a Spotify
-    /// song), the playlists without ticks. Their own Spotify playlists
-    /// follow either way.
+    /// song), the playlists without ticks. Spotify's Liked Songs and their
+    /// own playlists there follow either way.
     pub fn save_choices(&self, item: &Item) -> Result<Vec<SaveTarget>, String> {
         let spotify = std::thread::spawn(crate::spotify::own_playlist_details);
         let plain = |(title, id): (String, String), line: &str| SaveTarget {
@@ -1670,6 +1669,12 @@ impl Client {
             None => self.my_playlists()?.into_iter().map(|p| plain(p, "")).collect(),
         };
         if let Ok(Ok(more)) = spotify.join() {
+            list.push(SaveTarget {
+                id: crate::spotify::LIKED.to_string(),
+                title: "Liked Songs".to_string(),
+                art: crate::spotify::LIKED_COVER.to_string(),
+                ..SaveTarget::default()
+            });
             list.extend(more.into_iter().map(|l| SaveTarget {
                 id: crate::spotify::playlist_key(&l.id),
                 // Spotify's list of playlists gives no count: none shown then.
@@ -1689,12 +1694,13 @@ impl Client {
 
     /// Takes a song out of a playlist of either service, by the song.
     pub fn take_out_of_playlist(&self, playlist_id: &str, item: &Item) -> Result<(), String> {
-        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+        if crate::spotify::is_playlist(playlist_id) {
             return crate::spotify::remove_item(playlist_id, item);
         }
         self.remove_song_from_playlist(playlist_id, item.video_id.as_deref().ok_or("That has no song to remove")?)
     }
 
+    /// Takes every copy of a song out of a playlist, by the song alone.
     pub fn remove_song_from_playlist(&self, playlist_id: &str, video_id: &str) -> Result<(), String> {
         if let Some((_, songs)) = held().lock().unwrap().get_mut(playlist_id) {
             songs.remove(video_id);

@@ -132,7 +132,7 @@ impl App {
             .map(|(t, on)| {
                 let art = self.thumb(&t.art, 44, Target::SaveTo { generation });
                 SaveRow {
-                    spotify: tonearm_core::spotify::playlist_id_of(&t.id).is_some(),
+                    spotify: tonearm_core::spotify::is_playlist(&t.id),
                     id: t.id.into(),
                     title: t.title.into(),
                     line: t.line.into(),
@@ -261,7 +261,12 @@ impl App {
                 // Shows at once on a playlist's page, if it is open.
                 for (id, _, place) in &added {
                     app.sync_soon(id);
-                    app.added_to_playlist(id, item.clone(), place.clone());
+                    if id == tonearm_core::spotify::LIKED {
+                        // Newest first: the page is read again instead.
+                        app.forget_page(id);
+                    } else {
+                        app.added_to_playlist(id, item.clone(), place.clone());
+                    }
                 }
                 let removed = emptied.len();
                 let added: Vec<String> = added.into_iter().map(|(_, title, _)| title).collect();

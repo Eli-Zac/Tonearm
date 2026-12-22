@@ -1167,7 +1167,7 @@ impl Tonearm {
             .save_choices(&pages::core_item(&item))?
             .into_iter()
             .map(|t| SaveTarget {
-                spotify: tonearm_core::spotify::playlist_id_of(&t.id).is_some(),
+                spotify: tonearm_core::spotify::is_playlist(&t.id),
                 id: t.id,
                 title: t.title,
                 line: t.line,
