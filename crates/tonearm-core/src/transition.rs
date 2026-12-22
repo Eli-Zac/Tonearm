@@ -2209,8 +2209,7 @@ pub fn why_unmatched_riding(
     let (Some(a), Some(b)) = (out, inn) else {
         return Some("Beat matching waits until both songs are analyzed".into());
     };
-    let found = timing_as(TIMING, a, out_length, b, seconds, bars, None, most_stretch(ride));
-    let why = match found.err()? {
+    let why = match unmatched(&read_as(TIMING, a), out_length, &read_as(TIMING, b), seconds, bars, most_stretch(ride))? {
         Unmatched::NoBeat => "neither keeps a steady beat where they meet".to_string(),
         Unmatched::TempoApart(speed) => {
             format!("their tempos where they meet are {:.0}% apart", (speed - 1.0).abs() * 100.0)
@@ -2219,6 +2218,31 @@ pub fn why_unmatched_riding(
         Unmatched::BeatStartsLate => "the second song's beat starts too late".to_string(),
     };
     Some(format!("Beat matching not possible: {why}"))
+}
+
+/// Why songs already read by the newest way (`read_as`) cannot be beat
+/// matched. The timing's first step settles that wherever it succeeds: all
+/// the steps after it only move the mix.
+fn unmatched(out: &Analysis, out_length: f64, inn: &Analysis, seconds: f64, bars: u32, stretch: f64) -> Option<Unmatched> {
+    if timing_v1(out, out_length, inn, seconds, bars, stretch).is_ok() {
+        return None;
+    }
+    chosen(TIMING, out, out_length, inn, seconds, bars, None, stretch).err()
+}
+
+/// A song read once for checking it against many others: reading its beats
+/// takes longer than each check.
+pub struct Ready(Analysis);
+
+impl Ready {
+    pub fn new(a: &Analysis) -> Self {
+        Self(read_as(TIMING, a).into_owned())
+    }
+
+    /// Whether Auto beat matches this song into `next` in mix mode.
+    pub fn matches(&self, next: &Self) -> bool {
+        unmatched(&self.0, self.0.length as f64, &next.0, MIX_MODE_SECONDS, 0, most_stretch(false)).is_none()
+    }
 }
 
 // -------------------------------------------------------------------- plan

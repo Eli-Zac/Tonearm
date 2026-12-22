@@ -20,6 +20,7 @@ use crate::history::{self, History};
 use crate::innertube::model::{Header, Item, Page, PageKind, Shelf};
 use crate::innertube::Client;
 use crate::library::{self, Feel};
+use crate::transition::Ready;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -957,9 +958,10 @@ fn radio(songs: &[Song], pools: &[Pool], day: &str, rested: &HashSet<String>, mi
 fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usize, most: usize, dice: &mut Dice, after: Option<usize>) -> Vec<usize> {
     let length = length.min(candidates.len());
     let mut order: Vec<usize> = Vec::new();
+    let mut placed = vec![false; songs.len()];
     let mut per_artist: HashMap<&str, usize> = HashMap::new();
     // Full analyses, read as the planner needs them.
-    let mut analyses: HashMap<usize, Option<crate::analysis::Analysis>> = HashMap::new();
+    let mut ready: HashMap<usize, Option<Ready>> = HashMap::new();
     if after.is_none() {
         let first = match shape {
             // A build starts from the calmest of the ten best.
@@ -968,6 +970,7 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
         };
         let Some(&(first, _)) = first else { return order };
         order.push(first);
+        placed[first] = true;
         per_artist.insert(songs[first].artist.as_str(), 1);
     }
     while order.len() < length {
@@ -976,7 +979,7 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
         let at = order.len() as f32 / (length - 1).max(1) as f32;
         let mut costs: Vec<(usize, f32)> = candidates
             .iter()
-            .filter(|(n, _)| !order.contains(n) && Some(*n) != after)
+            .filter(|(n, _)| !placed[*n] && Some(*n) != after)
             .filter(|(n, _)| per_artist.get(songs[*n].artist.as_str()).copied().unwrap_or(0) < most)
             .map(|&(n, score)| {
                 let song = &songs[n];
@@ -998,24 +1001,28 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
         // The few best by the summary are tried with the mixer's own
         // planner: a pair it cannot beat match where they meet would mix
         // as a plain fade, so it goes down the list.
-        for (n, cost) in costs.iter_mut().take(PLANNED) {
-            let mut read = |i: usize| {
-                analyses
-                    .entry(i)
-                    .or_insert_with(|| songs[i].item.video_id.as_deref().and_then(library::analysis))
-                    .clone()
-            };
-            let (out, inn) = (read(last_n), read(*n));
-            if let (Some(out), Some(inn)) = (out, inn) {
-                let unmatched = crate::transition::why_unmatched(Some(&out), out.length as f64, Some(&inn), crate::transition::MIX_MODE_SECONDS, 0);
-                if unmatched.is_some() {
-                    *cost += 2.5;
+        let tried = costs.len().min(PLANNED);
+        for i in costs[..tried].iter().map(|c| c.0).chain([last_n]) {
+            ready.entry(i).or_insert_with(|| {
+                songs[i].item.video_id.as_deref().and_then(library::analysis).map(|a| Ready::new(&a))
+            });
+        }
+        if let Some(out) = &ready[&last_n] {
+            std::thread::scope(|scope| {
+                for (n, cost) in &mut costs[..tried] {
+                    let Some(inn) = &ready[n] else { continue };
+                    scope.spawn(move || {
+                        if !out.matches(inn) {
+                            *cost += 2.5;
+                        }
+                    });
                 }
-            }
+            });
         }
         let Some(&(next, _)) = costs.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else { break };
         *per_artist.entry(songs[next].artist.as_str()).or_insert(0) += 1;
         order.push(next);
+        placed[next] = true;
     }
     order
 }
@@ -1701,5 +1708,24 @@ mod tests {
         assert_eq!(back[0].songs[0].video_id.as_deref(), Some("v1"));
         // The mood mixes of before are dropped.
         assert!(from_text(r#"{"mixes":[{"id":"tonearm:dj:chill","title":"Chill","songs":[{"title":"x","video_id":"v"}]}]}"#).is_empty());
+    }
+
+    /// How long DJ order takes over this profile's first `PROBE_SONGS` (300)
+    /// analysed songs, and the order, to compare two builds.
+    #[test]
+    #[ignore]
+    fn probe_order_places() {
+        let most: usize = std::env::var("PROBE_SONGS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+        let db = rusqlite::Connection::open(crate::store::data_dir().unwrap().join("library.db")).unwrap();
+        let mut query = db.prepare("SELECT video_id FROM analysis ORDER BY video_id LIMIT ?1").unwrap();
+        let items: Vec<Item> = query
+            .query_map([most as i64], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|id| Item { video_id: id.ok(), ..Item::default() })
+            .collect();
+        let began = std::time::Instant::now();
+        let (order, unknown) = order_places(&items, false);
+        println!("{} songs, {} unknown: {:?}", items.len(), unknown.len(), began.elapsed());
+        println!("ORDER {order:?}");
     }
 }
