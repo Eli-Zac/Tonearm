@@ -4399,7 +4399,7 @@ impl App {
         // The first results of the real search, tailored exactly as the
         // results page will be, so the list is a preview of that page.
         self.tailor_results(typed, &mut page, true);
-        for item in suggest::items(&page) {
+        for item in suggest::items(&page, typed) {
             let row = rows.len();
             let mut data = self.item_data(&item, row, 64, Target::Suggest { generation, row });
             let subtitle = suggest::subtitle(&item);

@@ -75,9 +75,92 @@ pub fn is_mixed(title: &str) -> bool {
 /// Songs come first, then the other groups in the order their best result
 /// came, so what YouTube Music ranks higher stays higher.
 pub fn group(page: &mut Page, query: &str) {
+    let (top, rest) = top_and_rest(std::mem::take(&mut page.shelves), query);
+    let mut groups: Vec<(Group, Vec<Item>)> = Vec::new();
+    for item in rest {
+        // The same thing listed twice, as the top result and in the list.
+        if top.as_ref().is_some_and(|t| same(t, &item)) {
+            continue;
+        }
+        let group = Group::of(&item);
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, items)) => items.push(item),
+            None => groups.push((group, vec![item])),
+        }
+    }
+    // Songs first; the rest keep the order of their first result, and
+    // what fits nowhere goes last.
+    // Your own playlists that match lead their group, right after Songs.
+    for (_, items) in &mut groups {
+        items.sort_by_key(|i| !crate::library_search::is_yours(i));
+    }
+    groups.sort_by_key(|(g, items)| match g {
+        Group::Songs => 0,
+        _ if items.first().is_some_and(crate::library_search::is_yours) => 1,
+        Group::Other => 3,
+        _ => 2,
+    });
+    if let Some(mut top) = top {
+        // A song on top reads as the rest do, after what it is:
+        // "Song • Queen • 2.7B plays".
+        if kind_label(&top) == "Song" {
+            uniform_line(&mut top);
+            top.subtitle = format!("Song • {}", top.subtitle);
+        }
+        page.shelves.push(Shelf { title: TOP.into(), items: vec![top], ..Default::default() });
+    }
+    for (group, mut items) in groups {
+        if matches!(group, Group::Songs | Group::Videos) {
+            tidy_list(&mut items, query);
+            // Listed once: the best known version, which tidy_list put first.
+            let mut kept: Vec<Item> = Vec::new();
+            for item in items.drain(..) {
+                if kept.iter().any(|k| same(k, &item)) {
+                    continue;
+                }
+                match kept.iter().position(|k| bare_copy(k, &item, query)) {
+                    Some(n) if popularity(&item) > popularity(&kept[n]) => kept[n] = item,
+                    Some(_) => {}
+                    None => kept.push(item),
+                }
+            }
+            items = kept;
+            // What matches more of the search first, then hits before uploads
+            // hardly anyone played, in YouTube Music's order within the same
+            // size of following; remakes still last.
+            items.sort_by_key(|i| (is_variant(&i.title, query), std::cmp::Reverse(matched(query, i)), std::cmp::Reverse(reach(i))));
+            items.truncate(if group == Group::Songs { SONGS_SHOWN } else { VIDEOS_SHOWN });
+        }
+        // The heading says what they are, so "Video • " need not. Albums
+        // keep "Single" and "EP", which the heading does not say.
+        if group != Group::Other {
+            for item in &mut items {
+                if let Some((first, rest)) = item.subtitle.split_once(" • ") {
+                    if first == kind_label(item) && first != "Single" && first != "EP" {
+                        item.subtitle = rest.to_string();
+                    }
+                }
+            }
+        }
+        if matches!(group, Group::Songs | Group::Videos) {
+            items.iter_mut().for_each(uniform_line);
+        }
+        page.shelves.push(Shelf {
+            title: group.title().into(),
+            carousel: group.cards(),
+            layout: Layout::Cards,
+            items,
+            more: None,
+        });
+    }
+}
+
+/// The top result of a page of All results, and everything else in the
+/// page's order.
+pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item>) {
     let mut top = None;
     let mut rest = Vec::new();
-    for shelf in std::mem::take(&mut page.shelves) {
+    for shelf in shelves {
         let mut items = shelf.items.into_iter();
         if shelf.title == TOP && top.is_none() {
             top = items.next();
@@ -167,83 +250,7 @@ pub fn group(page: &mut Page, query: &str) {
             None => pick,
         });
     }
-    let mut groups: Vec<(Group, Vec<Item>)> = Vec::new();
-    for item in rest {
-        // The same thing listed twice, as the top result and in the list.
-        if top.as_ref().is_some_and(|t| same(t, &item)) {
-            continue;
-        }
-        let group = Group::of(&item);
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, items)) => items.push(item),
-            None => groups.push((group, vec![item])),
-        }
-    }
-    // Songs first; the rest keep the order of their first result, and
-    // what fits nowhere goes last.
-    // Your own playlists that match lead their group, right after Songs.
-    for (_, items) in &mut groups {
-        items.sort_by_key(|i| !crate::library_search::is_yours(i));
-    }
-    groups.sort_by_key(|(g, items)| match g {
-        Group::Songs => 0,
-        _ if items.first().is_some_and(crate::library_search::is_yours) => 1,
-        Group::Other => 3,
-        _ => 2,
-    });
-    if let Some(mut top) = top {
-        // A song on top reads as the rest do, after what it is:
-        // "Song • Queen • 2.7B plays".
-        if kind_label(&top) == "Song" {
-            uniform_line(&mut top);
-            top.subtitle = format!("Song • {}", top.subtitle);
-        }
-        page.shelves.push(Shelf { title: TOP.into(), items: vec![top], ..Default::default() });
-    }
-    for (group, mut items) in groups {
-        if matches!(group, Group::Songs | Group::Videos) {
-            tidy_list(&mut items, query);
-            // Listed once: the best known version, which tidy_list put first.
-            let mut kept: Vec<Item> = Vec::new();
-            for item in items.drain(..) {
-                if kept.iter().any(|k| same(k, &item)) {
-                    continue;
-                }
-                match kept.iter().position(|k| bare_copy(k, &item, query)) {
-                    Some(n) if popularity(&item) > popularity(&kept[n]) => kept[n] = item,
-                    Some(_) => {}
-                    None => kept.push(item),
-                }
-            }
-            items = kept;
-            // What matches more of the search first, then hits before uploads
-            // hardly anyone played, in YouTube Music's order within the same
-            // size of following; remakes still last.
-            items.sort_by_key(|i| (is_variant(&i.title, query), std::cmp::Reverse(matched(query, i)), std::cmp::Reverse(reach(i))));
-            items.truncate(if group == Group::Songs { SONGS_SHOWN } else { VIDEOS_SHOWN });
-        }
-        // The heading says what they are, so "Video • " need not. Albums
-        // keep "Single" and "EP", which the heading does not say.
-        if group != Group::Other {
-            for item in &mut items {
-                if let Some((first, rest)) = item.subtitle.split_once(" • ") {
-                    if first == kind_label(item) && first != "Single" && first != "EP" {
-                        item.subtitle = rest.to_string();
-                    }
-                }
-            }
-        }
-        if matches!(group, Group::Songs | Group::Videos) {
-            items.iter_mut().for_each(uniform_line);
-        }
-        page.shelves.push(Shelf {
-            title: group.title().into(),
-            carousel: group.cards(),
-            layout: Layout::Cards,
-            items,
-            more: None,
-        });
-    }
+    (top, rest)
 }
 
 /// A tab of results other than All (Songs, Videos and the rest): the main

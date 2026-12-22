@@ -34,7 +34,7 @@ fn suggestions(typed: &str, found: &suggest::Suggested) -> Suggestions {
                 SuggestedSearch { query, head, tail }
             })
             .collect(),
-        items: suggest::items(&found.page)
+        items: suggest::items(&found.page, typed)
             .iter()
             .map(|item| {
                 let mut row = pages::item(item);

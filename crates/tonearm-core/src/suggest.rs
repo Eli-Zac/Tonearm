@@ -111,18 +111,16 @@ pub fn queries(found: &Suggested) -> Vec<String> {
     found.queries.iter().take(QUERIES).cloned().collect()
 }
 
-/// The first results of `page`, each thing once, at most `ITEMS`. The app
-/// tailors the page first, as its results page would be, so the list is a
-/// preview of that page.
-pub fn items(page: &Page) -> Vec<Item> {
+/// The first results of `page` for `query`, each thing once, at most
+/// `ITEMS`. The app tailors the page first, as its results page would be,
+/// so the list is a preview of that page.
+pub fn items(page: &Page, query: &str) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     // The top result, then your playlists that match (two at most, which
     // leaves room for songs), then the rest in the page's order.
-    let all = || page.shelves.iter().flat_map(|s| &s.items);
-    let top = page.shelves.iter().filter(|s| s.title == crate::search_results::TOP).flat_map(|s| s.items.first());
-    let yours = all().filter(|i| crate::library_search::is_yours(i)).take(2);
-    let rest = all().filter(|i| !crate::library_search::is_yours(i));
-    for item in top.chain(yours).chain(rest) {
+    let (top, rest) = crate::search_results::top_and_rest(page.shelves.clone(), query);
+    let (yours, rest): (Vec<&Item>, Vec<&Item>) = rest.iter().partition(|i| crate::library_search::is_yours(i));
+    for item in top.iter().chain(yours.into_iter().take(2)).chain(rest) {
         let key = history::key_of(item);
         // Two versions of one song (explicit and clean) read the same.
         let looks = |i: &Item| i.title.eq_ignore_ascii_case(&item.title) && subtitle(i) == subtitle(item);
@@ -222,6 +220,7 @@ pub fn save_recent(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::innertube::model::Shelf;
 
     #[test]
     fn artists_are_listed_as_youtube_music_writes_them() {
@@ -229,6 +228,28 @@ mod tests {
         assert_eq!(artist_line(["A", "B"].into_iter()), "A & B");
         assert_eq!(artist_line(["A", "B", "C"].into_iter()), "A, B & C");
         assert_eq!(artist_line([].into_iter()), "");
+    }
+
+    #[test]
+    fn the_song_leads_over_a_video_of_it_as_on_the_results_page() {
+        let item = |id: &str, title: &str, subtitle: &str| Item {
+            kind: Kind::Song,
+            title: title.into(),
+            subtitle: subtitle.into(),
+            video_id: Some(id.into()),
+            artists: vec![("Malcolm Todd".into(), None), ("Omar Apollo".into(), None)],
+            ..Item::default()
+        };
+        let shelf = |title: &str, item| Shelf { title: title.into(), items: vec![item], ..Shelf::default() };
+        let page = Page {
+            shelves: vec![
+                shelf(crate::search_results::TOP, item("v", "Bleed (Official Video)", "Video • Malcolm Todd & Omar Apollo • 2.9M views")),
+                shelf("", item("s", "Bleed", "Song • Malcolm Todd & Omar Apollo • 14M plays")),
+            ],
+            ..Page::default()
+        };
+        let ids: Vec<_> = items(&page, "bleed malcolm todd omar apollo").into_iter().filter_map(|i| i.video_id).collect();
+        assert_eq!(ids, ["s", "v"]);
     }
 
     #[test]
