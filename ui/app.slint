@@ -1426,9 +1426,20 @@ global SideMenu {
     out property <length> folded: (Edge.panel + Edge.row) * 2 + self.art;
 }
 
-// The right click menu's size, for what opens it lined up with itself.
+// Every menu's measures: the right click menu's, a dropdown's, and an
+// overlay's that is only rows hanging from a button.
 global Menu {
+    // The right click menu's, for what opens it lined up with itself.
     out property <length> width: 228px;
+    // The room round the rows, and between them. A row's words sit
+    // `Edge.box` in from its own edge.
+    out property <length> pad: 6px;
+    out property <length> gap: 2px;
+    out property <length> row: 32px;
+    // The height of a menu of `rows`.
+    public pure function height(rows: int) -> length {
+        return rows * (self.row + self.gap) - self.gap + 2 * self.pad;
+    }
 }
 
 // A song list's columns that take a share of its width.
@@ -3952,6 +3963,102 @@ component DiscordPreview inherits Rectangle {
     }
 }
 
+// The frame of anything raised over the window, as every overlay's card
+// and Edit order's bar are: its corners, border and shadow. Clicks on it
+// stay on it.
+component RaisedCard inherits Rectangle {
+    // A menu's: tighter corners, for its tighter padding.
+    in property <bool> menu;
+    border-radius: root.menu ? 12px : 16px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: root.menu ? 18px : 24px;
+    drop-shadow-color: #00000099;
+    TouchArea { }
+}
+
+// A menu in a PopupWindow: its rows (`MenuRow`) are its children.
+component MenuCard inherits RaisedCard {
+    menu: true;
+    VerticalLayout {
+        padding: Menu.pad;
+        spacing: Menu.gap;
+        @children
+    }
+}
+
+// A line of a menu: something to do, a choice, or a heading over the lines
+// after it.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    // The choice it has now.
+    in property <bool> chosen;
+    in property <bool> enabled: true;
+    // Takes something away, in PillButton's danger red.
+    in property <bool> danger;
+    in property <bool> heading;
+    // A line over it, parting it from the rows before.
+    in property <bool> parted;
+    callback clicked;
+    property <bool> hot: touch.has-hover && !Scroll.active;
+    height: Menu.row;
+    border-radius: 8px;
+    background: root.hot ? Theme.hover : transparent;
+    animate background { duration: Fade.hover; }
+    if root.parted: Rectangle {
+        x: 4px;
+        y: -Menu.gap;
+        width: parent.width - 8px;
+        height: 1px;
+        background: Theme.line;
+    }
+    if root.heading: Text {
+        x: Edge.box;
+        width: parent.width - 2 * Edge.box;
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.heading: HorizontalLayout {
+        padding-left: Edge.box;
+        padding-right: Edge.box;
+        spacing: 10px;
+        if root.icon != "": IconBeside {
+            width: 18px;
+            label-size: 14px;
+            text: root.icon;
+            role: IconRole.small;
+            tone: root.chosen ? IconTone.on : !root.enabled ? IconTone.off : root.hot ? IconTone.strong : IconTone.idle;
+        }
+        Text {
+            text: root.text;
+            color: root.chosen ? Theme.accent : !root.enabled ? Theme.faint : root.danger ? #ff8095 : Theme.text;
+            font-size: 14px;
+            font-weight: root.chosen ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.chosen: IconBeside {
+            width: 18px;
+            label-size: 14px;
+            text: Icons.check;
+            role: IconRole.small;
+            tone: IconTone.on;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled && !root.heading;
+        mouse-cursor: self.enabled && !Scroll.active ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 // A button showing the picked option that opens a list of the others.
 component Dropdown inherits Rectangle {
     in property <[string]> options;
@@ -4015,48 +4122,13 @@ component Dropdown inherits Rectangle {
         x: root.width - root.menu-width;
         y: root.height + 6px;
         width: root.menu-width;
-        Rectangle {
-            border-radius: 12px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000080;
-            VerticalLayout {
-                padding: 5px;
-                spacing: 2px;
-                for option[i] in root.options: Rectangle {
-                    height: 32px;
-                    border-radius: 8px;
-                    background: (item.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 8px;
-                        Text {
-                            text: option;
-                            color: i == root.selected ? Theme.text : Theme.dim;
-                            font-size: 14px;
-                            font-weight: i == root.selected ? 600 : 400;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                        if i == root.selected: Rectangle {
-                            width: 6px;
-                            height: 6px;
-                            y: (parent.height - 6px) / 2;
-                            border-radius: 3px;
-                            background: Theme.accent;
-                        }
-                    }
-                    item := TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => {
-                            root.selected = i;
-                            root.changed(i);
-                        }
-                    }
+        MenuCard {
+            for option[i] in root.options: MenuRow {
+                text: option;
+                chosen: i == root.selected;
+                clicked => {
+                    root.selected = i;
+                    root.changed(i);
                 }
             }
         }
@@ -4267,19 +4339,6 @@ component OverlayAction inherits Rectangle {
     }
 }
 
-// The frame of anything raised over the window, as every overlay's card
-// and Edit order's bar are: its corners, border and shadow. Clicks on it
-// stay on it.
-component RaisedCard inherits Rectangle {
-    border-radius: 16px;
-    background: Theme.raised;
-    border-width: 1px;
-    border-color: Theme.line;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #00000099;
-    TouchArea { }
-}
-
 // A card over the window, framed the same way for every overlay: the page
 // dimmed under it, the card's corners, border and shadow, the title and
 // what it is about on `Edge.overlay-text`, and the content (its children)
@@ -4294,6 +4353,7 @@ component RaisedCard inherits Rectangle {
 // or Escape calls `closed`. No taller than `max-card-height`: past it the
 // content scrolls between the title and the footer's buttons, which stay,
 // with a line against each.
+// Anchored with no title, about or search it is a menu, on `Menu`'s measures.
 // A list to pick from has its search box and its row for a new one (`search`
 // and `action`) over the scrolling rows too, all on the title's edge.
 component Overlay inherits Rectangle {
@@ -4305,11 +4365,13 @@ component Overlay inherits Rectangle {
     in property <length> anchor-y;
     in property <bool> drop;
     in property <length> card-width: 400px;
+    // Only rows, hanging from their button: a menu, as the others are.
+    property <bool> menu: root.anchored && root.title == "" && root.about == "" && root.search-placeholder == "";
     // Where the content starts and ends: 0 for one that lays out the whole
     // card itself, as the update's banner does.
-    in property <length> inset: Edge.overlay;
+    in property <length> inset: root.menu ? Menu.pad : Edge.overlay;
     // Room between the content's children.
-    in property <length> spacing: 0px;
+    in property <length> spacing: root.menu ? Menu.gap : 0px;
     in property <length> max-card-height: 600px;
     // The footer's buttons, on the right under the content, which scrolls
     // above them: `secondary-text` (as Cancel) beside `primary-text` (as
@@ -4358,11 +4420,12 @@ component Overlay inherits Rectangle {
             reject
         }
         card := RaisedCard {
+            menu: root.menu;
             width: min(root.card-width, root.width - 48px);
             // As tall as what it holds, but never past the window's edges
             // (24 px clear of each): what doesn't fit scrolls under the
             // title (`body`), so no overlay can run off the screen.
-            property <length> bottom-pad: Edge.overlay;
+            property <length> bottom-pad: root.menu ? Menu.pad : Edge.overlay;
             property <length> head: root.title == "" && root.about == "" ? root.inset : about-text.y + about-text.height + 16px;
             property <length> search-room: root.search-placeholder == "" ? 0px : 48px;
             property <length> action-room: root.action-text == "" ? 0px : 61px;
@@ -5840,33 +5903,11 @@ component CollabMemberRow inherits ArtRow {
         x: root.width - 200px;
         y: root.height - 6px;
         width: 200px;
-        height: 10px + root.member.actions.length * 34px;
-        Rectangle {
-            border-radius: 12px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000080;
-            VerticalLayout {
-                padding: 5px;
-                for label[i] in root.member.actions: Rectangle {
-                    height: 34px;
-                    border-radius: 8px;
-                    background: (pick.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
-                    Text {
-                        x: 10px;
-                        text: label;
-                        color: Theme.text;
-                        font-size: 14px;
-                        vertical-alignment: center;
-                    }
-                    pick := TouchArea {
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => { root.action(i); }
-                    }
-                }
+        height: Menu.height(root.member.actions.length);
+        MenuCard {
+            for label[i] in root.member.actions: MenuRow {
+                text: label;
+                clicked => { root.action(i); }
             }
         }
     }
@@ -10919,29 +10960,6 @@ component MixToggle inherits Rectangle {
     }
 }
 
-// A choice in the Party's ⋯ menu.
-component PartyMenuLine inherits Rectangle {
-    in property <string> text;
-    in property <bool> danger;
-    callback clicked;
-    height: 34px;
-    border-radius: 8px;
-    background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
-    animate background { duration: Fade.hover; }
-    Text {
-        x: 10px;
-        text: root.text;
-        color: root.danger ? #ff8095 : Theme.text;
-        font-size: 14px;
-        font-weight: 500;
-        vertical-alignment: center;
-    }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 // A line of the Devices panel: a device, or this computer, drawn from
 // DeviceIcons (`kind` as there). Placed 8px in from the page's edge, its
 // icon and words start on the edge itself. `pickable` off: a line only
@@ -11177,26 +11195,17 @@ component FriendActivityLine inherits Rectangle {
         x: parent.width - self.width - 4px;
         y: 40px;
         width: 180px;
-        height: (root.friend.lastfm != "" ? 2 : 1) * 34px + 10px;
+        height: Menu.height(root.friend.lastfm != "" ? 2 : 1);
         close-policy: close-on-click-outside;
-        Rectangle {
-            border-radius: 12px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000080;
-            VerticalLayout {
-                padding: 5px;
-                if root.friend.lastfm != "": PartyMenuLine {
-                    text: "Last.fm stats";
-                    clicked => { root.lastfm(); friend-menu.close(); }
-                }
-                PartyMenuLine {
-                    text: "Remove friend";
-                    danger: true;
-                    clicked => { root.remove(); friend-menu.close(); }
-                }
+        MenuCard {
+            if root.friend.lastfm != "": MenuRow {
+                text: "Last.fm stats";
+                clicked => { root.lastfm(); friend-menu.close(); }
+            }
+            MenuRow {
+                text: "Remove friend";
+                danger: true;
+                clicked => { root.remove(); friend-menu.close(); }
             }
         }
     }
@@ -11527,7 +11536,7 @@ export component AppWindow inherits Window {
     // Where the open menu came from, as show-menu numbers it.
     property <int> menu-source;
     property <length> menu-y;
-    property <length> menu-height: 10px + root.menu-entries.length * 34px - 2px;
+    property <length> menu-height: Menu.height(root.menu-entries.length);
     // Opens the menu again where it last was, with new entries, such as
     // the list of playlists after "Add to playlist".
     public function reopen-menu() {
@@ -20690,80 +20699,21 @@ export component AppWindow inherits Window {
         y: root.menu-y + root.menu-height > root.height - 8px ? max(8px, root.menu-y - root.menu-height) : root.menu-y;
         width: Menu.width;
         height: root.menu-height;
-        Rectangle {
-            border-radius: 12px;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000080;
-            VerticalLayout {
-                padding: 5px;
-                spacing: 2px;
-                for entry[i] in root.menu-entries: Rectangle {
-                    property <bool> live: !entry.heading && !entry.greyed;
-                    height: 32px;
-                    border-radius: 8px;
-                    background: self.live && (pick.has-hover && !Scroll.active) ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
-                    if entry.heading && i > 0: Rectangle {
-                        x: 4px;
-                        y: -2px;
-                        width: parent.width - 8px;
-                        height: 1px;
-                        background: Theme.line;
+        MenuCard {
+            for entry[i] in root.menu-entries: MenuRow {
+                text: entry.label;
+                icon: entry.icon;
+                chosen: entry.chosen;
+                enabled: !entry.greyed;
+                heading: entry.heading;
+                parted: entry.heading && i > 0;
+                clicked => {
+                    // What a line does happens on the page, which the list
+                    // would otherwise still cover.
+                    if root.menu-source == 5 {
+                        search.close-from-menu();
                     }
-                    if entry.heading: Text {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        text: entry.label;
-                        color: Theme.dim;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    if !entry.heading: HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 10px;
-                        if entry.icon != "": IconBeside {
-                            width: 18px;
-                            label-size: 14px;
-                            text: entry.icon;
-                            role: IconRole.small;
-                            tone: entry.chosen ? IconTone.on : entry.greyed ? IconTone.off
-                                : (pick.has-hover && !Scroll.active) ? IconTone.strong : IconTone.idle;
-                        }
-                        Text {
-                            text: entry.label;
-                            color: entry.chosen ? Theme.accent : entry.greyed ? Theme.faint : Theme.text;
-                            font-size: 14px;
-                            font-weight: entry.chosen ? 600 : 400;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        if entry.chosen: IconBeside {
-                            width: 18px;
-                            label-size: 14px;
-                            text: Icons.check;
-                            role: IconRole.small;
-                            tone: IconTone.on;
-                        }
-                    }
-                    pick := TouchArea {
-                        enabled: parent.live;
-                        mouse-cursor: Scroll.active ? default : pointer;
-                        clicked => {
-                            // What a line does happens on the page, which
-                            // the list would otherwise still cover.
-                            if root.menu-source == 5 {
-                                search.close-from-menu();
-                            }
-                            root.menu-picked(i);
-                        }
-                    }
+                    root.menu-picked(i);
                 }
             }
         }
