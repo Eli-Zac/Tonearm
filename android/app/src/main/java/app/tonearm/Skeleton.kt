@@ -305,10 +305,25 @@ internal fun CardSkeleton(seed: Int) {
 fun RowSkeleton(seed: Int) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Bone(Modifier.size(50.dp), Tonearm.artShape(50.dp))
-        Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(12.dp))
-            Bone(Modifier.fillMaxWidth(0.4f - (seed * 3 % 4) * 0.04f).height(10.dp))
-        }
+        TextBones(Modifier.weight(1f).padding(start = 14.dp), seed)
+    }
+}
+
+/** A row's bones on a card, its art 48 dp and shaped as [shape]. */
+@Composable
+fun ArtRowBones(modifier: Modifier, shape: Shape = Tonearm.artShape(48.dp)) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Bone(Modifier.size(48.dp), shape)
+        TextBones(Modifier.weight(1f).padding(start = 14.dp))
+    }
+}
+
+/** A title over a line. */
+@Composable
+fun TextBones(modifier: Modifier = Modifier, seed: Int = 0) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(12.dp))
+        Bone(Modifier.fillMaxWidth(0.4f - (seed * 3 % 4) * 0.04f).height(10.dp))
     }
 }
 

@@ -91,10 +91,15 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
     var height by remember { mutableIntStateOf(0) }
     var settling by remember { mutableStateOf<Job?>(null) }
     val flick = with(LocalDensity.current) { 1000.dp.toPx() }
+    // Once it is going, so is what catches its touches: it stays the size of
+    // the sheet while that slides off, and would take the taps meant for
+    // what is under it.
+    var closing by remember { mutableStateOf(false) }
 
     LaunchedEffect(open) {
         if (open) {
             settling?.cancel()
+            closing = false
             y = 0f
         }
     }
@@ -108,6 +113,7 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
         settling?.cancel()
         settling = scope.launch {
             if (y > 0f && (y > height / 4f || speed > flick)) {
+                closing = true
                 animate(y, height.toFloat(), speed, tween(180, easing = FastOutSlowInEasing)) { v, _ -> y = v }
                 onClose()
             } else if (y > 0f) {
@@ -156,10 +162,11 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
             .draggable(
                 rememberDraggableState { pull(it) },
                 Orientation.Vertical,
+                enabled = !closing,
                 onDragStopped = { speed -> settle(speed) },
             )
             // Taps on the sheet itself stay on it.
-            .pointerInput(Unit) { detectTapGestures { } },
+            .then(if (closing) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { } }),
     ) {
         content()
     }

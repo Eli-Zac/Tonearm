@@ -12,6 +12,10 @@ use crate::youtube_songs;
 /// ahead.
 pub const CREDITS_SHOWN: usize = 3;
 
+/// A link to an artist YouTube Music gave no page for, found by name when
+/// opened.
+pub const BY_NAME: &str = "artist-named:";
+
 /// A song's first artist, as their page's header has them.
 #[derive(Clone)]
 pub struct Artist {
@@ -26,6 +30,56 @@ pub enum Credits {
     People(Vec<Credit>),
     /// YouTube Music's own, a role and its names each.
     Lines(Vec<(String, String)>),
+}
+
+/// One line of the Credits card, as both apps show it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CreditLine {
+    pub role: String,
+    pub names: String,
+    /// A person, on a row of their own that opens `link`.
+    pub person: bool,
+    /// Their page, or [`BY_NAME`] and their name.
+    pub link: String,
+    /// Names where the credits came from, under the rest.
+    pub foot: bool,
+}
+
+impl Credits {
+    /// The card's lines for `song`. One of its own artists links the page
+    /// the song does: another artist may share the name.
+    pub fn lines(&self, song: &Item) -> Vec<CreditLine> {
+        match self {
+            Credits::People(people) => people
+                .iter()
+                .map(|person| CreditLine {
+                    role: person.roles.join(" • "),
+                    names: person.name.clone(),
+                    person: true,
+                    link: page_of(song, &person.name).unwrap_or_else(|| format!("{BY_NAME}{}", person.name)),
+                    foot: false,
+                })
+                .collect(),
+            Credits::Lines(lines) => lines
+                .iter()
+                .map(|(role, names)| CreditLine {
+                    role: role.clone(),
+                    names: names.clone(),
+                    foot: role.contains("provided by"),
+                    ..CreditLine::default()
+                })
+                .collect(),
+        }
+    }
+}
+
+impl CreditLine {
+    /// The person's picture on YouTube Music: Spotify's credits send
+    /// stand-in textures, not the person. Blocks.
+    pub fn picture(&self, client: &Client) -> Option<String> {
+        let page = (!self.link.starts_with(BY_NAME)).then_some(self.link.as_str());
+        youtube_songs::artist_picture(client, &self.names, page)
+    }
 }
 
 static ARTISTS: Kept<Artist> = Kept::new(40);
@@ -89,7 +143,7 @@ pub fn credits(client: &Client, http: &ureq::Agent, cookie: &str, item: &Item) -
 
 /// The page the song itself links for the person called `name`, if they are
 /// one of its artists.
-pub fn page_of(item: &Item, name: &str) -> Option<String> {
+fn page_of(item: &Item, name: &str) -> Option<String> {
     let same = |artist: &str| artist.trim().to_lowercase() == name.trim().to_lowercase();
     item.artists.iter().find(|(artist, _)| same(artist)).and_then(|(_, id)| id.clone())
 }
@@ -104,14 +158,14 @@ pub struct Pictures {
 /// Finds all of it for the song up next. Blocks.
 pub fn prepare(client: &Client, http: &ureq::Agent, cookie: &str, item: &Item) -> Pictures {
     let artist = artist(client, item).map(|artist| artist.header.thumb).filter(|thumb| !thumb.is_empty());
-    let people = match credits(client, http, cookie, item) {
-        Some(Credits::People(people)) => people
-            .iter()
-            .take(CREDITS_SHOWN)
-            .filter_map(|person| youtube_songs::artist_picture(client, &person.name, page_of(item, &person.name).as_deref()))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let people = credits(client, http, cookie, item)
+        .map(|credits| credits.lines(item))
+        .unwrap_or_default()
+        .iter()
+        .filter(|line| line.person)
+        .take(CREDITS_SHOWN)
+        .filter_map(|line| line.picture(client))
+        .collect();
     Pictures { artist, people }
 }
 
@@ -138,6 +192,17 @@ mod tests {
         ARTISTS.get_or("UC-panel", || Some(Artist { id: "UC-panel".into(), header }));
         followed("panel-channel", true);
         assert_eq!(artist_known(&linked).unwrap().header.subscribed, Some(true));
+    }
+
+    #[test]
+    fn a_credit_opens_the_page_the_song_links_or_finds_one_by_name() {
+        let item = song(&[("Wisp", Some("UC-panel"))]);
+        let person = |name: &str, roles: &[&str]| Credit { name: name.into(), roles: roles.iter().map(|r| r.to_string()).collect() };
+        let people = Credits::People(vec![person("wisp", &["Main Artist", "Composer"]), person("Elliott Kozel", &["Producer"])]).lines(&item);
+        assert_eq!((people[0].role.as_str(), people[0].link.as_str()), ("Main Artist • Composer", "UC-panel"));
+        assert_eq!(people[1].link, "artist-named:Elliott Kozel");
+        let text = Credits::Lines(vec![("Performed by".into(), "Wisp".into()), ("Music metadata provided by".into(), "Interscope".into())]).lines(&item);
+        assert!(!text[0].foot && !text[0].person && text[1].foot);
     }
 
     #[test]

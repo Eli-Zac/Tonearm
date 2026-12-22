@@ -5299,7 +5299,7 @@ component ArtistAboutCard inherits Rectangle {
     callback open(string);
     callback follow();
     property <length> picture-height: round(self.width * 0.62 / 1px) * 1px;
-    property <length> words-y: self.picture-height + 72px;
+    property <length> words-y: self.picture-height + 78px;
     // The words and the room under them, or just the room under the name.
     property <length> words-room: root.data.pending ? 76px
         : root.data.about == "" ? 4px
@@ -5345,42 +5345,48 @@ component ArtistAboutCard inherits Rectangle {
     }
     HorizontalLayout {
         x: 2 * Edge.row;
-        y: root.picture-height + 16px;
+        y: root.picture-height + 14px;
         width: parent.width - 4 * Edge.row;
-        height: 44px;
+        height: 32px;
         spacing: 12px;
-        VerticalLayout {
-            spacing: 2px;
-            if !root.data.pending: Text {
-                text: root.data.name;
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 700;
-                overflow: elide;
-            }
-            if !root.data.pending: Text {
-                text: root.data.line;
-                color: Theme.dim;
-                font-size: 14px;
-                overflow: elide;
-            }
-            if root.data.pending: Bone {
-                width: 140px;
-                height: 16px;
-            }
-            if root.data.pending: Bone {
-                width: 110px;
-                height: 12px;
-            }
+        Text {
+            text: root.data.pending ? "" : root.data.name;
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
         }
-        if root.data.can-follow: VerticalLayout {
-            alignment: center;
-            PillButton {
-                small: true;
-                text: root.data.followed ? "Following" : "Follow";
-                clicked => { root.follow(); }
-            }
+        if root.data.can-follow: PillButton {
+            small: true;
+            text: root.data.followed ? "Following" : "Follow";
+            clicked => { root.follow(); }
         }
+    }
+    // Under the button too, so the audience is never cut short by it.
+    Text {
+        x: 2 * Edge.row;
+        y: root.picture-height + 48px;
+        width: parent.width - 4 * Edge.row;
+        height: 20px;
+        text: root.data.pending ? "" : root.data.line;
+        color: Theme.dim;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.data.pending: Bone {
+        x: 2 * Edge.row;
+        y: root.picture-height + 22px;
+        width: 140px;
+        height: 16px;
+    }
+    if root.data.pending: Bone {
+        x: 2 * Edge.row;
+        y: root.picture-height + 52px;
+        width: 180px;
+        height: 12px;
     }
     words := Text {
         visible: !root.data.pending;

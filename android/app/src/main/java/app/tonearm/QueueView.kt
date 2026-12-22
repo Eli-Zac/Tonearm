@@ -49,7 +49,7 @@ import kotlin.math.roundToInt
 // song playing, then what plays next, which can be dragged into a new
 // order. Keep the two alike.
 
-private val ROW = 60.dp
+internal val QUEUE_ROW = 60.dp
 
 /**
  * The queue as a full-screen sheet over Now playing, as Spotify's phone
@@ -140,7 +140,7 @@ private const val LEAD = 2
 
 /** A row of what is up next: a part's heading, a song at its [place] in
  *  the queue, or the one standing for Tonearm DJ's picks. */
-private sealed interface UpNext {
+internal sealed interface UpNext {
     data class Heading(val text: String) : UpNext
     data class Track(val place: Int, val song: Song) : UpNext
     data object Dj : UpNext
@@ -148,7 +148,7 @@ private sealed interface UpNext {
 
 /** What is to come after [index], each part under its heading. Another
  *  device's queue comes without [parts], and is all "Next up". */
-private fun upNextRows(songs: List<Song>, index: Int, parts: List<QueuePart>): List<UpNext> {
+internal fun upNextRows(songs: List<Song>, index: Int, parts: List<QueuePart>): List<UpNext> {
     val heads = parts.filter { it.start.toInt() > index }
         .ifEmpty { listOf(QueuePart("Next up", (index + 1).toUInt(), songs.size.toUInt())) }
     return heads.flatMap { part ->
@@ -251,7 +251,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     // A heading takes a row's room, so a held song steps past it as it
     // steps past a song.
     val upNext = upNextRows(songs, index, parts)
-    val rowPx = with(LocalDensity.current) { ROW.toPx() }
+    val rowPx = with(LocalDensity.current) { QUEUE_ROW.toPx() }
 
     Box(modifier) {
             LazyColumn(
@@ -290,7 +290,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 }
                 itemsIndexed(upNext) { i, row ->
                     if (row is UpNext.Heading) {
-                        Box(Modifier.rowShift(drag, i, rowPx).height(ROW), contentAlignment = Alignment.BottomStart) { SectionLabel(row.text) }
+                        Box(Modifier.rowShift(drag, i, rowPx).height(QUEUE_ROW), contentAlignment = Alignment.BottomStart) { SectionLabel(row.text) }
                         return@itemsIndexed
                     }
                     if (row is UpNext.Dj) {
@@ -357,13 +357,13 @@ private fun SectionLabel(text: String) {
 /** Tonearm DJ's picks: not shown, only that it is picking, and in what
  *  style. */
 @Composable
-private fun DjQueueRow(core: Core, modifier: Modifier) {
+internal fun DjQueueRow(core: Core, modifier: Modifier) {
     val row = remember { core.djRow() }
     ArtRow(
         row.title,
         row.line,
         art = { Art(row.cover, 48.dp, Tonearm.artShape(48.dp)) },
-        modifier = modifier.height(ROW).padding(start = 4.dp),
+        modifier = modifier.height(QUEUE_ROW).padding(start = 4.dp),
     ) {
         PillButton("Switch it up", small = true) { core.djSwitch() }
     }
@@ -373,7 +373,7 @@ private fun DjQueueRow(core: Core, modifier: Modifier) {
  *  tempo once analysed, and a handle to drag it by. The song playing has its title in the accent colour. The row being
  *  dragged is raised above the rest. */
 @Composable
-private fun QueueRow(
+internal fun QueueRow(
     core: Core,
     song: Song,
     tempo: SongTempo?,
@@ -393,7 +393,7 @@ private fun QueueRow(
         remember(song) { core.queueLine(song) },
         art = { PlayingArt(song.cover, 48.dp, Tonearm.artShape(48.dp), playing = current, width = if (wide) 85.dp else 48.dp) },
         modifier = modifier
-            .height(ROW)
+            .height(QUEUE_ROW)
             .raisedRow(lifted)
             .then(
                 if (onClick != null || onLongClick != null) {

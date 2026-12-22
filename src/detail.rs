@@ -76,9 +76,7 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
     }
 }
 
-/// A link that names an artist YouTube Music gave no page for, looked up
-/// by name when clicked (`App::open_browse`).
-pub(crate) const BY_NAME: &str = "artist-named:";
+pub(crate) use tonearm_core::now_panel::BY_NAME;
 
 /// The artists a subtitle links, in the order it names them: the item's
 /// own links, and any other name beside them in the artist part of the

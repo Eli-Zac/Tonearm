@@ -131,7 +131,7 @@ fn random_below(n: usize) -> usize {
 }
 
 impl Tonearm {
-    fn spotify_cookie(&self) -> String {
+    pub(crate) fn spotify_cookie(&self) -> String {
         self.service_settings.lock().unwrap().spotify_cookie.clone()
     }
 

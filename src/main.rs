@@ -5597,51 +5597,36 @@ impl App {
     }
 
     fn show_credits(self: &Rc<Self>, generation: u64, found: Option<now_panel::Credits>, item: &Item) {
-        let lines = match found {
-            Some(now_panel::Credits::People(people)) => return self.show_people(generation, &people, item),
-            Some(now_panel::Credits::Lines(lines)) => lines,
-            None => Vec::new(),
-        };
+        let lines = found.map(|credits| credits.lines(item)).unwrap_or_default();
         let rows: Vec<CreditData> = lines
-            .into_iter()
-            .map(|(role, names)| CreditData {
-                foot: role.contains("provided by"),
-                role: role.into(),
-                names: names.into(),
+            .iter()
+            .map(|line| CreditData {
+                role: line.role.as_str().into(),
+                names: line.names.as_str().into(),
+                person: line.person,
+                letter: line.names.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+                link: line.link.as_str().into(),
+                foot: line.foot,
                 ..Default::default()
             })
             .collect();
+        let people = lines.iter().filter(|line| line.person).count();
+        self.ui.set_credits_extra(people.saturating_sub(now_panel::CREDITS_SHOWN) as i32);
         self.ui.set_track_credits(ModelRc::new(VecModel::from(rows)));
+        if people > 0 {
+            self.load_credit_pictures(generation, lines);
+        }
     }
 
-    /// Spotify's credits as people on the card, each opening their page on
-    /// YouTube Music, with their picture from there (Spotify's credits send
-    /// stand-in textures, not the person). One of the song's own artists
-    /// opens the page the song links: another artist may share the name.
-    fn show_people(self: &Rc<Self>, generation: u64, people: &[tonearm_core::spotify::Credit], song: &Item) {
-        let page_of = |name: &str| now_panel::page_of(song, name);
-        let rows: Vec<CreditData> = people
-            .iter()
-            .map(|p| CreditData {
-                role: p.roles.join(" • ").into(),
-                names: p.name.as_str().into(),
-                person: true,
-                letter: p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
-                link: page_of(&p.name).unwrap_or_else(|| format!("{}{}", detail::BY_NAME, p.name)).into(),
-                ..Default::default()
-            })
-            .collect();
-        self.ui.set_credits_extra(rows.len().saturating_sub(now_panel::CREDITS_SHOWN) as i32);
-        self.ui.set_track_credits(ModelRc::new(VecModel::from(rows)));
-        let artists: Vec<(String, Option<String>)> = people.iter().map(|p| (p.name.clone(), page_of(&p.name))).collect();
+    fn load_credit_pictures(self: &Rc<Self>, generation: u64, lines: Vec<now_panel::CreditLine>) {
         let (client, latest) = (self.client.clone(), self.latest_pick.clone());
         self.api.run(move || {
-            for (index, (name, page)) in artists.iter().enumerate() {
+            for (index, line) in lines.iter().enumerate() {
                 // Another song's card is up: the rest are not wanted.
                 if latest.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                let Some(thumb) = tonearm_core::youtube_songs::artist_picture(&client, name, page.as_deref()) else { continue };
+                let Some(thumb) = line.picture(&client) else { continue };
                 on_ui(move |app| {
                     let target = Target::Credit { generation, index };
                     if let Some(image) = app.thumb(&thumb, CREDIT_PICTURE, target) {

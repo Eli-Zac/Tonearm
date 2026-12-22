@@ -7,26 +7,22 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -34,9 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -54,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -93,6 +86,7 @@ fun NowPlayingScreen(
     onSave: () -> Unit,
     /** An artist's name tapped: their page. */
     onOpenArtist: (id: String, name: String) -> Unit,
+    onFollow: (channelId: String, follow: Boolean, name: String) -> Unit,
     /** Swiped off the bottom: already gone, so no closing slide after. */
     onSwipedAway: () -> Unit = {},
     /** Whether it is meant to be showing: opened again, it comes back
@@ -157,63 +151,18 @@ fun NowPlayingScreen(
         VideoScreen.lyrics = (lyrics as? LyricsState.Found)?.lyrics
         VideoScreen.time = time
     }
-    // Swiped down, the screen follows the finger. Let go past a quarter of
-    // the way, or with a downward flick, it slides the rest of the way off;
-    // otherwise it springs back.
-    // Never above the top: a swipe up has nothing to show, and a flick up
-    // used to send the spring back past the top and bounce off it.
-    val pulled = remember { Animatable(0f).apply { updateBounds(lowerBound = 0f) } }
-    val scope = rememberCoroutineScope()
-    var height by remember { mutableIntStateOf(0) }
-    val flick = with(LocalDensity.current) { 1000.dp.toPx() }
-    // Once it is going, the swipe's catcher goes too: it stays the size
-    // of the screen while the page slides off, and would take the taps
-    // meant for the mini-player under it.
-    var closing by remember { mutableStateOf(false) }
-    LaunchedEffect(open) {
-        if (open) {
-            closing = false
-            pulled.snapTo(0f)
-        }
-    }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .onSizeChanged { height = it.height }
-            // Before the layer moves, so the finger is measured on the
-            // screen, not on the sliding page.
-            .then(if (closing) Modifier else Modifier.pointerInput(Unit) {
-                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                val settle = {
-                    val speed = tracker.calculateVelocity().y
-                    tracker.resetTracking()
-                    scope.launch {
-                        if (pulled.value > height / 4f || speed > flick) {
-                            closing = true
-                            pulled.animateTo(height.toFloat(), tween(220, easing = FastOutSlowInEasing), speed)
-                            onSwipedAway()
-                            onClose()
-                        } else {
-                            pulled.animateTo(0f, spring(stiffness = 600f), speed)
-                        }
-                    }
-                }
-                detectVerticalDragGestures(
-                    onDragEnd = { settle() },
-                    onDragCancel = { settle() },
-                ) { change, amount ->
-                    tracker.addPosition(change.uptimeMillis, change.position)
-                    scope.launch { pulled.snapTo((pulled.value + amount).coerceAtLeast(0f)) }
-                }
-            })
-            .graphicsLayer { translationY = pulled.value }
-            .background(Tonearm.bg),
-    ) {
-        // The desktop's expanded Now playing background, flowing.
-        FlowingBackdrop(cover, Modifier.fillMaxSize())
-        Column(
-            Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+    val coverT by animateFloatAsState(if (panel == Panel.Cover) 1f else 0f, tween(220, easing = panelEasing))
+    DragToClose(open, onClose = { onSwipedAway(); onClose() }) {
+        PlayerPage(
+            cover, open,
+            scrolls = panel == Panel.Cover,
+            under = {
+                NowCards(
+                    core, now, playing, onQueue, onOpenArtist, onFollow,
+                    onMenu = { onMenu(it.asItem()) },
+                    Modifier.graphicsLayer { alpha = coverT },
+                )
+            },
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -271,7 +220,6 @@ fun NowPlayingScreen(
             // each time it comes back.
             // Each view fades in and rises into place as the desktop's panel
             // views do: 220 ms, coming up 16 dp.
-            val coverT by animateFloatAsState(if (panel == Panel.Cover) 1f else 0f, tween(220, easing = panelEasing))
             val lyricsT by animateFloatAsState(if (panel == Panel.Lyrics) 1f else 0f, tween(220, easing = panelEasing))
             val rise = with(LocalDensity.current) { 16.dp.toPx() }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -395,7 +343,7 @@ fun NowPlayingScreen(
                     })
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             // The name, with Add to playlist beside it as on the desktop: a
             // tick once the song is liked or in a playlist.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -447,36 +395,39 @@ fun NowPlayingScreen(
                     delay(1000)
                 }
             }
-            Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
-                if (now.party.isNotEmpty()) {
-                    // A remote's "Playing on …", with the count after it.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Title(now.party, size = 13.sp, color = Tonearm.accent, modifier = Modifier.weight(1f, fill = false))
-                        if (plays > 0) Dim(" • " + if (plays == 1L) "1 scrobble" else "$plays scrobbles", 13.sp)
-                    }
-                } else {
-                    var lastPlays by remember { mutableStateOf(0L) }
-                    if (plays >= 0) lastPlays = plays
-                    androidx.compose.animation.AnimatedVisibility(
-                        plays >= 0,
-                        enter = androidx.compose.animation.fadeIn(tween(400)),
-                        exit = androidx.compose.animation.fadeOut(tween(250)),
-                    ) {
-                        Dim(
-                            when (lastPlays) {
-                                0L -> "No scrobbles on Last.fm yet"
-                                1L -> "1 scrobble on Last.fm"
-                                else -> "$lastPlays scrobbles on Last.fm"
-                            },
-                            13.sp,
-                        )
+            Row(Modifier.fillMaxWidth().height(22.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (now.party.isNotEmpty()) {
+                        // A remote's "Playing on …", with the count after it.
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Title(now.party, size = 13.sp, color = Tonearm.accent, modifier = Modifier.weight(1f, fill = false))
+                            if (plays > 0) Dim(" • " + if (plays == 1L) "1 scrobble" else "$plays scrobbles", 13.sp)
+                        }
+                    } else {
+                        var lastPlays by remember { mutableStateOf(0L) }
+                        if (plays >= 0) lastPlays = plays
+                        androidx.compose.animation.AnimatedVisibility(
+                            plays >= 0,
+                            enter = androidx.compose.animation.fadeIn(tween(400)),
+                            exit = androidx.compose.animation.fadeOut(tween(250)),
+                        ) {
+                            Dim(
+                                when (lastPlays) {
+                                    0L -> "No scrobbles on Last.fm yet"
+                                    1L -> "1 scrobble on Last.fm"
+                                    else -> "$lastPlays scrobbles on Last.fm"
+                                },
+                                13.sp,
+                            )
+                        }
                     }
                 }
+                TempoKey(rememberTempo(core, now.id))
             }
             SeekBar(now, controller)
-            Spacer(Modifier.height(18.dp))
-            Controls(now, controller, core)
             Spacer(Modifier.height(10.dp))
+            Controls(now, controller, core)
+            Spacer(Modifier.height(8.dp))
             // The panels: lyrics on the left, the queue on the right. Lit
             // while shown; lyrics dim when the song has none. A mix's rating
             // takes the same 48 dp, so nothing above or below moves.
@@ -524,6 +475,64 @@ fun NowPlayingScreen(
             }
             }
             Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+/**
+ * The [player] fills the screen down to the system's own bar. The page
+ * scrolls up to what is [under] it, whose top shows behind that bar, or in
+ * [PEEK] on a phone with none.
+ */
+@Composable
+private fun PlayerPage(
+    cover: String?,
+    open: Boolean,
+    scrolls: Boolean,
+    under: @Composable () -> Unit,
+    player: @Composable ColumnScope.() -> Unit,
+) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(open) { if (open) scroll.scrollTo(0) }
+    LaunchedEffect(scrolls) { if (!scrolls) scroll.animateScrollTo(0) }
+    val bars = WindowInsets.systemBars
+    val sides = Modifier.windowInsetsPadding(bars.only(WindowInsetsSides.Horizontal)).padding(horizontal = 24.dp)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Tonearm.bg)) {
+        val page = maxHeight - maxOf(bars.asPaddingValues().calculateBottomPadding(), PEEK)
+        // The desktop's expanded Now playing background, flowing.
+        FlowingBackdrop(cover, Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = scrolls)) {
+            Column(
+                Modifier.fillMaxWidth().height(page).windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                content = player,
+            )
+            Box(sides.windowInsetsPadding(bars.only(WindowInsetsSides.Bottom)).padding(bottom = 24.dp)) { under() }
+        }
+    }
+}
+
+private val PEEK = 14.dp
+
+/** The song's tempo and key, once known, across from its scrobbles. */
+@Composable
+private fun TempoKey(tempo: uniffi.tonearm_android.SongTempo?) {
+    // Kept while it fades out.
+    var shown by remember { mutableStateOf(tempo) }
+    if (tempo != null) shown = tempo
+    androidx.compose.animation.AnimatedVisibility(
+        tempo != null,
+        enter = androidx.compose.animation.fadeIn(tween(400)),
+        exit = androidx.compose.animation.fadeOut(tween(250)),
+    ) {
+        Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            shown?.let {
+                if (it.bpm.isNotEmpty()) Dim("${it.bpm} BPM", 13.sp)
+                if (it.key.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    KeyChip(it.key, it.keyColor)
+                }
+            }
         }
     }
 }

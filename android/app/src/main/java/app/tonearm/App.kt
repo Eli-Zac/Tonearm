@@ -822,6 +822,7 @@ fun App(core: Core, controller: MediaController?) {
                     saved = liked == true || listed,
                     onSave = { SaveTo.open = core.nowPlaying()?.takeIf { it.videoId == now.id }?.asItem() },
                     onOpenArtist = { id, name -> host.open(id, name) },
+                    onFollow = actions::follow,
                     onSwipedAway = { swipedAway = true },
                     open = nowPlayingOpen,
                     rateMix = rateMix != null,

@@ -30,6 +30,7 @@ mod live_dj;
 mod lyrics;
 mod mix;
 mod menu;
+mod now_panel;
 mod pages;
 mod party;
 mod playing;
@@ -498,12 +499,14 @@ impl Tonearm {
         // the session is Tonearm's alone and may be rotated.
         let _ = store::save(OWN_SESSION, "1");
         self.liked.lock().unwrap().clear();
+        tonearm_core::now_panel::forget_artists();
         Ok(true)
     }
 
     pub fn sign_out(&self) {
         *self.account.lock().unwrap() = None;
         self.liked.lock().unwrap().clear();
+        tonearm_core::now_panel::forget_artists();
         // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
         store::clear("session");
@@ -592,6 +595,12 @@ impl Tonearm {
         if tonearm_core::dj::is_dj(&id) {
             return Ok(pages::page(&tonearm_core::dj::page(&id)?));
         }
+        // An artist known only by name, as a song's credits have them.
+        let id = match id.strip_prefix(tonearm_core::now_panel::BY_NAME) {
+            Some(name) => tonearm_core::youtube_songs::artist_named(&self.client, name)
+                .ok_or_else(|| format!("Couldn't find {name} on YouTube Music"))?,
+            None => id,
+        };
         // With an artist's next release, and its own page.
         let page = tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?;
         // What Quick access and the history kept of this page takes its
@@ -1127,6 +1136,7 @@ impl Tonearm {
     /// Follows an artist, or stops. Gives what to tell the user.
     pub fn follow(&self, channel_id: String, follow: bool, name: String) -> Result<String, TonearmError> {
         self.client.subscribe(&channel_id, follow)?;
+        tonearm_core::now_panel::followed(&channel_id, follow);
         Ok(if follow { format!("Following {name}") } else { format!("Stopped following {name}") })
     }
 
@@ -2052,8 +2062,8 @@ impl Tonearm {
     /// cache, so it starts at once and plays on through a dropped
     /// connection, and the one after it given its stream link. With the
     /// cache off, the next song gets its link only. The next song's lyrics
-    /// are found too, with their translation, and its Last.fm play count, so
-    /// they show as it starts.
+    /// are found too, with their translation, its Last.fm play count, and
+    /// what the cards under the player show, so they are there as it starts.
     fn ready_next(self: &Arc<Self>) {
         let (playing, next, after) = {
             let queue = self.queue.lock().unwrap();
@@ -2072,6 +2082,7 @@ impl Tonearm {
         let resolver = self.resolver.clone();
         if let Some(song) = next.as_deref().and_then(|id| self.queue.lock().unwrap().items().iter().find(|s| s.video_id == id).cloned()) {
             self.services.send(tonearm_core::services::Event::Next(playing::service_track(&song, 0.0, 0.0)));
+            self.ready_panel(&song);
             // Not a video's: lining those up fetches the video and its song whole.
             if !song.is_video {
                 let me = self.clone();
