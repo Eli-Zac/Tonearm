@@ -289,8 +289,29 @@ private const val RIPPLE_MS = 800f
 private fun rippleDelay(rel: Int): Float =
     if (rel < 0) 0f else 50f + 1050f * (1f - (1f / 1.05f).pow(rel))
 
-/** How far a row still sits from its place, from the moves under way. */
-private fun shiftOf(line: Int, moves: List<Move>, now: Long): Float {
+/** A frame clock for [moves], letting go of each once it has settled. */
+@Composable
+private fun rememberRippleClock(moves: MutableList<Move>): LongState {
+    val clock = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(moves) {
+        while (true) {
+            withFrameNanos { frame ->
+                clock.longValue = frame
+                // The last row starts at most 1.15 s late.
+                if (moves.isNotEmpty() && frame - moves.first().at > 2_100_000_000L) moves.removeAt(0)
+            }
+        }
+    }
+    return clock
+}
+
+/**
+ * How far a row still sits from its place, from the moves under way. With
+ * none it leaves the clock unread, or every row would work it out each frame.
+ */
+private fun shiftOf(line: Int, moves: List<Move>, clock: LongState): Float {
+    if (moves.isEmpty()) return 0f
+    val now = clock.longValue
     var shift = 0f
     for (move in moves) {
         val rel = if (move.delta < 0f) move.sung - line else line - move.sung
@@ -324,18 +345,9 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
         else -> -1
     }
 
-    // A frame clock for the ripple, and the moves still rippling.
-    val clock = remember { mutableLongStateOf(0L) }
+    // The moves still rippling, and their clock.
     val moves = remember(lyrics) { mutableStateListOf<Move>() }
-    LaunchedEffect(Unit) {
-        while (true) {
-            withFrameNanos { frame ->
-                clock.longValue = frame
-                // The last row starts at most 1.15 s late.
-                if (moves.isNotEmpty() && frame - moves.first().at > 2_100_000_000L) moves.removeAt(0)
-            }
-        }
-    }
+    val clock = rememberRippleClock(moves)
 
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -404,7 +416,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
         ) {
             itemsIndexed(rows) { index, row ->
                 val ripple = Modifier.graphicsLayer {
-                    translationY = shiftOf(row.line, moves, clock.longValue)
+                    translationY = shiftOf(row.line, moves, clock)
                 }
                 when (row) {
                     is LyricRow.Gap -> Interlude(row, index == gap, time, ripple)
@@ -438,7 +450,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
                 }
             }
             item {
-                Box(Modifier.graphicsLayer { translationY = shiftOf(lyrics.lines.size, moves, clock.longValue) }) {
+                Box(Modifier.graphicsLayer { translationY = shiftOf(lyrics.lines.size, moves, clock) }) {
                     Credit(lyrics.source)
                 }
             }
@@ -795,16 +807,8 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, on
     val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
     val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
     // The same ripple as the full lyrics, as the window moves line to line.
-    val clock = remember { mutableLongStateOf(0L) }
     val moves = remember(lyrics) { mutableStateListOf<Move>() }
-    LaunchedEffect(Unit) {
-        while (true) {
-            withFrameNanos { frame ->
-                clock.longValue = frame
-                if (moves.isNotEmpty() && frame - moves.first().at > 2_100_000_000L) moves.removeAt(0)
-            }
-        }
-    }
+    val clock = rememberRippleClock(moves)
     var shown by remember(lyrics) { mutableIntStateOf(current) }
     // Felt as each line rides up, while the lines show (not under the
     // full lyrics, which have their own).
@@ -853,7 +857,7 @@ fun LyricsPreview(lyrics: Lyrics, time: LongState, height: Dp, felt: Boolean, on
                             heights[i] = it.size.height
                         }
                         .graphicsLayer {
-                            translationY = shiftOf(i, moves, clock.longValue)
+                            translationY = shiftOf(i, moves, clock)
                             // Lines fade out as they reach the bottom; the
                             // sung one stays whole.
                             val bottom = (tops[i] ?: 0) - (tops[current] ?: 0) + (heights[i] ?: 0)
@@ -890,16 +894,8 @@ fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Mo
     val current by remember(lyrics) { derivedStateOf { singing.coerceAtLeast(0) } }
     val tops = remember(lyrics) { mutableStateMapOf<Int, Int>() }
     val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
-    val clock = remember { mutableLongStateOf(0L) }
     val moves = remember(lyrics) { mutableStateListOf<Move>() }
-    LaunchedEffect(Unit) {
-        while (true) {
-            withFrameNanos { frame ->
-                clock.longValue = frame
-                if (moves.isNotEmpty() && frame - moves.first().at > 2_100_000_000L) moves.removeAt(0)
-            }
-        }
-    }
+    val clock = rememberRippleClock(moves)
     var shown by remember(lyrics) { mutableIntStateOf(current) }
     if (shown != current) {
         val delta = ((tops[current] ?: 0) - (tops[shown] ?: 0)).toFloat()
@@ -954,7 +950,7 @@ fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Mo
                             tops[i] = it.positionInParent().y.toInt()
                             heights[i] = it.size.height
                         }
-                        .graphicsLayer { translationY = shiftOf(i, moves, clock.longValue) },
+                        .graphicsLayer { translationY = shiftOf(i, moves, clock) },
                 ) {
                     if (sung && line.syllables.isNotEmpty()) {
                         Words(line.syllables, 2, size, active = true, time = time)

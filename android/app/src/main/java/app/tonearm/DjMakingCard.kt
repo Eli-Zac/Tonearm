@@ -8,10 +8,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -332,8 +328,11 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
     }
 
     // The deck, each frame: the record turns at its speed, the arm eases
-    // to how much is done, plus any nudge an egg gives it.
-    LaunchedEffect(Unit) {
+    // to how much is done, plus any nudge an egg gives it. Now playing
+    // covers the card, which would redraw the whole screen for no one.
+    val covered = VideoScreen.open
+    LaunchedEffect(covered) {
+        if (covered) return@LaunchedEffect
         var last = 0L
         while (true) {
             withFrameNanos { now ->
@@ -508,9 +507,15 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
         wake.trySend(Unit)
     }
 
-    val clock = rememberInfiniteTransition(label = "dj-making")
     // Tonearm Radio's glows drift across and back, 9 s each way.
-    val drift by clock.animateFloat(0f, 1f, infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "drift")
+    val drift = remember { Animatable(0f) }
+    LaunchedEffect(covered) {
+        if (covered || still) return@LaunchedEffect
+        while (true) {
+            drift.animateTo(1f, tween(9000, easing = FastOutSlowInEasing))
+            drift.animateTo(0f, tween(9000, easing = FastOutSlowInEasing))
+        }
+    }
 
     // 0 as the card, 1 as the strip.
     val shrink by animateFloatAsState(
@@ -533,9 +538,9 @@ fun DjMakingCard(@Suppress("UNUSED_PARAMETER") first: String, strip: Boolean = f
             .pointerInput(Unit) { detectTapGestures(onTap = { poke() }) }
             .drawBehind {
                 drawRect(Color(0xFF3D0C1C))
-                val a = Offset(size.width * (0.15f + 0.5f * drift), size.height * 1.1f)
+                val a = Offset(size.width * (0.15f + 0.5f * drift.value), size.height * 1.1f)
                 drawCircle(Brush.radialGradient(listOf(Color(0x99FF7A4F), Color.Transparent), a, size.width * 0.55f), size.width * 0.55f, a)
-                val b = Offset(size.width * (0.95f - 0.45f * drift), -size.height * 0.2f)
+                val b = Offset(size.width * (0.95f - 0.45f * drift.value), -size.height * 0.2f)
                 drawCircle(Brush.radialGradient(listOf(Color(0x66FFC46B), Color.Transparent), b, size.width * 0.4f), size.width * 0.4f, b)
             },
     ) {
