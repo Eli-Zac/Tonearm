@@ -37,6 +37,19 @@ pub enum Miss {
     Failed(String),
 }
 
+impl Miss {
+    /// What to tell the listener. Each client's own answer is in the log.
+    pub fn in_words(&self) -> &'static str {
+        match self {
+            Miss::Network(_) => "Can't reach YouTube. Check your internet connection.",
+            Miss::Unsupported(why) if why.contains("confirm your age") => "YouTube has an age limit on this song, so it can't play here.",
+            Miss::Unsupported(why) if why.contains("LOGIN_REQUIRED") => "YouTube wants a sign in for this song. Check you're signed in to YouTube Music.",
+            Miss::Unsupported(why) if why.contains("UNPLAYABLE") || why.contains("ERROR") => "This song isn't available on YouTube.",
+            Miss::Unsupported(_) | Miss::Failed(_) => "YouTube didn't send this song. Try again in a moment.",
+        }
+    }
+}
+
 impl std::fmt::Display for Miss {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -821,6 +834,17 @@ mod tests {
             Err(Miss::Unsupported(why)) => assert!(why.contains("LOGIN_REQUIRED"), "{why}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_refusal_is_told_in_plain_words() {
+        let words = |status: &str, reason: &str| {
+            let response = json!({ "playabilityStatus": { "status": status, "reason": reason } });
+            pick(&response, Want::Audio).err().unwrap().in_words()
+        };
+        assert!(words("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot").contains("signed in"));
+        assert!(words("LOGIN_REQUIRED", "Sign in to confirm your age").contains("age limit"));
+        assert!(words("UNPLAYABLE", "Video unavailable").contains("isn't available"));
     }
 
     #[test]

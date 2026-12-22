@@ -270,7 +270,7 @@ impl Resolver for Native {
     fn resolve(&self, video_id: &str) -> Result<Stream, String> {
         match self.attempt(video_id, Want::Audio) {
             Ok(stream) => Ok(stream),
-            Err(miss) => Err(format!("Cannot play this track: {miss}")),
+            Err(miss) => Err(miss.in_words().to_string()),
         }
     }
 
