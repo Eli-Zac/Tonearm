@@ -109,15 +109,15 @@ impl Tonearm {
         }
     }
 
-    fn keep_playing_from(&self, from: Option<PlayingFrom>) {
+    pub(crate) fn keep_playing_from(&self, from: Option<PlayingFrom>) {
         // A new list: nothing of it came from a radio yet.
         self.topped.lock().unwrap().clear();
         from.clone().map(line).unwrap_or_default().save();
         *self.from.lock().unwrap() = from;
     }
+}
 
-    /// The line saved with the queue last time.
-    pub(crate) fn load_playing_from(&self) {
-        *self.from.lock().unwrap() = shown(Line::load());
-    }
+/// The line saved with the queue last time.
+pub(crate) fn saved() -> Option<PlayingFrom> {
+    shown(Line::load())
 }

@@ -11,7 +11,7 @@
 //! another device, a TV), so that song takes the player instead, from its
 //! start, with its radio after it.
 
-use crate::{song, Song, Tonearm};
+use crate::{playing_from, song, Song, Tonearm};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -50,9 +50,10 @@ impl Tonearm {
     /// Puts back the queue saved last time, paused at its place.
     pub(crate) fn restore(&self) {
         let Some(saved) = Session::load() else { return };
+        // Read first, as `apply_session` clears the saved line too.
+        let from = playing_from::saved();
         self.apply_session(saved);
-        // The line saved with it, which `apply_session` clears.
-        self.load_playing_from();
+        self.keep_playing_from(from);
     }
 
     /// Puts a session in the queue, paused at its place, in place of what
