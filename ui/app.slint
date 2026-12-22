@@ -843,12 +843,15 @@ component RollChar inherits Rectangle {
 }
 
 // One thing the status line says: words, a percentage (-1 for none) and what
-// follows it. `led` once something is before it, for the dot between.
+// follows it. `led` once something is before it, for the dot between. `out`
+// and `dot-out` as they fade away, before the line closes up.
 export struct StatusPart {
     text: string,
     percent: int,
     tail: string,
     led: bool,
+    out: bool,
+    dot-out: bool,
 }
 
 // One wheel of a number that turns as an odometer's does, at `turns` steps
@@ -915,6 +918,8 @@ global StatusLight {
 // it slides as it comes, goes or changes size.
 component Unfolding inherits Rectangle {
     in property <length> content;
+    // Fades it away with its room kept.
+    in property <bool> out;
     // Even pixels, so a centred row rests on whole ones.
     out property <length> grown: ceil(root.content / 2phx) * 2phx;
     animate grown { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -923,7 +928,7 @@ component Unfolding inherits Rectangle {
     preferred-width: root.grown;
     min-width: 0px;
     clip: true;
-    opacity: root.content > 0px ? 1 : 0;
+    opacity: root.content > 0px && !root.out ? 1 : 0;
     animate opacity { duration: 200ms; }
 }
 
@@ -969,34 +974,16 @@ component StatusWords inherits HorizontalLayout {
     }
 }
 
-// A part's place on the status line. New words fade in over the old ones
-// while the room slides to fit; a percentage alone turns where it is.
+// A part's place on the status line.
 component StatusPlace inherits HorizontalLayout {
     in property <StatusPart> part;
     in property <length> light;
     in property <length> reach;
     in property <float> glow;
-    // The words out and the ones before them, taking turns.
-    property <StatusPart> one: { percent: -1 };
-    property <StatusPart> two: { percent: -1 };
-    property <bool> on-two;
-    property <StatusPart> now: root.on-two ? root.two : root.one;
-    function take() {
-        // New words go to the place that is out of sight.
-        if root.part.text != root.now.text || root.part.tail != root.now.tail {
-            root.on-two = !root.on-two;
-        }
-        if root.on-two {
-            root.two = root.part;
-        } else {
-            root.one = root.part;
-        }
-    }
-    init => { root.take(); }
-    changed part => { root.take(); }
     spacing: 0px;
     Unfolding {
         content: root.part.led ? dot.preferred-width + 10px : 0px;
+        out: root.part.dot-out;
         dot := Bullet {
             x: 5px;
             height: parent.height;
@@ -1005,28 +992,16 @@ component StatusPlace inherits HorizontalLayout {
         }
     }
     Unfolding {
-        content: root.on-two ? second.preferred-width : first.preferred-width;
-        first := StatusWords {
+        content: words.preferred-width;
+        out: root.part.out;
+        words := StatusWords {
             x: 0;
             width: self.preferred-width - parent.squeezed;
             height: parent.height;
-            part: root.one;
+            part: root.part;
             light: root.light - parent.x;
             reach: root.reach;
             glow: root.glow;
-            opacity: root.on-two ? 0 : 1;
-            animate opacity { duration: 200ms; }
-        }
-        second := StatusWords {
-            x: 0;
-            width: self.preferred-width - parent.squeezed;
-            height: parent.height;
-            part: root.two;
-            light: root.light - parent.x;
-            reach: root.reach;
-            glow: root.glow;
-            opacity: root.on-two ? 1 : 0;
-            animate opacity { duration: 200ms; }
         }
     }
 }
@@ -11949,7 +11924,9 @@ export component AppWindow inherits Window {
     in property <[string]> mix-heard-key;
     in property <bool> mix-heard-key-up;
     in property <bool> mix-heard-on;
+    in property <bool> mix-heard-out;
     in property <bool> play-status-downloaded;
+    in property <bool> play-status-downloaded-out;
     in property <bool> play-status-busy;
     in property <[StatusPart]> play-status-parts;
     // Developer options' part of it, after the tempo while Mixing.
@@ -19647,6 +19624,7 @@ export component AppWindow inherits Window {
             transform-rotation: 0.01deg;
             Unfolding {
                 content: root.play-status-downloaded ? saved-mark.width + 5px : 0px;
+                out: root.play-status-downloaded-out;
                 saved-mark := IconBeside {
                     x: 0;
                     height: parent.height;
@@ -19665,14 +19643,14 @@ export component AppWindow inherits Window {
             tempo := Unfolding {
                 property <color> tint: StatusLight.at(self.x + self.width / 2 - status-line.light, status-line.reach, status-line.glow);
                 content: root.mix-heard-on ? heard.preferred-width : 0px;
+                out: root.mix-heard-out;
                 heard := HorizontalLayout {
                     x: 0;
                     width: self.preferred-width;
                     height: parent.height;
                     spacing: 0px;
-                    Rectangle { width: 5px; }
-                    Bullet { font-size: 12px; color: tempo.tint; }
-                    Rectangle { width: 5px; }
+                    // A space, as wide as the font's.
+                    Rectangle { width: 3px; }
                     if root.mix-heard-digits >= 3: OdoDigit { turns: root.mix-heard-tenths / 1000; tint: tempo.tint; }
                     if root.mix-heard-digits >= 2: OdoDigit { turns: root.mix-heard-tenths / 100; tint: tempo.tint; }
                     OdoDigit { turns: root.mix-heard-tenths / 10; tint: tempo.tint; }
@@ -19691,7 +19669,7 @@ export component AppWindow inherits Window {
                         color: tempo.tint;
                         vertical-alignment: center;
                     }
-                    Rectangle { width: 6px; }
+                    Rectangle { width: 3px; }
                     for c in root.mix-heard-key: RollChar { char: c; up: root.mix-heard-key-up; font-weight: 500; tint: tempo.tint; }
                 }
             }

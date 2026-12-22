@@ -4,6 +4,7 @@
 
 use crate::{App, DevSwitch, StatusPart};
 use slint::{Model, ModelRc, VecModel};
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tonearm_core::{play_status, settings};
@@ -13,6 +14,8 @@ const EVERY: Duration = Duration::from_millis(250);
 /// How long new words must last before they show: a song found at once
 /// doesn't flash Buffering.
 const HOLD: Duration = Duration::from_millis(200);
+/// How long what leaves takes to fade where it is, before the line closes up.
+const FADE_OUT: Duration = Duration::from_millis(210);
 /// The places on the line, and after it for Developer options' part: the
 /// last one takes what is over.
 const PLACES: usize = 4;
@@ -24,9 +27,35 @@ pub(crate) struct PlayStatus {
     /// The last reading, and since when it has said so.
     last: (String, String),
     since: Option<Instant>,
-    mixing: bool,
     /// A percentage is on its way up, and is read on every tick.
     pub(crate) counting: bool,
+    /// Something is fading away, and what comes after it waits.
+    leaving: bool,
+}
+
+/// What the line is to show.
+struct Shown {
+    /// The download mark a song downloaded by hand gets rather than the
+    /// word, as on the phone.
+    marked: bool,
+    places: Vec<StatusPart>,
+    /// Whether the tempo and key follow Mixing.
+    tempo: bool,
+    busy: bool,
+}
+
+impl Shown {
+    fn new(line: &str, details: &str, tempo: bool) -> Self {
+        let rest = line.strip_prefix("Downloaded");
+        let line = if tempo { "Mixing:" } else { rest.map_or(line, |r| r.trim_start_matches(" • ")) };
+        let mut places = places(line, PLACES);
+        places.extend(self::places(details, DETAIL_PLACES));
+        let mut led = false;
+        for place in places.iter_mut().filter(|p| says_something(p)) {
+            place.led = std::mem::replace(&mut led, true);
+        }
+        Shown { marked: rest.is_some(), places, tempo, busy: play_status::is_busy(line) || play_status::is_busy(details) }
+    }
 }
 
 impl App {
@@ -74,18 +103,12 @@ impl App {
         heard.shown(self.outgoing.borrow().as_ref()?.songs)
     }
 
-    /// Keeps the tempo and key beside Mixing up with the mix, each
-    /// character in its own slot so it rolls on its own.
-    fn tick_mix_heard(&self) {
+    /// Keeps the tempo and key after Mixing up with the mix, each character
+    /// in its own slot so it rolls on its own. False with no reading.
+    fn tick_mix_heard(&self) -> bool {
         let ui = &self.ui;
-        let mixing = self.play_status.borrow().mixing;
-        // A moment with no reading keeps the last: the line says Mixing
-        // until the mix ends, and this with it.
-        let Some((bpm, key)) = self.mix_heard_now() else {
-            ui.set_mix_heard_on(ui.get_mix_heard_on() && mixing);
-            return;
-        };
-        let Ok(tempo) = bpm.parse::<f32>() else { return };
+        let Some((bpm, key)) = self.mix_heard_now() else { return false };
+        let Ok(tempo) = bpm.parse::<f32>() else { return false };
         ui.set_mix_heard_tenths((tempo * 10.0).round() as i32);
         ui.set_mix_heard_digits((tempo as i32).to_string().len() as i32);
         let number = |s: &str| s.trim_end_matches(['A', 'B']).parse::<i32>().unwrap_or(0);
@@ -112,14 +135,14 @@ impl App {
             Some(_) => {}
             None => ui.set_mix_heard_key(model(&key)),
         }
-        ui.set_mix_heard_on(mixing);
+        true
     }
 
     /// Brings the line up to date, a few times a second, from the tick.
-    pub(crate) fn tick_play_status(&self) {
-        self.tick_mix_heard();
+    pub(crate) fn tick_play_status(self: &Rc<Self>) {
+        let heard = self.tick_mix_heard();
         let mut s = self.play_status.borrow_mut();
-        if !s.counting && s.checked.is_some_and(|at| at.elapsed() < EVERY) {
+        if s.leaving || !s.counting && s.checked.is_some_and(|at| at.elapsed() < EVERY) {
             return;
         }
         let at = Instant::now();
@@ -129,55 +152,93 @@ impl App {
             s.since = Some(at);
         }
         s.counting = play_status::is_busy(&details);
-        if s.since.is_none_or(|since| at - since >= HOLD) {
-            show(&self.ui, &line, &details);
-            s.mixing = line == "Mixing";
-        }
+        let shown = s.since.is_none_or(|since| at - since >= HOLD).then(|| {
+            // With its tempo in the same go, so the line slides once. A
+            // moment with no reading keeps the last.
+            let tempo = line == "Mixing" && (heard || self.ui.get_mix_heard_on());
+            Shown::new(&line, &details, tempo)
+        });
         s.last = (line, details);
+        drop(s);
+        let Some(shown) = shown else { return };
+        if !fade_away(&self.ui, &shown) {
+            show(&self.ui, shown);
+            return;
+        }
+        self.play_status.borrow_mut().leaving = true;
+        let app = Rc::downgrade(self);
+        slint::Timer::single_shot(FADE_OUT, move || {
+            let Some(app) = app.upgrade() else { return };
+            app.play_status.borrow_mut().leaving = false;
+            show(&app.ui, shown);
+        });
     }
 }
 
-/// Puts `words` in their places: what each says is set where it is, so the
-/// rest stay as they are.
-fn fill(model: ModelRc<StatusPart>, words: &str, places: usize, led: &mut bool) -> Option<ModelRc<StatusPart>> {
-    let blank = StatusPart { percent: -1, ..Default::default() };
-    // Empty at first, for the words to come into.
-    if model.row_count() != places {
-        return Some(ModelRc::new(VecModel::from(vec![blank; places])));
-    }
-    let mut things = words.splitn(places, " • ").filter(|s| !s.is_empty());
-    for row in 0..places {
-        let mut place = blank.clone();
-        if let Some(thing) = things.next() {
-            place.led = std::mem::replace(led, true);
-            match play_status::parts(thing).as_slice() {
-                [part, tail @ ..] if tail.len() < 2 && part.percent.is_some() => {
-                    place.text = part.text.as_str().into();
-                    place.percent = part.percent.map_or(-1, |n| n as i32);
-                    place.tail = tail.first().map_or("", |t| t.text.as_str()).into();
-                }
-                _ => place.text = thing.into(),
-            }
+fn says_something(place: &StatusPart) -> bool {
+    place.percent >= 0 || !place.text.is_empty()
+}
+
+/// `words` in `count` places, the ones over left empty.
+fn places(words: &str, count: usize) -> Vec<StatusPart> {
+    let things = words.splitn(count, " • ").filter(|s| !s.is_empty());
+    let mut places: Vec<_> = things
+        .map(|thing| match play_status::parts(thing).as_slice() {
+            [part, tail @ ..] if tail.len() < 2 && part.percent.is_some() => StatusPart {
+                text: part.text.as_str().into(),
+                percent: part.percent.map_or(-1, |n| n as i32),
+                tail: tail.first().map_or("", |t| t.text.as_str()).into(),
+                ..Default::default()
+            },
+            _ => StatusPart { text: thing.into(), percent: -1, ..Default::default() },
+        })
+        .collect();
+    places.resize(count, StatusPart { percent: -1, ..Default::default() });
+    places
+}
+
+/// Every place on the line, by its model and row.
+fn rows(ui: &crate::AppWindow) -> Vec<(ModelRc<StatusPart>, usize)> {
+    let models = [(ui.get_play_status_parts(), PLACES), (ui.get_play_status_details(), DETAIL_PLACES)];
+    models.into_iter().flat_map(|(model, count)| (0..count).map(move |row| (model.clone(), row))).collect()
+}
+
+/// Starts what `next` doesn't keep fading where it is; false when it keeps
+/// everything. A percentage that moves is kept: it turns in place.
+fn fade_away(ui: &crate::AppWindow, next: &Shown) -> bool {
+    ui.set_play_status_downloaded_out(ui.get_play_status_downloaded() && !next.marked);
+    ui.set_mix_heard_out(ui.get_mix_heard_on() && !next.tempo);
+    let mut fading = ui.get_play_status_downloaded_out() || ui.get_mix_heard_out();
+    for ((model, row), next) in rows(ui).into_iter().zip(&next.places) {
+        let Some(mut place) = model.row_data(row) else { continue };
+        let same = place.text == next.text && place.tail == next.tail && (place.percent >= 0) == (next.percent >= 0);
+        place.out = says_something(&place) && !same;
+        place.dot_out = place.led && !next.led;
+        if place.out || place.dot_out {
+            model.set_row_data(row, place);
+            fading = true;
         }
+    }
+    fading
+}
+
+/// Puts the line up: what each place says is set where it is, so the rest
+/// stay as they are.
+fn show(ui: &crate::AppWindow, shown: Shown) {
+    // Empty at first, for the words to come into.
+    if ui.get_play_status_parts().row_count() == 0 {
+        ui.set_play_status_parts(ModelRc::new(VecModel::from(places("", PLACES))));
+        ui.set_play_status_details(ModelRc::new(VecModel::from(places("", DETAIL_PLACES))));
+        return;
+    }
+    for ((model, row), place) in rows(ui).into_iter().zip(shown.places) {
         if model.row_data(row).as_ref() != Some(&place) {
             model.set_row_data(row, place);
         }
     }
-    None
-}
-
-/// Puts the line up: a song downloaded by hand gets the download mark rather
-/// than the word, as on the phone.
-fn show(ui: &crate::AppWindow, line: &str, details: &str) {
-    let rest = line.strip_prefix("Downloaded");
-    ui.set_play_status_downloaded(rest.is_some());
-    let line = rest.map_or(line, |r| r.trim_start_matches(" • "));
-    let mut led = false;
-    if let Some(places) = fill(ui.get_play_status_parts(), line, PLACES, &mut led) {
-        ui.set_play_status_parts(places);
-    }
-    if let Some(places) = fill(ui.get_play_status_details(), details, DETAIL_PLACES, &mut led) {
-        ui.set_play_status_details(places);
-    }
-    ui.set_play_status_busy(play_status::is_busy(line) || play_status::is_busy(details));
+    ui.set_play_status_downloaded(shown.marked);
+    ui.set_play_status_downloaded_out(false);
+    ui.set_mix_heard_on(shown.tempo);
+    ui.set_mix_heard_out(false);
+    ui.set_play_status_busy(shown.busy);
 }
