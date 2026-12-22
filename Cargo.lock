@@ -5796,7 +5796,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonearm"
-version = "0.31.0"
+version = "0.31.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -5826,7 +5826,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-android"
-version = "0.31.0"
+version = "0.31.1"
 dependencies = [
  "chrono",
  "jni 0.21.1",
@@ -5839,7 +5839,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-core"
-version = "0.31.0"
+version = "0.31.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -5869,7 +5869,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-ui"
-version = "0.31.0"
+version = "0.31.1"
 dependencies = [
  "serde_json",
  "slint",
