@@ -28,6 +28,7 @@ mod local_files;
 #[cfg(windows)]
 mod media_keys;
 mod menu;
+mod mini;
 mod mixing;
 mod party;
 mod play_status;
@@ -1040,6 +1041,8 @@ struct App {
     wave_timer: Timer,
     /// The still cover's blur that the background waves from.
     backdrop_base: RefCell<Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
+    /// The mini player, while it is open.
+    mini: RefCell<Option<mini::Mini>>,
     /// The last song's blur while the background fades from it, and when
     /// that began.
     backdrop_old: RefCell<Option<(slint::SharedPixelBuffer<slint::Rgba8Pixel>, Instant)>>,
@@ -5552,7 +5555,7 @@ impl App {
             analysis::request_at(video_id, analysis::Priority::Playing);
         }
         // A fullscreen video shows them too, from its captions.
-        if matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded() || ui.get_video_full() {
+        if matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded() || ui.get_video_full() || self.mini_open() {
             self.load_lyrics();
         }
         #[cfg(windows)]
@@ -6054,6 +6057,7 @@ impl App {
             (true, false, false) if text.eq_ignore_ascii_case("l") || text.eq_ignore_ascii_case("k") => {
                 self.ui.invoke_focus_search();
             }
+            (true, true, false) if text.eq_ignore_ascii_case("m") => self.toggle_mini(),
             (false, true, true) if text.eq_ignore_ascii_case("b") => self.toggle_like(),
             (true, true, false) if text.eq_ignore_ascii_case("r") => self.cycle_repeat(),
             _ => return false,
@@ -8161,6 +8165,7 @@ impl App {
         self.mix_row_tick(time as f64 / 1000.0);
 
         self.show_chapter(time as u64);
+        self.mini_tick(time);
         // Expanded Now playing shows them beside other panels too.
         let lyrics_live = (seen && (matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded()) || ui.get_video_full()) && self.lyrics.borrow().synced;
         if lyrics_live {
@@ -10709,6 +10714,7 @@ translate: Cell::new(load_translate()),
         beat_timer: Timer::default(),
         wave_timer: Timer::default(),
         backdrop_base: RefCell::new(None),
+        mini: RefCell::new(None),
         backdrop_old: RefCell::new(None),
         flow_busy: Cell::new(false),
         flow_again: Cell::new(false),
@@ -10896,6 +10902,7 @@ translate: Cell::new(load_translate()),
     on!(on_dj_start, |app| app.dj_start_picked());
     on!(on_dj_switch, |app| app.dj_switch());
     on!(on_cycle_repeat, |app| app.cycle_repeat());
+    on!(on_toggle_mini, |app| app.toggle_mini());
     on!(on_canvas_unlink, |app| app.canvas_unlink());
     // The drop comes from inside the dragged row's own event, and moving
     // rebuilds every row, that one too. Wait until the event is over.

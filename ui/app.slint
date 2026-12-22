@@ -12202,6 +12202,9 @@ export component AppWindow inherits Window {
     callback next();
     callback previous();
     callback seek(float);
+    // The mini player, a window of its own (`MiniWindow`).
+    in property <bool> mini-open;
+    callback toggle-mini();
     callback set-volume(float);
     // A line of the cast menu: a device by its index, or -1 for this
     // computer.
@@ -19845,6 +19848,17 @@ export component AppWindow inherits Window {
             tip: root.panel == 2 ? "Hide lyrics" : "Show lyrics";
             clicked => { root.show-panel(2); }
         }
+        // The first to go where the side is too narrow for them all.
+        if side >= 336px: IconButton {
+            x: parent.width - 16px - 96px - 28px - 4px - 180px;
+            y: (parent.height - self.height) / 2;
+            icon: Icons.now-playing;
+            role: IconRole.secondary;
+            tone: root.mini-open ? IconTone.on : IconTone.idle;
+            dot: root.mini-open;
+            tip: root.mini-open ? "Close mini player" : "Mini player";
+            clicked => { root.toggle-mini(); }
+        }
         // Now playing opens from the rail at the window's edge, or the
         // cover, so it has no button here.
         // The sleep timer. The moon lights up while one runs.
@@ -22796,6 +22810,171 @@ export component AppWindow inherits Window {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
+}
+
+// The mini player (src/mini.rs): over every other window, moved by any part
+// that isn't a button.
+export component MiniWindow inherits Window {
+    in property <bool> has-track;
+    in property <string> track-title;
+    in property <string> track-artist;
+    in property <image> track-art;
+    in property <bool> track-has-art;
+    in property <bool> playing;
+    in property <bool> buffering;
+    in property <float> progress;
+    in property <float> fade-from: 1;
+    in property <float> fade-to: 1;
+    // The line being sung, empty where the lyrics have no times.
+    in property <string> lyric;
+    // The song's colours, as behind the player bar.
+    in property <image> backdrop;
+    callback toggle-play();
+    callback previous();
+    callback next();
+    callback seek(float);
+    callback open-app();
+    callback dismiss();
+    callback drag();
+    out property <length> full-width: 400px;
+    out property <length> full-height: 144px;
+    property <length> pad: 12px;
+    property <length> cover: root.full-height - 2 * root.pad;
+    // The words and buttons, right of the cover.
+    property <length> side-x: root.pad + root.cover + root.pad;
+    property <length> side-width: root.full-width - root.side-x - root.pad;
+    title: "Tonearm mini player";
+    icon: @image-url("logo.svg");
+    no-frame: true;
+    always-on-top: true;
+    width: root.full-width;
+    height: root.full-height;
+    background: Theme.island;
+    default-font-family: "Figtree";
+    Wash {
+        x: 0;
+        y: 0;
+        width: root.full-width;
+        height: root.full-height;
+        source: root.backdrop;
+        canvas-width: root.full-width;
+        canvas-height: root.full-height;
+    }
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: root.full-width;
+        height: root.full-height;
+        double-clicked => { root.open-app(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.drag();
+            }
+        }
+    }
+    Art {
+        x: root.pad;
+        y: root.pad;
+        width: root.cover;
+        height: root.cover;
+        source: root.track-art;
+        has: root.track-has-art;
+    }
+    Marquee {
+        x: root.side-x;
+        y: root.pad;
+        width: root.side-width - 64px;
+        text: root.has-track ? root.track-title : "Nothing playing";
+        font-size: 15px;
+        font-weight: 700;
+    }
+    Text {
+        x: root.side-x;
+        y: root.pad + 20px;
+        width: root.side-width - 64px;
+        height: 17px;
+        text: root.track-artist;
+        color: Theme.dim;
+        font-size: 13px;
+        font-weight: 500;
+        overflow: elide;
+    }
+    IconButton {
+        x: root.full-width - root.pad + 6px - 2 * self.width;
+        y: root.pad - 6px;
+        width: 28px;
+        height: 28px;
+        icon: Icons.expand;
+        role: IconRole.secondary;
+        tone: IconTone.idle;
+        tip: "Open Tonearm";
+        clicked => { root.open-app(); }
+    }
+    IconButton {
+        x: root.full-width - root.pad + 6px - self.width;
+        y: root.pad - 6px;
+        width: 28px;
+        height: 28px;
+        icon: Icons.close;
+        role: IconRole.secondary;
+        tone: IconTone.idle;
+        tip: "Close mini player";
+        clicked => { root.dismiss(); }
+    }
+    Text {
+        x: root.side-x;
+        y: root.pad + 42px;
+        width: root.side-width;
+        height: 34px;
+        text: root.lyric;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    property <length> transport-y: root.pad + 76px;
+    IconButton {
+        x: root.side-x + root.side-width / 2 - 48px - self.width / 2;
+        y: root.transport-y;
+        width: 32px;
+        height: 32px;
+        icon: Icons.rewind;
+        fill: true;
+        tip: "Previous";
+        clicked => { root.previous(); }
+    }
+    IconButton {
+        x: root.side-x + root.side-width / 2 - self.width / 2;
+        y: root.transport-y;
+        width: 32px;
+        height: 32px;
+        icon: root.playing ? Icons.pause : Icons.play;
+        fill: true;
+        tip: root.playing ? "Pause" : "Play";
+        clicked => { root.toggle-play(); }
+    }
+    IconButton {
+        x: root.side-x + root.side-width / 2 + 48px - self.width / 2;
+        y: root.transport-y;
+        width: 32px;
+        height: 32px;
+        icon: Icons.fast-forward;
+        fill: true;
+        tip: "Next";
+        clicked => { root.next(); }
+    }
+    Bar {
+        x: root.side-x;
+        y: root.full-height - root.pad - 10px;
+        width: root.side-width;
+        value: root.progress;
+        loading: root.buffering;
+        zone-from: root.fade-from;
+        zone-to: root.fade-to;
+        picked(to) => { root.seek(to); }
     }
 }
 
