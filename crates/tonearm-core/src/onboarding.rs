@@ -1,6 +1,6 @@
 //! The setup screen both apps show until a device is ready: signed in to a
-//! Tonearm account and to YouTube Music, with Spotify offered and the main
-//! choices made. `steps` is the one place deciding which pages show; the
+//! Tonearm account (or going without one) and to YouTube Music, with Spotify
+//! offered and the main choices made. `steps` is the one place deciding which pages show; the
 //! apps draw them. See docs/onboarding.md.
 
 use crate::store;
@@ -44,10 +44,44 @@ pub struct State {
 /// The store key, synced with the account so all its devices agree.
 pub const KEY: &str = "onboarding";
 
+/// Kept while this device goes without a Tonearm account. Its own, never
+/// synced: signing in ends it, so signing out asks again.
+const WITHOUT_ACCOUNT: &str = "without-account";
+
+/// Whether the user chose to go without a Tonearm account here.
+pub fn without_account() -> bool {
+    store::load(WITHOUT_ACCOUNT).is_some()
+}
+
+pub fn set_without_account(on: bool) {
+    if on {
+        let _ = store::save(WITHOUT_ACCOUNT, "on");
+    } else {
+        store::clear(WITHOUT_ACCOUNT);
+    }
+}
+
 /// The pages to show, in order, or none when the device is ready. Signed
-/// out, the whole screen from Welcome; signed in, only what is missing.
+/// out, the whole screen from Welcome; signed in or going without an
+/// account, only what is missing.
 pub fn steps(state: State) -> Vec<Step> {
-    steps_from(state, &done())
+    steps_from(State { account: state.account || without_account(), ..state }, &done())
+}
+
+/// The page Back goes to from `now`, of the `steps` due: none on the first
+/// and the last.
+pub fn before(now: Step, steps: &[Step]) -> Option<Step> {
+    before_in(now, steps, without_account())
+}
+
+/// Going without an account takes its page out of the steps, and Back from
+/// the first one left still leads to it.
+fn before_in(now: Step, steps: &[Step], without: bool) -> Option<Step> {
+    match steps.iter().position(|s| *s == now)? {
+        _ if now == Step::Finished => None,
+        0 => without.then_some(Step::Account),
+        at => Some(steps[at - 1]),
+    }
 }
 
 fn steps_from(state: State, done: &[String]) -> Vec<Step> {
@@ -105,6 +139,16 @@ mod tests {
     fn a_lost_youtube_sign_in_brings_back_only_its_page() {
         let state = State { account: true, youtube: false, spotify: true };
         assert_eq!(steps_from(state, &done(&["setup"])), [Step::YouTube, Step::Finished]);
+    }
+
+    #[test]
+    fn back_leads_to_the_account_page_passed_without_one() {
+        let steps = steps_from(State { account: true, ..State::default() }, &[]);
+        assert_eq!(steps[0], Step::YouTube);
+        assert_eq!(before_in(Step::YouTube, &steps, true), Some(Step::Account));
+        assert_eq!(before_in(Step::YouTube, &steps, false), None);
+        assert_eq!(before_in(Step::Spotify, &steps, true), Some(Step::YouTube));
+        assert_eq!(before_in(Step::Finished, &steps, true), None);
     }
 
     #[test]

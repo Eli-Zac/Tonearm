@@ -12132,7 +12132,7 @@ export component AppWindow inherits Window {
     // 4 the mix choices, 5 done. Its place among the steps due, and how
     // many there are, for the dots along its top.
     in property <int> onboarding-step: -1;
-    in property <int> onboarding-place;
+    in property <bool> onboarding-can-back;
     in property <int> onboarding-count;
     in property <bool> onboarding-spotify;
     // Which of the six steps show a tick in the list down the side.
@@ -12141,6 +12141,7 @@ export component AppWindow inherits Window {
     in property <bool> onboarding-shown: true;
     callback onboarding-next();
     callback onboarding-back();
+    callback onboarding-without-account();
     out property <bool> hotkeys-focused: hotkeys.has-focus;
     public function focus-hotkeys() { hotkeys.focus(); }
     public function focus-search() { search.take-focus(); }
@@ -22000,9 +22001,16 @@ export component AppWindow inherits Window {
                                                 : root.onboarding-step == 2 ? "Tonearm plays your YouTube Music library, playlists and likes. Sign in with your Google account in the window that opens."
                                                 : root.onboarding-step == 3 ? "Optional. Your Spotify playlists show in Library and play through Tonearm. You can add it later in Settings."
                                                 : root.onboarding-step == 4 ? "You can change this any time in Settings › Playback."
+                                                : root.tonearm-email == "" ? "Your choices are kept on this computer. Sign in to Tonearm in Settings any time to have them on every device."
                                                 : "Your choices follow you to every device you sign in on.";
                                             color: Theme.dim;
                                             font-size: 15px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.onboarding-step <= 1: Text {
+                                            text: "Without an account everything stays on this computer. Tonearm DJ, Tonearm Connect, friends and starting a Party need one. You can sign in later in Settings.";
+                                            color: Theme.faint;
+                                            font-size: 13px;
                                             wrap: word-wrap;
                                         }
                                         if root.onboarding-step == 1 && root.tonearm-note != "": Text {
@@ -22148,11 +22156,16 @@ export component AppWindow inherits Window {
                     padding-bottom: 16px;
                     PillButton {
                         text: "Back";
-                        opacity: root.onboarding-place > 0 && root.onboarding-step != 5 ? 1 : 0;
-                        enabled: root.onboarding-place > 0 && root.onboarding-step != 5;
+                        opacity: root.onboarding-can-back ? 1 : 0;
+                        enabled: root.onboarding-can-back;
                         clicked => { root.onboarding-back(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
+                    if root.onboarding-step <= 1: PillButton {
+                        text: "Continue without an account";
+                        clicked => { root.onboarding-without-account(); }
+                    }
+                    if root.onboarding-step <= 1: Rectangle { width: 10px; }
                     PillButton {
                         text: root.onboarding-step == 0 ? "Get started"
                             : root.onboarding-step == 3 && !root.onboarding-spotify ? "Not now"

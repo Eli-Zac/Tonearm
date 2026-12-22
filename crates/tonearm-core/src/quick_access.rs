@@ -362,18 +362,21 @@ impl QuickAccess {
     }
 
     /// Puts the pins in a synced `layout`'s order and folders. Pins it
-    /// doesn't name (pinned since, or by an older version) stay after the
-    /// ones it does, in the order they were.
+    /// doesn't name (pinned since, by an older version, or before joining
+    /// the account) stay after the ones it does, in the order and folders
+    /// they were in.
     pub fn apply_layout(&mut self, layout: &Value) {
         let order: Vec<&str> = layout["order"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let place = |item: &Item| key(item).and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(usize::MAX);
         self.items.sort_by_key(|i| place(i));
         if let Some(folders) = layout["folders"].as_object() {
-            self.folders = folders
-                .iter()
-                .filter_map(|(k, f)| Some((k.clone(), f.as_str()?.trim().to_string())))
-                .filter(|(_, f)| !f.is_empty())
-                .collect();
+            self.folders.retain(|k, _| !order.contains(&k.as_str()));
+            self.folders.extend(
+                folders
+                    .iter()
+                    .filter_map(|(k, f)| Some((k.clone(), f.as_str()?.trim().to_string())))
+                    .filter(|(_, f)| !f.is_empty()),
+            );
         }
     }
 
@@ -726,5 +729,16 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].browse_id.as_deref(), Some("spotify:liked"));
         assert_eq!(back[1].kind, Kind::Album);
+    }
+
+    #[test]
+    fn a_layout_leaves_the_folders_of_pins_it_does_not_name() {
+        let pin = |id: &str| Item { title: id.into(), browse_id: Some(id.into()), ..Item::default() };
+        let mut here = QuickAccess::default();
+        here.place(&pin("VLmine"), Some("Gym"));
+        here.place(&pin("VLboth"), Some("Old"));
+        here.apply_layout(&serde_json::json!({ "order": ["VLboth"], "folders": {} }));
+        assert_eq!(here.folder_of(&pin("VLmine")), Some("Gym"));
+        assert_eq!(here.folder_of(&pin("VLboth")), None);
     }
 }

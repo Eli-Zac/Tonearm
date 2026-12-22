@@ -89,9 +89,9 @@ impl App {
         if old.row_count() != done.len() || (0..done.len()).any(|i| old.row_data(i) != Some(done[i])) {
             self.ui.set_onboarding_done(ModelRc::new(VecModel::from(done)));
         }
-        let place = shown.and_then(|s| steps.iter().position(|x| *x == s)).unwrap_or(0) as i32;
-        if self.ui.get_onboarding_place() != place {
-            self.ui.set_onboarding_place(place);
+        let can_back = shown.and_then(|now| onboarding::before(now, &steps)).is_some();
+        if self.ui.get_onboarding_can_back() != can_back {
+            self.ui.set_onboarding_can_back(can_back);
         }
         if self.ui.get_onboarding_count() != steps.len() as i32 {
             self.ui.set_onboarding_count(steps.len() as i32);
@@ -115,12 +115,19 @@ impl App {
         self.onboarding_refresh();
     }
 
+    /// Continue without an account: the steps after it are next.
+    pub(crate) fn onboarding_without_account(&self) {
+        onboarding::set_without_account(true);
+        self.onboarding_refresh();
+    }
+
     pub(crate) fn onboarding_back(&self) {
         let steps = self.onboarding_steps();
-        let Some(now) = SHOWN.get() else { return };
-        if let Some(i) = steps.iter().position(|s| *s == now).filter(|i| *i > 0) {
-            SHOWN.set(Some(steps[i - 1]));
+        let Some(before) = SHOWN.get().and_then(|now| onboarding::before(now, &steps)) else { return };
+        if before == Step::Account {
+            onboarding::set_without_account(false);
         }
+        SHOWN.set(Some(before));
         self.onboarding_refresh();
     }
 }

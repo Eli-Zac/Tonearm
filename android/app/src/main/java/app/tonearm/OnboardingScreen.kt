@@ -74,8 +74,12 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
     }
 
     val place = steps.indexOf(shown).coerceAtLeast(0)
-    val canGoBack = place > 0 && shown != FINISHED
-    fun back() { if (canGoBack) { shown = steps[place - 1]; note = "" } }
+    val canGoBack = remember(steps, shown) { core.onboardingBefore(shown.toUInt()) != null }
+    fun back() {
+        shown = core.onboardingBack(shown.toUInt())?.toInt() ?: return
+        note = ""
+        refresh()
+    }
     fun next() {
         if (shown == SPOTIFY || shown == SETUP) {
             core.onboardingFinish(shown.toUInt())
@@ -127,7 +131,9 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
             ) { step ->
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Title(TITLES[step], size = 28.sp, weight = FontWeight.ExtraBold, lines = 3)
-                    Dim(ABOUT[step], 15.sp, lines = 6)
+                    val here = step == FINISHED && core.tonearmAccount() == null
+                    Dim(if (here) FINISHED_HERE else ABOUT[step], 15.sp, lines = 6)
+                    if (step <= ACCOUNT) Dim(WITHOUT_ACCOUNT, 13.sp, lines = 6)
                     if (note.isNotEmpty()) Dim(note, 14.sp, lines = 4)
                     when (step) {
                         ACCOUNT -> TonearmSignInCards(core, { note = it }) { refresh() }
@@ -146,6 +152,14 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
         // which moves on by itself.
         val waiting = shown == ACCOUNT || shown == YOUTUBE
         val skip = shown == SPOTIFY && !core.spotifyLinked()
+        // Over the main button, which keeps its place without it.
+        if (shown <= ACCOUNT) {
+            PillButton(
+                "Continue without an account",
+                tall = true,
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp),
+            ) { core.onboardingWithoutAccount(); note = ""; refresh() }
+        }
         PillButton(
             when (shown) { WELCOME -> "Get started"; FINISHED -> "Start listening"; else -> if (skip) "Not now" else "Continue" },
             primary = !skip,
@@ -304,6 +318,9 @@ private val CHOICES = listOf(
     "Basic" to "The same smooth fade between every song.",
     "Automix" to "Mixes like a DJ: beat matches the next song in on the phrase.",
 )
+
+private const val WITHOUT_ACCOUNT = "Without an account everything stays on this phone. Tonearm DJ, Tonearm Connect, friends and starting a Party need one. You can sign in later in Settings."
+private const val FINISHED_HERE = "Your choices are kept on this phone. Sign in to Tonearm in Settings any time to have them on every device."
 
 private val TITLES = listOf(
     "Welcome to Tonearm",

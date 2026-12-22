@@ -247,6 +247,7 @@ fn keep(answer: &Value) -> Result<Account, String> {
         "account",
         &json!({ "email": account.email, "account_id": account.account_id, "device_id": account.device_id }).to_string(),
     )?;
+    crate::onboarding::set_without_account(false);
     Ok(account)
 }
 

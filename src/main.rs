@@ -10973,6 +10973,7 @@ translate: Cell::new(load_translate()),
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
     on!(on_onboarding_next, |app| app.onboarding_next());
     on!(on_onboarding_back, |app| app.onboarding_back());
+    on!(on_onboarding_without_account, |app| app.onboarding_without_account());
     on!(on_spotify_sign_in, |app| sign_in::open_for(&app, sign_in::Service::Spotify));
     on!(on_sync_open, |app, key, side| app.sync_open(&key, side));
     on!(on_sync_act, |app, key, action| app.sync_act(key.to_string(), action));
