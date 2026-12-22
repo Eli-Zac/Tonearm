@@ -45,6 +45,7 @@ pub mod liked_by;
 pub mod my_playlists;
 pub mod library_share;
 pub mod lyrics;
+pub mod lyrics_share;
 pub mod menu;
 pub mod mix;
 /// UI-agnostic editor state and picture data for playlist transitions.

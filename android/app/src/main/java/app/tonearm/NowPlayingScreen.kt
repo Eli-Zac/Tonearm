@@ -337,10 +337,16 @@ fun NowPlayingScreen(
                 }
                 // Kept while fading out, so they leave as smoothly as they came.
                 if (lyricsT > 0f) {
-                    LyricsPane(lyrics, controller, time, Modifier.fillMaxSize().graphicsLayer {
-                        alpha = lyricsT
-                        translationY = (1f - lyricsT) * rise
-                    })
+                    LyricsPane(
+                        lyrics, controller, time,
+                        onShare = { lines, first ->
+                            LyricsShare.open = LyricsToShare(playing?.title ?: title, playing?.artist ?: artist, cover, lines, first)
+                        },
+                        Modifier.fillMaxSize().graphicsLayer {
+                            alpha = lyricsT
+                            translationY = (1f - lyricsT) * rise
+                        },
+                    )
                 }
             }
             Spacer(Modifier.height(10.dp))

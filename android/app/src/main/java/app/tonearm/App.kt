@@ -679,7 +679,7 @@ fun App(core: Core, controller: MediaController?) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || sleepOpen || SoundSync.open || LiveDj.open || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || LyricsShare.open != null || sleepOpen || SoundSync.open || LiveDj.open || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
@@ -689,6 +689,7 @@ fun App(core: Core, controller: MediaController?) {
             editOpen != null -> editOpen = null
             castOpen -> castOpen = false
             SaveTo.open != null -> SaveTo.open = null
+            LyricsShare.open != null -> LyricsShare.open = null
             LiveDj.open -> LiveDj.open = false
             MixReport.open != null -> MixReport.open = null
             sleepOpen -> sleepOpen = false
@@ -1031,6 +1032,11 @@ fun App(core: Core, controller: MediaController?) {
                     onToast = { toast = it },
                 ) { SaveTo.open = null }
             }
+        }
+        var lyricsShown by remember { mutableStateOf<LyricsToShare?>(null) }
+        LyricsShare.open?.let { lyricsShown = it }
+        Sheet(LyricsShare.open != null, { LyricsShare.open = null }) {
+            lyricsShown?.let { song -> LyricsShareSheet(song, onToast = { toast = it }) { LyricsShare.open = null } }
         }
         // Sound sync for the output playing, from Now Playing's menu.
         Sheet(SoundSync.open, { SoundSync.open = false }) { SoundSyncSheet() }

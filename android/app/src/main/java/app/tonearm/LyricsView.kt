@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -42,6 +43,8 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -163,10 +166,38 @@ fun rememberSongTime(controller: MediaController, playing: Boolean, song: String
  * a little larger, a fifth of the way down, the rest faint and out of
  * focus by how far they are from it. Words fill syllable by syllable where
  * the source times them. Tap a line to play from it; scroll by hand and
- * the lyrics stay put for a few seconds.
+ * the lyrics stay put for a few seconds. Hold a line, or press the button in
+ * the corner, to share it: [onShare] gets the song's lines and that one's
+ * place among them.
  */
 @Composable
-fun LyricsPane(state: LyricsState, controller: MediaController, time: LongState, modifier: Modifier = Modifier) {
+fun LyricsPane(
+    state: LyricsState,
+    controller: MediaController,
+    time: LongState,
+    onShare: (lines: List<String>, first: Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lyrics = (state as? LyricsState.Found)?.lyrics
+    val share = { line: Int ->
+        val lines = lyrics?.lines.orEmpty().withIndex().filter { it.value.text.isNotBlank() }
+        if (lines.isNotEmpty()) onShare(lines.map { it.value.text.trim() }, lines.indexOfLast { it.index <= line }.coerceAtLeast(0))
+    }
+    Box(modifier) {
+        LyricsViews(state, controller, time, share, Modifier.fillMaxSize())
+        if (lyrics != null) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).size(48.dp).clip(Tonearm.iconShape)
+                    .clickable { share(if (lyrics.synced) lineAt(lyrics, time.longValue) else 0) }
+                    .semantics { contentDescription = "Share lyrics" },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.shareNetwork, role = IconRole.Secondary, tone = IconTone.Idle) }
+        }
+    }
+}
+
+@Composable
+private fun LyricsViews(state: LyricsState, controller: MediaController, time: LongState, onHold: (Int) -> Unit, modifier: Modifier) {
     androidx.compose.animation.AnimatedContent(state, modifier, transitionSpec = { lyricsSwap() }, label = "lyrics") { shown ->
         val shownTime = heldWhileLeaving(time, transition.targetState == androidx.compose.animation.EnterExitState.PostExit)
         when (shown) {
@@ -175,8 +206,8 @@ fun LyricsPane(state: LyricsState, controller: MediaController, time: LongState,
                 Dim("No lyrics for this track", 16.sp)
             }
             is LyricsState.Found ->
-                if (shown.lyrics.synced) SyncedLyrics(shown.lyrics, controller, shownTime, Modifier.fillMaxSize())
-                else PlainLyrics(shown.lyrics, Modifier.fillMaxSize())
+                if (shown.lyrics.synced) SyncedLyrics(shown.lyrics, controller, shownTime, onHold, Modifier.fillMaxSize())
+                else PlainLyrics(shown.lyrics, onHold, Modifier.fillMaxSize())
         }
     }
 }
@@ -224,13 +255,13 @@ private fun LyricsSkeletonLines(modifier: Modifier) {
 }
 
 @Composable
-private fun PlainLyrics(lyrics: Lyrics, modifier: Modifier) {
+private fun PlainLyrics(lyrics: Lyrics, onHold: (Int) -> Unit, modifier: Modifier) {
     LazyColumn(modifier.fadeEdges(), contentPadding = PaddingValues(vertical = 24.dp)) {
-        itemsIndexed(lyrics.lines) { _, line ->
+        itemsIndexed(lyrics.lines) { i, line ->
             Text(
                 line.text.ifBlank { " " },
                 style = TextStyle(fontFamily = Tonearm.font, fontSize = 16.sp, lineHeight = 24.sp, color = Tonearm.text),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().tapOrHold({}) { onHold(i) },
             )
         }
         item { Credit(lyrics.source) }
@@ -271,7 +302,7 @@ private fun shiftOf(line: Int, moves: List<Move>, now: Long): Float {
 }
 
 @Composable
-private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: LongState, modifier: Modifier) {
+private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: LongState, onHold: (Int) -> Unit, modifier: Modifier) {
     val rows = remember(lyrics) { rowsOf(lyrics) }
     val rowOfLine = remember(rows) {
         IntArray(lyrics.lines.size).also { index ->
@@ -397,6 +428,7 @@ private fun SyncedLyrics(lyrics: Lyrics, controller: MediaController, time: Long
                         free = free,
                         time = time,
                         modifier = ripple,
+                        onHold = { onHold(row.number) },
                     ) { at ->
                         // A word tapped plays from that word, anywhere else
                         // on the line from the line's start.
@@ -472,6 +504,7 @@ private fun Line(
     free: Boolean,
     time: LongState,
     modifier: Modifier,
+    onHold: () -> Unit,
     onTap: (Long) -> Unit,
 ) {
     // Lines fade with distance from the one being sung.
@@ -507,7 +540,7 @@ private fun Line(
     Column(
         modifier
             .fillMaxWidth()
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onTap(line.start.toLong()) }
+            .tapOrHold({ onTap(line.start.toLong()) }, onHold)
             .padding(vertical = 9.dp),
         horizontalAlignment = horizontal,
     ) {
@@ -525,7 +558,7 @@ private fun Line(
                 .blur(blurOf(blur), BlurredEdgeTreatment.Unbounded),
         ) {
             if (line.syllables.isNotEmpty()) {
-                Words(line.syllables, align, lineFont, active, time, unsung, onTap)
+                Words(line.syllables, align, lineFont, active, time, unsung, onHold, onTap)
             } else {
                 Text(line.text, style = lyricStyle(lineFont, align), modifier = Modifier.fillMaxWidth())
             }
@@ -545,7 +578,7 @@ private fun Line(
             ) {
                 Box(Modifier.padding(top = 4.dp).graphicsLayer { alpha = 0.85f }) {
                     if (line.background.isNotEmpty()) {
-                        Words(line.background, align, lineFont * 0.6f, active, time, unsung, onTap)
+                        Words(line.background, align, lineFont * 0.6f, active, time, unsung, onHold, onTap)
                     } else {
                         Text(line.backgroundText, style = lyricStyle(lineFont * 0.6f, align), modifier = Modifier.fillMaxWidth())
                     }
@@ -561,6 +594,10 @@ private fun Line(
         }
     }
 }
+
+@Composable
+private fun Modifier.tapOrHold(onTap: () -> Unit, onHold: () -> Unit) =
+    combinedClickable(remember { MutableInteractionSource() }, indication = null, onLongClick = onHold, onClick = onTap)
 
 private fun lyricStyle(size: TextUnit, align: Int, color: Color = Color.White) = TextStyle(
     fontFamily = Tonearm.font,
@@ -590,6 +627,7 @@ private fun Words(
     active: Boolean,
     time: LongState,
     unsung: State<Float> = FAINT,
+    onHold: () -> Unit = {},
     onWord: ((Long) -> Unit)? = null,
 ) {
     val words = remember(syllables) {
@@ -612,9 +650,7 @@ private fun Words(
         for (word in words) {
             // A tap on a word plays from where it is sung.
             val tap = onWord?.let { seek ->
-                Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    seek(word.first().start.toLong())
-                }
+                Modifier.tapOrHold({ seek(word.first().start.toLong()) }, onHold)
             } ?: Modifier
             Row(tap) {
                 for (syllable in word) SyllableText(syllable, size, active, time, unsung)

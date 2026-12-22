@@ -92,6 +92,20 @@ impl From<&core::Lyrics> for Lyrics {
     }
 }
 
+/// The lines picked to share, from `start` up to `end`.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct LinesPicked {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// What is picked after a tap on `line` (`tonearm_core::lyrics_share`).
+#[uniffi::export]
+pub fn pick_lines(picked: LinesPicked, line: u32) -> LinesPicked {
+    let now = tonearm_core::lyrics_share::pick(picked.start as usize..picked.end as usize, line as usize);
+    LinesPicked { start: now.start as u32, end: now.end as u32 }
+}
+
 /// "3:12" or "1:02:03" in seconds. Zero when it isn't a length.
 pub fn seconds_of(duration: &str) -> f32 {
     tonearm_core::words::clock_parse(duration).unwrap_or(0) as f32

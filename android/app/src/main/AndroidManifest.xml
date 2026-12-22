@@ -162,6 +162,17 @@
             android:authorities="app.tonearm.art"
             android:exported="true" />
 
+        <!-- Pictures shared to another app (TransitionShare.kt). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.tonearm.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
+
         <!-- A media app on Android Auto. -->
         <meta-data
             android:name="com.google.android.gms.car.application"
