@@ -254,7 +254,7 @@ const EDITION: [&str; 16] = [
 
 /// A title with its edition-only brackets gone and "&" read as "and", for
 /// matching a file's tags to a song.
-fn edition_free(title: &str, artist: &str) -> String {
+pub(crate) fn edition_free(title: &str, artist: &str) -> String {
     let mut kept = String::new();
     let mut rest = title;
     while let Some(open) = rest.find(['(', '[']) {

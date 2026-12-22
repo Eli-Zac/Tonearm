@@ -9029,6 +9029,7 @@ impl App {
         // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
         forget_pages();
+        tonearm_core::your_songs::forget();
         store::clear("session");
         store::clear(OWN_SESSION);
         if let Some(resolver) = &self.resolver {

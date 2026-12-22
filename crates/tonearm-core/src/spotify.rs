@@ -1662,6 +1662,23 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
     Some(score)
 }
 
+/// The song of yours that is surely this one: the same title, artist and
+/// length, and no other version. A song before a video of it.
+fn yours(track: &Track, songs: &crate::your_songs::Songs) -> Option<Item> {
+    let credit = track.artists.join(", ");
+    let same: Vec<&Item> = songs
+        .called(&track.title, &credit)
+        .iter()
+        .filter(|item| {
+            crate::song_version::same_artist(&crate::history::artist_of(item), &credit)
+                && seconds_of(item).is_some_and(|s| crate::song_version::same_length(s, track.duration_secs()))
+                && versions(&item.title) == versions(&track.title)
+                && item.explicit == track.explicit
+        })
+        .collect();
+    same.iter().find(|item| !crate::innertube::is_video(item)).or(same.first()).map(|item| (*item).clone())
+}
+
 /// Good enough to play: the title and artist agree, or the title and the
 /// length do.
 const ENOUGH: f32 = 3.5;
@@ -1805,14 +1822,18 @@ fn best_of(
         .max_by(|a, b| rank(a).total_cmp(&rank(b))))
 }
 
-/// The YouTube Music song that is this Spotify song, searched for by its
-/// title and artist, then by its bare title and all its artists if that
+/// The YouTube Music song that is this Spotify song: the one in your library
+/// when it is there, else searched for by its title and artist, then by its bare title and all its artists if that
 /// finds nothing good. Last of all, a video: some songs are only on
 /// YouTube as the artist's own upload, "Artist - Song (Official Audio)".
 /// The row keeps Spotify's names and cover either way; only the sound
 /// comes from the video. Remembered either way, unless a search failed and
 /// nothing was found: then `known` still says it has not been looked for.
 pub fn find(client: &Client, track: &Track) -> Option<Item> {
+    if let Some(item) = crate::your_songs::kept(client).and_then(|songs| yours(track, &songs)) {
+        remember(track, Some(&item));
+        return Some(item);
+    }
     let artist = track.artists.first().map(String::as_str).unwrap_or("");
     let bare = track.title.split(" - ").next().unwrap_or(&track.title);
     let tries = [
@@ -2099,6 +2120,47 @@ mod tests {
         });
         assert!(known(&long).is_none());
         assert!(known(&Track { id: "old-fits".into(), ..long }).is_some());
+    }
+
+    #[test]
+    fn your_own_version_of_a_song_wins_only_when_it_is_the_same_song() {
+        let song = |id: &str, title: &str, artist: &str, duration: &str| Item {
+            title: title.into(),
+            subtitle: format!("{artist} • Album"),
+            artists: vec![(artist.into(), None)],
+            duration: duration.into(),
+            video_id: Some(id.into()),
+            ..Item::default()
+        };
+        let track = |title: &str, seconds: u64| Track {
+            title: title.into(),
+            artists: vec!["Wisp".into(), "Another".into()],
+            duration_ms: seconds * 1000,
+            ..Track::default()
+        };
+        let found = |songs: &[Item], track: &Track| {
+            yours(track, &crate::your_songs::Songs::of(0, songs.to_vec())).and_then(|i| i.video_id)
+        };
+        let guide = track("Guide Light", 200);
+        assert_eq!(found(&[song("mine", "Guide Light", "Wisp", "3:21")], &guide).as_deref(), Some("mine"));
+        assert_eq!(found(&[song("mine", "Guide Light (feat. Another)", "Wisp", "3:21")], &guide).as_deref(), Some("mine"));
+        for other in [
+            song("live", "Guide Light (Live)", "Wisp", "3:20"),
+            song("live-video", "Guide Light (Official Live Video)", "Wisp", "3:20"),
+            song("slowed", "Guide Light (Slowed)", "Wisp", "3:20"),
+            song("long", "Guide Light", "Wisp", "3:50"),
+            song("no-length", "Guide Light", "Wisp", ""),
+            song("cover", "Guide Light", "Somebody", "3:20"),
+            Item { explicit: true, ..song("explicit", "Guide Light", "Wisp", "3:20") },
+        ] {
+            assert_eq!(found(&[other], &guide), None);
+        }
+        // The live one you have is the live one asked for.
+        let live = track("Guide Light - Live", 200);
+        assert_eq!(found(&[song("studio", "Guide Light", "Wisp", "3:20")], &live), None);
+        let video = Item { subtitle: "Wisp • 2M views".into(), ..song("video", "Guide Light (Official Video)", "Wisp", "3:20") };
+        assert_eq!(found(&[video.clone(), song("mine", "Guide Light", "Wisp", "3:20")], &guide).as_deref(), Some("mine"));
+        assert_eq!(found(&[video], &guide).as_deref(), Some("video"));
     }
 
     #[test]

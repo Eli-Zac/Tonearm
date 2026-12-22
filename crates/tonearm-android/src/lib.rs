@@ -509,6 +509,7 @@ impl Tonearm {
         tonearm_core::now_panel::forget_artists();
         // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
+        tonearm_core::your_songs::forget();
         store::clear("session");
         store::clear(OWN_SESSION);
         self.resolver.set_cookie(None);

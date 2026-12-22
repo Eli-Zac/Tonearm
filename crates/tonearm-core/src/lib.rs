@@ -43,6 +43,7 @@ pub mod lastfm_stats;
 pub mod library_search;
 pub mod liked_by;
 pub mod my_playlists;
+pub mod your_songs;
 pub mod library_share;
 pub mod lyrics;
 pub mod lyrics_share;
