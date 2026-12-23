@@ -39,8 +39,6 @@ const VIBE_SONGS: usize = 9;
 /// Skips in a row that turn the set. The song after the last is lined up
 /// already, so the one after that is the first of the new vibe.
 const SKIPS_TURN: u32 = 2;
-/// Songs before an artist comes back.
-const ARTIST_REST: usize = 6;
 /// A style is offered with at least this many songs to play.
 const STYLE_SONGS: usize = 15;
 const MOST_STYLES: usize = 12;
@@ -67,6 +65,15 @@ impl Discover {
             Discover::Familiar => "Familiar",
             Discover::Balanced => "Balanced",
             Discover::New => "Discover",
+        }
+    }
+
+    /// Songs before an artist comes back: sooner in a Familiar set, as the
+    /// songs you know best are often by a few artists.
+    fn artist_rest(self) -> usize {
+        match self {
+            Discover::Familiar => 3,
+            Discover::Balanced | Discover::New => 6,
         }
     }
 
@@ -414,9 +421,6 @@ pub struct Set {
     style: Style,
     /// The songs the style allows.
     open: Vec<usize>,
-    /// Those of them you know well, played first in a Familiar set. Empty
-    /// for any other.
-    favourites: HashSet<usize>,
     /// The scene the set is in, of the crate's `members`, and the songs
     /// picked since it came to it.
     vibe: usize,
@@ -451,10 +455,10 @@ impl Set {
         let mut set = Set::of(songs, style, &seed)?;
         // Played in the last day: they have had their turn.
         let lately: HashSet<String> = History::load().songs_since(1).into_iter().filter_map(|i| i.video_id).collect();
-        let pool = set.left();
+        let pool = set.style.of_these(&set.songs, set.left(), STYLE_SONGS);
         let rested = pool.iter().filter(|&&n| !lately.contains(set.id(n))).count();
         // Most of the songs you know best may be ones you played today.
-        let enough = if set.favourites.is_empty() { STYLE_SONGS } else { STYLE_SONGS.max(pool.len() / 2) };
+        let enough = if set.style.discover == Discover::Familiar { STYLE_SONGS.max(pool.len() / 2) } else { STYLE_SONGS };
         if rested >= enough {
             set.heard.extend(lately);
         }
@@ -476,16 +480,14 @@ impl Set {
                 format!("Not enough songs for {} yet", named.join(" and "))
             });
         }
-        let favourites = if style.discover == Discover::Familiar { favourites(&songs, &open) } else { HashSet::new() };
         let mut dice = Dice::new(seed, "live");
         // Usually what you play most, not always.
-        let first: Vec<usize> = open.iter().copied().filter(|n| favourites.is_empty() || favourites.contains(n)).collect();
+        let first = style.of_these(&songs, open.clone(), STYLE_SONGS);
         let vibe = weighed(&songs, &first, &mut dice, |_| 1.0).unwrap_or(0);
         Ok(Set {
             songs,
             style,
             open,
-            favourites,
             vibe,
             in_vibe: 0,
             turned: false,
@@ -507,12 +509,9 @@ impl Set {
         self.songs.songs[n].item.video_id.as_deref().unwrap_or_default()
     }
 
-    /// The songs still to pick from: the ones you know well while there are
-    /// any, in a Familiar set.
+    /// The songs still to pick from.
     fn left(&self) -> Vec<usize> {
-        let left: Vec<usize> = self.open.iter().copied().filter(|&n| !self.heard.contains(self.id(n))).collect();
-        let known: Vec<usize> = left.iter().copied().filter(|n| self.favourites.contains(n)).collect();
-        if known.is_empty() { left } else { known }
+        self.open.iter().copied().filter(|&n| !self.heard.contains(self.id(n))).collect()
     }
 
     /// The next song, to follow `after`: the last song still to play, the
@@ -534,6 +533,7 @@ impl Set {
         if !rested.is_empty() {
             open = rested;
         }
+        open = self.style.of_these(&self.songs, open, WAYS);
         let all = self.songs.clone();
         // Two vibes rarely mix well, which would keep the set where it was.
         if self.turned {
@@ -559,7 +559,7 @@ impl Set {
         self.in_vibe += 1;
         self.new += song.new as usize;
         self.recent.push_back(song.artist.clone());
-        if self.recent.len() > ARTIST_REST {
+        if self.recent.len() > self.style.discover.artist_rest() {
             self.recent.pop_front();
         }
         // The mixes made by hand out of it, for the pick after.
@@ -613,7 +613,7 @@ impl Set {
     fn turn(&mut self, gently: bool) {
         self.in_vibe = 0;
         let all = self.songs.clone();
-        let left = self.left();
+        let left = self.style.of_these(&all, self.left(), STYLE_SONGS);
         let here = &all.scenes[all.members[self.vibe].0].tags;
         let was = self.vibe;
         let to = weighed(&all, &left, &mut self.dice, |m| {
@@ -647,17 +647,22 @@ impl Set {
     }
 }
 
-/// The songs of `open` you know well, or the ones you know best when those
-/// are few. None when even they are too few for a set.
-fn favourites(all: &Crate, open: &[usize]) -> HashSet<usize> {
-    let mut played: Vec<usize> = open.iter().copied().filter(|&n| !all.songs[n].new).collect();
-    played.sort_by(|&a, &b| {
-        let (a, b) = (&all.songs[a], &all.songs[b]);
-        b.known.total_cmp(&a.known).then(b.liked.total_cmp(&a.liked))
-    });
-    let known = played.iter().take_while(|&&n| all.songs[n].known >= KNOWN).count();
-    played.truncate(known.max(STYLE_SONGS));
-    if played.len() < FEWEST { HashSet::new() } else { played.into_iter().collect() }
+impl Style {
+    /// The songs of `open` to pick from: in a Familiar set, the ones you
+    /// know well, or the `least` you know best when those are fewer.
+    fn of_these(&self, all: &Crate, open: Vec<usize>, least: usize) -> Vec<usize> {
+        if self.discover != Discover::Familiar {
+            return open;
+        }
+        let mut played: Vec<usize> = open.iter().copied().filter(|&n| !all.songs[n].new).collect();
+        played.sort_by(|&a, &b| {
+            let (a, b) = (&all.songs[a], &all.songs[b]);
+            b.known.total_cmp(&a.known).then(b.liked.total_cmp(&a.liked))
+        });
+        let known = played.iter().take_while(|&&n| all.songs[n].known >= KNOWN).count();
+        played.truncate(known.max(least));
+        if played.is_empty() { open } else { played }
+    }
 }
 
 /// One of the crate's scenes with songs among `open`, by chance: the more
@@ -883,17 +888,29 @@ mod tests {
     #[test]
     fn a_familiar_set_plays_the_songs_you_know_first() {
         let mut set = set(Style { discover: Discover::Familiar, ..Style::default() });
-        let known = set.favourites.len();
-        assert_eq!(known, 20);
         let all = set.songs.clone();
-        let knows = |item: &Item| all.songs.iter().any(|s| s.item.video_id == item.video_id && s.known >= KNOWN);
-        let mut last = None;
-        for n in 0..known + 3 {
-            let next = set.next(last.as_ref()).unwrap().item;
-            // Then the rest of what you play, rather than stopping.
-            assert_eq!(knows(&next), n < known, "song {n}");
-            last = Some(next);
+        let knows = |p: &Pick| all.songs.iter().any(|s| s.item.video_id == p.item.video_id && s.known >= KNOWN);
+        // Then the rest of what you play, rather than stopping.
+        let picks = run(&mut set, 23);
+        assert_eq!(picks.len(), 23);
+        assert!(picks[..10].iter().all(knows));
+    }
+
+    #[test]
+    fn a_familiar_set_rests_the_artist_you_play_most() {
+        let mut songs = Arc::into_inner(songs()).unwrap();
+        for (n, s) in songs.songs.iter_mut().enumerate() {
+            // Half of it one artist, and the only songs you know well.
+            s.known = if n % 2 == 0 { 9.0 } else { 0.5 };
+            s.new = false;
+            if n % 2 == 0 {
+                s.artist = "most played".into();
+                s.item.artists = vec![(s.artist.clone(), None)];
+            }
         }
+        let mut set = Set::of(Arc::new(songs), Style { discover: Discover::Familiar, ..Style::default() }, "seed").unwrap();
+        let by: Vec<bool> = run(&mut set, 16).iter().map(|p| first_artist(&p.item).0 == "most played").collect();
+        assert!(by.windows(4).all(|w| w.iter().filter(|b| **b).count() == 1), "{by:?}");
     }
 
     #[test]
