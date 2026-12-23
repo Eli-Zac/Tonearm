@@ -2469,6 +2469,115 @@ component IconButton inherits Rectangle {
     }
 }
 
+// An IconButton that stretches up into a tall slider, for what is turned down
+// now and then: press and drag it in one go, or click it open. It fills from
+// the bottom, where its icon stays, and folds away once left alone. It grows
+// upwards: place it by its foot.
+component LevelButton inherits Rectangle {
+    in property <float> value: 1;
+    in property <string> icon;
+    in property <string> tip;
+    // Said beside it while it is open. Empty for nothing.
+    in property <string> note;
+    callback picked(float);
+    property <bool> open;
+    property <length> side: 36px;
+    property <length> tall: 200px;
+    property <bool> hovered: touch.has-hover && !Scroll.active;
+    property <float> t: root.open ? 1 : 0;
+    animate t { duration: 320ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
+    width: root.side;
+    height: root.side + (root.tall - root.side) * root.t;
+    // The press: the value it began at, and whether it has moved it.
+    property <float> from;
+    property <bool> dragged;
+    Rectangle {
+        border-radius: root.side / 4;
+        clip: true;
+        Rectangle {
+            background: Theme.raised;
+            opacity: root.t;
+        }
+        Rectangle {
+            background: touch.pressed ? #ffffff24 : root.hovered ? Theme.hover : transparent;
+            animate background { duration: Fade.hover; }
+        }
+        Rectangle {
+            x: 0;
+            y: parent.height - self.height;
+            height: parent.height * root.value;
+            background: Theme.text;
+            opacity: root.t;
+        }
+        Icon {
+            x: 0;
+            y: parent.height - self.height;
+            width: root.side;
+            height: root.side;
+            text: root.icon;
+            tone: root.open && root.value * root.tall > root.side / 2 ? IconTone.dark : root.value < 1 ? IconTone.on : root.open || root.hovered ? IconTone.strong : IconTone.idle;
+        }
+    }
+    if root.note != "" && root.t > 0: Rectangle {
+        x: -self.width - 8px;
+        y: parent.height - self.height;
+        width: 220px;
+        height: note-text.preferred-height + 20px;
+        border-radius: Theme.radius;
+        background: Theme.raised;
+        opacity: root.t;
+        note-text := Text {
+            x: Edge.box;
+            y: 10px;
+            width: parent.width - 2 * Edge.box;
+            text: root.note;
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+    TipSource {
+        tip: root.open ? "" : root.tip;
+        hovered: root.hovered;
+        pressed: touch.pressed;
+    }
+    touch := TouchArea {
+        // From the foot, which stays where it is as the button grows.
+        property <length> up: self.height - self.mouse-y;
+        property <length> pressed-up;
+        mouse-cursor: Scroll.active ? default : pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.pressed-up = self.up;
+                root.from = root.value;
+                root.dragged = false;
+            }
+        }
+        moved => {
+            if self.pressed && (root.dragged || abs(self.up - self.pressed-up) > 4px) {
+                root.dragged = true;
+                root.open = true;
+                root.picked(clamp(root.from + (self.up - self.pressed-up) / root.tall, 0, 1));
+            }
+        }
+        clicked => {
+            if root.dragged {
+                return;
+            }
+            if root.open && self.up > root.side {
+                root.picked(clamp(self.up / root.tall, 0, 1));
+            } else {
+                root.open = !root.open;
+            }
+        }
+    }
+    Timer {
+        interval: 2.5s;
+        running: root.open && !touch.has-hover && !touch.pressed;
+        triggered => { root.open = false; }
+    }
+}
+
 // Add to playlist's mark, as Spotify's: a plus in a ring, or once saved a
 // tick cut out of a filled circle. `SaveButton` on the player bar and Now
 // playing, a page's Save.
@@ -12172,11 +12281,9 @@ export component AppWindow inherits Window {
     // it down.
     in property <bool> singing-available;
     in-out property <float> singing: 1;
-    in property <string> singing-about;
+    // Why it can't be turned down for this song. Empty when it can.
+    in property <string> singing-trouble;
     callback singing-moved(float);
-    property <bool> singing-open;
-    property <length> singing-x;
-    property <length> singing-y;
     in-out property <int> listening-period: 1;
     callback open-listening();
     callback listening-period-changed();
@@ -12576,7 +12683,7 @@ export component AppWindow inherits Window {
     // the shortcuts, and scrolls go to it, not to stretching the page under
     // it. The UI crate's build refuses an Overlay missing from this.
     out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open
-        || root.new-open || root.nav-menu-open || root.save-menu-open || root.singing-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
+        || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
         || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open;
@@ -17545,21 +17652,6 @@ export component AppWindow inherits Window {
             opacity: root.cast-t;
             clicked => { root.show-panel(3); }
         }
-        // Not for a song on another device, whose sound isn't made here.
-        if root.lyrics-t > 0 && root.singing-available && root.connect-remote == "": IconButton {
-            x: parent.width - 14px - 36px - 4px - self.width;
-            y: 12px + root.panel-rise(root.lyrics-t);
-            opacity: root.lyrics-t;
-            icon: Icons.singing;
-            tone: root.singing < 1 ? IconTone.on : IconTone.idle;
-            dot: root.singing < 1;
-            tip: "Singing";
-            clicked => {
-                root.singing-x = self.absolute-position.x + self.width;
-                root.singing-y = self.absolute-position.y + self.height;
-                root.singing-open = true;
-            }
-        }
         if root.lyrics-t > 0: CloseButton {
             x: parent.width - self.width - 14px;
             y: 12px + root.panel-rise(root.lyrics-t);
@@ -20172,6 +20264,22 @@ export component AppWindow inherits Window {
         }
     }
 
+    // In the lyrics' corner, level with Sync and under the panel's close
+    // button. Not for a song on another device, whose sound isn't made here.
+    if root.singing-available && root.connect-remote == "" && root.has-track && lyrics-view.visible: LevelButton {
+        x: lyrics-view.x + lyrics-view.width - self.width - 14px;
+        y: lyrics-view.y + lyrics-view.height - self.height - 28px;
+        opacity: lyrics-view.opacity;
+        icon: Icons.singing;
+        tip: "Singing";
+        note: root.singing-trouble;
+        value: root.singing;
+        picked(v) => {
+            root.singing = v;
+            root.singing-moved(v);
+        }
+    }
+
     // player island, laid out as Spotify's: the song on the left, the
     // transport over the timeline in the middle, panels and volume right.
     Rectangle {
@@ -21601,40 +21709,6 @@ export component AppWindow inherits Window {
             clicked => {
                 root.save-menu-open = false;
                 root.mix-save-chosen(choice.act);
-            }
-        }
-    }
-
-    // How loud the singing is, hanging under its button in Lyrics with its
-    // right edge on the button's.
-    if root.singing-open: Overlay {
-        width: root.width;
-        height: root.height;
-        anchored: true;
-        drop: true;
-        anchor-x: root.singing-x - self.card-width;
-        anchor-y: root.singing-y;
-        card-width: 320px;
-        title: "Singing";
-        about: root.singing-about;
-        closed => { root.singing-open = false; }
-        OverlayWords {
-            spacing: 14px;
-            Bar {
-                value: root.singing;
-                live: true;
-                picked(v) => {
-                    root.singing = v;
-                    root.singing-moved(v);
-                }
-            }
-            Text {
-                width: 44px;
-                text: round(root.singing * 100) + "%";
-                color: Theme.text;
-                font-size: 14px;
-                font-weight: 600;
-                horizontal-alignment: right;
             }
         }
     }

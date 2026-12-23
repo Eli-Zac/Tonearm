@@ -69,14 +69,15 @@ fn set_unmapped(song: &str, unmapped: bool) {
     }
 }
 
-/// What both apps say under the slider's title, while `song` plays.
-pub fn about(song: Option<&str>) -> &'static str {
+/// What both apps say beside the slider while `song` plays: why it can't be
+/// turned down, or nothing.
+pub fn trouble(song: Option<&str>) -> &'static str {
     if too_slow() {
-        "This device is too slow to turn the singing down as a song plays."
+        "This device is too slow to turn the singing down."
     } else if song.is_some_and(|song| UNMAPPED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s == song)) {
-        "This song isn't ready for it yet, so the singing plays as recorded."
+        "This song's singing can't be turned down yet."
     } else {
-        "Turn it down to sing along yourself. The music plays on."
+        ""
     }
 }
 

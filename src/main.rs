@@ -8092,7 +8092,7 @@ impl App {
             }
             ui.set_buffering(state == audio::LOADING);
             if ui.get_singing_available() {
-                ui.set_singing_about(tonearm_core::karaoke::about(self.playing_id().as_deref()).into());
+                ui.set_singing_trouble(tonearm_core::karaoke::trouble(self.playing_id().as_deref()).into());
                 ui.set_singing(tonearm_core::karaoke::level());
             }
             self.track_listening(generation, playing, duration);
@@ -11229,7 +11229,6 @@ translate: Cell::new(load_translate()),
     app.ui.set_levelling_choice(app.levelling.get());
     app.equaliser_show();
     app.ui.set_singing_available(tonearm_core::karaoke::available());
-    app.ui.set_singing_about(tonearm_core::karaoke::about(None).into());
     app.ui.set_videos_choice(tonearm_core::settings::videos());
     app.ui.set_performance_choice(i32::from(store::load_switch("performance", false)));
     let mesh = store::load_switch("backdrop-style", false);

@@ -185,14 +185,16 @@ fun LyricsPane(
     }
     Box(modifier) {
         LyricsViews(state, controller, time, share, Modifier.fillMaxSize())
+        val singing = singingHere()
         if (lyrics != null) {
             Box(
-                Modifier.align(Alignment.BottomEnd).size(48.dp).clip(Tonearm.iconShape)
+                Modifier.align(Alignment.BottomEnd).padding(end = if (singing) 52.dp else 0.dp).size(48.dp).clip(Tonearm.iconShape)
                     .clickable { share(if (lyrics.synced) lineAt(lyrics, time.longValue) else 0) }
                     .semantics { contentDescription = "Share lyrics" },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.shareNetwork, role = IconRole.Secondary, tone = IconTone.Idle) }
         }
+        if (singing) SingingLevel(controller, Modifier.align(Alignment.BottomEnd))
     }
 }
 

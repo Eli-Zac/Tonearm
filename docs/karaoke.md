@@ -1,7 +1,8 @@
 # Karaoke: turning the singing down
 
-A slider in Lyrics turns a song's singing down, or off, as it plays. The
-music plays on. In the Windows build; the Android build has none of it yet.
+A button in the corner of the lyrics stretches up into a tall slider that
+turns a song's singing down, or off, as it plays (`LevelButton` in both apps).
+The music plays on. Beside it stands why a song's can't be, when it can't.
 
 ## How
 
@@ -14,7 +15,7 @@ music plays on. In the Windows build; the Android build has none of it yet.
   each moment, is voice. It starts at the place playing, goes on to the end,
   then does what came before. On the laptop the first piece (9 s of song)
   takes 0.3 s and a whole song 3 to 4 s. Nothing runs until the slider is
-  first moved, and nothing is kept once the song is gone.
+  first moved. The finished mask is kept as a voice map (docs/voice-maps.md).
 - **Playback.** `VoiceDown` takes the voice off the song's own samples as
   `decode::Track` decodes them, before its speed, key and any mix, so those
   work as ever. At 100% the samples pass through untouched, and where the
@@ -24,14 +25,15 @@ music plays on. In the Windows build; the Android build has none of it yet.
 
 ## Before it goes in a release
 
-- **The licence.** Spleeter's code is MIT, but nothing states what the
-  trained weights are under. Until that is settled the model isn't in the
-  repo or the builds: the control shows only where a copy lies in the data
-  folder, as `models/vocals.onnx`.
+- **The licence.** Spleeter's paper (JOSS, 2020) says its code and trained
+  models are both MIT, but the repository names only the code. Until its
+  authors confirm it the model isn't in the repo or the builds: the control
+  shows only where a copy lies in the data folder, as `models/vocals.onnx`.
 - **Getting the model.** 20 MB is best fetched the first time it is wanted
   rather than put in the installer.
 
 ## The phone
 
-ONNX Runtime comes for Android, and the core code is the same, so the phone
-could make its own mask. How long that takes there isn't measured.
+The phone is meant to take its masks from voice maps. It can also make its own
+where a build has ONNX Runtime (`libonnxruntime.so`) and the model; how long
+that takes on a real phone isn't measured, and one that falls behind stops.

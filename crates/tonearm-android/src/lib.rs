@@ -2159,10 +2159,10 @@ pub fn singing_level() -> f32 {
     tonearm_core::karaoke::level()
 }
 
-/// What is said under the slider's title, while `video_id` plays.
+/// Why the song playing can't have its singing turned down, or nothing.
 #[uniffi::export]
-pub fn singing_about(video_id: Option<String>) -> String {
-    tonearm_core::karaoke::about(video_id.as_deref()).into()
+pub fn singing_trouble(video_id: Option<String>) -> String {
+    tonearm_core::karaoke::trouble(video_id.as_deref()).into()
 }
 
 #[uniffi::export]
