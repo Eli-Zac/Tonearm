@@ -18,7 +18,9 @@ pub enum Moment {
     /// Half a minute in, or half a short song: a real listen, as heard so
     /// far.
     Counted(Play),
-    /// A play that counted is over, with all that was heard of it.
+    /// A play that counted is paused, with what was heard of it so far.
+    Heard(Play),
+    /// It is over, with all that was heard of it.
     Ended(Play),
     Paused,
     Resumed,
@@ -104,6 +106,9 @@ impl Listen {
         }
         if playing != self.was_playing {
             self.was_playing = playing;
+            if !playing && self.counted {
+                moments.extend(self.so_far().map(Moment::Heard));
+            }
             moments.push(if playing { Moment::Resumed } else { Moment::Paused });
         }
         self.last = playing.then_some(now);

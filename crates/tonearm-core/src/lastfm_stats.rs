@@ -84,8 +84,8 @@ pub fn stats(user: &str, period: Period) -> Result<Stats, String> {
         }
     }
     let http = crate::innertube::agent(Duration::from_secs(10));
-    let info = call(&http, "user.getInfo", user, None)?;
-    let tops = |method: &str| call(&http, method, user, Some(period));
+    let info = call(&http, "user.getInfo", user, &[])?;
+    let tops = |method: &str| call(&http, method, user, &[("period", period.api()), ("limit", &ROWS.to_string())]);
     let stats = Stats {
         scrobbles: number(&info["user"]["playcount"]),
         since: number(&info["user"]["registered"]["unixtime"]).max(number(&info["user"]["registered"]["#text"])),
@@ -132,7 +132,7 @@ pub fn year_of(unix: u64) -> Option<i64> {
 }
 
 /// One unsigned read call.
-fn call(http: &ureq::Agent, method: &str, user: &str, period: Option<Period>) -> Result<Value, String> {
+pub(crate) fn call(http: &ureq::Agent, method: &str, user: &str, more: &[(&str, &str)]) -> Result<Value, String> {
     let api_key = crate::services::LASTFM_KEY;
     if api_key.is_empty() {
         return Err("This build has no Last.fm key".into());
@@ -143,8 +143,8 @@ fn call(http: &ureq::Agent, method: &str, user: &str, period: Option<Period>) ->
         .query("api_key", api_key)
         .query("user", user)
         .query("format", "json");
-    if let Some(period) = period {
-        request = request.query("period", period.api()).query("limit", &ROWS.to_string());
+    for (name, value) in more {
+        request = request.query(name, value);
     }
     let response = match request.call() {
         Ok(r) => r,
@@ -159,7 +159,7 @@ fn call(http: &ureq::Agent, method: &str, user: &str, period: Option<Period>) ->
 }
 
 /// A number Last.fm sends as a string (or, now and then, a number).
-fn number(v: &Value) -> u64 {
+pub(crate) fn number(v: &Value) -> u64 {
     v.as_u64().or_else(|| v.as_str()?.parse().ok()).unwrap_or(0)
 }
 
@@ -186,7 +186,7 @@ fn rows(list: &Value) -> Vec<Top> {
 
 /// The largest picture in a Last.fm image list; empty when there is none
 /// (Last.fm sends a grey star for artists and songs, by its file name).
-fn image(list: &Value) -> String {
+pub(crate) fn image(list: &Value) -> String {
     let url = list.as_array().and_then(|images| images.iter().rev().find_map(|i| i["#text"].as_str().filter(|u| !u.is_empty()))).unwrap_or_default();
     if url.contains("2a96cbd8b46e442fc41c2b86b821562f") {
         return String::new();

@@ -38,6 +38,7 @@ pub mod kept;
 pub mod library;
 pub mod list_order;
 pub mod listen;
+pub mod listening;
 pub mod local_library;
 pub mod lastfm_stats;
 pub mod library_search;

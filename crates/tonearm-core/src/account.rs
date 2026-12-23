@@ -392,6 +392,7 @@ fn forget() {
     store::clear("account-token");
     store::clear("account");
     crate::settings_sync::forget();
+    crate::listening::forget();
     crate::discord_link::forget();
 }
 
