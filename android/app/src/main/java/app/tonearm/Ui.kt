@@ -1040,7 +1040,10 @@ fun LazyListScope.shelf(
     shelf: Shelf,
     actions: Actions,
     mixing: Boolean = false,
-    mixRows: Map<String, MixRow> = emptyMap(),
+    /** By the pair they are for, as a song can be in a list twice. */
+    mixRows: Map<Pair<String, String?>, MixRow> = emptyMap(),
+    /** The song after the shelf's last, when the list runs on in another. */
+    follows: String? = null,
     playlistId: String? = null,
     mixItems: Map<String, Item> = emptyMap(),
     /** The page's id, when it is a Spotify playlist. */
@@ -1127,8 +1130,7 @@ fun LazyListScope.shelf(
             // this row's top margin to its cover: drawn over the row, as
             // the row's own background hides the line drawn above it.
             val prev = shelf.items.getOrNull(i - 1)?.videoId
-            val joinAbove = mixing && item.videoId != null && prev != null &&
-                mixRows[prev].let { it == null || it.toVideoId != null }
+            val joinAbove = mixing && item.videoId != null && prev != null
             Column(
                 Modifier.drawWithContent {
                     drawContent()
@@ -1177,8 +1179,9 @@ fun LazyListScope.shelf(
                 )
                 }
                 if (mixing && item.videoId != null) {
+                    val following = (i + 1..shelf.items.lastIndex).firstNotNullOfOrNull { shelf.items[it].videoId } ?: follows
                     MixRowLine(
-                        mixRows[item.videoId],
+                        mixRows[item.videoId to following],
                         starting = actions.mixStarting == item.videoId,
                         onPreview = { row ->
                             row.toVideoId?.let { next ->
@@ -1186,8 +1189,8 @@ fun LazyListScope.shelf(
                                 val to = mixItems[next]
                                 if (from != null && to != null) {
                                     // The list plays on after the pair, as it does on the Windows build.
-                                    val after = shelf.items.drop(shelf.items.indexOfFirst { it.videoId == next } + 1)
-                                    actions.previewMix(from, to, after.filter { it.videoId != null })
+                                    val after = shelf.items.drop(i + 1).filter { it.videoId != null }.drop(1)
+                                    actions.previewMix(from, to, after)
                                 }
                             }
                         },
@@ -3016,7 +3019,7 @@ private fun PageViewBody(
             val scope = rememberCoroutineScope()
             var mixing by remember(key, mixId) { mutableStateOf<Boolean?>(if (canMix) null else false) }
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
-            var mixRows by remember(key) { mutableStateOf<Map<String, MixRow>>(emptyMap()) }
+            var mixRows by remember(key) { mutableStateOf<Map<Pair<String, String?>, MixRow>>(emptyMap()) }
             val songs = remember(shown) { shown.songs() }
             val songIds = remember(songs) { songs.mapNotNull { it.videoId } }
             // In the order shown, which is the order they play and mix in.
@@ -3061,7 +3064,7 @@ private fun PageViewBody(
                     if (version != seen) {
                         seen = version
                         val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, mixSongs) }
-                        mixRows = rows.associateBy { it.fromVideoId }
+                        mixRows = rows.associateBy { it.fromVideoId to it.toVideoId }
                     }
                     delay(500)
                 }
@@ -3338,13 +3341,15 @@ private fun PageViewBody(
                 // Edit order: the songs, in their new order, take the place
                 // of the playlist's lists of songs.
                 var orderShown = false
-                listed.forEach {
-                    if (edit != null && it.layout == ShelfLayout.LIST) {
+                listed.forEachIndexed { n, part ->
+                    if (edit != null && part.layout == ShelfLayout.LIST) {
                         if (!orderShown) orderRows(edit, orderRowPx)
                         orderShown = true
-                        return@forEach
+                        return@forEachIndexed
                     }
-                    shelf(it, actions, mixing == true, mixRows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
+                    val follows = listed.asSequence().drop(n + 1).filter { later -> later.layout == ShelfLayout.LIST }
+                        .flatMap { later -> later.items }.firstNotNullOfOrNull { song -> song.videoId }
+                    shelf(part, actions, mixing == true, mixRows, follows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
                         onRemove = if (canRemove) ({ removing = it }) else null,
                         artist = shown.header?.label == "Artist" && spotifyId == null, wrap = wrap)
                 }
