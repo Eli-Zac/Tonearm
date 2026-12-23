@@ -20,6 +20,8 @@ pub(crate) const NAV: i32 = 9;
 const TICKED: &str = "voice-batch";
 /// How many of the most played songs one button ticks.
 const TOP: usize = 50;
+/// Start takes Stop's place, and a double click on Stop isn't meant for it.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct VoicePage {
@@ -32,6 +34,9 @@ pub(crate) struct VoicePage {
     lists: [Rc<VecModel<VoiceSong>>; 2],
     /// Stops the batch under way.
     batch: Option<Arc<AtomicBool>>,
+    /// How many songs it has. None is the test.
+    songs: usize,
+    stopped: Option<Instant>,
     /// Ticked songs that couldn't be listed this time, kept for the next.
     unlisted: Vec<String>,
     pace: Pace,
@@ -185,16 +190,17 @@ impl App {
         self.voice_count();
     }
 
-    /// Work starts: a batch, or the test. True in what comes back stops it.
-    fn voice_begin(&self) -> Arc<AtomicBool> {
+    /// Work starts: a batch of `songs`, or the test (0). True in what comes
+    /// back stops it, and nothing it says after that is shown.
+    fn voice_begin(&self, songs: usize) -> Arc<AtomicBool> {
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut page = self.voice.borrow_mut();
             page.batch = Some(stop.clone());
+            page.songs = songs;
             page.pace = Pace::default();
         }
         self.ui.set_voice_running(true);
-        self.ui.set_voice_stopping(false);
         self.voice_say("Getting ready", "", -1.0);
         stop
     }
@@ -203,7 +209,6 @@ impl App {
     fn voice_over(&self, title: &str, detail: &str) {
         self.voice.borrow_mut().batch = None;
         self.ui.set_voice_running(false);
-        self.ui.set_voice_stopping(false);
         self.voice_note(title, detail);
     }
 
@@ -212,16 +217,16 @@ impl App {
         if self.voice.borrow().batch.is_some() {
             return;
         }
-        let stop = self.voice_begin();
+        let stop = self.voice_begin(0);
         std::thread::spawn(move || {
             let busy = full_screen::Watch::default().taken();
-            let went = voice_batch::test(&stop, busy, |doing| on_ui(move |app| app.voice_doing(doing, &[])));
+            let went = voice_batch::test(&stop, busy, |doing| unless(&stop, move |app| app.voice_doing(doing, &[])));
             let (title, detail) = match went {
                 Ok(Some(speed)) => speed.says(),
-                Ok(None) => ("Test stopped", String::new()),
+                Ok(None) => return,
                 Err(e) => ("Couldn't test", e),
             };
-            on_ui(move |app| app.voice_over(title, &detail));
+            unless(&stop, move |app| app.voice_over(title, &detail));
         });
     }
 
@@ -231,9 +236,12 @@ impl App {
             self.voice_stop();
             return;
         }
+        if self.voice.borrow().stopped.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
+            return;
+        }
         let places = self.voice_ticked();
         let Some(resolver) = self.resolver.clone().filter(|_| !places.is_empty()) else { return };
-        let stop = self.voice_begin();
+        let stop = self.voice_begin(places.len());
         for place in &places {
             self.voice_row(*place, |song| {
                 song.stage = VoiceStage::Queued;
@@ -243,33 +251,41 @@ impl App {
         let songs: Vec<String> = places.iter().map(|place| self.voice.borrow().ids[*place].clone()).collect();
         std::thread::spawn(move || {
             let screen = full_screen::Watch::default();
-            let all = songs.len();
             let of_doing = places.clone();
             let ended = voice_batch::run(
                 &songs,
                 resolver.as_ref(),
                 &stop,
                 || screen.taken(),
-                move |doing| {
+                |doing| {
                     let places = of_doing.clone();
-                    on_ui(move |app| app.voice_doing(doing, &places));
+                    unless(&stop, move |app| app.voice_doing(doing, &places));
                 },
-                move |at, went| {
+                |at, went| {
                     let place = places[at];
-                    on_ui(move |app| app.voice_made(place, went));
+                    unless(&stop, move |app| app.voice_made(place, went));
                 },
             );
-            let stopped = stop.load(Ordering::SeqCst);
-            on_ui(move |app| app.voice_ended(ended, stopped, all));
+            unless(&stop, move |app| match ended {
+                Ok(()) => app.voice_ended("Finished", ""),
+                Err(e) => app.voice_ended("Stopped", &format!(": {e}")),
+            });
         });
     }
 
-    /// Stops after the few seconds of music it is on.
+    /// Stops at once. The graphics card is done with the few seconds of music
+    /// it is on a moment later.
     pub(crate) fn voice_stop(&self) {
-        if let Some(stop) = &self.voice.borrow().batch {
+        let songs = {
+            let mut page = self.voice.borrow_mut();
+            let Some(stop) = &page.batch else { return };
             stop.store(true, Ordering::SeqCst);
-            self.ui.set_voice_stopping(true);
-            self.voice_note("Stopping", "");
+            page.stopped = Some(Instant::now());
+            page.songs
+        };
+        match songs {
+            0 => self.voice_over("Test stopped", ""),
+            _ => self.voice_ended("Stopped", ""),
         }
     }
 
@@ -279,9 +295,7 @@ impl App {
     }
 
     fn voice_say(&self, title: &str, detail: &str, value: f32) {
-        if !self.ui.get_voice_stopping() {
-            self.voice_note(title, detail);
-        }
+        self.voice_note(title, detail);
         self.ui.set_voice_value(value);
     }
 
@@ -322,8 +336,9 @@ impl App {
         self.voice_count();
     }
 
-    fn voice_ended(&self, ended: Result<(), String>, stopped: bool, all: usize) {
-        let left = self.voice_ticked();
+    /// A batch is over: `title`, and `why` after how many were made.
+    fn voice_ended(&self, title: &str, why: &str) {
+        let (left, all) = (self.voice_ticked(), self.voice.borrow().songs);
         // One stopped halfway starts over.
         for place in &left {
             self.voice_row(*place, |song| {
@@ -333,12 +348,19 @@ impl App {
             });
         }
         let made = all - left.len().min(all);
-        let made = format!("{made} of {all} made");
-        match ended {
-            Err(e) => self.voice_over("Stopped", &format!("{made}: {e}")),
-            Ok(()) => self.voice_over(if stopped { "Stopped" } else { "Finished" }, &made),
-        }
+        self.voice_over(title, &format!("{made} of {all} made{why}"));
     }
+}
+
+/// Runs `show` on the window's thread, unless `stop` came first.
+#[track_caller]
+fn unless(stop: &Arc<AtomicBool>, show: impl FnOnce(&Rc<App>) + Send + 'static) {
+    let stop = stop.clone();
+    on_ui(move |app| {
+        if !stop.load(Ordering::SeqCst) {
+            show(app);
+        }
+    });
 }
 
 #[cfg(test)]

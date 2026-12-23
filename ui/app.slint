@@ -12360,8 +12360,6 @@ export component AppWindow inherits Window {
     in property <int> voice-mine-ticked;
     property <int> voice-ticked: root.voice-used-ticked + root.voice-mine-ticked;
     in-out property <bool> voice-running;
-    // Stop was pressed, and the last bit of work goes on.
-    in-out property <bool> voice-stopping;
     // How the work goes, or went (empty before any), more about it, and how
     // far it is, 0 to 1.
     in-out property <string> voice-title;
@@ -16052,7 +16050,7 @@ export component AppWindow inherits Window {
                                     PillButton {
                                         text: root.voice-running ? "Stop" : "Start";
                                         primary: !root.voice-running;
-                                        enabled: root.voice-running ? !root.voice-stopping : root.voice-ticked > 0;
+                                        enabled: root.voice-running || root.voice-ticked > 0;
                                         clicked => { root.voice-start(); }
                                     }
                                     PillButton {

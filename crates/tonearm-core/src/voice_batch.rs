@@ -10,7 +10,7 @@ use crate::{account, listening, offline, onnx, voice_share};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The better model. It is only ever fetched here, from where its makers
@@ -31,6 +31,14 @@ pub struct Candidate {
     pub item: Item,
     /// How often it was played here. None for one listeners used.
     pub plays: Option<u64>,
+}
+
+/// Held by the work on the graphics card, which goes on for a moment once
+/// stopped. The next waits for it: two models don't fit in the card's memory.
+static AT_WORK: Mutex<()> = Mutex::new(());
+
+fn at_work() -> MutexGuard<'static, ()> {
+    AT_WORK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What a batch is doing.
@@ -88,9 +96,10 @@ pub fn run(
     doing: impl Fn(Doing),
     done: impl Fn(usize, Result<(), String>),
 ) -> Result<(), String> {
+    let _at_work = at_work();
     let (card, _) = card()?;
     let stopped = || stop.load(Ordering::SeqCst);
-    let file = model(&doing)?;
+    let Some(file) = model(stop, &doing)? else { return Ok(()) };
     let mut session = None;
     for (at, song) in songs.iter().enumerate() {
         if stopped() {
@@ -140,6 +149,9 @@ pub fn run(
             Ok(Some(map)) if map.len() > voice_share::MAX => done(at, Err("it's too long".into())),
             Ok(Some(map)) => {
                 offline::keep_voice_map(song, &map);
+                if stopped() {
+                    return Ok(());
+                }
                 share(song, &map)?;
                 done(at, Ok(()));
             }
@@ -205,11 +217,12 @@ impl Speed {
 /// Works the graphics card as a batch does, to tell whether this computer is
 /// up to one. None when stopped. Needs no server, and shares nothing.
 pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Option<Speed>, String> {
+    let _at_work = at_work();
     let (card, name) = card()?;
     if busy {
         return Err("close the full screen app first".into());
     }
-    let file = model(&doing)?;
+    let Some(file) = model(stop, &doing)? else { return Ok(None) };
     doing(Doing::Testing(0.0));
     let mut session = onnx::session_on_card(&file, card).map_err(|e| e.to_string())?;
     let (began, mut last) = (Instant::now(), None::<Instant>);
@@ -250,17 +263,28 @@ fn file_of(resolver: &dyn Resolver, song: &str, stop: &Arc<AtomicBool>) -> Resul
     crate::audio::fetch_all_until(&stream.url, &stream.headers, stop.clone())
 }
 
-/// The model's file, fetched the first time.
-fn model(doing: &impl Fn(Doing)) -> Result<PathBuf, String> {
+/// The model's file, fetched the first time. None when stopped.
+fn model(stop: &AtomicBool, doing: &impl Fn(Doing)) -> Result<Option<PathBuf>, String> {
+    let stopped = || stop.load(Ordering::SeqCst);
+    if stopped() {
+        return Ok(None);
+    }
     let path = crate::store::data_dir().ok_or("no data folder")?.join("models").join("vocals-best.onnx");
     if path.is_file() {
-        return Ok(path);
+        return Ok(Some(path));
     }
     doing(Doing::Model(0.0));
     let http = crate::innertube::agent(Duration::from_secs(60 * 60));
-    let bytes = crate::releases::fetch_checked(&http, MODEL_URL, MODEL_SIZE, Some(MODEL_SHA256), |got, of| doing(Doing::Model(got as f32 / of as f32)))?;
+    let going = |got, of| {
+        doing(Doing::Model(got as f32 / of as f32));
+        !stopped()
+    };
+    let bytes = match crate::releases::fetch_checked(&http, MODEL_URL, MODEL_SIZE, Some(MODEL_SHA256), going) {
+        Err(_) if stopped() => return Ok(None),
+        fetched => fetched?,
+    };
     karaoke::put_model(&path, &bytes)?;
-    Ok(path)
+    Ok(Some(path))
 }
 
 /// The graphics card with the most memory, if that is enough: its number and

@@ -124,19 +124,24 @@ pub fn download(http: &ureq::Agent, release: &Release) -> Result<Vec<u8>, String
 pub fn download_with_progress(
     http: &ureq::Agent,
     release: &Release,
-    progress: impl FnMut(u64, u64),
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<Vec<u8>, String> {
-    fetch_checked(http, &release.url, release.size, release.sha256.as_deref(), progress)
+    let going = |got, of| {
+        progress(got, of);
+        true
+    };
+    fetch_checked(http, &release.url, release.size, release.sha256.as_deref(), going)
 }
 
 /// Downloads a file, `size` bytes long when that is known (0 when not), and
-/// checks it against its digest.
+/// checks it against its digest. `going` is told how much is here, and stops
+/// it by saying false.
 pub(crate) fn fetch_checked(
     http: &ureq::Agent,
     url: &str,
     size: u64,
     sha256: Option<&str>,
-    mut progress: impl FnMut(u64, u64),
+    mut going: impl FnMut(u64, u64) -> bool,
 ) -> Result<Vec<u8>, String> {
     let response = http
         .get(url)
@@ -146,14 +151,16 @@ pub(crate) fn fetch_checked(
     let mut bytes = Vec::with_capacity(size as usize);
     let mut reader = response.into_reader().take(size.max(256 * 1024 * 1024) + 1);
     let mut chunk = vec![0u8; 64 * 1024];
-    progress(0, size);
+    going(0, size);
     loop {
         let read = reader.read(&mut chunk).map_err(|e| format!("Download failed: {e}"))?;
         if read == 0 {
             break;
         }
         bytes.extend_from_slice(&chunk[..read]);
-        progress(bytes.len() as u64, size);
+        if !going(bytes.len() as u64, size) {
+            return Err("The download was stopped".into());
+        }
     }
     if size > 0 && bytes.len() as u64 != size {
         return Err("The download was cut short. Try again.".into());

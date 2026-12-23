@@ -52,6 +52,8 @@ everyone's Singing slider uses them.
 - **Used by listeners** are the songs that only have a quick map, the newest
   first. **Your most played** comes from the account's listening stats, less
   the songs that have a better map.
+- **Stop** shows at once. The card finishes the few seconds of music it is on,
+  and a new start waits for that.
 - The ticks are kept, so a batch stopped halfway goes on from the song it was
   on. A map that was made but couldn't be sent is kept and sent the next time.
 - While a game or another app has the whole screen, even minimised, the model

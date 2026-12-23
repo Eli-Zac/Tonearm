@@ -148,7 +148,7 @@ fn get_model() -> Result<std::path::PathBuf, String> {
 fn download_model(path: &std::path::Path) -> Result<(), String> {
     let url = format!("{}/v1/models/vocals-1.onnx", crate::account::server());
     let http = crate::innertube::agent(Duration::from_secs(120));
-    let bytes = crate::releases::fetch_checked(&http, &url, MODEL_SIZE, Some(MODEL_SHA256), |_, _| {})?;
+    let bytes = crate::releases::fetch_checked(&http, &url, MODEL_SIZE, Some(MODEL_SHA256), |_, _| true)?;
     put_model(path, &bytes)
 }
 
