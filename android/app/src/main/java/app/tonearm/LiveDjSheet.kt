@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.DjGenre
 import uniffi.tonearm_android.Tonearm as Core
@@ -55,7 +56,7 @@ fun LiveDjSheet(core: Core, onCancel: () -> Unit, onSignIn: () -> Unit, onStart:
                 var picked by remember { mutableStateOf(choices.genres.toSet()) }
                 var level by remember { mutableIntStateOf(choices.level.toInt()) }
                 val genres by produceState<List<DjGenre>?>(null) { value = withContext(Dispatchers.IO) { core.djGenres() } }
-                Genres(genres, remember { core.djGettingReady() }, picked) { picked = if (it in picked) picked - it else picked + it }
+                Genres(core, genres, picked) { picked = if (it in picked) picked - it else picked + it }
                 Column {
                     Title("New music", size = 15.sp, weight = FontWeight.Bold)
                     StepSlider(choices.levels, level) { level = it }
@@ -72,20 +73,35 @@ fun LiveDjSheet(core: Core, onCancel: () -> Unit, onSignIn: () -> Unit, onStart:
 }
 
 /** The genres, in room kept from the start, so nothing under them moves when
- *  they come. `wait` says why they take a while, when they will. */
+ *  they come. The first time they take a while: it says so, and how far it
+ *  has got. */
 @Composable
-private fun Genres(genres: List<DjGenre>?, wait: String?, picked: Set<String>, onPick: (String) -> Unit) {
-    FlowRow(
+private fun Genres(core: Core, genres: List<DjGenre>?, picked: Set<String>, onPick: (String) -> Unit) {
+    val wait = remember { core.djGettingReady() }
+    Column(
         Modifier.fillMaxWidth().height(160.dp).verticalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (genres == null) {
+                List(if (wait == null) 12 else 8) { i -> 62 + 18 * (i * 2 % 4) }
+                    .forEach { w -> Bone(Modifier.width(w.dp).height(34.dp), Tonearm.iconShape) }
+            } else {
+                genres.forEach { g -> Chip(g.name, selected = g.tag in picked) { onPick(g.tag) } }
+            }
+        }
+        if (genres?.isEmpty() == true) Dim(core.djNoGenres(), lines = 3)
         if (genres == null && wait != null) {
-            Dim(wait, lines = 3)
-        } else if (genres == null) {
-            List(12) { i -> 62 + 18 * (i * 2 % 4) }.forEach { w -> Bone(Modifier.width(w.dp).height(34.dp), Tonearm.iconShape) }
-        } else {
-            genres.forEach { g -> Chip(g.name, selected = g.tag in picked) { onPick(g.tag) } }
+            val gathered by produceState(-1f) {
+                while (true) {
+                    value = core.djGathering()
+                    delay(250)
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Dim(wait, lines = 3)
+                ProgressBar(gathered, glideMs = 1200)
+            }
         }
     }
 }

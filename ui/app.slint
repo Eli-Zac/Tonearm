@@ -1383,6 +1383,30 @@ component Bone inherits Rectangle {
     }
 }
 
+// How far something has got: a thin bar filling from 0 to 1, or a band of
+// light running along it while `value` is below 0, not known yet.
+component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <duration> glide: 150ms;
+    height: 4px;
+    border-radius: 2px;
+    background: #ffffff24;
+    clip: true;
+    if root.value >= 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        animate width { duration: root.glide; easing: ease-out; }
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    if root.value < 0: Rectangle {
+        width: 80px;
+        x: mod(animation-tick() / 1ms, 1400) / 1400 * (parent.width + 80px) - 80px;
+        border-radius: 2px;
+        background: @linear-gradient(90deg, #ff4f6d00 0%, Theme.accent 50%, #ff4f6d00 100%);
+    }
+}
+
 // A song's analysis under way, in a playlist row: a bar with "Analysing"
 // in it, the shape of every chip. Worked out here, it fills as it goes;
 // while it is fetched from the community's analyses it shimmers as a
@@ -12670,8 +12694,12 @@ export component AppWindow inherits Window {
     // Balanced, 2 Discover).
     in-out property <bool> dj-open;
     in property <[DjGenre]> dj-genres;
-    // Why the genres will take a while, when they will.
+    // The genres are on their way.
+    in property <bool> dj-loading;
+    // Why they will take a while, when they will, or why there are none.
     in property <string> dj-wait;
+    // How far getting them has got, 0 to 1. Below 0 when it can't be told.
+    in property <float> dj-gathered: -1;
     in-out property <int> dj-discover: 1;
     callback dj-toggle-genre(int);
     callback dj-start();
@@ -21814,7 +21842,40 @@ export component AppWindow inherits Window {
                 root.open-tonearm-account();
             }
         }
-        if root.tonearm-email != "": OverlayWords {
+        if root.tonearm-email != "" && root.dj-genres.length == 0: OverlayWords {
+            height: 128px;
+            VerticalLayout {
+                alignment: start;
+                spacing: 16px;
+                // Two rows of genres to come, where they will be.
+                if root.dj-loading: VerticalLayout {
+                    spacing: 8px;
+                    for row in 2: HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        for i in 4: Bone {
+                            width: 72px + mod((row * 4 + i) * 37, 60) * 1px;
+                            height: 32px;
+                            corner: 8px;
+                        }
+                    }
+                }
+                if root.dj-wait != "": VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: root.dj-wait;
+                        color: Theme.dim;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    if root.dj-loading: ProgressBar {
+                        value: root.dj-gathered;
+                        glide: 1200ms;
+                    }
+                }
+            }
+        }
+        if root.tonearm-email != "" && root.dj-genres.length > 0: OverlayWords {
             height: 128px;
             FlexboxLayout {
                 spacing: 8px;
@@ -21823,16 +21884,6 @@ export component AppWindow inherits Window {
                     text: genre.name;
                     on: genre.on;
                     clicked => { root.dj-toggle-genre(i); }
-                }
-                if root.dj-genres.length == 0 && root.dj-wait != "": Text {
-                    text: root.dj-wait;
-                    color: Theme.dim;
-                    font-size: 14px;
-                }
-                for i in root.dj-genres.length > 0 || root.dj-wait != "" ? 0 : 9: Bone {
-                    width: 72px + mod(i * 37, 60) * 1px;
-                    height: 32px;
-                    corner: 8px;
                 }
             }
         }
@@ -22844,27 +22895,7 @@ export component AppWindow inherits Window {
                         font-size: 13px;
                     }
                 }
-                // Fills as it downloads; a band of light runs along it
-                // before the size is known.
-                if root.update-downloading: Rectangle {
-                    height: 4px;
-                    border-radius: 2px;
-                    background: #ffffff24;
-                    clip: true;
-                    if root.update-progress >= 0: Rectangle {
-                        x: 0;
-                        width: parent.width * root.update-progress;
-                        animate width { duration: 150ms; }
-                        border-radius: 2px;
-                        background: Theme.accent;
-                    }
-                    if root.update-progress < 0: Rectangle {
-                        width: 80px;
-                        x: mod(animation-tick() / 1ms, 1400) / 1400 * (parent.width + 80px) - 80px;
-                        border-radius: 2px;
-                        background: @linear-gradient(90deg, #ff4f6d00 0%, Theme.accent 50%, #ff4f6d00 100%);
-                    }
-                }
+                if root.update-downloading: ProgressBar { value: root.update-progress; }
             }
             if root.update-downloading: WideButton {
                 text: "Hide";

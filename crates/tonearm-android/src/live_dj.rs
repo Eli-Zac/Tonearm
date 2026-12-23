@@ -69,6 +69,16 @@ impl Tonearm {
         (live::open() && !live::songs_kept()).then(|| live::GETTING_READY.to_string())
     }
 
+    /// How far that has got, 0 to 1, or below 0 when it can't be told.
+    pub fn dj_gathering(&self) -> f32 {
+        live::gathering().unwrap_or(-1.0)
+    }
+
+    /// What to say when there are no genres to pick from.
+    pub fn dj_no_genres(&self) -> String {
+        live::NO_GENRES.into()
+    }
+
     /// The genres to pick from. Blocks, a minute the first time.
     pub fn dj_genres(&self) -> Vec<DjGenre> {
         live::genres(&self.client).into_iter().map(|(tag, name)| DjGenre { tag, name }).collect()

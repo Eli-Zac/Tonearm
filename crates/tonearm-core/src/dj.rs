@@ -24,7 +24,7 @@ use crate::transition::Ready;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub mod live;
 
@@ -274,9 +274,8 @@ const SHORT: usize = 2 * FEWEST;
 const ANALYSE_SCENE: usize = 12;
 const ANALYSE_MOST: usize = 24;
 
-/// The songs to analyse for scenes short of analysed songs, by video id
-/// with whether it's new: each such scene's played songs first, then its
-/// new ones, taking turns between artists so a scene short of artists
+/// The songs to analyse for scenes short of analysed songs, by video id:
+/// each such scene's played songs first, then its new ones, taking turns between artists so a scene short of artists
 /// gains them.
 fn to_analyse(
     scenes: &[Scene],
@@ -285,9 +284,9 @@ fn to_analyse(
     found: &[(Item, Feel, f32, String, bool)],
     fresh: &[(Item, usize)],
     fresh_feels: &HashMap<String, Feel>,
-) -> Vec<(String, bool)> {
+) -> Vec<String> {
     let has = |id: &Option<String>| id.as_ref().is_some_and(|id| library::has_analysis(id));
-    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for &s in worth {
         let scene = &scenes[s];
         let mut artists: HashSet<String> = HashSet::new();
@@ -310,27 +309,27 @@ fn to_analyse(
         mine.sort_by(|a, b| b.1.total_cmp(&a.1));
         let candidates = mine
             .iter()
-            .map(|(i, _, a)| (i, a.clone(), false))
-            .chain(fresh.iter().filter(|(i, at)| *at == s && !has(&i.video_id)).map(|(i, _)| (i, history::fold(&first_artist(i).0), true)));
+            .map(|(i, _, a)| (i, a.clone()))
+            .chain(fresh.iter().filter(|(i, at)| *at == s && !has(&i.video_id)).map(|(i, _)| (i, history::fold(&first_artist(i).0))));
         // Taking turns: an artist's second song after every artist's first.
         let mut turns: HashMap<String, usize> = HashMap::new();
-        let mut ranked: Vec<(usize, usize, String, bool)> = candidates
+        let mut ranked: Vec<(usize, usize, String)> = candidates
             .enumerate()
-            .filter_map(|(n, (item, artist, new))| {
+            .filter_map(|(n, (item, artist))| {
                 let id = item.video_id.clone()?;
                 let turn = turns.entry(artist).or_insert(0);
                 *turn += 1;
-                Some((*turn, n, id, new))
+                Some((*turn, n, id))
             })
             .collect();
         ranked.sort();
         let room = ANALYSE_SCENE.min(SHORT.saturating_sub(songs).max(ANALYSE_SCENE / 2));
-        for (_, _, id, new) in ranked.into_iter().take(room) {
+        for (_, _, id) in ranked.into_iter().take(room) {
             if out.len() == ANALYSE_MOST {
                 return out;
             }
-            if !out.iter().any(|(o, _)| *o == id) {
-                out.push((id, new));
+            if !out.contains(&id) {
+                out.push(id);
             }
         }
     }
@@ -338,7 +337,7 @@ fn to_analyse(
 }
 
 /// Fetches and analyses `songs`, two at a time, counting them done.
-fn analyse(songs: &[(String, bool)]) {
+fn analyse(songs: &[String]) {
     let Some(resolver) = crate::resolver::default() else { return };
     let resolver: &dyn crate::resolver::Resolver = resolver.as_ref();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -347,7 +346,7 @@ fn analyse(songs: &[(String, bool)]) {
         for _ in 0..2 {
             scope.spawn(|| loop {
                 let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((id, _)) = songs.get(n) else { break };
+                let Some(id) = songs.get(n) else { break };
                 if !library::has_analysis(id) && !crate::analysis_share::fetch_now(id) {
                     match resolver.resolve(id).and_then(|stream| crate::audio::fetch_all(&stream.url, &stream.headers)) {
                         Ok(bytes) => {
@@ -421,20 +420,54 @@ struct Making {
     of: u32,
 }
 
+impl Making {
+    fn begun() -> Making {
+        Making { part: Part::Music, at: Instant::now(), done: 0, of: 0 }
+    }
+
+    /// How much of the gathering is behind it, 0 to 1, by how long each
+    /// part of it usually takes. The last, the new songs' analyses fetched,
+    /// isn't counted, so it never says 1.
+    fn gathered(&self) -> f32 {
+        const SECONDS: [f32; 4] = [5.0, 25.0, 4.0, 6.0];
+        let part = (self.part as usize).min(SECONDS.len() - 1);
+        let within = if self.of > 0 { self.done as f32 / self.of as f32 } else { 0.0 };
+        (SECONDS[..part].iter().sum::<f32>() + SECONDS[part] * within) / SECONDS.iter().sum::<f32>()
+    }
+}
+
 static MAKING: Mutex<Option<Making>> = Mutex::new(None);
+/// The songs being gathered, for the mixes or for Tonearm DJ alone, and the
+/// most `gathering` has told of it.
+static GATHERED: Mutex<Option<(Making, f32)>> = Mutex::new(None);
+
+/// Moves on the making and the gathering, whichever is under way.
+fn moved(change: impl Fn(&mut Making)) {
+    if let Some(m) = MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        change(m);
+    }
+    if let Some((m, _)) = GATHERED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        change(m);
+    }
+}
 
 /// On to `part`, with `of` things to count through (0: not counted).
 fn part(part: Part, of: usize) {
-    if let Some(m) = MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        *m = Making { part, at: m.at, done: 0, of: of as u32 };
-    }
+    moved(|m| *m = Making { part, at: m.at, done: 0, of: of as u32 });
 }
 
 /// `done` of the part's things done.
 fn done(done: usize) {
-    if let Some(m) = MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        m.done = (done as u32).min(m.of);
-    }
+    moved(|m| m.done = (done as u32).min(m.of));
+}
+
+/// How far gathering the songs has got, 0 to 1, never going back; None when
+/// they aren't being gathered.
+fn gathering() -> Option<f32> {
+    let mut gathered = GATHERED.lock().unwrap_or_else(|e| e.into_inner());
+    let (making, most) = gathered.as_mut()?;
+    *most = most.max(making.gathered());
+    Some(*most)
 }
 
 /// How the making is going, for the card that shows it: the part, 0 to 4
@@ -560,6 +593,8 @@ struct Gathered {
     scenes: Vec<Scene>,
     /// The scenes worth a mix, most played first.
     worth: Vec<usize>,
+    /// Songs still to be analysed, for the scenes short of analysed ones.
+    lacking: Vec<String>,
 }
 
 impl Gathered {
@@ -583,7 +618,7 @@ impl Gathered {
         let songs: Vec<Value> =
             self.songs.iter().map(|(item, weight, artist, scene, known)| json!([item.to_json(), weight, artist, scene, known])).collect();
         let scenes: Vec<Value> = self.scenes.iter().map(|s| json!([s.artists, s.tags, s.weight])).collect();
-        json!({ "at": self.at, "songs": songs, "scenes": scenes, "worth": self.worth }).to_string()
+        json!({ "at": self.at, "songs": songs, "scenes": scenes, "worth": self.worth, "lacking": self.lacking }).to_string()
     }
 
     fn parse(text: &str) -> Option<Gathered> {
@@ -610,7 +645,8 @@ impl Gathered {
             })
             .collect();
         let worth = v["worth"].as_array()?.iter().filter_map(place).collect();
-        Some(Gathered { at: v["at"].as_u64()?, songs, scenes, worth })
+        let lacking = v["lacking"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.to_string())).collect();
+        Some(Gathered { at: v["at"].as_u64()?, songs, scenes, worth, lacking })
     }
 
     /// The crate of them: the ones analysed by now, fit for a mix.
@@ -662,33 +698,56 @@ fn kept_crate() -> Option<(u64, Arc<Crate>)> {
     }
 }
 
-/// The crate, its songs gathered in the last few hours. Blocks a minute or
-/// so when they have to be; a second asking meanwhile waits for the first.
+/// The crate, its songs gathered in the last few hours and its short scenes
+/// filled. Blocks a few minutes when that is still to be done; a second
+/// asking meanwhile waits for the first.
 fn crate_of(client: &Client) -> Arc<Crate> {
     let _one = GATHERING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, songs)) = kept_crate().filter(|(age, _)| *age < Gathered::FRESH) {
-        return songs;
-    }
-    let gathered = gather(client, &History::load());
-    // One with nothing in it is tried again: offline, or nothing played yet.
-    if !gathered.songs.is_empty() {
-        gathered.save();
-        if let Some((_, songs)) = kept_crate() {
-            return songs;
+    let mut gathered = Gathered::load().filter(|g| g.age() < Gathered::FRESH).unwrap_or_else(|| {
+        *GATHERED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Making::begun(), 0.0));
+        let gathered = gather(client, &History::load());
+        *GATHERED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // One with nothing in it is tried again: offline, or nothing played
+        // yet. Kept before the short scenes are filled, for `crate_at_hand`.
+        if !gathered.songs.is_empty() {
+            gathered.save();
         }
+        gathered
+    });
+    // Not on mobile data: each is a whole song fetched.
+    if !gathered.lacking.is_empty() && !crate::song_version::metered() {
+        let took = timer();
+        part(Part::Checking, gathered.lacking.len());
+        analyse(&std::mem::take(&mut gathered.lacking));
+        took("short scenes' songs analysed");
+        gathered.save();
+        *CRATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
-    Arc::new(gathered.songs())
+    kept_crate().map_or_else(|| Arc::new(gathered.songs()), |(_, songs)| songs)
 }
 
 /// The crate at hand, for something that can't wait: the last one, with a
-/// new one gathered behind it when that is old. Blocks only the first time.
+/// new one gathered behind it when that is old. Blocks only the first time,
+/// until the songs are in: the short scenes fill behind it.
 fn crate_at_hand(client: &Client) -> Arc<Crate> {
-    let Some((age, songs)) = kept_crate() else { return crate_of(client) };
-    if age >= Gathered::FRESH {
-        let client = client.clone();
-        std::thread::spawn(move || crate_of(&client));
+    let kept = kept_crate();
+    if let Some((_, songs)) = kept.as_ref().filter(|(age, _)| *age < Gathered::FRESH) {
+        return songs.clone();
     }
-    songs
+    let gathering = {
+        let client = client.clone();
+        std::thread::spawn(move || crate_of(&client))
+    };
+    if let Some((_, songs)) = kept {
+        return songs;
+    }
+    while !gathering.is_finished() {
+        if let Some((_, songs)) = kept_crate() {
+            return songs;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    gathering.join().unwrap_or_else(|_| crate_of(client))
 }
 
 /// Prints how long each step took, asked to by `TONEARM_DJ_TIMES`.
@@ -799,16 +858,9 @@ fn gather(client: &Client, history: &History) -> Gathered {
     took("new songs: analyses fetched");
     let fresh_feels = library::feels(&fresh_ids);
     took("new songs: feels");
-    // A scene short of analysed songs has some analysed now, so it makes a
-    // mix: its played songs first, then its new ones.
-    // Not on mobile data: each is a whole song fetched.
-    let lacking =
-        if crate::song_version::metered() { Vec::new() } else { to_analyse(&scenes, &worth, &played, &found, &fresh, &fresh_feels) };
-    if !lacking.is_empty() {
-        part(Part::Checking, lacking.len());
-        analyse(&lacking);
-        took("short scenes' songs analysed");
-    }
+    // A scene short of analysed songs gets some analysed, so it makes a mix:
+    // its played songs first, then its new ones.
+    let lacking = to_analyse(&scenes, &worth, &played, &found, &fresh, &fresh_feels);
     let songs = knows
         .into_iter()
         .map(|(item, weight, artist, known)| (item, weight, artist, None, known))
@@ -817,7 +869,7 @@ fn gather(client: &Client, history: &History) -> Gathered {
             (item, 0.0, artist, Some(s), 0.0)
         }))
         .collect();
-    Gathered { at: chrono::Utc::now().timestamp() as u64, songs, scenes, worth }
+    Gathered { at: chrono::Utc::now().timestamp() as u64, songs, scenes, worth, lacking }
 }
 
 /// Makes the day's mixes. `previous`, the last day's, give scenes their
@@ -1555,7 +1607,7 @@ fn start_making(client: &Client, day: String, previous: Vec<Mix>, again: bool) {
         if making.is_some() {
             return;
         }
-        *making = Some(Making { part: Part::Music, at: Instant::now(), done: 0, of: 0 });
+        *making = Some(Making::begun());
     }
     let client = client.clone();
     let _ = std::thread::Builder::new().name("tonearm dj".into()).spawn(move || {
@@ -1955,6 +2007,14 @@ mod tests {
     }
 
     #[test]
+    fn gathering_only_ever_fills() {
+        let at = |part, done, of| Making { part, at: Instant::now(), done, of }.gathered();
+        let steps = [at(Part::Music, 0, 0), at(Part::Music, 3, 6), at(Part::Radios, 0, 8), at(Part::Radios, 4, 8), at(Part::Checking, 0, 0), at(Part::Checking, 9, 9)];
+        assert!(steps[0] == 0.0 && steps[5] < 1.0, "{steps:?}");
+        assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+    }
+
+    #[test]
     fn gathered_songs_survive_text() {
         let song = |id: &str| Item { title: id.into(), video_id: Some(id.into()), artists: vec![("Wisp".into(), None)], ..Item::default() };
         let gathered = Gathered {
@@ -1962,9 +2022,10 @@ mod tests {
             songs: vec![(song("a"), 2.5, "wisp".into(), None, 6.0), (song("b"), 0.0, "wisp".into(), Some(0), 0.0)],
             scenes: vec![scene(&["wisp"])],
             worth: vec![0],
+            lacking: vec!["b".into()],
         };
         let back = Gathered::parse(&gathered.to_json()).unwrap();
-        assert_eq!((back.at, &back.scenes, &back.worth), (7, &gathered.scenes, &gathered.worth));
+        assert_eq!((back.at, &back.scenes, &back.worth, &back.lacking), (7, &gathered.scenes, &gathered.worth, &gathered.lacking));
         let rows = |g: &Gathered| g.songs.iter().map(|(i, w, a, s, k)| (i.video_id.clone(), i.artists.clone(), *w, a.clone(), *s, *k)).collect::<Vec<_>>();
         assert_eq!(rows(&back), rows(&gathered));
     }

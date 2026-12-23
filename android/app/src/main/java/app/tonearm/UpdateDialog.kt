@@ -62,25 +62,32 @@ internal fun updateStatus(): String {
 }
 
 /**
- * A thin bar under the status line: filling as the update downloads, a
- * band of light running along it while it is looked for or installed (or
- * while the download's size isn't known yet), and empty otherwise. It keeps
- * its room either way, so nothing moves as it comes and goes.
+ * How far something has got: a thin bar filling from 0 to 1, or a band of
+ * light running along it while `value` is below 0, not known yet. Not
+ * `busy`, it is empty but keeps its room, so nothing moves as it comes and
+ * goes.
  */
+@Composable
+internal fun ProgressBar(value: Float, modifier: Modifier = Modifier, busy: Boolean = true, glideMs: Int = 150) {
+    val filled by animateFloatAsState(value.coerceIn(0f, 1f), tween(glideMs), label = "progress")
+    Box(
+        modifier.fillMaxWidth().height(4.dp).clip(Tonearm.barShape)
+            .background(if (busy) Color(0x24FFFFFF) else Color.Transparent),
+    ) {
+        when {
+            !busy -> {}
+            value >= 0f -> Box(Modifier.fillMaxWidth(filled).fillMaxHeight().clip(Tonearm.barShape).background(Tonearm.accent))
+            else -> LoadingSweep()
+        }
+    }
+}
+
+/** The update's, under its status line: filling as it downloads, running
+ *  while it is looked for or installed. */
 @Composable
 internal fun UpdateBar(modifier: Modifier = Modifier) {
     val state = Updater.state
-    val known = state is Updater.State.Downloading && Updater.progress >= 0f
-    val filled by animateFloatAsState(if (known) Updater.progress else 0f, tween(150), label = "update")
-    Box(
-        modifier.fillMaxWidth().height(4.dp).clip(Tonearm.barShape)
-            .background(if (state.busy) Color(0x24FFFFFF) else Color.Transparent),
-    ) {
-        when {
-            known -> Box(Modifier.fillMaxWidth(filled).fillMaxHeight().clip(Tonearm.barShape).background(Tonearm.accent))
-            state.busy -> LoadingSweep()
-        }
-    }
+    ProgressBar(if (state is Updater.State.Downloading) Updater.progress else -1f, modifier, busy = state.busy)
 }
 
 /** A size in bytes as "44.3 MB". */

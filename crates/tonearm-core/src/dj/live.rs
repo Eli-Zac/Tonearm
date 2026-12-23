@@ -26,6 +26,8 @@ pub const NAME: &str = "Tonearm DJ";
 pub const PICKING: &str = "Picking as it goes";
 /// Said as a set starts with no songs gathered yet (`songs_kept`).
 pub const GETTING_READY: &str = "Getting your songs ready. This takes about a minute the first time.";
+/// In the genres' place when there are none to pick from.
+pub const NO_GENRES: &str = "Genres show here once you've played more music. You can still start without one.";
 
 /// Songs looked ahead from a pick, and how many ways are followed at each.
 const AHEAD: usize = 3;
@@ -374,6 +376,12 @@ fn ask_access() -> impl FnOnce() -> bool {
         }
     });
     move || answer.recv_timeout(ACCESS_WAIT).unwrap_or_else(|_| crate::store::load_switch(ACCESS, true))
+}
+
+/// How far gathering the songs has got, 0 to 1, for a picker waiting on
+/// them. None when they aren't being gathered.
+pub fn gathering() -> Option<f32> {
+    super::gathering()
 }
 
 /// Whether the songs to pick from have been gathered here before: a set

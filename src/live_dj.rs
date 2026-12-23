@@ -3,9 +3,10 @@
 //! `tonearm_core::dj::live`; its calls run off the event loop.
 
 use crate::{innertube, on_ui, App, DjGenre, ItemData, PlayingFrom};
-use slint::{Image, Model, ModelRc, VecModel};
+use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 use tonearm_core::dj::live::{self, Answered, Ask, Desk, Discover, Style};
 use tonearm_core::dj_cover;
 use tonearm_core::queue::Repeat;
@@ -17,6 +18,8 @@ pub(crate) struct LiveDj {
     desk: Desk,
     /// The genres the picker offers, (tag, name), once found.
     genres: Vec<(String, String)>,
+    /// Follows the songs being gathered while the picker waits on them.
+    gathering: Timer,
     /// The queue panel's row while it plays, in place of its picks.
     row: Option<ItemData>,
 }
@@ -38,7 +41,9 @@ impl App {
         if !live::open() {
             return;
         }
+        self.ui.set_dj_loading(self.ui.get_dj_genres().row_count() == 0);
         self.ui.set_dj_wait(if live::songs_kept() { "" } else { live::GETTING_READY }.into());
+        self.dj_follow_gathering();
         let client = self.client.clone();
         self.api.run(move || {
             let genres = live::genres(&client);
@@ -48,6 +53,25 @@ impl App {
                     let picked = app.dj_picked_genres();
                     app.dj_show_genres(if picked.is_empty() { &style.genres } else { &picked });
                 }
+                app.ui.set_dj_wait(if genres.is_empty() { live::NO_GENRES } else { "" }.into());
+                app.ui.set_dj_loading(false);
+            });
+        });
+    }
+
+    /// Fills the picker's bar as the songs are gathered, until the genres
+    /// are in or it is closed.
+    fn dj_follow_gathering(&self) {
+        self.ui.set_dj_gathered(-1.0);
+        DJ.with_borrow(|dj| {
+            dj.gathering.start(TimerMode::Repeated, Duration::from_millis(250), || {
+                on_ui(|app| {
+                    if app.ui.get_dj_open() && app.ui.get_dj_loading() {
+                        app.ui.set_dj_gathered(live::gathering().unwrap_or(-1.0));
+                    } else {
+                        DJ.with_borrow(|dj| dj.gathering.stop());
+                    }
+                });
             });
         });
     }
