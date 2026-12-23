@@ -62,12 +62,18 @@ everyone's Singing slider uses them.
   memory, where it crawls, is loaded again.
 - DirectML's graph fusion is off (`onnx::session_on_card`): with it the model
   asks for more than an 8 GB card has free, and took 11 s a pass, not 0.8.
-- **Make them while I'm away** (off at first) lets one computer at home make
+- **Make them while I'm away** (off at first) lets computers at home make
   them on demand: every ten minutes that Tonearm is open and nobody has used
   the computer for five, it starts on the songs used by listeners and the ticked
   ones. It pauses when someone is back, and skips a song that failed until the
   app is opened again. A batch keeps the computer awake, but a sleeping one isn't
   woken.
+- Several computers can do that without knowing of each other. Each looks in its
+  own two minutes of every ten and takes the songs in its own order, both worked
+  out from its device id, and asks before each song whether it has a better map by
+  now. Two can still make the same one, which only costs the time: the server
+  keeps the first. With many computers the server should hand the songs out
+  instead, in place of `voice_batch::next_song`.
 - **Test this computer** makes the map of a made up four minute song and says
   how long that takes. A card with a heat or power problem is quick for the first
   half a minute, so it goes by the speed at the end. It needs no server and

@@ -8,10 +8,11 @@ use crate::karaoke::{self, best};
 use crate::resolver::Resolver;
 use crate::{account, listening, offline, onnx, voice_share};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::*;
 
@@ -27,6 +28,11 @@ const NEEDS_MEMORY: usize = 5 << 30;
 /// This much of it in the computer's own memory instead is the model, put out
 /// by a game. There it crawls, and Windows doesn't bring it back.
 const SPILLED: u64 = 1 << 30;
+/// How often a computer making maps by itself looks for songs, and the part of
+/// that which is its turn: about what a song takes, so the next to look finds
+/// it made.
+const LOOK: u64 = 10 * 60;
+const TURN: u64 = 2 * 60;
 /// The most songs a list has.
 const LIST: usize = 100;
 /// The most songs the server is asked about at once.
@@ -102,10 +108,61 @@ pub fn most_played() -> Result<Vec<Candidate>, String> {
     let songs: Vec<Candidate> =
         listening::most_played().into_iter().take(ASK).map(|(item, plays)| Candidate { item, plays: Some(plays) }).collect();
     let ids: Vec<&str> = songs.iter().filter_map(|s| s.item.video_id.as_deref()).collect();
-    let answer = account::call("POST", "/v1/voice/better", Some(&token), Some(json!({ "songs": ids })))?;
-    let better: Vec<&str> = answer["songs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let left = songs.iter().filter(|s| !s.item.video_id.as_deref().is_some_and(|id| better.contains(&id)));
+    let made = made(&token, &ids)?;
+    let left = songs.iter().filter(|s| !s.item.video_id.as_ref().is_some_and(|id| made.contains(id)));
     Ok(left.take(LIST).cloned().collect())
+}
+
+/// Those of `songs` with a better map.
+fn made(token: &str, songs: &[&str]) -> Result<Vec<String>, String> {
+    let answer = account::call("POST", "/v1/voice/better", Some(token), Some(json!({ "songs": songs })))?;
+    Ok(answer["songs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
+}
+
+/// A number that `text` always gives on `device`, and another on the next.
+fn own_number(device: &str, text: &str) -> u64 {
+    let hash = Sha256::digest(format!("{device} {text}"));
+    hash.iter().take(8).fold(0, |number, byte| number << 8 | u64::from(*byte))
+}
+
+fn this_device() -> String {
+    account::current().map(|account| account.device_id).unwrap_or_default()
+}
+
+/// Where a song comes in this computer's own order. Computers that start on
+/// the same songs so rarely make the same one.
+pub fn own_order() -> impl Fn(&str) -> u64 {
+    let device = this_device();
+    move |song| own_number(&device, song)
+}
+
+/// How long until this computer next looks for songs: each has its own turn, by
+/// the clock.
+pub fn until_look() -> Duration {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    Duration::from_secs(wait_for_turn(&this_device(), now))
+}
+
+fn wait_for_turn(device: &str, now: u64) -> u64 {
+    let turn = own_number(device, "turn") % (LOOK / TURN) * TURN;
+    LOOK - (now + LOOK - turn) % LOOK
+}
+
+/// The song a batch makes next, by its place, from the places `left`. Another
+/// computer may be at the same songs, so one that has its better map by now is
+/// passed over, and `skipped` hears of it.
+fn next_song(songs: &[String], left: &mut impl Iterator<Item = usize>, stopped: impl Fn() -> bool, skipped: impl Fn(usize)) -> Result<Option<usize>, String> {
+    let token = account::token().ok_or("Sign in to your Tonearm account first")?;
+    for at in left {
+        if stopped() {
+            break;
+        }
+        if made(&token, &[&songs[at]])?.is_empty() {
+            return Ok(Some(at));
+        }
+        skipped(at);
+    }
+    Ok(None)
 }
 
 /// Makes and shares the better map of each of `songs`, by their ids, until
@@ -125,10 +182,9 @@ pub fn run(
     let Some(file) = model(stop, &doing)? else { return Ok(()) };
     let busy = || busy().or_else(|| (!card.has_room()).then_some(Wait::Memory));
     let mut session = None;
-    for (at, song) in songs.iter().enumerate() {
-        if stopped() {
-            return Ok(());
-        }
+    let mut left = 0..songs.len();
+    while let Some(at) = next_song(songs, &mut left, stopped, |at| done(at, Ok(())))? {
+        let song = &songs[at];
         doing(Doing::Song(at, 0.0));
         // One made here that didn't get to the server.
         if let Some(map) = karaoke::kept_better(song) {
@@ -369,6 +425,28 @@ mod tests {
         assert_eq!(says(&[4.0, 1.0, 1.1, 1.0, 1.0, 3.0, 1.0, 1.1]), ("Ready", "Card takes about a minute for a 4 minute song".into()));
         assert_eq!(says(&[4.0, 1.0, 1.0, 1.0, 1.0, 10.0, 10.0]), ("Not a good fit", "Card slowed down under load, from about a minute to about 10 min a song".into()));
         assert_eq!(says(&[20.0, 12.0, 12.0]), ("Too slow", "Card takes about 12 min for a 4 minute song".into()));
+    }
+
+    #[test]
+    fn computers_go_their_own_way() {
+        let order = |device: &str| {
+            let mut songs: Vec<u32> = (0..20).collect();
+            songs.sort_by_key(|song| own_number(device, &song.to_string()));
+            songs
+        };
+        assert_eq!(order("one"), order("one"));
+        assert_ne!(order("one"), order("two"));
+    }
+
+    #[test]
+    fn a_turn_comes_every_ten_minutes_by_the_clock() {
+        for device in ["one", "two", "three"] {
+            let first = 5_000 + wait_for_turn(device, 5_000);
+            assert_eq!(first % TURN, 0);
+            assert_eq!(wait_for_turn(device, first), LOOK);
+            assert_eq!(wait_for_turn(device, first - 1), 1);
+            assert_eq!(wait_for_turn(device, first + 1), LOOK - 1);
+        }
     }
 
     /// The page's test, on this computer.

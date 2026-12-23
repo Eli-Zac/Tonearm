@@ -21,8 +21,6 @@ pub(crate) const NAV: i32 = 9;
 const TICKED: &str = "voice-batch";
 /// Whether batches start by themselves ("1") while nobody uses the computer.
 const AUTOMATIC: &str = "voice-automatic";
-/// How often such a batch looks for songs.
-const LOOK: Duration = Duration::from_secs(10 * 60);
 /// Untouched this long, nobody is using the computer.
 const AWAY: Duration = Duration::from_secs(5 * 60);
 /// How many of the most played songs one button ticks.
@@ -268,9 +266,10 @@ impl App {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.voice_timer.start(TimerMode::Repeated, LOOK, move || {
+        self.voice_timer.start(TimerMode::SingleShot, voice_batch::until_look(), move || {
             if let Some(app) = weak.upgrade() {
                 app.voice_look();
+                app.voice_begin_automatic();
             }
         });
     }
@@ -298,10 +297,11 @@ impl App {
                         places.extend(0..app.voice.borrow().lists[0].row_count());
                         places.sort_unstable();
                         places.dedup();
-                        places.retain(|place| {
-                            let page = app.voice.borrow();
-                            !page.failed.contains(&page.ids[*place])
-                        });
+                        {
+                            let (page, order) = (app.voice.borrow(), voice_batch::own_order());
+                            places.retain(|place| !page.failed.contains(&page.ids[*place]));
+                            places.sort_by_cached_key(|place| order(&page.ids[*place]));
+                        }
                         app.voice_run(places, true);
                     });
                 }
