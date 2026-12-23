@@ -374,14 +374,21 @@ impl History {
         (songs, self.artists.len(), self.entries.len() - songs)
     }
 
+    /// How many listens of a song still count: each fades with time, and one
+    /// left early is a quarter of one.
+    pub fn listens(&self, song: &Item) -> f64 {
+        self.own(song, now())
+    }
+
+    fn own(&self, item: &Item, now: u64) -> f64 {
+        key_of(item).and_then(|k| self.entries.get(&k)).map_or(0.0, |e| decayed(e.score, e.at, now))
+    }
+
     /// How much an item from YouTube Music matches your taste: its own
     /// score if you have played or opened it, plus part of its artist's.
     pub fn affinity(&self, item: &Item) -> f64 {
         let now = now();
-        let own = key_of(item)
-            .and_then(|k| self.entries.get(&k))
-            .map(|e| decayed(e.score, e.at, now))
-            .unwrap_or(0.0);
+        let own = self.own(item, now);
         let artist = artist_of(item);
         let by = if artist.is_empty() {
             0.0

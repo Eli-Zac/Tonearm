@@ -44,10 +44,13 @@ const ARTIST_REST: usize = 6;
 /// A style is offered with at least this many songs to play.
 const STYLE_SONGS: usize = 15;
 const MOST_STYLES: usize = 12;
+/// Listens that make a song one you know, for a Familiar set.
+const KNOWN: f32 = 3.0;
 /// How strongly an artist is tagged with a style to be played in it.
 const TAGGED: f32 = 0.25;
 
-/// How much of the set is songs you've never played.
+/// How much of the set is songs you've never played. A Familiar set has
+/// none, and keeps to the songs you know well.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Discover {
     Familiar,
@@ -69,7 +72,7 @@ impl Discover {
 
     fn share(self) -> f32 {
         match self {
-            Discover::Familiar => 0.1,
+            Discover::Familiar => 0.0,
             Discover::Balanced => 1.0 / 3.0,
             Discover::New => 0.65,
         }
@@ -411,6 +414,9 @@ pub struct Set {
     style: Style,
     /// The songs the style allows.
     open: Vec<usize>,
+    /// Those of them you know well, played first in a Familiar set. Empty
+    /// for any other.
+    favourites: HashSet<usize>,
     /// The scene the set is in, of the crate's `members`, and the songs
     /// picked since it came to it.
     vibe: usize,
@@ -445,8 +451,11 @@ impl Set {
         let mut set = Set::of(songs, style, &seed)?;
         // Played in the last day: they have had their turn.
         let lately: HashSet<String> = History::load().songs_since(1).into_iter().filter_map(|i| i.video_id).collect();
-        let rested = set.open.iter().filter(|&&n| !lately.contains(set.id(n))).count();
-        if rested >= STYLE_SONGS {
+        let pool = set.left();
+        let rested = pool.iter().filter(|&&n| !lately.contains(set.id(n))).count();
+        // Most of the songs you know best may be ones you played today.
+        let enough = if set.favourites.is_empty() { STYLE_SONGS } else { STYLE_SONGS.max(pool.len() / 2) };
+        if rested >= enough {
             set.heard.extend(lately);
         }
         Ok(set)
@@ -467,13 +476,16 @@ impl Set {
                 format!("Not enough songs for {} yet", named.join(" and "))
             });
         }
+        let favourites = if style.discover == Discover::Familiar { favourites(&songs, &open) } else { HashSet::new() };
         let mut dice = Dice::new(seed, "live");
         // Usually what you play most, not always.
-        let vibe = weighed(&songs, &open, &mut dice, |_| 1.0).unwrap_or(0);
+        let first: Vec<usize> = open.iter().copied().filter(|n| favourites.is_empty() || favourites.contains(n)).collect();
+        let vibe = weighed(&songs, &first, &mut dice, |_| 1.0).unwrap_or(0);
         Ok(Set {
             songs,
             style,
             open,
+            favourites,
             vibe,
             in_vibe: 0,
             turned: false,
@@ -495,6 +507,14 @@ impl Set {
         self.songs.songs[n].item.video_id.as_deref().unwrap_or_default()
     }
 
+    /// The songs still to pick from: the ones you know well while there are
+    /// any, in a Familiar set.
+    fn left(&self) -> Vec<usize> {
+        let left: Vec<usize> = self.open.iter().copied().filter(|&n| !self.heard.contains(self.id(n))).collect();
+        let known: Vec<usize> = left.iter().copied().filter(|n| self.favourites.contains(n)).collect();
+        if known.is_empty() { left } else { known }
+    }
+
     /// The next song, to follow `after`: the last song still to play, the
     /// DJ's own or one you queued. Reads analyses, so not for the thread
     /// that draws. None once every song has been played.
@@ -506,7 +526,7 @@ impl Set {
         if self.in_vibe >= VIBE_SONGS {
             self.turn(true);
         }
-        let mut open: Vec<usize> = self.open.iter().copied().filter(|&n| !self.heard.contains(self.id(n))).collect();
+        let mut open = self.left();
         if open.is_empty() {
             return None;
         }
@@ -593,7 +613,7 @@ impl Set {
     fn turn(&mut self, gently: bool) {
         self.in_vibe = 0;
         let all = self.songs.clone();
-        let left: Vec<usize> = self.open.iter().copied().filter(|&n| !self.heard.contains(self.id(n))).collect();
+        let left = self.left();
         let here = &all.scenes[all.members[self.vibe].0].tags;
         let was = self.vibe;
         let to = weighed(&all, &left, &mut self.dice, |m| {
@@ -627,6 +647,19 @@ impl Set {
     }
 }
 
+/// The songs of `open` you know well, or the ones you know best when those
+/// are few. None when even they are too few for a set.
+fn favourites(all: &Crate, open: &[usize]) -> HashSet<usize> {
+    let mut played: Vec<usize> = open.iter().copied().filter(|&n| !all.songs[n].new).collect();
+    played.sort_by(|&a, &b| {
+        let (a, b) = (&all.songs[a], &all.songs[b]);
+        b.known.total_cmp(&a.known).then(b.liked.total_cmp(&a.liked))
+    });
+    let known = played.iter().take_while(|&&n| all.songs[n].known >= KNOWN).count();
+    played.truncate(known.max(STYLE_SONGS));
+    if played.len() < FEWEST { HashSet::new() } else { played.into_iter().collect() }
+}
+
 /// One of the crate's scenes with songs among `open`, by chance: the more
 /// you play it and the more `leaning` gives it, the likelier.
 fn weighed(all: &Crate, open: &[usize], dice: &mut Dice, leaning: impl Fn(usize) -> f32) -> Option<usize> {
@@ -654,13 +687,13 @@ fn placed(all: &Crate, item: &Item) -> Option<Song> {
     let id = item.video_id.as_ref()?;
     let artist = history::fold(&first_artist(item).0);
     if let Some(s) = all.songs.iter().find(|s| s.item.video_id.as_ref() == Some(id)) {
-        return Some(Song { item: item.clone(), feel: s.feel, energy: s.energy, liked: s.liked, artist: s.artist.clone(), new: s.new });
+        return Some(Song { item: item.clone(), feel: s.feel, energy: s.energy, liked: s.liked, artist: s.artist.clone(), new: s.new, known: s.known });
     }
     let mut feel = library::feels(std::slice::from_ref(id)).remove(id).filter(|f| f.bpm > 0.0)?;
     let share = |below: usize, of: usize| below as f32 / of.max(1) as f32;
     let fullness = share(all.songs.iter().filter(|s| s.feel.fullness < feel.fullness).count(), all.songs.len());
     feel.drums = share(all.drums.partition_point(|d| *d < feel.drums), all.drums.len());
-    Some(Song { item: item.clone(), energy: energy(fullness, feel.bpm), feel, liked: 0.0, artist, new: false })
+    Some(Song { item: item.clone(), energy: energy(fullness, feel.bpm), feel, liked: 0.0, artist, new: false, known: 0.0 })
 }
 
 /// Whether the mix from one song into another was made by hand: yours, or
@@ -752,6 +785,7 @@ mod tests {
             s.item.artists = vec![(artist.clone(), None)];
             s.new = n % 4 == 0;
             s.liked = if s.new { 0.0 } else { 0.5 };
+            s.known = if n % 2 == 1 { KNOWN } else { 0.0 };
             songs.push(s);
             let tag = if loud { "drum and bass" } else { "bedroom pop" };
             known.insert(artist.clone(), Artist { name: artist, tags: vec![(tag.into(), 1.0)], ..Artist::default() });
@@ -844,6 +878,22 @@ mod tests {
             set.new
         };
         assert!(new(Discover::Familiar) < new(Discover::New));
+    }
+
+    #[test]
+    fn a_familiar_set_plays_the_songs_you_know_first() {
+        let mut set = set(Style { discover: Discover::Familiar, ..Style::default() });
+        let known = set.favourites.len();
+        assert_eq!(known, 20);
+        let all = set.songs.clone();
+        let knows = |item: &Item| all.songs.iter().any(|s| s.item.video_id == item.video_id && s.known >= KNOWN);
+        let mut last = None;
+        for n in 0..known + 3 {
+            let next = set.next(last.as_ref()).unwrap().item;
+            // Then the rest of what you play, rather than stopping.
+            assert_eq!(knows(&next), n < known, "song {n}");
+            last = Some(next);
+        }
     }
 
     #[test]

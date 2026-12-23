@@ -22,9 +22,6 @@ struct Liked {
 /// How long the liked songs read for an artist's column are trusted.
 const LIKED_FRESH: Duration = Duration::from_secs(30 * 60);
 
-/// Pages of Liked Music read at most, a hundred songs each.
-const LIKED_PAGES: usize = 50;
-
 thread_local! {
     /// The user's liked songs, as last read for an artist's column, and when.
     static LIKED: RefCell<Option<(Instant, Rc<Liked>)>> = const { RefCell::new(None) };
@@ -306,22 +303,10 @@ impl App {
         let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
         self.api.run(move || {
             let spotify = if cookie.is_empty() { Vec::new() } else { tonearm_core::spotify::liked(&http, &cookie).unwrap_or_default() };
-            let mut songs = Vec::new();
-            let mut next = client.browse("VLLM", None).map(|page| {
-                songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
-                page.continuation
-            });
-            for _ in 1..LIKED_PAGES {
-                let Ok(Some(token)) = next else { break };
-                next = client.more(&token).map(|page| {
-                    songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
-                    page.continuation
-                });
-            }
-            let read = next.is_ok();
+            let songs = client.liked_songs();
             on_ui(move |app| {
                 LIKED_READING.with(|reading| reading.set(false));
-                if read {
+                if let Ok(songs) = songs {
                     LIKED.with(|liked| *liked.borrow_mut() = Some((Instant::now(), Rc::new(Liked { youtube: songs, spotify }))));
                     app.count_your_songs();
                 }

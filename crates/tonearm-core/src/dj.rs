@@ -125,6 +125,8 @@ struct Song {
     artist: String,
     /// Not one you've played.
     new: bool,
+    /// How well you know it: about how many times you've listened to it.
+    known: f32,
 }
 
 impl Song {
@@ -254,7 +256,7 @@ fn compared(found: Vec<(Item, Feel, f32, String, bool)>) -> Vec<Song> {
         .map(|(n, (item, mut feel, _, artist, new))| {
             // Punch as a rank among these songs, 0 to 1.
             feel.drums = drums[n];
-            Song { artist, item, feel, energy: energy(fullness[n], feel.bpm), liked: if new { 0.0 } else { liked[n] }, new }
+            Song { artist, item, feel, energy: energy(fullness[n], feel.bpm), liked: if new { 0.0 } else { liked[n] }, new, known: 0.0 }
         })
         .collect()
 }
@@ -496,6 +498,39 @@ fn played(history: &History) -> Vec<(Item, f32, String)> {
         .collect()
 }
 
+/// What a like counts for, in listens.
+const LIKE: f32 = 5.0;
+/// Liked songs not played lately that join the songs to pick from, the
+/// newest likes first.
+const MOST_LIKED: usize = 300;
+
+/// Adds your liked songs to those `played`, and tells how well you know each.
+fn with_liked(played: Vec<(Item, f32, String)>, liked: Vec<Item>, history: &History) -> Vec<(Item, f32, String, f32)> {
+    let name = crate::listening::song_name;
+    let times = crate::listening::times_played();
+    let likes: HashSet<String> = liked.iter().map(name).collect();
+    let mut seen: HashSet<String> = played.iter().map(|(item, ..)| name(item)).collect();
+    let rest: Vec<(Item, f32, String)> = liked
+        .into_iter()
+        .filter(|item| !crate::innertube::is_video(item) && !is_edit(&item.title) && seen.insert(name(item)))
+        .take(MOST_LIKED)
+        .map(|item| {
+            let (weight, artist) = (history.affinity(&item) as f32, history::fold(&first_artist(&item).0));
+            (item, weight, artist)
+        })
+        .collect();
+    played
+        .into_iter()
+        .chain(rest)
+        .map(|(item, weight, artist)| {
+            let name = name(&item);
+            let listens = (history.listens(&item) as f32).max(times.get(&name).copied().unwrap_or(0) as f32);
+            let known = listens + if likes.contains(&name) { LIKE } else { 0.0 };
+            (item, weight, artist, known)
+        })
+        .collect()
+}
+
 /// A scene's pool: its songs, as indexes into the songs.
 struct Pool<'a> {
     scene: &'a Scene,
@@ -519,9 +554,9 @@ struct Crate {
 struct Gathered {
     /// When, unix seconds.
     at: u64,
-    /// Each song, how much it is played, its first artist folded, and for a
-    /// new one the scene it was found for.
-    songs: Vec<(Item, f32, String, Option<usize>)>,
+    /// Each song, how much it is played, its first artist folded, for a new
+    /// one the scene it was found for, and how well you know it.
+    songs: Vec<(Item, f32, String, Option<usize>, f32)>,
     scenes: Vec<Scene>,
     /// The scenes worth a mix, most played first.
     worth: Vec<usize>,
@@ -546,7 +581,7 @@ impl Gathered {
 
     fn to_json(&self) -> String {
         let songs: Vec<Value> =
-            self.songs.iter().map(|(item, weight, artist, scene)| json!([item.to_json(), weight, artist, scene])).collect();
+            self.songs.iter().map(|(item, weight, artist, scene, known)| json!([item.to_json(), weight, artist, scene, known])).collect();
         let scenes: Vec<Value> = self.scenes.iter().map(|s| json!([s.artists, s.tags, s.weight])).collect();
         json!({ "at": self.at, "songs": songs, "scenes": scenes, "worth": self.worth }).to_string()
     }
@@ -568,7 +603,11 @@ impl Gathered {
         let songs = v["songs"]
             .as_array()?
             .iter()
-            .filter_map(|s| Some((Item::from_json(&s[0]), s[1].as_f64()? as f32, s[2].as_str()?.to_string(), place(&s[3]))))
+            .filter_map(|s| {
+                // Left out by versions before Familiar went by it.
+                let known = s[4].as_f64().unwrap_or(0.0) as f32;
+                Some((Item::from_json(&s[0]), s[1].as_f64()? as f32, s[2].as_str()?.to_string(), place(&s[3]), known))
+            })
             .collect();
         let worth = v["worth"].as_array()?.iter().filter_map(place).collect();
         Some(Gathered { at: v["at"].as_u64()?, songs, scenes, worth })
@@ -580,16 +619,21 @@ impl Gathered {
         let feels = library::feels(&ids);
         let mut found = Vec::new();
         let mut scene_of = Vec::new();
-        for (item, weight, artist, scene) in &self.songs {
+        let mut knows = Vec::new();
+        for (item, weight, artist, scene, known) in &self.songs {
             let Some(feel) = item.video_id.as_ref().and_then(|id| feels.get(id)).copied().filter(|f| fits(f) && f.bpm > 0.0) else {
                 continue;
             };
             scene_of.push(*scene);
+            knows.push(*known);
             found.push((item.clone(), feel, *weight, artist.clone(), scene.is_some()));
         }
         let mut drums: Vec<f32> = found.iter().map(|(_, feel, ..)| feel.drums).collect();
         drums.sort_by(f32::total_cmp);
-        let songs = compared(found);
+        let mut songs = compared(found);
+        for (song, known) in songs.iter_mut().zip(knows) {
+            song.known = known;
+        }
         let belongs = |s: usize, n: usize| match scene_of[n] {
             Some(scene) => scene == s,
             None => self.scenes[s].artists.contains(&songs[n].artist),
@@ -681,6 +725,9 @@ fn gather(client: &Client, history: &History) -> Gathered {
     });
     took("your artists looked up");
     let scenes = dj_scenes::group(&top, &known);
+    let knows = with_liked(played, client.liked_songs().unwrap_or_default(), history);
+    let played: Vec<(Item, f32, String)> = knows.iter().map(|(item, weight, artist, _)| (item.clone(), *weight, artist.clone())).collect();
+    took("liked songs read");
     // Played songs, with the community's analyses of those not here.
     let ids: Vec<String> = played.iter().filter_map(|(i, ..)| i.video_id.clone()).collect();
     crate::analysis_share::fetch_many(&ids);
@@ -762,12 +809,12 @@ fn gather(client: &Client, history: &History) -> Gathered {
         analyse(&lacking);
         took("short scenes' songs analysed");
     }
-    let songs = played
+    let songs = knows
         .into_iter()
-        .map(|(item, weight, artist)| (item, weight, artist, None))
+        .map(|(item, weight, artist, known)| (item, weight, artist, None, known))
         .chain(fresh.into_iter().map(|(item, s)| {
             let artist = history::fold(&first_artist(&item).0);
-            (item, 0.0, artist, Some(s))
+            (item, 0.0, artist, Some(s), 0.0)
         }))
         .collect();
     Gathered { at: chrono::Utc::now().timestamp() as u64, songs, scenes, worth }
@@ -1734,6 +1781,7 @@ mod tests {
             liked: 0.5,
             artist: artist.into(),
             new: n % 3 == 0,
+            known: 0.0,
         }
     }
 
@@ -1822,13 +1870,13 @@ mod tests {
         let song = |id: &str| Item { title: id.into(), video_id: Some(id.into()), artists: vec![("Wisp".into(), None)], ..Item::default() };
         let gathered = Gathered {
             at: 7,
-            songs: vec![(song("a"), 2.5, "wisp".into(), None), (song("b"), 0.0, "wisp".into(), Some(0))],
+            songs: vec![(song("a"), 2.5, "wisp".into(), None, 6.0), (song("b"), 0.0, "wisp".into(), Some(0), 0.0)],
             scenes: vec![scene(&["wisp"])],
             worth: vec![0],
         };
         let back = Gathered::parse(&gathered.to_json()).unwrap();
         assert_eq!((back.at, &back.scenes, &back.worth), (7, &gathered.scenes, &gathered.worth));
-        let rows = |g: &Gathered| g.songs.iter().map(|(i, w, a, s)| (i.video_id.clone(), i.artists.clone(), *w, a.clone(), *s)).collect::<Vec<_>>();
+        let rows = |g: &Gathered| g.songs.iter().map(|(i, w, a, s, k)| (i.video_id.clone(), i.artists.clone(), *w, a.clone(), *s, *k)).collect::<Vec<_>>();
         assert_eq!(rows(&back), rows(&gathered));
     }
 

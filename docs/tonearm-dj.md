@@ -109,7 +109,11 @@ first; the set then picks from the last of them.
 
 - **Starting**: opening the card asks for genres (Last.fm tags with songs
   enough, those you play most first) and how much is new: Familiar, Balanced
-  or Discover. Its play button starts in the style last used.
+  or Discover. Its play button starts in the style last used. Familiar has
+  no new songs and keeps to the ones you know: those you like, or have
+  listened to about three times or more, on any of your devices or by
+  Last.fm. When it has played them all it goes on to the rest of what you
+  play.
 - **Picking** (`dj/live.rs`): from the same songs as the daily mixes, with
   no AI. A pick weighs how much you like the song against how well the last
   one mixes into it, and looks a few songs ahead so it never paints itself

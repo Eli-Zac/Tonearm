@@ -927,6 +927,20 @@ impl Client {
         Ok(page)
     }
 
+    /// Your Liked Music, the newest likes first, a hundred songs a page.
+    pub fn liked_songs(&self) -> Result<Vec<Item>, String> {
+        const MOST_PAGES: usize = 50;
+        let mut songs = Vec::new();
+        let mut page = self.browse("VLLM", None)?;
+        for _ in 1..MOST_PAGES {
+            songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
+            let Some(token) = page.continuation else { return Ok(songs) };
+            page = self.more(&token)?;
+        }
+        songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
+        Ok(songs)
+    }
+
     pub fn more(&self, token: &str) -> Result<Page, String> {
         Ok(parse::page(
             &self.post("browse", json!({"continuation": token}))?,

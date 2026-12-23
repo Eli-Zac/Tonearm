@@ -201,19 +201,43 @@ struct Heard {
     seconds: Option<f64>,
 }
 
+/// The name a song's plays add up under, whatever its edition.
+pub fn song_name(item: &Item) -> String {
+    let by = artist(item);
+    format!("{}\n{}", crate::song_version::edition_free(&item.title, &by), fold(&by))
+}
+
+/// How many times each song was ever played, by `song_name`: on every
+/// device, and as Last.fm has it.
+pub fn times_played() -> HashMap<String, u64> {
+    let Some((plays, songs)) = with(|db| Ok((all_plays(db)?, all_songs(db)?))) else { return HashMap::new() };
+    let names: HashMap<&str, String> = songs.iter().map(|(id, item)| (id.as_str(), song_name(item))).collect();
+    let mut times = HashMap::new();
+    for name in distinct(plays).iter().filter_map(|play| names.get(play.song.as_str())) {
+        *times.entry(name.clone()).or_default() += 1;
+    }
+    times
+}
+
+/// Oldest first.
+fn all_plays(db: &Connection) -> rusqlite::Result<Vec<Heard>> {
+    let mut rows = db.prepare("SELECT at, song, CASE log WHEN ?1 THEN NULL ELSE heard END FROM plays ORDER BY at")?;
+    let plays = rows.query_map([LASTFM], |row| Ok(Heard { at: row.get::<_, i64>(0)?.max(0) as u64, song: row.get(1)?, seconds: row.get(2)? }))?;
+    plays.collect()
+}
+
+fn all_songs(db: &Connection) -> rusqlite::Result<HashMap<String, Item>> {
+    let mut rows = db.prepare("SELECT id, item FROM songs")?;
+    let songs = rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(songs.into_iter().filter_map(|(id, item)| Some((id, Item::from_json(&serde_json::from_str(&item).ok()?)))).collect())
+}
+
 /// What was played over `period`. Reads a database, so not on the window's
 /// thread.
 pub fn stats(period: Period) -> Stats {
     let today = Local::now().date_naive();
     let Some((plays, songs, pictures)) = with(|db| {
-        let mut rows = db.prepare("SELECT at, song, CASE log WHEN ?1 THEN NULL ELSE heard END FROM plays ORDER BY at")?;
-        let plays = rows
-            .query_map([LASTFM], |row| Ok(Heard { at: row.get::<_, i64>(0)?.max(0) as u64, song: row.get(1)?, seconds: row.get(2)? }))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut rows = db.prepare("SELECT id, item FROM songs")?;
-        let songs = rows
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let (plays, songs) = (all_plays(db)?, all_songs(db)?);
         let mut rows = db.prepare("SELECT artist, url FROM pictures")?;
         let pictures = rows
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
@@ -222,10 +246,6 @@ pub fn stats(period: Period) -> Stats {
     }) else {
         return Stats::default();
     };
-    let songs = songs
-        .into_iter()
-        .filter_map(|(id, item)| Some((id, Item::from_json(&serde_json::from_str(&item).ok()?))))
-        .collect();
     let mut stats = add_up(distinct(plays), &songs, period, today);
     for top in &mut stats.top_artists {
         top.item.thumb = pictures.get(&fold(&top.item.title)).cloned().unwrap_or_default();
@@ -369,10 +389,9 @@ fn add_up(plays: Vec<Heard>, songs: &HashMap<String, Item>, period: Period, toda
         .iter()
         .map(|(id, item)| {
             let by = artist(item);
-            let title = crate::song_version::edition_free(&item.title, &by);
             let album = item.album.as_ref().map(|(name, _)| name).filter(|name| !name.is_empty());
             let artist = fold(&by);
-            let names = Names { song: format!("{title}\n{artist}"), album: album.map(|name| format!("{}\n{artist}", fold(name))), artist };
+            let names = Names { song: song_name(item), album: album.map(|name| format!("{}\n{artist}", fold(name))), artist };
             (id.as_str(), names)
         })
         .collect();
