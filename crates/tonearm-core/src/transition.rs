@@ -4237,6 +4237,7 @@ mod tests {
 
     /// What Auto picks for given pairs, saved or not: `PROBE_PAIRS=from>to,from>to`.
     /// For checking pairs fixed earlier whose saved mix has since gone.
+    /// `PROBE_WAYS=1` lists every way from 5, to see which one moved a pair.
     #[test]
     #[ignore]
     fn probe_pairs() {
@@ -4247,8 +4248,12 @@ mod tests {
                 println!("{from} -> {to}: no analysis here");
                 continue;
             };
-            let p = plan(Settings::auto(Some(&a), Some(&b), true), Some(&a), a.length as f64, Some(&b), 8.0);
-            println!("{from} -> {to}: out_at {:?} in_from {:.2} length {:.2} ({:.1} bars)", p.out_at, p.in_from, p.length, p.length / a.beat() / 4.0);
+            let first = if std::env::var("PROBE_WAYS").is_ok() { 5 } else { TIMING };
+            for timing in first..=TIMING {
+                // Without a shift every way is planned as the newest (`anchor`).
+                let p = plan(Settings { timing, out_shift: 1e-6, ..Settings::auto(Some(&a), Some(&b), true) }, Some(&a), a.length as f64, Some(&b), 8.0);
+                println!("{from} -> {to} way {timing}: out_at {:?} in_from {:.2} length {:.2} ({:.1} bars)", p.out_at, p.in_from, p.length, p.length / a.beat() / 4.0);
+            }
         }
     }
 
