@@ -56,8 +56,12 @@ everyone's Singing slider uses them.
   on. A map that was made but couldn't be sent is kept and sent the next time.
 - While a game or another app has the whole screen, even minimised, the model
   is dropped from the card's memory and the batch waits.
+- **Test this computer** makes the map of a made up four minute song and says
+  how long that takes. A card with a heat or power problem is quick for the first
+  half a minute, so it goes by the speed at the end. It needs no server and
+  shares nothing.
 - The model (464 MB) is fetched from where its makers put it the first time
-  Start is pressed. Tonearm never passes it on, only the maps.
+  a batch or the test is run. Tonearm never passes it on, only the maps.
 - **Before any of its maps are released:** the model's page says MIT, but not
   what it was trained on. That has to be settled first.
 

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The better model. It is only ever fetched here, from where its makers
 /// put it: Tonearm shares the maps, never the model.
@@ -42,6 +42,8 @@ pub enum Doing {
     Waiting,
     /// On the song at this place in the list, this far through it.
     Song(usize, f32),
+    /// Testing the computer, this much of it so far.
+    Testing(f32),
 }
 
 /// Songs listeners turned the singing down on that only have the quick map,
@@ -86,7 +88,7 @@ pub fn run(
     doing: impl Fn(Doing),
     done: impl Fn(usize, Result<(), String>),
 ) -> Result<(), String> {
-    let card = card().ok_or("This needs a graphics card with 8 GB of its own memory")?;
+    let (card, _) = card()?;
     let stopped = || stop.load(Ordering::SeqCst);
     let file = model(&doing)?;
     let mut session = None;
@@ -150,6 +152,83 @@ pub fn run(
     Ok(())
 }
 
+/// The length of the made up song a computer is tested on. It takes all of it:
+/// a card with a heat or power problem is quick for the first half a minute.
+const TEST_SONG: usize = 4 * 60;
+/// When the test has seen enough of a card that crawls.
+const TEST_ENDS: Duration = Duration::from_secs(90);
+
+/// How a graphics card did in the test.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Speed {
+    pub card: String,
+    /// The seconds a four minute song takes at the test's start and its end.
+    pub fresh: f32,
+    pub warm: f32,
+}
+
+impl Speed {
+    /// From the seconds each pass of the model took, the first of which also
+    /// got the card ready.
+    fn of(card: String, passes: &[f32]) -> Speed {
+        let passes = if passes.len() > 1 { &passes[1..] } else { passes };
+        let some = passes.len().min(3);
+        let song = |passes: &[f32]| {
+            let mut sorted = passes.to_vec();
+            sorted.sort_by(f32::total_cmp);
+            sorted.get(sorted.len() / 2).copied().unwrap_or_default() * best::passes(TEST_SONG) as f32
+        };
+        Speed { card, fresh: song(&passes[..some]), warm: song(&passes[passes.len() - some..]) }
+    }
+
+    fn slowed(&self) -> bool {
+        self.warm > 2.0 * self.fresh
+    }
+
+    /// What the page says about it.
+    pub fn says(&self) -> String {
+        let minutes = |seconds: f32| match (seconds / 60.0).round() as u32 {
+            0 | 1 => "about a minute".to_string(),
+            n => format!("about {n} min"),
+        };
+        let (card, fresh, warm) = (&self.card, minutes(self.fresh), minutes(self.warm));
+        if self.slowed() {
+            format!("Not a good fit: {card} slowed down under load, from {fresh} to {warm} a song")
+        } else if self.warm > TEST_SONG as f32 {
+            format!("Too slow: {card} takes {warm} for a 4 minute song")
+        } else {
+            format!("Ready: {card} takes {warm} for a 4 minute song")
+        }
+    }
+}
+
+/// Works the graphics card as a batch does, to tell whether this computer is
+/// up to one. None when stopped. Needs no server, and shares nothing.
+pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Option<Speed>, String> {
+    let (card, name) = card()?;
+    if busy {
+        return Err("close the full screen app first".into());
+    }
+    let file = model(&doing)?;
+    doing(Doing::Testing(0.0));
+    let mut session = onnx::session_on_card(&file, card).map_err(|e| e.to_string())?;
+    let (began, mut last) = (Instant::now(), None::<Instant>);
+    let mut passes: Vec<f32> = Vec::new();
+    best::map_of(
+        &best::made_up(TEST_SONG),
+        |heard| separate(&mut session, heard),
+        |part| {
+            if let Some(last) = last.replace(Instant::now()) {
+                passes.push(last.elapsed().as_secs_f32());
+            }
+            doing(Doing::Testing(part));
+            let long_enough = passes.len() > 2 && began.elapsed() > TEST_ENDS;
+            !long_enough && !stop.load(Ordering::SeqCst)
+        },
+    )?;
+    Ok((!stop.load(Ordering::SeqCst)).then(|| Speed::of(name, &passes)))
+}
+
 /// Refused, or with no network, the songs after it would fail too.
 fn share(song: &str, map: &[u8]) -> Result<(), String> {
     voice_share::send(song, map).map_err(|e| format!("couldn't share a map: {e}"))
@@ -184,21 +263,38 @@ fn model(doing: &impl Fn(Doing)) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The number of the graphics card with the most memory, if that is enough.
-fn card() -> Option<i32> {
+/// The graphics card with the most memory, if that is enough: its number and
+/// its name.
+fn card() -> Result<(i32, String), String> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     // SAFETY: plain queries of Windows' list of cards.
-    let memory = unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        (0..).map_while(|i| factory.EnumAdapters1(i).ok()?.GetDesc1().ok()).map(|card| card.DedicatedVideoMemory).collect::<Vec<_>>()
+    let cards = unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| e.message())?;
+        (0..).map_while(|i| factory.EnumAdapters1(i).ok()?.GetDesc1().ok()).collect::<Vec<_>>()
     };
-    let (at, most) = memory.into_iter().enumerate().max_by_key(|(_, m)| *m)?;
-    (most >= NEEDS_MEMORY).then_some(at as i32)
+    let most = cards.iter().enumerate().max_by_key(|(_, card)| card.DedicatedVideoMemory);
+    let (at, card) = most.filter(|(_, card)| card.DedicatedVideoMemory >= NEEDS_MEMORY).ok_or("this needs a graphics card with 8 GB of its own memory")?;
+    Ok((at as i32, String::from_utf16_lossy(&card.Description).trim_end_matches('\0').to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_is_judged_by_how_it_ends() {
+        let says = |passes: &[f32]| Speed::of("Card".into(), passes).says();
+        assert_eq!(says(&[4.0, 1.0, 1.1, 1.0, 1.0, 3.0, 1.0, 1.1]), "Ready: Card takes about a minute for a 4 minute song");
+        assert_eq!(says(&[4.0, 1.0, 1.0, 1.0, 1.0, 10.0, 10.0]), "Not a good fit: Card slowed down under load, from about a minute to about 10 min a song");
+        assert_eq!(says(&[20.0, 12.0, 12.0]), "Too slow: Card takes about 12 min for a 4 minute song");
+    }
+
+    /// The page's test, on this computer.
+    #[test]
+    #[ignore]
+    fn probe_speed() {
+        println!("{:?}", test(&AtomicBool::new(false), false, |doing| println!("{doing:?}")));
+    }
 
     /// Makes the map of a song's file on the graphics card, and times it:
     /// `PROBE_FILE` the song, `PROBE_MODEL` the model, `PROBE_OUT` the map.
@@ -207,7 +303,7 @@ mod tests {
     fn probe_map() {
         let var = |name: &str| std::env::var(name).unwrap();
         let sound = best::read(std::fs::read(var("PROBE_FILE")).unwrap()).unwrap();
-        let mut session = onnx::session_on_card(var("PROBE_MODEL").as_ref(), card().unwrap()).unwrap();
+        let mut session = onnx::session_on_card(var("PROBE_MODEL").as_ref(), card().unwrap().0).unwrap();
         let began = std::time::Instant::now();
         let map = best::map_of(&sound, |heard| separate(&mut session, heard), |_| true).unwrap().unwrap();
         println!("{:.1} s for {:.0} s of sound, {} KB", began.elapsed().as_secs_f32(), sound.len() as f32 / 88_200.0, map.len() / 1024);

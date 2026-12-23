@@ -38,6 +38,20 @@ pub(crate) fn read(bytes: Vec<u8>) -> Result<Vec<f32>, String> {
     }
 }
 
+/// How many stretches a song of `seconds` is heard in.
+pub(crate) fn passes(seconds: usize) -> usize {
+    starts(seconds * RATE).count()
+}
+
+fn starts(length: usize) -> impl Iterator<Item = usize> {
+    (0..(length + APART).saturating_sub(HEARS).max(1)).step_by(APART)
+}
+
+/// Something to hear, `seconds` long, for testing how fast it goes.
+pub(crate) fn made_up(seconds: usize) -> Vec<f32> {
+    (0..seconds * RATE).flat_map(|i| [(i as f32 * 0.03).sin() * 0.3; 2]).collect()
+}
+
 /// The map of `sound`, whose voice `separate` finds a stretch of `HEARS` at
 /// a time. `going` is told how much is done, and stops it by saying false.
 pub(crate) fn map_of(
@@ -46,7 +60,7 @@ pub(crate) fn map_of(
     mut going: impl FnMut(f32) -> bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let length = sound.len() / 2;
-    let starts: Vec<usize> = (0..(length + APART).saturating_sub(HEARS).max(1)).step_by(APART).collect();
+    let starts: Vec<usize> = starts(length).collect();
     let mut voice = vec![0.0f32; 2 * (length + HEARS)];
     let mut weight = vec![0.0f32; length + HEARS];
     let mut model = Model::new();

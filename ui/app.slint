@@ -12251,6 +12251,8 @@ export component AppWindow inherits Window {
     in-out property <string> voice-line;
     in-out property <float> voice-value;
     callback voice-start();
+    // Whether this computer is up to it.
+    callback voice-test();
     callback voice-tick(int);
     // The most played songs (true), or none.
     callback voice-tick-top(bool);
@@ -15940,6 +15942,11 @@ export component AppWindow inherits Window {
                                 text: "Clear";
                                 enabled: !root.voice-running && root.voice-ticked > 0;
                                 clicked => { root.voice-tick-top(false); }
+                            }
+                            PillButton {
+                                text: "Test this computer";
+                                enabled: !root.voice-running && !root.voice-loading;
+                                clicked => { root.voice-test(); }
                             }
                         }
                         // Their place is kept, so nothing moves as a batch starts.

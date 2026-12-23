@@ -11031,6 +11031,7 @@ translate: Cell::new(load_translate()),
     on!(on_report_send, |app| app.send_mix_report());
     on!(on_fix_play, |app, i| app.fix_play(i));
     on!(on_voice_start, |app| app.voice_start());
+    on!(on_voice_test, |app| app.voice_test());
     on!(on_voice_tick, |app, place| app.voice_tick(place as usize));
     on!(on_voice_tick_top, |app, on| app.voice_tick_top(on));
     on!(on_share_picker, |app| app.open_share_picker());

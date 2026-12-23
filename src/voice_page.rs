@@ -171,6 +171,46 @@ impl App {
         self.voice_count();
     }
 
+    /// Work starts: a batch, or the test. True in what comes back stops it.
+    fn voice_begin(&self) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut page = self.voice.borrow_mut();
+            page.batch = Some(stop.clone());
+            page.pace = Pace::default();
+        }
+        self.ui.set_voice_running(true);
+        self.ui.set_voice_stopping(false);
+        self.voice_say("Getting ready", 0.0);
+        stop
+    }
+
+    /// The work is over, with how it went.
+    fn voice_over(&self, line: String) {
+        self.voice.borrow_mut().batch = None;
+        self.ui.set_voice_running(false);
+        self.ui.set_voice_stopping(false);
+        self.ui.set_voice_line(line.into());
+    }
+
+    /// Tests whether this computer is up to a batch.
+    pub(crate) fn voice_test(&self) {
+        if self.voice.borrow().batch.is_some() {
+            return;
+        }
+        let stop = self.voice_begin();
+        std::thread::spawn(move || {
+            let busy = full_screen::Watch::default().taken();
+            let went = voice_batch::test(&stop, busy, |doing| on_ui(move |app| app.voice_doing(doing, &[])));
+            let line = match went {
+                Ok(Some(speed)) => speed.says(),
+                Ok(None) => "Test stopped".into(),
+                Err(e) => format!("Couldn't test: {e}"),
+            };
+            on_ui(move |app| app.voice_over(line));
+        });
+    }
+
     /// Starts on the ticked songs, or stops the batch under way.
     pub(crate) fn voice_start(self: &Rc<Self>) {
         if self.voice.borrow().batch.is_some() {
@@ -179,16 +219,8 @@ impl App {
         }
         let places = self.voice_ticked();
         let Some(resolver) = self.resolver.clone().filter(|_| !places.is_empty()) else { return };
-        let stop = Arc::new(AtomicBool::new(false));
-        let songs: Vec<String> = {
-            let mut page = self.voice.borrow_mut();
-            page.batch = Some(stop.clone());
-            page.pace = Pace::default();
-            places.iter().map(|place| page.ids[*place].clone()).collect()
-        };
-        self.ui.set_voice_running(true);
-        self.ui.set_voice_stopping(false);
-        self.voice_say("Getting ready", 0.0);
+        let stop = self.voice_begin();
+        let songs: Vec<String> = places.iter().map(|place| self.voice.borrow().ids[*place].clone()).collect();
         std::thread::spawn(move || {
             let screen = full_screen::Watch::default();
             let all = songs.len();
@@ -231,6 +263,7 @@ impl App {
     fn voice_doing(&self, doing: Doing, places: &[usize]) {
         match doing {
             Doing::Model(part) => self.voice_say(&format!("Getting the better model: {:.0}%", part * 100.0), part),
+            Doing::Testing(part) => self.voice_say("Testing the graphics card", part),
             Doing::Waiting => {
                 self.voice.borrow_mut().pace.wait();
                 self.voice_say("Paused while something is full screen", self.ui.get_voice_value());
@@ -263,9 +296,6 @@ impl App {
     }
 
     fn voice_ended(&self, ended: Result<(), String>, stopped: bool, all: usize) {
-        self.voice.borrow_mut().batch = None;
-        self.ui.set_voice_running(false);
-        self.ui.set_voice_stopping(false);
         let left = self.voice_ticked();
         // One stopped halfway starts over.
         for place in &left {
@@ -276,14 +306,11 @@ impl App {
             });
         }
         let made = all - left.len().min(all);
-        self.ui.set_voice_line(
-            match ended {
-                Err(e) => format!("Stopped: {e}"),
-                Ok(()) if stopped => format!("Stopped with {made} of {all} made"),
-                Ok(()) => format!("Made {made} of {all}"),
-            }
-            .into(),
-        );
+        self.voice_over(match ended {
+            Err(e) => format!("Stopped: {e}"),
+            Ok(()) if stopped => format!("Stopped with {made} of {all} made"),
+            Ok(()) => format!("Made {made} of {all}"),
+        });
     }
 }
 
