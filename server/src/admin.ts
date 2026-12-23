@@ -829,6 +829,8 @@ const TABLES: [string, string][] = [
   ["community_analyses", "Shared song analyses"],
   ["dj_mixes", "Each account's Tonearm Mixes"],
   ["transitions", "Shared transition links"],
+  ["listening", "Weeks of plays, for listening stats"],
+  ["listening_cleared", "Accounts that cleared their plays"],
   ["mix_library", "Verified mixes, played for everyone"],
   ["daily_stats", "The dashboard's daily snapshots"],
   ["server_events", "Errors and limit hits, 30 days"],

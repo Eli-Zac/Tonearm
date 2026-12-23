@@ -9,6 +9,7 @@ import * as friends from "./friends";
 import * as transitions from "./transitions";
 import * as admin from "./admin";
 import * as liveDj from "./live-dj";
+import * as listening from "./listening";
 import * as mixReports from "./mix-reports";
 import * as mixLibrary from "./mix-library";
 import * as mixLessons from "./mix-lessons";
@@ -16,7 +17,7 @@ import * as assistants from "./assistants";
 
 export { PartyRoom, ConnectHub };
 
-interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv, liveDj.LiveDjEnv, assistants.AssistantsEnv {
+interface Env extends MailEnv, discord.DiscordEnv, friends.FriendsEnv, transitions.TransitionsEnv, admin.AdminEnv, mixReports.MixReportsEnv, liveDj.LiveDjEnv, listening.ListeningEnv, assistants.AssistantsEnv {
   DB: any; // D1Database
   PARTY: any; // DurableObjectNamespace of PartyRoom
   CONNECT: any; // DurableObjectNamespace of ConnectHub
@@ -822,7 +823,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (method !== "GET" && env.WRITES && !(await env.WRITES.limit({ key: s.account_id })).success) {
       throw new Fail(429, "too many changes; wait a minute");
     }
-    const answer = (await friends.route(req, env, path, s)) ?? (await transitions.route(req, env, path, s, env.TRANSITION_LINK));
+    const answer = (await friends.route(req, env, path, s)) ?? (await transitions.route(req, env, path, s, env.TRANSITION_LINK)) ?? (await listening.route(req, env, url, s.account_id));
     if (answer) return answer;
     if (path === "/v1/me" && method === "GET") {
       const developer = await mixReports.isDeveloper(env, s.account_id);
