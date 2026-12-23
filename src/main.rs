@@ -13,6 +13,7 @@ mod collab;
 mod detail;
 mod dj_card;
 mod downloading;
+mod fonts;
 mod frames;
 mod ui_timing;
 mod cover_fade;
@@ -10567,6 +10568,7 @@ fn main() -> Result<(), slint::PlatformError> {
     update::clean_up();
     let ui = AppWindow::new()?;
     startup_mark("window made");
+    fonts::install();
     frames::install(&ui);
     ui_timing::install();
     home_fade::install(&ui);

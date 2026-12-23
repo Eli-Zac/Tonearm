@@ -19,7 +19,7 @@ tonearm-core = { path = "crates/tonearm-core", features = ["beat-model", "voice-
 # The window, generated from ui/app.slint: a crate of its own, so a change
 # to the Rust code here does not build it again.
 tonearm-ui = { path = "crates/tonearm-ui" }
-slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "raw-window-handle-06", "unstable-winit-030"] }
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "raw-window-handle-06", "unstable-winit-030", "unstable-fontique-011"] }
 ureq = { version = "2.12", default-features = false, features = ["json", "gzip", "native-tls", "proxy-from-env"] }
 native-tls = "0.2"
 serde_json = "1"
