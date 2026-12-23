@@ -1977,14 +1977,18 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
     }
 }
 
+/** A word or two in a small filled chip. */
+@Composable
+fun Tag(text: String, fill: Color, modifier: Modifier = Modifier) {
+    Box(modifier.clip(Tonearm.tagShape).background(fill).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Title(text, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
+    }
+}
+
 /** A song's key on the Camelot wheel, as its coloured chip: a playlist's
  *  rows, the queue and the mix editor draw it from here. */
 @Composable
-fun KeyChip(key: String, color: UInt) {
-    Box(Modifier.clip(Tonearm.tagShape).background(Color(color.toInt())).padding(horizontal = 5.dp, vertical = 1.dp)) {
-        Title(key, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
-    }
-}
+fun KeyChip(key: String, color: UInt) = Tag(key, Color(color.toInt()))
 
 val ALBUM_LABELS = setOf("Album", "EP", "Single")
 

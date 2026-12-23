@@ -23,7 +23,7 @@ use crate::decode::Track;
 use crate::{offline, voice_share};
 use map::Map;
 use rodio::Source;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -61,14 +61,26 @@ pub fn too_slow() -> bool {
     TOO_SLOW.load(Ordering::Relaxed)
 }
 
-/// Songs nobody has a map of yet, on a device that can't make one.
-static UNMAPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The version of the map each song was last heard with, 0 for one nobody
+/// has a map of on a device that can't make it.
+static HEARD: Mutex<BTreeMap<String, u8>> = Mutex::new(BTreeMap::new());
 
-fn set_unmapped(song: &str, unmapped: bool) {
-    let mut songs = UNMAPPED.lock().unwrap_or_else(|e| e.into_inner());
-    songs.retain(|s| s != song);
-    if unmapped {
-        songs.push(song.to_string());
+fn set_heard(song: &str, version: u8) {
+    HEARD.lock().unwrap_or_else(|e| e.into_inner()).insert(song.to_string(), version);
+}
+
+fn heard(song: Option<&str>) -> Option<u8> {
+    HEARD.lock().unwrap_or_else(|e| e.into_inner()).get(song?).copied()
+}
+
+/// What both apps' badge under the slider says while `song` plays, filling
+/// its sparkle too: that its map is the better model's, or nothing. Not known
+/// until the singing is first turned down.
+pub fn badge(song: Option<&str>) -> &'static str {
+    if !too_slow() && heard(song).is_some_and(|version| version >= map::BEST) {
+        "Enhanced"
+    } else {
+        ""
     }
 }
 
@@ -80,7 +92,7 @@ pub fn trouble(song: Option<&str>) -> &'static str {
         "This device is too slow to turn the singing down."
     } else if !model.is_empty() {
         model
-    } else if song.is_some_and(|song| UNMAPPED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s == song)) {
+    } else if heard(song) == Some(0) {
         "This song's singing can't be turned down yet."
     } else {
         ""
@@ -363,7 +375,8 @@ fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
         let song = song.as_deref();
         let map = song.and_then(known);
         if let Some(song) = song {
-            set_unmapped(song, map.is_none() && !finds_singing());
+            let made_here = if finds_singing() { map::QUICK } else { 0 };
+            set_heard(song, map.as_ref().map_or(made_here, |map| map.version));
         }
         let done = match map {
             Some(map) => fill(&mask, &map, from),
@@ -645,6 +658,15 @@ mod tests {
 
     fn loudest(a: &[f32], b: &[f32]) -> f32 {
         a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn only_a_better_map_gets_the_badge() {
+        assert_eq!((badge(None), badge(Some("badge-new"))), ("", ""));
+        for (version, says) in [(0, ""), (map::QUICK, ""), (map::BEST, "Enhanced")] {
+            set_heard("badge-song", version);
+            assert_eq!(badge(Some("badge-song")), says);
+        }
     }
 
     #[test]

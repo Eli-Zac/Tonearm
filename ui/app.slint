@@ -2507,6 +2507,24 @@ component IconButton inherits Rectangle {
     }
 }
 
+// A word or two in a small filled chip.
+component Tag inherits Rectangle {
+    in property <string> text;
+    in property <color> fill;
+    width: tag-text.preferred-width + 10px;
+    height: 20px;
+    border-radius: 5px;
+    background: root.fill;
+    tag-text := Text {
+        text: root.text;
+        color: #101014;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // An IconButton that stretches up into a tall slider, for what is turned down
 // now and then: press and drag it in one go, or click it open. It fills from
 // the bottom, where its icon stays, and folds away once left alone or
@@ -2519,6 +2537,9 @@ component LevelButton inherits Rectangle {
     in property <string> tip;
     // Said beside it while it is open. Empty for nothing.
     in property <string> note;
+    // A tag under it while it is open, its mark filled in as long as there is
+    // one. Empty for none.
+    in property <string> badge;
     callback picked(float);
     property <bool> open;
     property <int> presses: Presses.count;
@@ -2569,8 +2590,16 @@ component LevelButton inherits Rectangle {
             y: parent.height - root.side + 11px - self.height / 2;
             text: root.mark;
             box: 28px;
+            fill: root.badge != "";
             tone: root.tone;
         }
+    }
+    if root.badge != "" && root.t > 0: Tag {
+        x: parent.width - self.width;
+        y: parent.height + 4px;
+        text: root.badge;
+        fill: Theme.text;
+        opacity: root.t;
     }
     if root.note != "" && root.t > 0: Rectangle {
         x: -self.width - 8px;
@@ -6007,22 +6036,7 @@ component MixedMark inherits VerticalLayout {
 
 // A song's key on the Camelot wheel, as its coloured chip: every row, the
 // mix picture and the player bar draw it from here.
-component KeyChip inherits Rectangle {
-    in property <string> text;
-    in property <color> fill;
-    width: key-text.preferred-width + 10px;
-    height: 20px;
-    border-radius: 5px;
-    background: root.fill;
-    key-text := Text {
-        text: root.text;
-        color: #101014;
-        font-size: 12px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
+component KeyChip inherits Tag { }
 
 // The dim line under an item's title, in a row or on a card: the
 // service's logo, the pin, the mixed mark, a badge, the E, then the words,
@@ -12458,6 +12472,7 @@ export component AppWindow inherits Window {
     in-out property <float> singing: 1;
     // Why it can't be turned down for this song. Empty when it can.
     in property <string> singing-trouble;
+    in property <string> singing-badge;
     callback singing-moved(float);
     in-out property <int> listening-period: 1;
     callback open-listening();
@@ -20558,6 +20573,7 @@ export component AppWindow inherits Window {
         mark: Icons.sparkle;
         tip: "Singing volume";
         note: root.singing-trouble;
+        badge: root.singing-badge;
         value: root.singing;
         picked(v) => {
             root.singing = v;

@@ -2195,6 +2195,12 @@ pub fn singing_trouble(video_id: Option<String>) -> String {
     tonearm_core::karaoke::trouble(video_id.as_deref()).into()
 }
 
+/// The badge under the slider for the song playing, or nothing.
+#[uniffi::export]
+pub fn singing_badge(video_id: Option<String>) -> String {
+    tonearm_core::karaoke::badge(video_id.as_deref()).into()
+}
+
 #[uniffi::export]
 pub fn set_singing_level(level: f32) {
     tonearm_core::karaoke::set_level(level);

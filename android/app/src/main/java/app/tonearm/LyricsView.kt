@@ -188,7 +188,7 @@ fun LyricsPane(
         val singing = singingHere()
         if (lyrics != null) {
             Box(
-                Modifier.align(Alignment.BottomEnd).padding(end = if (singing) 52.dp else 0.dp).size(48.dp).clip(Tonearm.iconShape)
+                Modifier.align(Alignment.BottomEnd).padding(end = if (singing) 52.dp else 0.dp, bottom = if (singing) SINGING_FOOT else 0.dp).size(48.dp).clip(Tonearm.iconShape)
                     .clickable { share(if (lyrics.synced) lineAt(lyrics, time.longValue) else 0) }
                     .semantics { contentDescription = "Share lyrics" },
                 contentAlignment = Alignment.Center,

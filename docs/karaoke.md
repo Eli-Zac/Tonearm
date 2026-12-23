@@ -3,6 +3,8 @@
 A button in the corner of the lyrics stretches up into a tall slider that
 turns a song's singing down, or off, as it plays (`LevelButton` in both apps).
 The music plays on. Beside it stands why a song's can't be, when it can't.
+Once a song is heard with the better model's voice map, the sparkle on the
+button fills in and an "Enhanced" tag stands under the open slider.
 
 ## How
 
