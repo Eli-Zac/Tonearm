@@ -18,7 +18,7 @@
 use crate::analysis::Fft;
 use ort::session::Session;
 use ort::value::Tensor;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// The model's input rate, and the spectrogram's frame size, hop and bands.
 const RATE: f32 = 22_050.0;
@@ -37,14 +37,6 @@ const FEWEST_BEATS: usize = 8;
 
 static MODEL: &[u8] = include_bytes!("../../../assets/models/beat_this_q8.onnx");
 
-/// The runtime, set up once. None when it cannot be.
-fn environment() -> Option<&'static ort::environment::Environment> {
-    static ENVIRONMENT: OnceLock<Option<ort::environment::Environment>> = OnceLock::new();
-    ENVIRONMENT
-        .get_or_init(|| ort::init().with_name("tonearm").build().map_err(|e| eprintln!("beat model: {e}")).ok())
-        .as_ref()
-}
-
 /// The model, while songs are being analyzed. `release` drops it when the
 /// queue is empty: what the runtime holds for a run is hundreds of
 /// megabytes, and it would otherwise keep that until the app closes.
@@ -56,17 +48,7 @@ fn load() -> Option<Session> {
     if BROKEN.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    let build = || -> Result<Session, ort::Error> {
-        // Two threads: it runs in the background while songs play. Without
-        // the arena, what a run takes goes back when it ends instead of
-        // being kept for the next one. The memory plan stays: runs are a
-        // third slower without it.
-        Ok(Session::builder(environment().ok_or_else(|| ort::Error::new("no runtime"))?)?
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?
-            .with_intra_threads(2)?
-            .commit_from_memory(MODEL)?)
-    };
-    let session = build().map_err(|e| eprintln!("beat model: {e}")).ok();
+    let session = crate::onnx::session(MODEL).map_err(|e| eprintln!("beat model: {e}")).ok();
     if session.is_none() {
         BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
     }

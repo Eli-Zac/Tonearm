@@ -15,7 +15,7 @@ members = ["crates/tonearm-core", "crates/tonearm-android", "crates/tonearm-ui"]
 version = "0.31.1"
 
 [dependencies]
-tonearm-core = { path = "crates/tonearm-core", features = ["beat-model"] }
+tonearm-core = { path = "crates/tonearm-core", features = ["beat-model", "voice-model"] }
 # The window, generated from ui/app.slint: a crate of its own, so a change
 # to the Rust code here does not build it again.
 tonearm-ui = { path = "crates/tonearm-ui" }

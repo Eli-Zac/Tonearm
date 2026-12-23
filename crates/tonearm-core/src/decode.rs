@@ -12,6 +12,7 @@
 //! continuous pass, to the output device's own rate. rodio then sees
 //! matching rates and passes the samples straight through.
 
+use crate::karaoke::VoiceDown;
 use rodio::source::SeekError;
 use rodio::Source;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -158,12 +159,32 @@ pub struct Track {
     /// The track this one stands in for, still heard for the blend, and how
     /// many frames of it are left.
     leaving: Option<(Box<Track>, usize)>,
+    /// Turns the singing down, for a song that plays, and how many frames of
+    /// `input` it is done with. Those after are not to be played yet.
+    voice: Option<Box<VoiceDown>>,
+    clean: usize,
 }
 
 impl Track {
     /// Where another file to carry on with is put, should this one's fail.
     pub fn stand_by(&mut self, stand_in: Arc<StandIn>) {
         self.stand_in = Some(stand_in);
+    }
+
+    /// Lets its singing be turned down.
+    pub fn sing_along(&mut self, voice: VoiceDown) {
+        self.voice = Some(Box::new(voice));
+    }
+
+    /// Turns the singing down in what has been decoded since.
+    fn quieten(&mut self) {
+        self.clean = match &mut self.voice {
+            Some(voice) => {
+                let start = self.at - 1.0 / self.spec.rate as f64;
+                voice.run(&mut self.input, self.channels, self.spec.rate, start, self.clean, self.ended)
+            }
+            None => self.frames(),
+        };
     }
 
     /// Where in the song the next frame is, in seconds.
@@ -263,6 +284,8 @@ impl Track {
             at: 0.0,
             stand_in: None,
             leaving: None,
+            voice: None,
+            clean: 0,
         };
         if !track.restart(0)? {
             return Err("The stream has no audio".into());
@@ -337,6 +360,10 @@ impl Track {
         self.ended = false;
         self.first_ts = None;
         self.leaving = None;
+        self.clean = 0;
+        if let Some(voice) = &mut self.voice {
+            voice.restart();
+        }
         if !self.decode_more(skip_before)? {
             self.ended = true;
             return Ok(false);
@@ -357,6 +384,7 @@ impl Track {
         let first = self.input[..self.channels].to_vec();
         self.input.splice(0..0, first);
         self.position = 1.0;
+        self.quieten();
         Ok(true)
     }
 
@@ -380,7 +408,7 @@ impl Track {
     fn next_frame(&mut self) -> bool {
         self.hand_over(false);
         // The interpolator reads frames i - 1 to i + 2.
-        while !self.ended && self.position as usize + 2 >= self.frames() {
+        while !self.ended && self.position as usize + 2 >= self.clean {
             match self.decode_more(0) {
                 Ok(true) => {}
                 Ok(false) => self.ended = true,
@@ -390,6 +418,7 @@ impl Track {
                     }
                 }
             }
+            self.quieten();
         }
         let i = self.position as usize;
         let frames = self.frames();
@@ -423,6 +452,7 @@ impl Track {
         if used > 4096 {
             let drop = used - 1;
             self.input.drain(..drop * n);
+            self.clean -= drop;
             self.position -= drop as f64;
             self.at += drop as f64 / self.spec.rate as f64;
         }
@@ -464,7 +494,7 @@ impl Iterator for Track {
     /// A lower bound from what is already decoded. rodio's channel
     /// converter underflows if this drops to zero midway through a frame.
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let ahead = (self.frames() as f64 - self.position - 2.0) / self.step;
+        let ahead = (self.clean as f64 - self.position - 2.0) / self.step;
         let frames = if ahead > 0.0 { ahead as usize } else { 0 };
         (
             self.frame.len() - self.channel + frames * self.channels,

@@ -35,8 +35,11 @@ pub mod history;
 pub mod home;
 pub mod hook;
 pub mod innertube;
+pub mod karaoke;
 pub mod kept;
 pub mod library;
+#[cfg(any(feature = "beat-model", feature = "voice-model"))]
+mod onnx;
 pub mod list_order;
 pub mod listen;
 pub mod listening;

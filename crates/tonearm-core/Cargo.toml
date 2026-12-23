@@ -11,6 +11,8 @@ publish = false
 # Finds which beat of each bar is the first with a neural network (Beat This!),
 # through ONNX Runtime. Off for the phone, which does not analyze songs.
 beat-model = ["dep:ort"]
+# Takes the singing out of a song (karaoke.rs), with a model the device has.
+voice-model = ["dep:ort"]
 
 [dependencies]
 serde_json = "1"

@@ -6,6 +6,7 @@
 //! or downloaded tracks play straight from their file.
 
 use crate::cast::Pipe;
+use crate::karaoke::VoiceDown;
 use crate::play_status;
 use crate::mix::{self, Transition};
 use rodio::dynamic_mixer::DynamicMixerController;
@@ -1144,17 +1145,19 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
                     stand_in: stand_in.clone(),
                     rate,
                     cache_as,
-                    reader: Arc::downgrade(&source._cancel),
+                    reader: source.cancel.as_ref().map(Arc::downgrade).unwrap_or_default(),
                     after: rescues - 1,
                 });
             }
             let spare = source.reader();
+            let listener = source.listener();
             // A file with its index at the end cannot open from the
             // head. Try again the slow way, reading the whole file.
             open_from_head(source, rate)
                 .or_else(|_| crate::decode::Track::open(Box::new(spare), rate))
                 .map(|mut track| {
                     track.stand_by(stand_in);
+                    track.sing_along(VoiceDown::new(Box::new(move || Some(Box::new(listener)))));
                     track
                 })
                 .map_err(|e| {
@@ -1166,7 +1169,12 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
         Input::File(path) => {
             let opened = std::fs::File::open(&path)
                 .map_err(|e| format!("Cannot open the saved song: {e}"))
-                .and_then(|file| crate::decode::Track::open(Box::new(file), rate));
+                .and_then(|file| crate::decode::Track::open(Box::new(file), rate))
+                .map(|mut track| {
+                    let again = path.clone();
+                    track.sing_along(VoiceDown::new(Box::new(move || Some(Box::new(std::fs::File::open(again).ok()?)))));
+                    track
+                });
             if opened.is_err() {
                 crate::offline::discard_broken(&path);
             }
@@ -1599,7 +1607,8 @@ pub struct HttpSource {
     /// Otherwise it walks every fragment header in the file before it
     /// returns, and that waits for the whole download.
     opening: Arc<AtomicBool>,
-    _cancel: Arc<Cancel>,
+    /// None for a listener, which the download neither waits nor goes on for.
+    cancel: Option<Arc<Cancel>>,
 }
 
 impl HttpSource {
@@ -1654,7 +1663,7 @@ impl HttpSource {
 
     /// A reader over a download, from the start.
     fn over(shared: Arc<Shared>, cancel: Arc<Cancel>) -> Self {
-        HttpSource { shared, position: 0, opening: Arc::default(), _cancel: cancel }
+        HttpSource { shared, position: 0, opening: Arc::default(), cancel: Some(cancel) }
     }
 
     /// A seek to `target`. Past what has come and what a stretch already has
@@ -1686,7 +1695,13 @@ impl HttpSource {
 
     /// A second reader over the same download, from the start.
     fn reader(&self) -> Self {
-        Self::over(self.shared.clone(), self._cancel.clone())
+        HttpSource { shared: self.shared.clone(), position: 0, opening: Arc::default(), cancel: self.cancel.clone() }
+    }
+
+    /// A reader that only follows the download: it fetches nothing itself,
+    /// and what it reads ends once the song has no reader of its own.
+    fn listener(&self) -> Self {
+        HttpSource { cancel: None, ..self.reader() }
     }
 }
 
@@ -1992,7 +2007,9 @@ impl Read for HttpSource {
                 }
             }
             let available = buffer.data.len() as u64;
-            self.shared.reading.store(self.position, Ordering::SeqCst);
+            if self.cancel.is_some() {
+                self.shared.reading.store(self.position, Ordering::SeqCst);
+            }
             if self.position < available {
                 let start = self.position as usize;
                 let n = out.len().min(buffer.data.len() - start);
@@ -2124,7 +2141,9 @@ impl Seek for HttpSource {
             ));
         }
         self.position = target as u64;
-        self.fetch_from(self.position);
+        if self.cancel.is_some() {
+            self.fetch_from(self.position);
+        }
         Ok(self.position)
     }
 }
