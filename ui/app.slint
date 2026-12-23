@@ -790,6 +790,11 @@ export struct LyricRow {
     soft-height: length,
 }
 
+// Up to two rows of a lyric line, as the mini player shows them.
+export struct MiniLyric {
+    rows: [LyricRow],
+}
+
 // How long every control takes to light up or dim as the mouse comes and
 // goes or it is pressed, its background, border, icon or text. One figure,
 // so no button is slower to answer than the one beside it.
@@ -11233,6 +11238,15 @@ component Dot inherits Rectangle {
     opacity: 0.25 + 0.75 * clamp(level, 0, 1);
 }
 
+// The three dots of a long wait between lines, lighting up as it passes.
+component WaitDots inherits HorizontalLayout {
+    in property <float> progress;
+    width: 46px;
+    height: 10px;
+    spacing: 8px;
+    for i in 3: Dot { level: max(0, root.progress) * 3 - i; }
+}
+
 // A layer of the transition picture, drawn at its own size.
 component MixPath inherits Path {
     // The units the commands are in, stretched to the element: Rust draws
@@ -13613,7 +13627,7 @@ export component AppWindow inherits Window {
     // A space in the lyrics' font, as a share of its size: lines drawn word
     // by word space their words as lines drawn whole do, so a line changing
     // from one to the other doesn't shift.
-    property <float> lyrics-space: (spaced-measure.preferred-width - tight-measure.preferred-width) / 100px;
+    out property <float> lyrics-space: (spaced-measure.preferred-width - tight-measure.preferred-width) / 100px;
     spaced-measure := Text {
         visible: false;
         text: "x x";
@@ -20085,14 +20099,11 @@ export component AppWindow inherits Window {
                     height: root.lyrics-row;
                     alignment: start;
                     padding-left: 22px;
-                    spacing: 8px;
                     opacity: lyric-row.edge * self.shown;
                     transform-scale: 0.6 + 0.4 * self.shown;
                     transform-origin: { x: 22px, y: self.height / 2 };
                     transform-rotation: 0.01deg;
-                    VerticalLayout { alignment: center; Dot { level: lyric-row.gap-progress * 3; } }
-                    VerticalLayout { alignment: center; Dot { level: lyric-row.gap-progress * 3 - 1; } }
-                    VerticalLayout { alignment: center; Dot { level: lyric-row.gap-progress * 3 - 2; } }
+                    VerticalLayout { alignment: center; WaitDots { progress: lyric-row.gap-progress; } }
                 }
                 if row.kind == 3: HorizontalLayout {
                     property <float> shown: lyric-row.active ? 1 : 0;
@@ -23499,16 +23510,11 @@ export component AppWindow inherits Window {
                     unsung: 0.5;
                 }
             }
-            HorizontalLayout {
+            WaitDots {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: 46px;
-                height: 10px;
-                spacing: 8px;
+                progress: root.lyrics-gap;
                 opacity: caption.gap-shown;
-                Dot { level: max(0, root.lyrics-gap) * 3; }
-                Dot { level: max(0, root.lyrics-gap) * 3 - 1; }
-                Dot { level: max(0, root.lyrics-gap) * 3 - 2; }
             }
         }
         // Along the foot, as YouTube's player: back, play, next, the seek
@@ -23771,8 +23777,18 @@ export component MiniWindow inherits Window {
     in property <float> progress;
     in property <float> fade-from: 1;
     in property <float> fade-to: 1;
-    // The line being sung, empty where the lyrics have no times.
-    in property <string> lyric;
+    // The song's lyrics, a piece at a time, and the one being sung. Off
+    // before the first and where the lyrics have no times.
+    in property <[MiniLyric]> lyrics;
+    in property <int> lyrics-line;
+    in property <bool> lyrics-on;
+    in property <int> lyrics-time;
+    in property <float> lyrics-space;
+    // How far through a long wait between lines, below 0 outside one.
+    in property <float> lyrics-gap: -1;
+    property <length> lyrics-font: 13px;
+    // Characters to a row, as wide as the main window's lyrics take them.
+    out property <int> lyrics-columns: floor(root.side-width / (root.lyrics-font * 0.5625));
     // The song's colours, as behind the player bar.
     in property <image> backdrop;
     in property <bool> dj-picking;
@@ -23830,7 +23846,7 @@ export component MiniWindow inherits Window {
     Marquee {
         x: root.side-x;
         y: root.pad;
-        width: root.side-width - 64px;
+        width: root.side-width - 32px;
         text: root.has-track ? root.track-title : "Nothing playing";
         font-size: 15px;
         font-weight: 700;
@@ -23838,24 +23854,13 @@ export component MiniWindow inherits Window {
     Text {
         x: root.side-x;
         y: root.pad + 20px;
-        width: root.side-width - 64px;
+        width: root.side-width - 32px;
         height: 17px;
         text: root.track-artist;
         color: Theme.dim;
         font-size: 13px;
         font-weight: 500;
         overflow: elide;
-    }
-    IconButton {
-        x: root.full-width - root.pad + 6px - 2 * self.width;
-        y: root.pad - 6px;
-        width: 28px;
-        height: 28px;
-        icon: Icons.expand;
-        role: IconRole.secondary;
-        tone: IconTone.idle;
-        tip: "Open Tonearm";
-        clicked => { root.open-app(); }
     }
     IconButton {
         x: root.full-width - root.pad + 6px - self.width;
@@ -23868,18 +23873,65 @@ export component MiniWindow inherits Window {
         tip: "Close mini player";
         clicked => { root.dismiss(); }
     }
-    Text {
+    // The line being sung, filling word by word as in the full lyrics. The
+    // coming one rises into its place as it fades in, once the going one is
+    // out: there is no room to scroll through.
+    lines := Rectangle {
         x: root.side-x;
-        y: root.pad + 42px;
+        y: root.pad + 41px;
         width: root.side-width;
-        height: 34px;
-        text: root.lyric;
-        color: Theme.text;
-        font-size: 13px;
-        font-weight: 600;
-        wrap: word-wrap;
-        overflow: elide;
-        vertical-alignment: center;
+        height: 2 * self.row-height;
+        property <length> row-height: root.lyrics-font * 1.5;
+        property <float> at: root.lyrics-line;
+        animate at { duration: 500ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        property <float> on: root.lyrics-on ? 1 : 0;
+        animate on { duration: 300ms; easing: ease-out; }
+        property <float> waiting: root.lyrics-gap >= 0 ? 1 : 0;
+        animate waiting { duration: 300ms; easing: ease-out; }
+        for piece[i] in root.lyrics: Rectangle {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            if abs(i - root.lyrics-line) <= 1: VerticalLayout {
+                property <float> away: i - lines.at;
+                x: 0;
+                y: self.away * 20px;
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                opacity: max(0, 1 - 2 * abs(self.away)) * lines.on * (1 - lines.waiting);
+                visible: self.opacity > 0;
+                transform-rotation: 0.01deg;
+                for row in piece.rows: HorizontalLayout {
+                    height: lines.row-height;
+                    alignment: start;
+                    for syllable in row.syllables: SyllableView {
+                        space: root.lyrics-space;
+                        syllable: syllable;
+                        time: root.lyrics-time;
+                        active: true;
+                        font-size: root.lyrics-font;
+                        unsung: 0.5;
+                    }
+                    if row.syllables.length == 0: Text {
+                        width: lines.width;
+                        text: row.text;
+                        color: #ffffff;
+                        font-size: root.lyrics-font;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        WaitDots {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            progress: root.lyrics-gap;
+            opacity: lines.waiting;
+        }
     }
     property <length> transport-y: root.pad + 76px;
     IconButton {

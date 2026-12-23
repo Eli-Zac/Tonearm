@@ -10,6 +10,8 @@ type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 
 /// Where it was left, as "x y".
 const PLACE: &str = "mini-window";
+/// Rows of lyrics it has room for at once.
+const LYRIC_ROWS: usize = 2;
 /// How far from the screen's bottom right corner it first opens, clear of
 /// the taskbar.
 const FROM_CORNER: (f32, f32) = (24.0, 72.0);
@@ -21,8 +23,43 @@ pub struct Mini {
     /// Its place at the last tick, and the one kept.
     seen: Cell<PhysicalPosition>,
     kept: Cell<PhysicalPosition>,
+    /// The song's lyrics as broken up to fit it.
+    pieces: RefCell<Pieces>,
     /// Given its rounded corners, which takes the window being up.
     dressed: Cell<bool>,
+}
+
+#[derive(Default)]
+struct Pieces {
+    /// The lyrics' generation and layout they were made from.
+    of: (u64, u64),
+    /// When each starts to be sung.
+    starts: Vec<i32>,
+}
+
+/// `lines` in pieces of up to `LYRIC_ROWS` rows, each with its start. A
+/// line too long for one goes on in the next as its words get there; one
+/// without timed words is cut short.
+fn pieces(lines: &[lyrics::Line], columns: usize) -> Vec<(i32, MiniLyric)> {
+    let row = |(text, syllables): &(String, Vec<lyrics::Syllable>)| LyricRow {
+        text: text.trim_end().into(),
+        syllables: syllable_data(syllables),
+        ..LyricRow::default()
+    };
+    let piece = |start: u32, rows: Vec<LyricRow>| (start as i32, MiniLyric { rows: ModelRc::new(VecModel::from(rows)) });
+    let mut all = Vec::new();
+    for line in lines {
+        let mut rows = wrap(line, columns);
+        if line.syllables.is_empty() && rows.len() > LYRIC_ROWS {
+            let rest: Vec<String> = rows.drain(LYRIC_ROWS - 1..).map(|(text, _)| text).collect();
+            rows.push((rest.join(" "), Vec::new()));
+        }
+        for (n, rows) in rows.chunks(LYRIC_ROWS).enumerate() {
+            let sung = rows[0].1.first().filter(|_| n > 0);
+            all.push(piece(sung.map_or(line.start, |s| s.start), rows.iter().map(row).collect()));
+        }
+    }
+    all
 }
 
 impl App {
@@ -84,6 +121,7 @@ impl App {
             backdrop_of: RefCell::new(None),
             seen: Cell::new(place),
             kept: Cell::new(place),
+            pieces: RefCell::default(),
             dressed: Cell::new(false),
         });
         self.ui.set_mini_open(true);
@@ -128,8 +166,8 @@ impl App {
         }
     }
 
-    /// Shows the player as it is now, `time` ms into the song.
-    pub(crate) fn mini_tick(&self, time: u64) {
+    /// Shows the player as it is now.
+    pub(crate) fn mini_tick(&self) {
         let mini = self.mini.borrow();
         let Some(mini) = mini.as_ref() else { return };
         let (from, to) = (&self.ui, &mini.window);
@@ -144,7 +182,10 @@ impl App {
         to.set_progress(from.get_progress());
         to.set_fade_from(from.get_fade_from());
         to.set_fade_to(from.get_fade_to());
-        to.set_lyric(self.line_sung(time).into());
+        if !self.lyrics.borrow().synced {
+            to.set_lyrics_on(false);
+            to.set_lyrics_gap(-1.0);
+        }
         self.mini_backdrop(mini);
         if !mini.dressed.get() {
             mini.dressed.set(to.window().with_winit_window(dress).is_some());
@@ -158,14 +199,31 @@ impl App {
         }
     }
 
-    /// The timed line being sung, or empty.
-    fn line_sung(&self, time: u64) -> String {
-        let lyrics = self.lyrics.borrow();
-        let found = lyrics.found.as_ref().filter(|_| lyrics.synced);
-        found
-            .and_then(|found| found.lines.iter().rev().find(|line| u64::from(line.start) <= time))
-            .map(|line| line.text.clone())
-            .unwrap_or_default()
+    /// Moves its lyrics on to `now`. Whether the piece shown changed.
+    pub(crate) fn mini_lyrics(&self, lyrics: &LyricsState, now: i32, gap: f32) -> bool {
+        let mini = self.mini.borrow();
+        let (Some(mini), Some(found)) = (mini.as_ref(), lyrics.found.as_ref()) else { return false };
+        let to = &mini.window;
+        let of = (lyrics.generation, lyrics.layout);
+        if mini.pieces.borrow().of != of {
+            let (starts, shown): (Vec<i32>, Vec<MiniLyric>) = pieces(&found.lines, to.get_lyrics_columns() as usize).into_iter().unzip();
+            *mini.pieces.borrow_mut() = Pieces { of, starts };
+            to.set_lyrics(ModelRc::new(VecModel::from(shown)));
+            to.set_lyrics_space(self.ui.get_lyrics_space());
+        }
+        to.set_lyrics_gap(gap);
+        let line = mini.pieces.borrow().starts.iter().rposition(|start| *start <= now);
+        let (on, line) = (line.is_some(), line.unwrap_or(0) as i32);
+        let moved = to.get_lyrics_on() != on || to.get_lyrics_line() != line;
+        to.set_lyrics_on(on);
+        to.set_lyrics_line(line);
+        moved
+    }
+
+    pub(crate) fn mini_lyrics_time(&self, now: i32) {
+        if let Some(mini) = self.mini.borrow().as_ref() {
+            mini.window.set_lyrics_time(now);
+        }
     }
 
     /// The song's colours behind it, as behind the player bar but still.
@@ -202,4 +260,22 @@ fn dress(window: &winit::window::Window) {
     }
     #[cfg(not(windows))]
     let _ = window;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_line_goes_on_in_the_next_piece() {
+        let word = |n: u32| lyrics::Syllable { start: n * 100, end: n * 100 + 90, text: "word ".into() };
+        let timed = lyrics::Line { start: 0, end: 1000, syllables: (0..10).map(word).collect(), ..Default::default() };
+        let whole = lyrics::Line { start: 2000, end: 3000, text: "word ".repeat(10), ..Default::default() };
+        let made = pieces(&[timed, whole], 10);
+        let starts: Vec<i32> = made.iter().map(|(start, _)| *start).collect();
+        assert_eq!(starts, [0, 400, 800, 2000]);
+        assert!(made.iter().all(|(_, piece)| piece.rows.row_count() <= LYRIC_ROWS));
+        let last = made[3].1.rows.row_data(1).unwrap();
+        assert_eq!(last.text.split(' ').count(), 8);
+    }
 }

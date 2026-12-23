@@ -29,13 +29,22 @@ pub(crate) struct LyricsClock {
     /// The time shown in ms, and when it was that.
     at: Cell<(f64, Instant)>,
     moved: Cell<Instant>,
+    /// The time last shown, and whether the main window's lyrics show it.
+    shown: Cell<i32>,
+    in_main: Cell<bool>,
     timer: Timer,
 }
 
 impl Default for LyricsClock {
     fn default() -> Self {
         let now = Instant::now();
-        LyricsClock { at: Cell::new((0.0, now)), moved: Cell::new(now), timer: Timer::default() }
+        LyricsClock {
+            at: Cell::new((0.0, now)),
+            moved: Cell::new(now),
+            shown: Cell::new(0),
+            in_main: Cell::new(false),
+            timer: Timer::default(),
+        }
     }
 }
 
@@ -62,26 +71,36 @@ impl LyricsClock {
 impl App {
     /// Shows the time `now`. While `singing`, steps of its own carry it on;
     /// otherwise the window is only touched when something follows the time
-    /// (`due`) and now and then.
-    pub(crate) fn show_lyrics_time(self: &Rc<Self>, now: i32, singing: bool, due: bool) {
+    /// (`due`) and now and then. The mini player shows it too, and alone
+    /// while the main window's lyrics aren't seen (`in_main`).
+    pub(crate) fn show_lyrics_time(self: &Rc<Self>, now: i32, singing: bool, due: bool, in_main: bool) {
         let clock = &self.lyrics_clock;
+        clock.in_main.set(in_main);
         if singing {
             if !clock.timer.running() {
                 let weak = Rc::downgrade(self);
                 clock.timer.start(TimerMode::Repeated, STEP, move || {
                     if let Some(app) = weak.upgrade() {
-                        app.ui.set_lyrics_time(app.lyrics_clock.now() as i32);
+                        app.set_lyrics_time(app.lyrics_clock.now() as i32);
                     }
                 });
             }
         } else {
             clock.timer.stop();
         }
-        let back = now < self.ui.get_lyrics_time();
+        let back = now < clock.shown.get();
         if due || (!singing && (back || clock.moved.get().elapsed() >= IDLE)) {
             clock.moved.set(Instant::now());
+            self.set_lyrics_time(now);
+        }
+    }
+
+    fn set_lyrics_time(&self, now: i32) {
+        self.lyrics_clock.shown.set(now);
+        if self.lyrics_clock.in_main.get() {
             self.ui.set_lyrics_time(now);
         }
+        self.mini_lyrics_time(now);
     }
 }
 

@@ -748,6 +748,17 @@ struct LyricsState {
     translated_to: &'static str,
 }
 
+impl LyricsState {
+    /// How far through a long wait between lines `now` is, or below 0
+    /// outside one.
+    fn gap_at(&self, now: i32) -> f32 {
+        self.gaps
+            .iter()
+            .find(|(start, end)| (*start..*end).contains(&now))
+            .map_or(-1.0, |(start, end)| (now - start) as f32 / (end - start).max(1) as f32)
+    }
+}
+
 
 /// A song opened ahead so the playing one can crossfade into it.
 struct FadeNext {
@@ -8215,53 +8226,23 @@ impl App {
         self.mix_row_tick(time as f64 / 1000.0);
 
         self.show_chapter(time as u64);
-        self.mini_tick(time);
+        self.mini_tick();
         let heard = self.heard_time(time, remote);
         // Expanded Now playing shows them beside other panels too.
-        let lyrics_live = (seen && (matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded()) || ui.get_video_full()) && self.lyrics.borrow().synced;
+        let in_main = seen && (matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded()) || ui.get_video_full();
+        let lyrics_live = (in_main || self.mini_open()) && self.lyrics.borrow().synced;
         if lyrics_live {
             let heard_playing = state == audio::PLAYING || remote_playing;
             let now = self.lyrics_clock.read(heard, heard_playing);
             let lyrics = self.lyrics.borrow();
-            let line_before = ui.get_lyrics_line();
-            // How far through a long wait between lines, for the video's dots.
-            let gap = lyrics
-                .gaps
-                .iter()
-                .find(|(start, end)| (*start..*end).contains(&now))
-                .map_or(-1.0, |(start, end)| (now - start) as f32 / (end - start).max(1) as f32);
-            ui.set_lyrics_gap(gap);
-            // The focus is the latest row that has started. Rows are in
-            // time order, apart from wrapped rows that share one start.
-            let started = lyrics
-                .rows
-                .iter()
-                .filter(|row| row.0 <= now)
-                .max_by_key(|row| row.0);
-            if let Some((_, _, y, line)) = started {
-                let first = lyrics
-                    .rows
-                    .iter()
-                    .find(|row| row.3 == *line && row.0 == started.unwrap().0)
-                    .map(|row| row.2)
-                    .unwrap_or(*y);
-                ui.set_lyrics_focus(first);
-                // The video's sung line fills syllable by syllable, so it
-                // gets the line's own, once as the line changes.
-                if ui.get_lyrics_line() != *line {
-                    let sung = lyrics.found.as_ref().and_then(|found| found.lines.get(*line as usize));
-                    ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
-                }
-                ui.set_lyrics_line(*line);
-            } else {
-                if ui.get_lyrics_line() != -1 {
-                    ui.set_lyrics_sung(ModelRc::default());
-                }
-                ui.set_lyrics_line(-1);
+            let gap = lyrics.gap_at(now);
+            let mut moved = self.mini_lyrics(&lyrics, now, gap);
+            if in_main {
+                moved |= self.show_lyrics_line(&lyrics, now, gap);
             }
             let singing = heard_playing && lyrics.found.as_ref().is_some_and(|found| lyrics_clock::singing(&found.lines, now));
-            let due = !heard_playing || gap >= 0.0 || ui.get_lyrics_line() != line_before;
-            self.show_lyrics_time(now, singing, due);
+            let due = !heard_playing || gap >= 0.0 || moved;
+            self.show_lyrics_time(now, singing, due, in_main);
         } else {
             self.lyrics_clock.stop();
         }
@@ -8346,6 +8327,43 @@ impl App {
             self.timer
                 .set_interval(if fast { FAST_TICK } else { SLOW_TICK });
         }
+    }
+
+    /// Moves the main window's lyrics on to `now`. Whether the line changed.
+    fn show_lyrics_line(&self, lyrics: &LyricsState, now: i32, gap: f32) -> bool {
+        let ui = &self.ui;
+        let line_before = ui.get_lyrics_line();
+        // For the video's dots.
+        ui.set_lyrics_gap(gap);
+        // The focus is the latest row that has started. Rows are in
+        // time order, apart from wrapped rows that share one start.
+        let started = lyrics
+            .rows
+            .iter()
+            .filter(|row| row.0 <= now)
+            .max_by_key(|row| row.0);
+        if let Some((_, _, y, line)) = started {
+            let first = lyrics
+                .rows
+                .iter()
+                .find(|row| row.3 == *line && row.0 == started.unwrap().0)
+                .map(|row| row.2)
+                .unwrap_or(*y);
+            ui.set_lyrics_focus(first);
+            // The video's sung line fills syllable by syllable, so it
+            // gets the line's own, once as the line changes.
+            if ui.get_lyrics_line() != *line {
+                let sung = lyrics.found.as_ref().and_then(|found| found.lines.get(*line as usize));
+                ui.set_lyrics_sung(sung.map_or_else(ModelRc::default, |l| syllable_data(&l.syllables)));
+            }
+            ui.set_lyrics_line(*line);
+        } else {
+            if ui.get_lyrics_line() != -1 {
+                ui.set_lyrics_sung(ModelRc::default());
+            }
+            ui.set_lyrics_line(-1);
+        }
+        ui.get_lyrics_line() != line_before
     }
 
     /// Starts or stops the playing bars' clock.
