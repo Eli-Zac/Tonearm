@@ -35,7 +35,7 @@ pub fn named(link: &str) -> Option<(&str, Option<&str>)> {
 /// name, else their Spotify page if there is music on it. Blocks.
 pub fn person_page(client: &Client, http: &ureq::Agent, cookie: &str, link: &str) -> Result<String, String> {
     let Some((name, spotify_page)) = named(link) else { return Ok(link.to_string()) };
-    if let Some(id) = youtube_songs::artist_named(client, name) {
+    if let Some(id) = youtube_songs::artist_named(client, name)? {
         return Ok(id);
     }
     match spotify_page.filter(|_| !cookie.is_empty()) {
@@ -132,7 +132,7 @@ pub fn artist_known(item: &Item) -> Option<Artist> {
 pub fn artist(client: &Client, item: &Item) -> Option<Artist> {
     let (name, id) = item.artists.first()?;
     ARTISTS.get_or(&artist_key(item)?, || {
-        let id = id.clone().or_else(|| youtube_songs::artist_named(client, name))?;
+        let id = id.clone().or_else(|| youtube_songs::artist_named(client, name).ok().flatten())?;
         let header = client.browse(&id, None).ok()?.header.filter(|header| header.kind == PageKind::Artist)?;
         Some(Artist { id, header })
     })

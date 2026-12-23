@@ -258,7 +258,7 @@ impl App {
         let Some((name, _)) = tonearm_core::now_panel::named(id) else { return };
         let (client, name) = (self.client.clone(), name.to_string());
         self.api.run(move || {
-            tonearm_core::youtube_songs::artist_named(&client, &name);
+            let _ = tonearm_core::youtube_songs::artist_named(&client, &name);
         });
     }
 

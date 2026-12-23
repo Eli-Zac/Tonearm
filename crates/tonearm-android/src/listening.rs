@@ -2,7 +2,7 @@
 //! Kotlin.
 
 use crate::pages::{self, Item};
-use crate::Tonearm;
+use crate::{Tonearm, TonearmError};
 use std::sync::Arc;
 use tonearm_core::lastfm_stats::Period;
 use tonearm_core::listening::{self, Row, Shown};
@@ -80,9 +80,9 @@ impl Tonearm {
         listening::catch_up(|| page.more());
     }
 
-    /// A row's song to play, or its artist or album to open; None when
-    /// YouTube Music has none. Blocks for one only Last.fm knows of.
-    pub fn listening_found(&self, item: Item) -> Option<Item> {
-        listening::found(&self.client, &pages::core_item(&item)).map(|found| pages::item(&found))
+    /// A row's song to play, or its artist or album to open. Blocks for one
+    /// only Last.fm knows of.
+    pub fn listening_found(&self, item: Item) -> Result<Item, TonearmError> {
+        Ok(pages::item(&listening::found(&self.client, &pages::core_item(&item))?))
     }
 }

@@ -165,6 +165,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     }
     // New > Mix: pick artists, then the mix plays.
     var artistMixOpen by remember { mutableStateOf(false) }
+    // The page last opened from Now playing, which comes back if there is none.
+    var overPlaying by remember { mutableStateOf<Route?>(null) }
     // The search whose results (or suggestions) Search shows, if any.
     var searchedWords by remember { mutableStateOf<String?>(null) }
     // An invite from a link, asking Join or Decline.
@@ -671,8 +673,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         override fun open(id: String, title: String, params: String?) {
             if (id == DJ_LIVE) return actions.open(id, params, title)
+            val route = Route(id, params, title)
+            overPlaying = route.takeIf { nowPlayingOpen }
             nowPlayingOpen = false
-            stacks.getValue(tab).add(Route(id, params, title))
+            stacks.getValue(tab).add(route)
         }
         override fun toggleLike() = flipLike()
         override fun libraryChanged() {
@@ -750,7 +754,14 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 } else if (top != null) {
                     // Pages run up under the status bar, so an artist's
                     // banner reaches the top edge.
-                    PageScreen(top, core, actions, libraryEpoch) { stack.removeAt(stack.lastIndex) }
+                    PageScreen(
+                        top, core, actions, libraryEpoch,
+                        onMissing = { message ->
+                            stack.remove(top)
+                            if (top === overPlaying) nowPlayingOpen = true
+                            toast = message
+                        },
+                    ) { stack.removeAt(stack.lastIndex) }
                 } else {
                     when (tab) {
                         // Home runs up under the status bar, so its glows
@@ -1838,7 +1849,7 @@ fun CrossMark(modifier: Modifier, color: Color) {
 
 /** How a link to a person known only by name starts: `core.personPage`
  *  finds their page. */
-private const val PERSON = "artist-named:"
+internal const val PERSON = "artist-named:"
 
 /** The skeleton that fits a page, from what its id says it is. */
 private fun skeletonOf(id: String) = when {
@@ -1848,14 +1859,18 @@ private fun skeletonOf(id: String) = when {
     else -> PageSkeleton.Shelves
 }
 
-/** An album, artist or playlist, with a back arrow over it. */
+/** An album, artist or playlist, with a back arrow over it. A person known
+ *  only by name can turn out to have no page: [onMissing], with what to say. */
 @Composable
-fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, onBack: () -> Unit) {
+fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, onMissing: (String) -> Unit, onBack: () -> Unit) {
     // An artist's whole list of top songs: its rows leave the artist out, as
     // the Popular songs they came from do.
     val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.popularLine() }) else null
     val pageId by produceState(route.id.takeUnless { it.startsWith(PERSON) }, route.id) {
-        if (value == null) value = withContext(Dispatchers.IO) { runCatching { core.personPage(route.id) }.getOrNull() }
+        if (value != null) return@produceState
+        withContext(Dispatchers.IO) { runCatching { core.personPage(route.id) } }
+            .onSuccess { value = it }
+            .onFailure { onMissing(it.message ?: "Couldn't open this page") }
     }
     CompositionLocalProvider(LocalSongLine provides songLine) {
         PageView(

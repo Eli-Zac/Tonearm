@@ -4,7 +4,7 @@
 use crate::{on_ui, App, ItemData, ListeningView, StatBar, StatText, Target};
 use slint::{Image, Model, ModelRc, VecModel};
 use std::rc::Rc;
-use tonearm_core::innertube::model::{Item, Kind};
+use tonearm_core::innertube::model::Item;
 use tonearm_core::lastfm_stats::Period;
 use tonearm_core::listening::{self, Row, Shown};
 
@@ -122,8 +122,8 @@ impl App {
         self.api.run(move || {
             let found = listening::found(&client, &item);
             on_ui(move |app| match found {
-                Some(found) => app.open_item(found),
-                None => app.toast(&format!("Couldn't find {} on YouTube Music", if item.kind == Kind::Other { "that song" } else { &item.title })),
+                Ok(found) => app.open_item(found),
+                Err(message) => app.toast_problem(message),
             });
         });
     }

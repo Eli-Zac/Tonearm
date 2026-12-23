@@ -334,28 +334,28 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
 }
 
 /// The page of the artist YouTube Music lists by exactly `name`, for a name
-/// a song credits without a link.
-pub fn artist_named(client: &Client, name: &str) -> Option<String> {
-    artists_named(client, name).into_iter().next().map(|(id, _)| id)
+/// a song credits without a link. None when there is no such artist.
+pub fn artist_named(client: &Client, name: &str) -> Result<Option<String>, String> {
+    Ok(artists_named(client, name)?.into_iter().next().map(|(id, _)| id))
 }
 
 /// The picture of the artist called `name`: the one whose page is `id` where
 /// that is known, as artists can share a name, else the first of that name.
 pub fn artist_picture(client: &Client, name: &str, id: Option<&str>) -> Option<String> {
-    artists_named(client, name).into_iter().find(|(page, _)| id.is_none_or(|id| id == page)).map(|(_, thumb)| thumb)
+    artists_named(client, name).ok()?.into_iter().find(|(page, _)| id.is_none_or(|id| id == page)).map(|(_, thumb)| thumb)
 }
 
 /// The page and picture of each artist of exactly that name on the Artists
 /// tab, in its order.
-fn artists_named(client: &Client, name: &str) -> Vec<(String, String)> {
+fn artists_named(client: &Client, name: &str) -> Result<Vec<(String, String)>, String> {
     type Found = Vec<(String, String)>;
     static KNOWN: std::sync::Mutex<Vec<(String, Found)>> = std::sync::Mutex::new(Vec::new());
     let key = name.trim().to_lowercase();
     if let Some((_, found)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
-        return found.clone();
+        return Ok(found.clone());
     }
     // A search that failed says nothing about the name, so it is not kept.
-    let Ok(page) = client.search_in(name, 4) else { return Vec::new() };
+    let page = client.search_in(name, 4)?;
     let found: Found = page
         .shelves
         .iter()
@@ -367,7 +367,7 @@ fn artists_named(client: &Client, name: &str) -> Vec<(String, String)> {
         known.truncate(199);
         known.push((key, found.clone()));
     }
-    found
+    Ok(found)
 }
 
 /// One tab of search results, as `Client::search_in` gives it, with the

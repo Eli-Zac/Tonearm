@@ -23,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Connections
-import uniffi.tonearm_android.ItemKind
 import uniffi.tonearm_android.LastfmRow
 import uniffi.tonearm_android.LastfmStats
 import uniffi.tonearm_android.Profile
@@ -32,9 +31,6 @@ import uniffi.tonearm_android.Tonearm as Core
 
 /** The profile page's route id, in a tab's stack like any page. */
 const val PROFILE_ROUTE = "tonearm:profile"
-
-/** The desktop's Artists tab in search, by its place among the tabs. */
-private const val ARTISTS_TAB = 3u
 
 /**
  * The profile page, as the desktop's: who is signed in, what the history on
@@ -51,7 +47,6 @@ fun ProfileScreen(
     onOpenListening: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val account = rememberAccount(core)
     val loaded by produceState<Pair<Profile, Connections>?>(null, Prefs.version) {
         value = withContext(Dispatchers.IO) { core.profile() to core.connections() }
@@ -59,25 +54,8 @@ fun ProfileScreen(
     val profile = loaded?.first
     val connections = loaded?.second
 
-    // An artist the history has no page for is looked up, as a search on
-    // the Artists tab, and the first one found opens.
-    fun openArtist(artist: TopArtist) {
-        val id = artist.id
-        if (id != null) {
-            actions.open(id, null, artist.name)
-            return
-        }
-        scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                runCatching {
-                    core.searchTab(artist.name, ARTISTS_TAB).shelves.flatMap { it.items }
-                        .firstOrNull { it.kind == ItemKind.ARTIST && it.browseId != null }
-                }.getOrNull()
-            }
-            if (found != null) actions.open(found.browseId!!, found.params, found.title)
-            else actions.notify("Couldn't find ${artist.name}")
-        }
-    }
+    // An artist the history has no page for is found by name.
+    fun openArtist(artist: TopArtist) = actions.open(artist.id ?: (PERSON + artist.name), null, artist.name)
 
     val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {

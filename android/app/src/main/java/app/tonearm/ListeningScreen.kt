@@ -72,8 +72,9 @@ fun ListeningScreen(core: Core, actions: Actions, onBack: () -> Unit) {
     // One known only from Last.fm is looked up on YouTube Music first.
     fun pick(item: Item) {
         scope.launch {
-            val found = withContext(Dispatchers.IO) { core.listeningFound(item) }
-            if (found != null) actions.tap(found) else actions.notify("Couldn't find ${item.title} on YouTube Music")
+            withContext(Dispatchers.IO) { runCatching { core.listeningFound(item) } }
+                .onSuccess { actions.tap(it) }
+                .onFailure { actions.notify(it.message ?: "Couldn't find ${item.title}") }
         }
     }
 

@@ -144,24 +144,28 @@ fn get_pictures(client: &Client, artists: &[Top]) -> bool {
 /// A row of the stats as it can be played or opened: itself, or for one
 /// known only from Last.fm, what YouTube Music has it as. Blocks on that
 /// search.
-pub fn found(client: &Client, item: &Item) -> Option<Item> {
+pub fn found(client: &Client, item: &Item) -> Result<Item, String> {
     if item.video_id.is_some() || item.browse_id.is_some() {
-        return Some(item.clone());
+        return Ok(item.clone());
     }
     let by = artist(item);
     let first = |tab: usize, same: &dyn Fn(&Item) -> bool| {
-        let page = client.search_in(&format!("{} {by}", item.title), tab).ok()?;
-        page.shelves.into_iter().flat_map(|shelf| shelf.items).find(|found| same(found))
+        let page = client.search_in(&format!("{} {by}", item.title), tab)?;
+        Ok::<_, String>(page.shelves.into_iter().flat_map(|shelf| shelf.items).find(|found| same(found)))
     };
-    match item.kind {
-        Kind::Artist => youtube_songs::artist_named(client, &item.title).map(|id| Item { browse_id: Some(id), ..item.clone() }),
-        Kind::Album => first(3, &|found| fold(&found.title) == fold(&item.title) && fold(&found.subtitle).contains(&fold(&by))),
+    let found = match item.kind {
+        Kind::Artist => youtube_songs::artist_named(client, &item.title)?.map(|id| Item { browse_id: Some(id), ..item.clone() }),
+        Kind::Album => first(3, &|found| fold(&found.title) == fold(&item.title) && fold(&found.subtitle).contains(&fold(&by)))?,
         _ => {
             let seconds = item.duration_secs();
             let sure = if seconds > 0.0 { client.find_song(&item.title, &by, seconds).ok().flatten() } else { None };
-            sure.or_else(|| first(1, &|found| found.video_id.is_some() && same_title(&item.title, &by, &found.title) && same_artist(&by, &artist(found))))
+            match sure {
+                Some(song) => Some(song),
+                None => first(1, &|found| found.video_id.is_some() && same_title(&item.title, &by, &found.title) && same_artist(&by, &artist(found)))?,
+            }
         }
-    }
+    };
+    found.ok_or_else(|| format!("Couldn't find {} on YouTube Music", item.title))
 }
 
 #[cfg(test)]
