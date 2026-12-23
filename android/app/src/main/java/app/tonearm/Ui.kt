@@ -3019,6 +3019,8 @@ private fun PageViewBody(
             var mixRows by remember(key) { mutableStateOf<Map<String, MixRow>>(emptyMap()) }
             val songs = remember(shown) { shown.songs() }
             val songIds = remember(songs) { songs.mapNotNull { it.videoId } }
+            // In the order shown, which is the order they play and mix in.
+            val mixSongs = remember(listed) { listed.songs().filter { it.videoId != null } }
             // A song added to this playlist from anywhere shows at once at
             // the end of its list, where YouTube Music puts it. Not while
             // more of the list is to load: it comes with the rest.
@@ -3045,7 +3047,7 @@ private fun PageViewBody(
                     false
                 }
             }
-            LaunchedEffect(canMix, mixId, mixing, songIds, mixRefresh, MixSaves.count) {
+            LaunchedEffect(canMix, mixId, mixing, mixSongs, mixRefresh, MixSaves.count) {
                 if (!canMix || mixing != true) {
                     mixRows = emptyMap()
                     return@LaunchedEffect
@@ -3058,7 +3060,7 @@ private fun PageViewBody(
                     val version = withContext(Dispatchers.IO) { actions.analysisVersion() }
                     if (version != seen) {
                         seen = version
-                        val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, songs.filter { it.videoId != null }) }
+                        val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, mixSongs) }
                         mixRows = rows.associateBy { it.fromVideoId }
                     }
                     delay(500)
@@ -3342,8 +3344,7 @@ private fun PageViewBody(
                         orderShown = true
                         return@forEach
                     }
-                    // Only its own order has transitions, as on the desktop.
-                    shelf(it, actions, mixing == true && sortPick == 0, mixRows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
+                    shelf(it, actions, mixing == true, mixRows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
                         onRemove = if (canRemove) ({ removing = it }) else null,
                         artist = shown.header?.label == "Artist" && spotifyId == null, wrap = wrap)
                 }
