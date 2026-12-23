@@ -204,12 +204,16 @@ impl Tonearm {
     /// as a song chosen by hand does. The queue has already moved to it.
     /// Waits for it to open, but gives way to a newer request.
     pub(crate) fn fade_into(&self, input: audio::Input, seconds: f32, request: u64) -> Faded {
-        // A song armed to follow would start in this one's place.
-        if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
-            self.audio.unfollow();
-        }
-        let token = self.fade_token.fetch_add(1, Ordering::SeqCst) + 1;
-        self.audio.prepare(input.clone(), token);
+        let token = {
+            let Some(_turn) = self.turn_for(request) else { return Faded::Superseded };
+            // A song armed to follow would start in this one's place.
+            if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
+                self.audio.unfollow();
+            }
+            let token = self.fade_token.fetch_add(1, Ordering::SeqCst) + 1;
+            self.audio.prepare(input.clone(), token);
+            token
+        };
         let status = &self.audio.status;
         let waited = std::time::Instant::now();
         while status.prepared.load(Ordering::SeqCst) != token {
@@ -249,6 +253,7 @@ impl Tonearm {
             None
         };
         let plan = quick.unwrap_or_else(|| next_song::hand_plan(duration, seconds));
+        let Some(_turn) = self.turn_for(request) else { return Faded::Superseded };
         let index = self.queue.lock().unwrap().index();
         let to = self.current_song().map(|s| s.video_id).unwrap_or_default();
         *self.mix_in.lock().unwrap() = m.is_mix().then(|| (to, next_song::mix_in_span(&plan)));
@@ -402,6 +407,11 @@ impl Tonearm {
             }
             next_song::Action::Start { plan, show_mix } => {
                 if let (Some((index, video_id)), Some((token, _))) = (target, opened) {
+                    // Planning took a while: a song skipped to meanwhile wins.
+                    let _turn = self.turn.lock().unwrap();
+                    if self.loading.load(Ordering::SeqCst) || self.queue.lock().unwrap().follows() != Some(index) {
+                        return;
+                    }
                     self.fade.lock().unwrap().take();
                     self.note_mix(m, &video_id, &plan);
                     *self.mix_in.lock().unwrap() =
@@ -481,6 +491,7 @@ impl Tonearm {
 
     /// The engine started the armed next song gaplessly.
     fn followed(self: &Arc<Self>, token: u64) {
+        let _turn = self.turn.lock().unwrap();
         let next = self.fade.lock().unwrap().take();
         let Some(next) = next.filter(|n| n.token == token) else { return };
         let generation = self.move_on(next.index);

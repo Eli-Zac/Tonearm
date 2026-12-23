@@ -1126,7 +1126,7 @@ fun Controls(now: NowPlaying, controller: MediaController, core: Core) {
             if (now.playing) controller.pause() else controller.play()
         }
         Spacer(Modifier.width(18.dp))
-        IconButton(Icons.fastForward, IconRole.Transport) { controller.seekToNext() }
+        IconButton(Icons.fastForward, IconRole.Transport, enabled = dj != DjState.PICKING) { controller.seekToNext() }
         Spacer(Modifier.weight(1f))
         if (dj != DjState.OFF) {
             // Nor anything to repeat: its picker, for another style.

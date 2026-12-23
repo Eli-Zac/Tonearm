@@ -140,6 +140,7 @@ impl App {
         to.set_track_has_art(from.get_track_has_art());
         to.set_playing(from.get_playing());
         to.set_buffering(from.get_buffering());
+        to.set_dj_picking(from.get_dj_picking());
         to.set_progress(from.get_progress());
         to.set_fade_from(from.get_fade_from());
         to.set_fade_to(from.get_fade_to());

@@ -211,6 +211,10 @@ pub struct Tonearm {
     /// Counts requests to play a song. A request that finds a newer one
     /// when its stream arrives lets it be.
     request: AtomicU64,
+    /// Held while the queue moves on, and while a song found for it starts:
+    /// presses run on threads of their own, and one overtaken by a newer
+    /// must not start its song over it. Locked before `queue`.
+    turn: Mutex<()>,
     /// A stream is being found.
     loading: AtomicBool,
     /// Why the last song couldn't start. Cleared by the next.
@@ -383,6 +387,7 @@ impl Tonearm {
             queue: Mutex::new(Queue::default()),
             generation: AtomicU64::new(0),
             request: AtomicU64::new(0),
+            turn: Mutex::new(()),
             loading: AtomicBool::new(false),
             note: Mutex::new(String::new()),
             version: AtomicU64::new(0),
@@ -881,7 +886,7 @@ impl Tonearm {
         if self.party_remote_skip(index as usize) || self.connect_remote_skip(index as usize) {
             return Ok(());
         }
-        self.step(Step::Play(index as usize))
+        self.step(|_| Some(Step::Play(index as usize)))
     }
 
     pub fn next(&self) -> Result<(), TonearmError> {
@@ -896,8 +901,7 @@ impl Tonearm {
             self.changed();
             return Ok(());
         }
-        let step = self.queue.lock().unwrap().next();
-        self.step(step)
+        self.step(|queue| Some(queue.next()))
     }
 
     pub fn previous(&self) -> Result<(), TonearmError> {
@@ -913,8 +917,7 @@ impl Tonearm {
             None if !self.song_started() => 0,
             None => self.audio.status.position_ms.load(Ordering::SeqCst),
         };
-        let step = self.queue.lock().unwrap().previous(position);
-        self.step(step)
+        self.step(|queue| Some(queue.previous(position)))
     }
 
     /// The song before, however far into this one: a swipe back, where the
@@ -925,8 +928,7 @@ impl Tonearm {
             self.changed();
             return Ok(());
         }
-        let step = self.queue.lock().unwrap().previous(0);
-        self.step(step)
+        self.step(|queue| Some(queue.previous(0)))
     }
 
     /// The song Back goes to, for the covers and the mini player to show
@@ -1301,7 +1303,7 @@ impl Tonearm {
         if self.connect_remote_repeat(repeat) || self.remote_view().is_some() {
             return;
         }
-        self.queue.lock().unwrap().repeat = repeat;
+        self.queue.lock().unwrap().set_repeat(repeat);
         self.changed();
     }
 
@@ -1681,7 +1683,10 @@ impl Tonearm {
         }
     }
 
-    pub(crate) fn step(&self, step: Step) -> Result<(), TonearmError> {
+    /// Takes the step `pick` finds in the queue, or none.
+    pub(crate) fn step(&self, pick: impl FnOnce(&Queue<Song>) -> Option<Step>) -> Result<(), TonearmError> {
+        let turn = self.turn.lock().unwrap();
+        let Some(step) = pick(&self.queue.lock().unwrap()) else { return Ok(()) };
         match step {
             Step::Play(index) => {
                 // Loading first: between the queue moving on and the new
@@ -1691,12 +1696,17 @@ impl Tonearm {
                 self.dj_leaving(index);
                 self.loading.store(true, Ordering::SeqCst);
                 self.queue.lock().unwrap().go(index);
+                let request = self.new_request();
+                drop(turn);
                 self.changed();
-                self.play_current()
+                self.start_current(request)
             }
             // A song that failed has nothing loaded to go back over: it is
             // opened again, from the phone if it is saved there.
-            Step::Restart if !self.song_started() => self.play_current(),
+            Step::Restart if !self.song_started() => {
+                drop(turn);
+                self.play_current()
+            }
             Step::Restart => {
                 self.audio.seek(0.0);
                 self.audio.play();
@@ -1717,14 +1727,33 @@ impl Tonearm {
             && self.audio.status.state.load(Ordering::SeqCst) != audio::FAILED
     }
 
+    fn new_request(&self) -> u64 {
+        self.request.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// The turn to start the song found for `request`, unless a newer one
+    /// has overtaken it.
+    pub(crate) fn turn_for(&self, request: u64) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let turn = self.turn.lock().unwrap();
+        (self.request.load(Ordering::SeqCst) == request).then_some(turn)
+    }
+
     /// Finds the stream of the queue's song and plays it. A newer request
     /// made meanwhile wins.
     fn play_current(&self) -> Result<(), TonearmError> {
+        let request = self.new_request();
+        self.start_current(request)
+    }
+
+    fn start_current(&self, request: u64) -> Result<(), TonearmError> {
         let Some(song) = self.queue.lock().unwrap().current().cloned() else {
             self.loading.store(false, Ordering::SeqCst);
             return Ok(());
         };
-        let request = self.request.fetch_add(1, Ordering::SeqCst) + 1;
+        // The queue has moved on since: that song is the newer request's.
+        if self.request.load(Ordering::SeqCst) != request {
+            return Ok(());
+        }
         // A song put back from last time starts where it was left.
         let start = self
             .resume_at
@@ -1825,6 +1854,7 @@ impl Tonearm {
             },
             None => input,
         };
+        let Some(_turn) = self.turn_for(request) else { return Ok(()) };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let start = self.seek_hold.take_start();
         // A seek held for the last song is not this one's place.
@@ -1879,7 +1909,7 @@ impl Tonearm {
         let result = match step {
             // The engine has let go of an ended song, so it loads again.
             Step::Restart => self.play_current(),
-            step => self.step(step),
+            _ => self.step(|queue| Some(queue.next())),
         };
         if let Err(e) = result {
             eprintln!("tonearm: the next song didn't start: {e}");

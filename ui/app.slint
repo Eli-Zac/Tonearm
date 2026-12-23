@@ -12663,6 +12663,8 @@ export component AppWindow inherits Window {
     // Tonearm DJ (src/live_dj.rs): playing, and another vibe on its way.
     in property <bool> dj-playing;
     in property <bool> dj-switching;
+    // Its next song isn't in yet, so Next has nothing to go to.
+    in property <bool> dj-picking;
     callback dj-switch();
     // Its picker: genres to keep to, and how much is new (0 Familiar, 1
     // Balanced, 2 Discover).
@@ -20577,6 +20579,7 @@ export component AppWindow inherits Window {
             fill: true;
             tone: IconTone.strong;
             tip: "Next";
+            enabled: !root.dj-picking;
             clicked => { root.next(); }
         }
         IconButton {
@@ -23580,6 +23583,7 @@ export component AppWindow inherits Window {
                 role: IconRole.transport;
                 tone: IconTone.art;
                 tip: "Next";
+                enabled: !root.dj-picking;
                 clicked => { root.next(); }
             }
             Text {
@@ -23723,6 +23727,7 @@ export component MiniWindow inherits Window {
     in property <string> lyric;
     // The song's colours, as behind the player bar.
     in property <image> backdrop;
+    in property <bool> dj-picking;
     callback toggle-play();
     callback previous();
     callback next();
@@ -23857,6 +23862,7 @@ export component MiniWindow inherits Window {
         icon: Icons.fast-forward;
         fill: true;
         tip: "Next";
+        enabled: !root.dj-picking;
         clicked => { root.next(); }
     }
     Bar {

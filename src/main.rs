@@ -5053,6 +5053,8 @@ impl App {
             }
         }
         self.ui.set_dj_playing(player.queue.dj());
+        // A remote's Next is the other device's.
+        self.ui.set_dj_picking(player.queue.wants_pick() && !self.party_showing() && !self.connect_showing());
         // Nothing after this song yet, but a radio is on its way for it.
         self.ui.set_up_next_loading(rows.is_empty() && player.extending);
         player.up_next.set_vec(rows);
@@ -5947,7 +5949,8 @@ impl App {
         }
         let repeat = {
             let mut player = self.player.borrow_mut();
-            player.queue.repeat = player.queue.repeat.next();
+            let next = player.queue.repeat.next();
+            player.queue.set_repeat(next);
             player.queue.repeat
         };
         self.ui.set_repeat(repeat.number());
@@ -5968,7 +5971,7 @@ impl App {
             self.change_by("song ended, repeating").take_step(step);
         } else {
             // Through `next`, so a Party guest or a remote passes it on.
-            self.change_by("song ended").next();
+            self.change_by("song ended").next_after(None);
         }
     }
 
@@ -7552,10 +7555,21 @@ impl App {
     }
 
     fn next(self: &Rc<Self>) {
+        // Pressed again while its song is still opening to fade into: past
+        // that one too.
+        let opening = self.hand_fade.borrow().as_ref().map(|h| h.index);
+        self.next_after(opening);
+    }
+
+    /// Moves on to the song after the one at `opening`, or the one playing.
+    fn next_after(self: &Rc<Self>, opening: Option<usize>) {
         if self.party_remote("next", serde_json::json!({})) || self.connect_remote("next", serde_json::json!({})) {
             return;
         }
-        let step = self.player.borrow().queue.next();
+        let step = {
+            let queue = &self.player.borrow().queue;
+            queue.after(opening.unwrap_or(queue.index()))
+        };
         if step == Step::Stop {
             self.dj_hurry();
         }

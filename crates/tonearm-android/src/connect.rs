@@ -450,7 +450,7 @@ impl Tonearm {
             Command::Volume(_) => {}
             Command::Shuffle(on) => self.set_shuffle(on),
             Command::Repeat(mode) => {
-                self.queue.lock().unwrap().repeat = mode;
+                self.queue.lock().unwrap().set_repeat(mode);
                 self.changed();
             }
             // Off this thread: finding the other version may ask the network.

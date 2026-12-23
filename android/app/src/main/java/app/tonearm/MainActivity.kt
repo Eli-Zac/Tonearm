@@ -677,11 +677,11 @@ fun PlayerLine(now: NowPlaying) {
 }
 
 @Composable
-fun IconButton(glyph: String, role: IconRole = IconRole.Control, onClick: () -> Unit) {
+fun IconButton(glyph: String, role: IconRole = IconRole.Control, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        Modifier.size((role.size * 1.5f).coerceAtLeast(44.dp)).clip(Tonearm.iconShape).clickable(onClick = onClick),
+        Modifier.size((role.size * 1.5f).coerceAtLeast(44.dp)).clip(Tonearm.iconShape).clickable(enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, role = role, filled = true)
+        Icon(glyph, role = role, tone = if (enabled) IconTone.Strong else IconTone.Off, filled = true)
     }
 }

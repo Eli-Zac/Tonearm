@@ -46,6 +46,8 @@ pub struct DjRow {
 pub enum DjState {
     Off,
     Playing,
+    /// Playing, with the next song not in yet: Next has nothing to go to.
+    Picking,
     /// "Switch it up" was pressed, and its song isn't in yet.
     Switching,
 }
@@ -79,10 +81,16 @@ impl Tonearm {
 
     /// Off too while another device or a Party's host has the queue.
     pub fn dj_state(&self) -> DjState {
-        if self.remote_view().is_some() || !self.queue.lock().unwrap().dj() {
+        let (dj, picking) = {
+            let queue = self.queue.lock().unwrap();
+            (queue.dj(), queue.wants_pick())
+        };
+        if self.remote_view().is_some() || !dj {
             DjState::Off
         } else if self.desk.lock().unwrap().switching() {
             DjState::Switching
+        } else if picking {
+            DjState::Picking
         } else {
             DjState::Playing
         }
@@ -156,13 +164,13 @@ impl Tonearm {
     }
 
     fn dj_picked(&self, ask: Ask, pick: Result<Song, String>) {
-        let next = {
+        let from = {
             let mut queue = self.queue.lock().unwrap();
             let answered = self.desk.lock().unwrap().answer(&mut queue, ask, pick);
             match answered {
                 Answered::Play { song, go } => {
                     queue.extend([song]);
-                    go.then(|| queue.next())
+                    go.then(|| queue.index())
                 }
                 Answered::Late => None,
                 Answered::Over(why) => {
@@ -172,9 +180,10 @@ impl Tonearm {
             }
         };
         self.changed();
-        if let Some(step) = next.filter(|_| self.remote_view().is_none()) {
+        if let Some(from) = from.filter(|_| self.remote_view().is_none()) {
             crate::playing::log("song change: Tonearm DJ's pick came in");
-            if let Err(e) = self.step(step) {
+            // Unless Next was pressed again and has gone on to it already.
+            if let Err(e) = self.step(|queue| (queue.index() == from).then(|| queue.next())) {
                 eprintln!("tonearm: the DJ's pick didn't start: {e}");
             }
         }

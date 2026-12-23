@@ -386,7 +386,16 @@ impl<T> Queue<T> {
         self.items.truncate(self.queued_end());
         self.unshuffled = None;
         self.autoplay = None;
+        self.repeat = Repeat::Off;
         self.dj = true;
+    }
+
+    /// The repeat button. Tonearm DJ has nothing to repeat: its next song
+    /// is always one still to be picked.
+    pub fn set_repeat(&mut self, repeat: Repeat) {
+        if !self.dj {
+            self.repeat = repeat;
+        }
     }
 
     /// The queue as a session keeps it: Tonearm DJ's picks are left out, to
@@ -657,10 +666,15 @@ impl<T> Queue<T> {
 
     /// The next button.
     pub fn next(&self) -> Step {
-        let next = self.index + 1;
+        self.after(self.index)
+    }
+
+    /// The next button, pressed while the song at `index` is on its way in.
+    pub fn after(&self, index: usize) -> Step {
+        let next = index + 1;
         if next < self.items.len() {
             Step::Play(next)
-        } else if self.repeat != Repeat::Off && !self.items.is_empty() && !self.dj {
+        } else if self.repeat != Repeat::Off && !self.items.is_empty() {
             Step::Play(0)
         } else {
             Step::Stop
@@ -995,6 +1009,26 @@ mod tests {
         assert_eq!(queue(3, 2, Repeat::Off).next(), Step::Stop);
         assert_eq!(queue(3, 2, Repeat::All).next(), Step::Play(0));
         assert_eq!(queue(0, 0, Repeat::All).next(), Step::Stop);
+    }
+
+    #[test]
+    fn next_pressed_again_goes_past_the_song_opening() {
+        assert_eq!(queue(4, 0, Repeat::Off).after(1), Step::Play(2));
+        assert_eq!(queue(2, 0, Repeat::Off).after(1), Step::Stop);
+        assert_eq!(queue(2, 0, Repeat::All).after(1), Step::Play(0));
+    }
+
+    #[test]
+    fn tonearm_dj_never_wraps_round() {
+        let mut q = queue(3, 0, Repeat::All);
+        q.start_dj();
+        assert_eq!(q.next(), Step::Stop);
+        q.set_repeat(Repeat::One);
+        assert_eq!(q.ended(), Step::Stop);
+        // Repeat is the user's again once it stops.
+        q.end_dj();
+        q.set_repeat(Repeat::All);
+        assert_eq!(q.next(), Step::Play(0));
     }
 
     #[test]

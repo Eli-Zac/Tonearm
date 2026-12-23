@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use tonearm_core::dj::live::{self, Answered, Ask, Desk, Discover, Style};
 use tonearm_core::dj_cover;
+use tonearm_core::queue::Repeat;
 
 type Item = innertube::model::Item;
 
@@ -120,6 +121,7 @@ impl App {
     /// The queue just filled is the DJ's: a new set's, or one put back.
     pub(crate) fn dj_took_over(&self) {
         self.player.borrow_mut().queue.start_dj();
+        self.ui.set_repeat(Repeat::Off.number());
         DJ.with_borrow_mut(|dj| {
             dj.desk.start();
             let art = Image::load_from_path(std::path::Path::new(dj_cover::live().trim_start_matches("file:"))).ok();

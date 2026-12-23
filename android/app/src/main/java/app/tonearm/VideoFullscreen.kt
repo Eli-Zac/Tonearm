@@ -171,9 +171,9 @@ private fun Modifier.overPicture() = clip(Tonearm.iconShape).background(Color(0x
 
 /** A button over a picture, in the shape of every button. */
 @Composable
-private fun OverButton(size: Dp = 40.dp, onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun OverButton(size: Dp = 40.dp, enabled: Boolean = true, onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
-        Modifier.size(size).overPicture().clickable(onClick = onClick),
+        Modifier.size(size).overPicture().clickable(enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -288,9 +288,11 @@ private fun FullscreenControls(
     LaunchedEffect(Unit) { shown.poke() }
     // Where the song is, read while the controls show.
     var playback by remember { mutableStateOf<uniffi.tonearm_android.Playback?>(null) }
+    var picking by remember { mutableStateOf(false) }
     LaunchedEffect(shown.visible) {
         while (shown.visible) {
             playback = runCatching { core.playback() }.getOrNull()
+            picking = core.djState() == uniffi.tonearm_android.DjState.PICKING
             delay(250)
         }
     }
@@ -324,8 +326,8 @@ private fun FullscreenControls(
                 }) {
                     Icon(if (playing) Icons.pause else Icons.play, role = IconRole.Nav, tone = IconTone.Art, filled = true)
                 }
-                OverButton(onClick = { shown.poke(); controller?.seekToNext() }) {
-                    Icon(Icons.next, role = IconRole.Control, tone = IconTone.Art, filled = true)
+                OverButton(enabled = !picking, onClick = { shown.poke(); controller?.seekToNext() }) {
+                    Icon(Icons.next, role = IconRole.Control, tone = if (picking) IconTone.Off else IconTone.Art, filled = true)
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
                 Text(clock(at), color = Color.White, fontSize = 13.sp)
