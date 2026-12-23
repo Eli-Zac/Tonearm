@@ -36,6 +36,7 @@ pub mod home;
 pub mod hook;
 pub mod innertube;
 pub mod karaoke;
+mod voice_share;
 pub mod kept;
 pub mod library;
 #[cfg(any(feature = "beat-model", feature = "voice-model"))]

@@ -1050,7 +1050,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         // Sound sync for the output playing, from Now Playing's menu.
         Sheet(SoundSync.open, { SoundSync.open = false }) { SoundSyncSheet() }
-        Sheet(Singing.open, { Singing.open = false }) { SingingSheet() }
+        Sheet(Singing.open, { Singing.open = false }) { SingingSheet(playingId) }
         // The sleep timer's sheet, the same way.
         Sheet(sleepOpen, { sleepOpen = false }) {
                 SleepSheet(sleepOptions, sleep) { choice ->

@@ -11,12 +11,14 @@
 //! through untouched, and where the mask isn't made yet the song just plays.
 //!
 //! A whole mask is kept beside the song in the cache ([`map`]), so the next
-//! time it needs no network.
+//! time it needs no network, and shared (`voice_share`), so a device without
+//! the model can use it too.
 
 mod map;
 
 use crate::analysis::{hann, Fft};
 use crate::decode::Track;
+use crate::{offline, voice_share};
 use map::Map;
 use rodio::Source;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -56,10 +58,23 @@ pub fn too_slow() -> bool {
     TOO_SLOW.load(Ordering::Relaxed)
 }
 
-/// What both apps say under the slider's title.
-pub fn about() -> &'static str {
+/// Songs nobody has a map of yet, on a device that can't make one.
+static UNMAPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn set_unmapped(song: &str, unmapped: bool) {
+    let mut songs = UNMAPPED.lock().unwrap_or_else(|e| e.into_inner());
+    songs.retain(|s| s != song);
+    if unmapped {
+        songs.push(song.to_string());
+    }
+}
+
+/// What both apps say under the slider's title, while `song` plays.
+pub fn about(song: Option<&str>) -> &'static str {
     if too_slow() {
         "This device is too slow to turn the singing down as a song plays."
+    } else if song.is_some_and(|song| UNMAPPED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s == song)) {
+        "This song isn't ready for it yet, so the singing plays as recorded."
     } else {
         "Turn it down to sing along yourself. The music plays on."
     }
@@ -77,9 +92,15 @@ fn model_path() -> Option<std::path::PathBuf> {
     Some(crate::store::data_dir()?.join("models").join("vocals.onnx"))
 }
 
-/// Whether this device has what it takes: the model isn't part of the app.
-pub fn available() -> bool {
+/// Whether this device can find the singing itself: the model isn't part of
+/// the app.
+fn has_model() -> bool {
     model_path().is_some_and(|p| p.is_file()) && Model::runs()
+}
+
+/// Whether the singing can be turned down here, on some songs at least.
+pub fn available() -> bool {
+    has_model() || voice_share::reachable()
 }
 
 /// Opens the song once more, at its own rate, for the mask's reading of it.
@@ -286,17 +307,22 @@ impl VoiceDown {
 }
 
 /// Fills `mask` on a thread of its own, from `from` seconds into the song,
-/// for as long as something still plays by it: with the one kept, or else by
-/// listening to the song.
+/// for as long as something still plays by it: with the one kept or shared, or
+/// else by listening to the song.
 fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
     let mask = Arc::downgrade(mask);
     let worker = std::thread::Builder::new().name("voice".into());
     let _ = worker.spawn(move || {
         step_back();
-        let kept = song.as_deref().and_then(crate::offline::voice_map).and_then(|bytes| Map::read(&bytes));
-        let done = match kept {
+        let song = song.as_deref();
+        let map = song.and_then(known);
+        if let Some(song) = song {
+            set_unmapped(song, map.is_none() && !has_model());
+        }
+        let done = match map {
             Some(map) => fill(&mask, &map, from),
-            None => make(&mask, song.as_deref(), open, from),
+            None if has_model() => make(&mask, song, open, from),
+            None => Ok(()),
         };
         if let Err(e) = done {
             crate::audio::note(&format!("voice: {e}"));
@@ -331,6 +357,17 @@ impl Pace {
         self.behind = if took * 2 > plays { self.behind + 1 } else { 0 };
         self.behind >= 3
     }
+}
+
+/// A song's map, from this device or, kept from then on, the server.
+fn known(song: &str) -> Option<Map> {
+    let kept = offline::voice_map(song).and_then(|bytes| Map::read(&bytes));
+    kept.or_else(|| {
+        let bytes = voice_share::fetch(song)?;
+        let map = Map::read(&bytes)?;
+        offline::keep_voice_map(song, &bytes);
+        Some(map)
+    })
 }
 
 fn fill(mask: &Weak<Mask>, map: &Map, from: f64) -> Result<(), String> {
@@ -374,7 +411,9 @@ fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Resu
             let pieces = mask.pieces.lock().unwrap_or_else(|e| e.into_inner());
             pieces.iter().take(song.pieces()).flatten().map(|piece| map::pack(piece)).collect::<Result<_, _>>()?
         };
-        crate::offline::keep_voice_map(id, &Map { rate: song.rate, pieces }.write());
+        let map = Map { rate: song.rate, pieces }.write();
+        offline::keep_voice_map(id, &map);
+        voice_share::send(id, &map);
     }
     Ok(())
 }

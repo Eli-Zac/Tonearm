@@ -30,22 +30,23 @@ import uniffi.tonearm_android.singingLevel
 object Singing {
     var open by mutableStateOf(false)
 
-    val available by lazy { singingAvailable() }
+    val available get() = singingAvailable()
 }
 
 private const val STEPS = 10
 
 /** Turns the singing down on every song, from Now Playing's menu. */
 @Composable
-fun SingingSheet() {
+fun SingingSheet(playing: String?) {
     var step by remember { mutableIntStateOf((singingLevel() * STEPS).roundToInt()) }
-    var about by remember { mutableStateOf(singingAbout()) }
-    // The core turns it back up where the phone can't keep up.
-    LaunchedEffect(Unit) {
+    var about by remember { mutableStateOf(singingAbout(playing)) }
+    // The core says when this song can't, and turns it back up where the
+    // phone can't keep up.
+    LaunchedEffect(playing) {
         while (true) {
-            delay(500)
-            about = singingAbout()
+            about = singingAbout(playing)
             step = (singingLevel() * STEPS).roundToInt()
+            delay(500)
         }
     }
     val labels = remember { (0..STEPS).map { "${it * 100 / STEPS}%" } }

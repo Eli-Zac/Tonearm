@@ -5,8 +5,8 @@
 //! of the mask. The rows left out are drawn in between their neighbours.
 
 use super::{BINS, HOP, PIECE};
-use image::codecs::jpeg::JpegEncoder;
-use image::ExtendedColorType;
+use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
+use image::{ColorType, ExtendedColorType, ImageDecoder};
 
 const MARK: &[u8; 4] = b"TVM1";
 const ROWS: usize = PIECE / 2;
@@ -23,11 +23,14 @@ pub(super) fn pack(piece: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub(super) fn unpack(packed: &[u8]) -> Result<Box<[u8]>, String> {
-    let picture = image::load_from_memory_with_format(packed, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?.into_luma8();
-    if picture.dimensions() != (BINS as u32, ROWS as u32) {
+    let picture = JpegDecoder::new(std::io::Cursor::new(packed)).map_err(|e| e.to_string())?;
+    // Before any of it is unpacked: a shared map can come from anyone.
+    if picture.dimensions() != (BINS as u32, ROWS as u32) || picture.color_type() != ColorType::L8 {
         return Err("not a piece of a voice map".into());
     }
-    let rows = picture.as_raw();
+    let mut rows = vec![0; BINS * ROWS];
+    picture.read_image(&mut rows).map_err(|e| e.to_string())?;
+    let rows = &rows;
     // Row r is the middle of frames 2r and 2r + 1, a quarter from each.
     let near = |frame: usize| {
         let row = frame / 2;
@@ -108,6 +111,20 @@ mod tests {
         assert_eq!(back.len(), piece.len());
         let off = piece.iter().zip(&back).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / piece.len() as f64;
         assert!(off < 4.0, "{off} of 255 off");
+    }
+
+    #[test]
+    fn a_picture_of_another_size_or_colour_is_refused() {
+        let jpeg = |w: u32, h: u32, colour: ExtendedColorType, bytes: usize| {
+            let mut out = Vec::new();
+            JpegEncoder::new(&mut out).encode(&vec![9; (w * h) as usize * bytes], w, h, colour).unwrap();
+            out
+        };
+        let (w, h) = (BINS as u32, ROWS as u32);
+        assert!(unpack(&jpeg(w, h, ExtendedColorType::L8, 1)).is_ok());
+        assert!(unpack(&jpeg(w, h * 2, ExtendedColorType::L8, 1)).is_err());
+        assert!(unpack(&jpeg(w, h, ExtendedColorType::Rgb8, 3)).is_err());
+        assert!(unpack(b"nothing").is_err());
     }
 
     #[test]
