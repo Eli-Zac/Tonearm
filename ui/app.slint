@@ -4436,6 +4436,7 @@ component SettingsHeading inherits VerticalLayout {
         text: root.about;
         color: Theme.dim;
         font-size: 14px;
+        wrap: word-wrap;
     }
 }
 
@@ -15265,6 +15266,14 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                ScrollThumb {
+                    x: customization-flick.width - self.width;
+                    y: -customization-flick.content-y;
+                    height: customization-flick.height;
+                    content-y <=> customization-flick.content-y;
+                    content-height: customization-flick.content-height;
+                    view-height: customization-flick.height;
+                }
             }
             if root.nav == 3 && root.settings-page == 4: playback-flick := Flickable {
                 // Fills the panel, as the account page does.
@@ -15383,6 +15392,14 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                ScrollThumb {
+                    x: playback-flick.width - self.width;
+                    y: -playback-flick.content-y;
+                    height: playback-flick.height;
+                    content-y <=> playback-flick.content-y;
+                    content-height: playback-flick.content-height;
+                    view-height: playback-flick.height;
+                }
             }
             if root.nav == 3 && root.settings-page == 15: equaliser-flick := Flickable {
                 max-width: 100000px;
@@ -15440,6 +15457,14 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+                ScrollThumb {
+                    x: equaliser-flick.width - self.width;
+                    y: -equaliser-flick.content-y;
+                    height: equaliser-flick.height;
+                    content-y <=> equaliser-flick.content-y;
+                    content-height: equaliser-flick.content-height;
+                    view-height: equaliser-flick.height;
                 }
             }
             // Listening stats, over the profile it opens from.
@@ -15646,6 +15671,14 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                ScrollThumb {
+                    x: fix-flick.width - self.width;
+                    y: -fix-flick.content-y;
+                    height: fix-flick.height;
+                    content-y <=> fix-flick.content-y;
+                    content-height: fix-flick.content-height;
+                    view-height: fix-flick.height;
+                }
             }
 
             if root.nav == 3 && root.settings-page == 12: stealth-flick := Flickable {
@@ -15730,6 +15763,14 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                ScrollThumb {
+                    x: stealth-flick.width - self.width;
+                    y: -stealth-flick.content-y;
+                    height: stealth-flick.height;
+                    content-y <=> stealth-flick.content-y;
+                    content-height: stealth-flick.content-height;
+                    view-height: stealth-flick.height;
+                }
             }
             if root.nav == 3 && (root.settings-page == 13 || root.settings-page == 14): developer-flick := Flickable {
                 max-width: 100000px;
@@ -15771,6 +15812,14 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+                ScrollThumb {
+                    x: developer-flick.width - self.width;
+                    y: -developer-flick.content-y;
+                    height: developer-flick.height;
+                    content-y <=> developer-flick.content-y;
+                    content-height: developer-flick.content-height;
+                    view-height: developer-flick.height;
                 }
             }
             if root.nav == 3 && root.settings-page == 5: storage-flick := Flickable {
@@ -15926,6 +15975,14 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+                ScrollThumb {
+                    x: storage-flick.width - self.width;
+                    y: -storage-flick.content-y;
+                    height: storage-flick.height;
+                    content-y <=> storage-flick.content-y;
+                    content-height: storage-flick.content-height;
+                    view-height: storage-flick.height;
                 }
             }
             // Settings sub page: plays not yet told to Last.fm or YouTube Music.
