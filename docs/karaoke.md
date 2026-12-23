@@ -23,14 +23,14 @@ The music plays on. Beside it stands why a song's can't be, when it can't.
 - **Streaming.** The mask's reader follows the song's download and never
   starts one of its own, so it can only get as far as the download has.
 
-## Before it goes in a release
+## The model
 
-- **The licence.** Spleeter's paper (JOSS, 2020) says its code and trained
-  models are both MIT, but the repository names only the code. Until its
-  authors confirm it the model isn't in the repo or the builds: the control
-  shows only where a copy lies in the data folder, as `models/vocals.onnx`.
-- **Getting the model.** 20 MB is best fetched the first time it is wanted
-  rather than put in the installer.
+It isn't in the repo or the installer. The first song that needs it downloads
+its 20 MB from Tonearm's server, checks it, and keeps it in the data folder as
+`models/vocals.onnx`. The slider says so while that happens.
+
+Spleeter's paper (JOSS, 2020) puts its code and its trained models under the
+MIT licence; the notice is in `THIRD_PARTY_NOTICES.md`.
 
 ## The phone
 

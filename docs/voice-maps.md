@@ -6,18 +6,13 @@ voice: the song's voice map. Finding that takes a neural network and a
 computer's speed. Using it takes next to nothing, so a map is made once, on a
 computer, and every other device reads it.
 
-**Not on yet.** `voice_share::ON` is false in every build but one made with
-the `TONEARM_VOICE_MAPS` environment variable set. Before it goes on, the
-model's licence has to be settled, and the server deployed with migration
-0022.
-
 ## What a device does
 
 When the slider is first turned down on a song:
 
 1. A map kept in the cache is used, with no network.
 2. Else, signed in, the server is asked for one, which is then kept.
-3. Else a computer with the model makes it, from the place the song is at, and
+3. Else a computer makes it (fetching the model first, once), from the place the song is at, and
    once it is whole keeps it and sends it.
 4. Else the slider says the song isn't ready yet, and the song plays as
    recorded.
@@ -45,6 +40,8 @@ there. Older apps take a digit they don't know for no map.
 
 - `GET /v1/voice/<video id>` and `PUT /v1/voice/<video id>`, both signed in,
   the map as the body (`server/src/voice-maps.ts`).
+- `GET /v1/models/vocals-1.onnx`, for anyone: the model, in R2 at
+  `models/vocals-1.onnx`.
 - The map is in R2 (`CLIPS`) at `voice/<video id>`. `voice_maps` in D1 keeps
   its version, size, and the account that sent it, only so bad ones can be
   found and removed.

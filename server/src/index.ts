@@ -784,6 +784,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/v1/config" && method === "GET") {
     return json({ host: env.BASE_HOST, api: "v1" });
   }
+  if (path.startsWith("/v1/models/") && method === "GET") {
+    const answer = await voiceMaps.model(env, path);
+    if (answer) return answer;
+  }
   // The logo, for the tab of the pages served here (the assistant sign-in).
   if (path === "/favicon.svg" || path === "/favicon.ico") return admin.siteFile("/logo.svg", "image/svg+xml");
   // AI assistants through the cloud: /mcp and its OAuth sign-in.

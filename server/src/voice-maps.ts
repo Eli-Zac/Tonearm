@@ -1,6 +1,7 @@
 // Voice maps (docs/voice-maps.md): where the singing is in a song, worked out
 // once by a computer and read by every device that turns it down. The map is
 // in R2 at voice/<video id>; voice_maps keeps its version, size and sender.
+// The model that finds the singing is in R2 too, at models/<name>.
 
 export interface VoiceMapsEnv {
   DB: any; // D1Database
@@ -18,6 +19,21 @@ const answer = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 const refuse = (status: number, error: string) => answer({ error }, status);
+
+// GET /v1/models/<name>  ->  the voice model, for anyone: a Windows app fetches
+// it the first time its listener turns the singing down.
+export async function model(env: VoiceMapsEnv, path: string): Promise<Response | null> {
+  const name = /^\/v1\/models\/([a-z0-9-]{1,40}\.onnx)$/.exec(path)?.[1];
+  const object = name && (await env.CLIPS.get(`models/${name}`));
+  if (!object) return null;
+  return new Response(object.body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-length": String(object.size),
+      "cache-control": "public, max-age=31536000, immutable",
+    },
+  });
+}
 
 const file = (videoId: string) => `voice/${videoId}`;
 

@@ -72,8 +72,11 @@ fn set_unmapped(song: &str, unmapped: bool) {
 /// What both apps say beside the slider while `song` plays: why it can't be
 /// turned down, or nothing.
 pub fn trouble(song: Option<&str>) -> &'static str {
+    let model = *MODEL.lock().unwrap_or_else(|e| e.into_inner());
     if too_slow() {
         "This device is too slow to turn the singing down."
+    } else if !model.is_empty() {
+        model
     } else if song.is_some_and(|song| UNMAPPED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s == song)) {
         "This song's singing can't be turned down yet."
     } else {
@@ -93,15 +96,49 @@ fn model_path() -> Option<std::path::PathBuf> {
     Some(crate::store::data_dir()?.join("models").join("vocals.onnx"))
 }
 
-/// Whether this device can find the singing itself: the model isn't part of
-/// the app.
-fn has_model() -> bool {
-    model_path().is_some_and(|p| p.is_file()) && Model::runs()
+/// Whether this device can find the singing itself.
+fn finds_singing() -> bool {
+    Model::runs() && model_path().is_some()
 }
 
 /// Whether the singing can be turned down here, on some songs at least.
 pub fn available() -> bool {
-    has_model() || voice_share::reachable()
+    finds_singing() || voice_share::reachable()
+}
+
+/// The model's size and digest. Another model gets another name on the
+/// server (`server/src/voice-maps.ts`), which older apps don't ask for.
+const MODEL_SIZE: u64 = 19_681_017;
+const MODEL_SHA256: &str = "24cef84aedcd1fe87c0b743ef3370ad34dc1fabf6c9014d6128a75a538c7b668";
+
+/// What there is to say about getting the model. Empty once it is here.
+static MODEL: Mutex<&str> = Mutex::new("");
+
+/// The model's file. It isn't part of the app: the first song to need it
+/// downloads it, and any other waits for that.
+fn get_model() -> Result<std::path::PathBuf, String> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let path = model_path().ok_or("no data folder")?;
+    if path.is_file() {
+        return Ok(path);
+    }
+    let say = |text| *MODEL.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    say("Getting ready to turn the singing down. This happens once.");
+    let got = download_model(&path);
+    say(if got.is_ok() { "" } else { "Couldn't get what this needs. It tries again with the next song." });
+    got.map(|()| path)
+}
+
+fn download_model(path: &std::path::Path) -> Result<(), String> {
+    let url = format!("{}/v1/models/vocals-1.onnx", crate::account::server());
+    let http = crate::innertube::agent(Duration::from_secs(120));
+    let bytes = crate::releases::fetch_checked(&http, &url, MODEL_SIZE, Some(MODEL_SHA256), |_, _| {})?;
+    let partial = path.with_extension("part");
+    std::fs::create_dir_all(path.parent().ok_or("no data folder")?)
+        .and_then(|()| std::fs::write(&partial, bytes))
+        .and_then(|()| std::fs::rename(&partial, path))
+        .map_err(|e| e.to_string())
 }
 
 /// Opens the song once more, at its own rate, for the mask's reading of it.
@@ -318,11 +355,11 @@ fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
         let song = song.as_deref();
         let map = song.and_then(known);
         if let Some(song) = song {
-            set_unmapped(song, map.is_none() && !has_model());
+            set_unmapped(song, map.is_none() && !finds_singing());
         }
         let done = match map {
             Some(map) => fill(&mask, &map, from),
-            None if has_model() => make(&mask, song, open, from),
+            None if finds_singing() => make(&mask, song, open, from),
             None => Ok(()),
         };
         if let Err(e) = done {
@@ -385,7 +422,7 @@ fn fill(mask: &Weak<Mask>, map: &Map, from: f64) -> Result<(), String> {
 
 /// Listens to the song for its voice, and keeps the mask once it is whole.
 fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Result<(), String> {
-    let mut model = Model::load()?;
+    let mut model = Model::load(&get_model()?)?;
     let mut song = Song::new(open()?);
     if let Some(mask) = mask.upgrade() {
         mask.playing.store((from * song.rate as f64) as usize / HOP / PIECE, Ordering::Relaxed);
@@ -494,8 +531,8 @@ impl Model {
         crate::onnx::ready()
     }
 
-    fn load() -> Result<Model, String> {
-        let bytes = std::fs::read(model_path().ok_or("no data folder")?).map_err(|e| e.to_string())?;
+    fn load(path: &std::path::Path) -> Result<Model, String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         crate::onnx::session(&bytes).map(Model).map_err(|e| e.to_string())
     }
 
@@ -524,7 +561,7 @@ impl Model {
         false
     }
 
-    fn load() -> Result<Model, String> {
+    fn load(_: &std::path::Path) -> Result<Model, String> {
         Err("not in this build".into())
     }
 

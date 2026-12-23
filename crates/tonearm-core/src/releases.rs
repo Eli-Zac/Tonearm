@@ -124,34 +124,46 @@ pub fn download(http: &ureq::Agent, release: &Release) -> Result<Vec<u8>, String
 pub fn download_with_progress(
     http: &ureq::Agent,
     release: &Release,
+    progress: impl FnMut(u64, u64),
+) -> Result<Vec<u8>, String> {
+    fetch_checked(http, &release.url, release.size, release.sha256.as_deref(), progress)
+}
+
+/// Downloads a file, `size` bytes long when that is known (0 when not), and
+/// checks it against its digest.
+pub(crate) fn fetch_checked(
+    http: &ureq::Agent,
+    url: &str,
+    size: u64,
+    sha256: Option<&str>,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Vec<u8>, String> {
     let response = http
-        .get(&release.url)
+        .get(url)
         .set("User-Agent", "tonearm-updater")
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
-    let mut bytes = Vec::with_capacity(release.size as usize);
+    let mut bytes = Vec::with_capacity(size as usize);
     let mut reader = response.into_reader().take(256 * 1024 * 1024);
     let mut chunk = vec![0u8; 64 * 1024];
-    progress(0, release.size);
+    progress(0, size);
     loop {
         let read = reader.read(&mut chunk).map_err(|e| format!("Download failed: {e}"))?;
         if read == 0 {
             break;
         }
         bytes.extend_from_slice(&chunk[..read]);
-        progress(bytes.len() as u64, release.size);
+        progress(bytes.len() as u64, size);
     }
-    if release.size > 0 && bytes.len() as u64 != release.size {
+    if size > 0 && bytes.len() as u64 != size {
         return Err("The download was cut short. Try again.".into());
     }
-    if let Some(expected) = &release.sha256 {
+    if let Some(expected) = sha256 {
         let actual: String = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        if &actual != expected {
+        if actual != expected {
             return Err("The download does not match the release. Nothing was changed.".into());
         }
     }

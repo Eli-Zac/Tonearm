@@ -7,23 +7,19 @@ use crate::innertube::agent;
 use std::io::Read;
 use std::time::Duration;
 
-/// Off in every build but one made with `TONEARM_VOICE_MAPS` set, until the
-/// server has them.
-pub(crate) const ON: bool = option_env!("TONEARM_VOICE_MAPS").is_some();
-
 /// The largest the server takes.
 const MAX: usize = 4 * 1024 * 1024;
 
 /// The request for a song's map, with the account's token. None signed out.
 fn request(method: &str, video_id: &str) -> Option<ureq::Request> {
-    let token = account::token().filter(|_| ON)?;
+    let token = account::token()?;
     let url = format!("{}/v1/voice/{video_id}", account::server());
     Some(agent(Duration::from_secs(20)).request(method, &url).set("authorization", &format!("Bearer {token}")))
 }
 
 /// Whether maps can be asked for.
 pub(crate) fn reachable() -> bool {
-    ON && account::token().is_some()
+    account::token().is_some()
 }
 
 /// A song's map, as somebody's computer made it. Blocks on the network.
