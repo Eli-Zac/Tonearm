@@ -291,6 +291,17 @@ impl Services {
         let _ = self.0.send(event);
     }
 
+    /// Sends the plays waiting for Last.fm and YouTube Music now, rather
+    /// than at the next try. Blocks until both have gone or failed. The
+    /// songs YouTube Music took.
+    pub fn send_waiting(&self, client: &crate::innertube::Client) -> Vec<String> {
+        let (done, finished) = std::sync::mpsc::channel();
+        self.send(Event::SendWaiting(done));
+        let sent = outbox::send_plays(client);
+        let _ = finished.recv_timeout(Duration::from_secs(30));
+        sent
+    }
+
     /// Clears the status and waits, up to `wait`, until that is done: for an
     /// app shutting down. A status set through the account would otherwise
     /// stay on Discord until it expires; a Discord app clears it itself.

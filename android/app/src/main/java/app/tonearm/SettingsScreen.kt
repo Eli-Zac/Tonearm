@@ -66,9 +66,8 @@ import uniffi.tonearm_android.Choices
 import uniffi.tonearm_android.ConnectedAssistant
 import uniffi.tonearm_android.Connections
 import uniffi.tonearm_android.Tonearm as Core
-import uniffi.tonearm_android.WaitingPlay
-import uniffi.tonearm_android.agoText
 import uniffi.tonearm_android.equaliserView
+import uniffi.tonearm_android.waitingLine
 import uniffi.tonearm_android.waitingPlays
 
 // The desktop's settings pages (settings-page in ui/app.slint): the same
@@ -877,8 +876,8 @@ private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
             }
         }
     }
-    val waiting = remember { waitingPlays() }
-    SubpageRow("Waiting to send", waitingLine(waiting), icon = Icons.clock) { onOpen(SettingsPages.waiting) }
+    val waiting = remember { waitingLine() }
+    SubpageRow("Waiting to send", waiting, icon = Icons.clock) { onOpen(SettingsPages.waiting) }
     // Android's save screen, then the log written where it says.
     val context = LocalContext.current
     val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -906,17 +905,6 @@ private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
     }
 }
 
-/** How many plays wait for each service, as "2 for Last.fm, 1 for YouTube
- *  Music". */
-private fun waitingLine(waiting: List<WaitingPlay>): String {
-    val lastfm = waiting.count { it.lastfm }
-    val youtube = waiting.size - lastfm
-    return listOfNotNull(
-        "$lastfm for Last.fm".takeIf { lastfm > 0 },
-        "$youtube for YouTube Music".takeIf { youtube > 0 },
-    ).joinToString(", ").ifEmpty { "Nothing waiting" }
-}
-
 /** The most plays listed for each service; the rest are counted. */
 private const val WAITING_SHOWN = 100
 
@@ -933,7 +921,7 @@ private fun WaitingPage(core: Core, onToast: (String) -> Unit) {
     var sending by remember { mutableStateOf(false) }
     Card {
         SettingRow(
-            if (waiting.isEmpty()) "Nothing waiting" else waitingLine(waiting),
+            remember(epoch) { waitingLine() },
             "Plays from while the phone was offline, or Last.fm or YouTube Music couldn't be reached, are sent by themselves once they can be, with the time they were played. Last.fm takes plays up to 14 days old.",
             Modifier.padding(20.dp),
         ) {
@@ -961,7 +949,7 @@ private fun WaitingPage(core: Core, onToast: (String) -> Unit) {
                 plays.take(WAITING_SHOWN).forEach { play ->
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Title(play.title, size = 16.sp)
-                        Dim(listOf(play.artist, agoText(play.playedMillis)).filter { it.isNotEmpty() }.joinToString(" • "), 14.sp)
+                        Dim(play.line, 14.sp)
                     }
                 }
                 if (plays.size > WAITING_SHOWN) Dim("And ${plays.size - WAITING_SHOWN} more", 14.sp)

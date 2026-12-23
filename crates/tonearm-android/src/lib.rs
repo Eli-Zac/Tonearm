@@ -1319,15 +1319,12 @@ impl Tonearm {
         self.audio.reopen_output();
     }
 
-    /// Sends the plays waiting for Last.fm and YouTube Music now, rather
-    /// than at the next try. Blocks until both have gone or failed.
+    /// Sends the plays waiting for Last.fm and YouTube Music now. Blocks
+    /// until both have gone or failed.
     pub fn send_waiting(&self) {
-        let (done, finished) = std::sync::mpsc::channel();
-        self.services.send(services::Event::SendWaiting(done));
-        if let Some(last) = tonearm_core::outbox::send_plays(&self.client).last() {
+        if let Some(last) = self.services.send_waiting(&self.client).last() {
             self.history_top_is(last);
         }
-        let _ = finished.recv_timeout(std::time::Duration::from_secs(30));
     }
 
     pub fn resume(self: Arc<Self>) {
@@ -2197,9 +2194,8 @@ pub fn sound_sync_ms() -> i32 {
 #[derive(uniffi::Record)]
 pub struct WaitingPlay {
     pub title: String,
-    pub artist: String,
-    /// When it was played, in ms since 1970.
-    pub played_millis: i64,
+    /// Its artist and how long ago it was played.
+    pub line: String,
     pub lastfm: bool,
 }
 
@@ -2208,8 +2204,14 @@ pub struct WaitingPlay {
 pub fn waiting_plays() -> Vec<WaitingPlay> {
     tonearm_core::outbox::waiting(playing::unix_now())
         .into_iter()
-        .map(|w| WaitingPlay { title: w.title, artist: w.artist, played_millis: w.at as i64 * 1000, lastfm: w.lastfm })
+        .map(|w| WaitingPlay { line: w.line(), title: w.title, lastfm: w.lastfm })
         .collect()
+}
+
+/// How many plays wait for each service, in words.
+#[uniffi::export]
+pub fn waiting_line() -> String {
+    tonearm_core::outbox::waiting_line(&tonearm_core::outbox::waiting(playing::unix_now()))
 }
 
 #[uniffi::export]

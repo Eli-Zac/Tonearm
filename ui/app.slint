@@ -621,6 +621,23 @@ export struct EqualiserView {
     bands: [EqualiserBand],
 }
 
+// A play waiting to be told to Last.fm or YouTube Music.
+export struct WaitingPlay {
+    title: string,
+    line: string,
+}
+
+// Settings' Waiting to send page (waiting_page.rs).
+export struct WaitingView {
+    line: string,
+    can-send: bool,
+    lastfm: [WaitingPlay],
+    // How many more there are than the ones listed.
+    lastfm-more: int,
+    youtube: [WaitingPlay],
+    youtube-more: int,
+}
+
 // Listening stats as shown (`tonearm_core::listening::Shown`).
 export struct ListeningView {
     loaded: bool,
@@ -3477,6 +3494,32 @@ component SettingCard inherits Rectangle {
         padding: root.inset;
         spacing: 10px;
         @children
+    }
+}
+
+// One service's plays on the Waiting to send page.
+component WaitingSection inherits Section {
+    in property <[WaitingPlay]> plays;
+    in property <int> more;
+    for play in root.plays: VerticalLayout {
+        spacing: 2px;
+        Text {
+            text: play.title;
+            color: Theme.text;
+            font-size: 16px;
+            overflow: elide;
+        }
+        Text {
+            text: play.line;
+            color: Theme.dim;
+            font-size: 14px;
+            overflow: elide;
+        }
+    }
+    if root.more > 0: Text {
+        text: "And " + root.more + " more";
+        color: Theme.dim;
+        font-size: 14px;
     }
 }
 
@@ -12100,6 +12143,9 @@ export component AppWindow inherits Window {
     callback open-profile();
     // Listening stats, opened from the profile.
     in property <ListeningView> listening;
+    in property <WaitingView> waiting;
+    callback waiting-open();
+    callback waiting-send();
     in property <EqualiserView> equaliser;
     // Index into its presets.
     in-out property <int> equaliser-preset;
@@ -12648,6 +12694,9 @@ export component AppWindow inherits Window {
         }
         if root.settings-page == 11 {
             root.assistants-page-open();
+        }
+        if root.settings-page == 5 {
+            root.waiting-open();
         }
     }
     in property <string> services-note;
@@ -15848,6 +15897,12 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    SubpageRow {
+                        icon: Icons.clock;
+                        title: "Waiting to send";
+                        subtitle: root.waiting.line;
+                        clicked => { root.settings-page = 16; }
+                    }
                     Rectangle {
                         max-width: 880px;
                         border-radius: 12px;
@@ -15871,6 +15926,57 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+            // Settings sub page: plays not yet told to Last.fm or YouTube Music.
+            if root.nav == 3 && root.settings-page == 16: waiting-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: waiting-page.preferred-height;
+                waiting-page := VerticalLayout {
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Waiting to send";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    SettingCard {
+                        SettingRow {
+                            title: root.waiting.line;
+                            subtitle: "Plays from while this computer was offline, or Last.fm or YouTube Music couldn't be reached, are sent by themselves once they can be, with the time they were played. Last.fm takes plays up to 14 days old.";
+                            PillButton {
+                                text: "Send now";
+                                enabled: root.waiting.can-send;
+                                clicked => { root.waiting-send(); }
+                            }
+                        }
+                    }
+                    if root.waiting.lastfm.length > 0: WaitingSection {
+                        title: "Last.fm";
+                        logo: @image-url("lastfm.svg");
+                        brand: #d51007;
+                        plays: root.waiting.lastfm;
+                        more: root.waiting.lastfm-more;
+                    }
+                    if root.waiting.youtube.length > 0: WaitingSection {
+                        title: "YouTube Music";
+                        logo: @image-url("youtubemusic.svg");
+                        brand: #ff0000;
+                        plays: root.waiting.youtube;
+                        more: root.waiting.youtube-more;
+                    }
+                }
+                ScrollThumb {
+                    x: waiting-flick.width - self.width;
+                    y: -waiting-flick.content-y;
+                    height: waiting-flick.height;
+                    content-y <=> waiting-flick.content-y;
+                    content-height: waiting-flick.content-height;
+                    view-height: waiting-flick.height;
                 }
             }
             // Settings sub page: the accounts Tonearm can sign in to.
@@ -21105,7 +21211,7 @@ export component AppWindow inherits Window {
     // own Back and Forward keys (wheel.rs).
     public function go-back() {
         if root.nav == 3 && root.settings-page != 0 {
-            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 ? 4 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
+            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 ? 4 : root.settings-page == 16 ? 5 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
         } else {
             root.back();
         }

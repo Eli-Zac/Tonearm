@@ -29,6 +29,23 @@ pub struct Waiting {
     pub lastfm: bool,
 }
 
+impl Waiting {
+    /// "Wisp • 5 minutes ago", under its title.
+    pub fn line(&self) -> String {
+        let ago = crate::words::ago(self.at as i64 * 1000);
+        if self.artist.is_empty() { ago } else { format!("{} • {ago}", self.artist) }
+    }
+}
+
+/// How many plays wait for each service: "2 for Last.fm, 1 for YouTube
+/// Music", or "Nothing waiting".
+pub fn waiting_line(waiting: &[Waiting]) -> String {
+    let lastfm = waiting.iter().filter(|w| w.lastfm).count();
+    let counts = [(lastfm, "Last.fm"), (waiting.len() - lastfm, "YouTube Music")];
+    let parts: Vec<String> = counts.iter().filter(|(n, _)| *n > 0).map(|(n, service)| format!("{n} for {service}")).collect();
+    if parts.is_empty() { "Nothing waiting".into() } else { parts.join(", ") }
+}
+
 impl Owed {
     fn to_json(&self) -> Value {
         match self {
@@ -237,6 +254,14 @@ mod tests {
         let mut all = vec![scrobble("old", now - SCROBBLE_AGE_LIMIT - 1), scrobble("new", now - 60)];
         drop_stale(&mut all, now);
         assert_eq!(all, [scrobble("new", now - 60)]);
+    }
+
+    #[test]
+    fn the_line_counts_each_service_and_leaves_out_one_with_none() {
+        let waiting = |lastfm| Waiting { title: "T".into(), artist: "A".into(), at: 1, lastfm };
+        assert_eq!(waiting_line(&[]), "Nothing waiting");
+        assert_eq!(waiting_line(&[waiting(false)]), "1 for YouTube Music");
+        assert_eq!(waiting_line(&[waiting(true), waiting(false), waiting(true)]), "2 for Last.fm, 1 for YouTube Music");
     }
 
     #[test]

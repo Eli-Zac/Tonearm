@@ -68,6 +68,7 @@ mod update;
 mod overscroll;
 mod page_keep;
 mod save_to;
+mod waiting_page;
 mod wheel;
 
 use tonearm_core::now_panel;
@@ -10843,6 +10844,8 @@ translate: Cell::new(load_translate()),
         .suggestion_picked(index as usize));
     on!(on_clear_history, |app| app.clear_history());
     on!(on_logs_open, |app| app.open_logs());
+    on!(on_waiting_open, |app| app.waiting_show());
+    on!(on_waiting_send, |app| app.waiting_send());
     on!(on_logs_export, |app| app.export_logs());
     on!(on_report_problem, |_app| services::open_browser(&crate::releases::report_link(update::VERSION)));
     on!(on_item_activated, |app, id| app.activate(id as usize));
