@@ -687,6 +687,14 @@
       "note": "sliders"
     },
     {
+      "name": "singing",
+      "code": "eca8",
+      "weights": [
+        "regular"
+      ],
+      "note": "user-sound: how loud the singing is"
+    },
+    {
       "name": "clock",
       "code": "e19a",
       "weights": [

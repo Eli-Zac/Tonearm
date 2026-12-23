@@ -12107,6 +12107,14 @@ export component AppWindow inherits Window {
     callback equaliser-picked(int);
     callback equaliser-moved(int, float);
     callback equaliser-let-go();
+    // How loud the singing is, 0 to 1 as recorded, where this device can turn
+    // it down.
+    in property <bool> singing-available;
+    in-out property <float> singing: 1;
+    callback singing-moved(float);
+    property <bool> singing-open;
+    property <length> singing-x;
+    property <length> singing-y;
     in-out property <int> listening-period: 1;
     callback open-listening();
     callback listening-period-changed();
@@ -12506,7 +12514,7 @@ export component AppWindow inherits Window {
     // the shortcuts, and scrolls go to it, not to stretching the page under
     // it. The UI crate's build refuses an Overlay missing from this.
     out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open
-        || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
+        || root.new-open || root.nav-menu-open || root.save-menu-open || root.singing-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
         || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open;
@@ -17294,6 +17302,21 @@ export component AppWindow inherits Window {
             opacity: root.cast-t;
             clicked => { root.show-panel(3); }
         }
+        // Not for a song on another device, whose sound isn't made here.
+        if root.lyrics-t > 0 && root.singing-available && root.connect-remote == "": IconButton {
+            x: parent.width - 14px - 36px - 4px - self.width;
+            y: 12px + root.panel-rise(root.lyrics-t);
+            opacity: root.lyrics-t;
+            icon: Icons.singing;
+            tone: root.singing < 1 ? IconTone.on : IconTone.idle;
+            dot: root.singing < 1;
+            tip: "Singing";
+            clicked => {
+                root.singing-x = self.absolute-position.x + self.width;
+                root.singing-y = self.absolute-position.y + self.height;
+                root.singing-open = true;
+            }
+        }
         if root.lyrics-t > 0: CloseButton {
             x: parent.width - self.width - 14px;
             y: 12px + root.panel-rise(root.lyrics-t);
@@ -21335,6 +21358,40 @@ export component AppWindow inherits Window {
             clicked => {
                 root.save-menu-open = false;
                 root.mix-save-chosen(choice.act);
+            }
+        }
+    }
+
+    // How loud the singing is, hanging under its button in Lyrics with its
+    // right edge on the button's.
+    if root.singing-open: Overlay {
+        width: root.width;
+        height: root.height;
+        anchored: true;
+        drop: true;
+        anchor-x: root.singing-x - self.card-width;
+        anchor-y: root.singing-y;
+        card-width: 320px;
+        title: "Singing";
+        about: "Turn it down to sing along yourself. The music plays on.";
+        closed => { root.singing-open = false; }
+        OverlayWords {
+            spacing: 14px;
+            Bar {
+                value: root.singing;
+                live: true;
+                picked(v) => {
+                    root.singing = v;
+                    root.singing-moved(v);
+                }
+            }
+            Text {
+                width: 44px;
+                text: round(root.singing * 100) + "%";
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                horizontal-alignment: right;
             }
         }
     }

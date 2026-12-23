@@ -10896,6 +10896,7 @@ translate: Cell::new(load_translate()),
         });
     }
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
+    app.ui.on_singing_moved(tonearm_core::karaoke::set_level);
     on!(on_equaliser_switched, |app, on| app.equaliser_switched(on));
     on!(on_equaliser_picked, |app, preset| app.equaliser_picked(preset));
     on!(on_equaliser_moved, |app, band, at| app.equaliser_moved(band, at));
@@ -11216,6 +11217,7 @@ translate: Cell::new(load_translate()),
     app.show_dev_status();
     app.ui.set_levelling_choice(app.levelling.get());
     app.equaliser_show();
+    app.ui.set_singing_available(tonearm_core::karaoke::available());
     app.ui.set_videos_choice(tonearm_core::settings::videos());
     app.ui.set_performance_choice(i32::from(store::load_switch("performance", false)));
     let mesh = store::load_switch("backdrop-style", false);
