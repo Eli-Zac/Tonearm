@@ -25,6 +25,7 @@ mod cast;
 mod collab;
 mod connect;
 mod downloads;
+mod equaliser;
 mod friends;
 mod listening;
 mod live_dj;

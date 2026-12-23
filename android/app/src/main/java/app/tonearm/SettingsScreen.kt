@@ -68,6 +68,7 @@ import uniffi.tonearm_android.Connections
 import uniffi.tonearm_android.Tonearm as Core
 import uniffi.tonearm_android.WaitingPlay
 import uniffi.tonearm_android.agoText
+import uniffi.tonearm_android.equaliserView
 import uniffi.tonearm_android.waitingPlays
 
 // The desktop's settings pages (settings-page in ui/app.slint): the same
@@ -117,6 +118,7 @@ object SettingsPages {
     const val discord = "tonearm:settings/discord"
     const val playback = "tonearm:settings/playback"
     const val soundSync = "tonearm:settings/sound-sync"
+    const val equaliser = "tonearm:settings/equaliser"
     const val customization = "tonearm:settings/customization"
     const val storage = "tonearm:settings/storage"
     const val waiting = "tonearm:settings/waiting"
@@ -167,6 +169,7 @@ fun SettingsScreen(
                 SettingsPages.discord -> "Discord"
                 SettingsPages.playback -> "Playback"
                 SettingsPages.soundSync -> "Sound sync"
+                SettingsPages.equaliser -> "Equaliser"
                 SettingsPages.customization -> "Customization"
                 SettingsPages.storage -> "Storage and history"
                 SettingsPages.waiting -> "Waiting to send"
@@ -187,6 +190,7 @@ fun SettingsScreen(
                 SettingsPages.discord -> DiscordPage(core)
                 SettingsPages.playback -> PlaybackPage(core, onOpen)
                 SettingsPages.soundSync -> SoundSyncPage()
+                SettingsPages.equaliser -> EqualiserPage()
                 SettingsPages.customization -> CustomizationPage(core)
                 SettingsPages.storage -> StoragePage(core, onOpen, onToast)
                 SettingsPages.waiting -> WaitingPage(core, onToast)
@@ -599,6 +603,10 @@ private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
         }
     }
     PlaybackPageRest(core)
+    val equaliser = remember { equaliserView() }
+    SubpageRow("Equaliser", if (equaliser.on) equaliser.presets[equaliser.preset.toInt()] else "Off", icon = Icons.equaliser) {
+        onOpen(SettingsPages.equaliser)
+    }
     SubpageRow("Sound sync", "Lyrics and visuals in step with what you hear", icon = Icons.speakerHigh) {
         onOpen(SettingsPages.soundSync)
     }
@@ -1703,7 +1711,7 @@ private fun ChoiceSetting(
 ) = ChoiceSetting(title, about, choices.names, choices.selected.toInt(), modifier, onPick)
 
 @Composable
-private fun ChoiceSetting(
+internal fun ChoiceSetting(
     title: String,
     about: String,
     options: List<String>,
