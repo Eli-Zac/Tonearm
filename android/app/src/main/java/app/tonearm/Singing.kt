@@ -144,7 +144,7 @@ fun SingingSheet(controller: MediaController) {
                     Tag(badge, Tonearm.text)
                 }
             }
-            Dim(singing.trouble.ifEmpty { "On every song, until you close Tonearm." }, 13.sp, modifier = Modifier.padding(top = 2.dp))
+            if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, modifier = Modifier.padding(top = 2.dp))
             SeekTrack(
                 singing.level,
                 Modifier.padding(top = 12.dp).semantics { contentDescription = "Singing volume" },

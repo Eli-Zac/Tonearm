@@ -136,7 +136,8 @@ fn check_icons(path: &str) {
 
 /// Stops the build when an `Overlay` is missing from `overlay-open` (one
 /// left out could not be scrolled up: the page under it took the scroll),
-/// or leaves the two edges every overlay keeps.
+/// leaves the two edges every overlay keeps, or opens from a button without
+/// growing out of it.
 fn check_overlays(path: &str) {
     let text = std::fs::read_to_string(path).expect("ui/app.slint");
     let start = text.find("property <bool> overlay-open:").expect("ui/app.slint has no overlay-open");
@@ -148,7 +149,11 @@ fn check_overlays(path: &str) {
         .filter(|(_, l)| l.ends_with("Overlay {"))
         .filter_map(|(i, l)| {
             let (condition, _) = l.trim_start().strip_prefix("if ")?.split_once(':')?;
-            (!listed.contains(&condition)).then(|| format!("  line {}: {condition}", i + 1))
+            let open = match condition.strip_suffix("-pop.shown") {
+                Some(name) => format!("root.{name}-open"),
+                None => condition.to_string(),
+            };
+            (!listed.contains(&open.as_str())).then(|| format!("  line {}: {open}", i + 1))
         })
         .collect();
     if !missing.is_empty() {
@@ -172,6 +177,9 @@ fn check_overlays(path: &str) {
         while depth > 0 && j < lines.len() {
             let inner = lines[j].trim_start();
             if depth == 1 {
+                if inner.starts_with("anchored: ") && !line.contains("-pop.shown") {
+                    wrong.push(format!("  ui/app.slint:{}: opens from a button without a Pop to grow out of it by", j + 1));
+                }
                 if inner.starts_with("inset: ") && inner != "inset: 0px;" {
                     wrong.push(format!("  ui/app.slint:{}: an edge of its own ({inner})", j + 1));
                 }

@@ -4318,8 +4318,15 @@ component RaisedCard inherits Rectangle {
 }
 
 // A menu in a PopupWindow: its rows (`MenuRow`) are its children.
+// It grows out of its button, at its top right.
 component MenuCard inherits RaisedCard {
     menu: true;
+    property <float> t: 0;
+    init => { self.t = 1; }
+    animate t { duration: 360ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    transform-scale: 0.08 + 0.92 * self.t;
+    transform-origin: { x: self.width - 18px, y: -18px };
+    opacity: min(1, self.t * 3);
     VerticalLayout {
         padding: Menu.pad;
         spacing: Menu.gap;
@@ -4679,6 +4686,16 @@ component OverlayAction inherits Rectangle {
     }
 }
 
+// How far out of its button an overlay is, 0 to 1. It lives beside the overlay,
+// which stays (`shown`) until it is back in its button, and one closed or
+// opened again on the way turns round from where it is.
+component Pop {
+    in property <bool> open;
+    out property <float> t: root.open ? 1 : 0;
+    animate t { duration: root.open ? 360ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    out property <bool> shown: root.open || root.t > 0;
+}
+
 // A card over the window, framed the same way for every overlay: the page
 // dimmed under it, the card's corners, border and shadow, the title and
 // what it is about on `Edge.overlay-text`, and the content (its children)
@@ -4695,6 +4712,9 @@ component OverlayAction inherits Rectangle {
 // with a line against each.
 // With `through` a click off it closes it and also does what it is on, for a
 // small card open beside what is being used.
+// An anchored one grows out of its button and goes back into it: a `Pop` named
+// after what opens it (`new-pop` for `new-open`) keeps it there meanwhile, and
+// `from-x` and `from-y` are the button's middle.
 // Anchored with no title, about or search it is a menu, on `Menu`'s measures.
 // A list to pick from has its search box and its row for a new one (`search`
 // and `action`) over the scrolling rows too, all on the title's edge.
@@ -4718,6 +4738,16 @@ component Overlay inherits Rectangle {
     in property <length> anchor-x;
     in property <length> anchor-y;
     in property <bool> drop;
+    in property <bool> open: true;
+    in property <float> pop: 1;
+    // For a 36 px button at the anchor.
+    in property <length> from-x: root.drop ? root.anchor-x + 18px : root.anchor-x - 18px;
+    in property <length> from-y: root.drop ? root.anchor-y - 18px : root.anchor-y + 18px;
+    changed open => {
+        if self.open {
+            keys.focus();
+        }
+    }
     in property <length> card-width: 400px;
     // Only rows, hanging from their button: a menu, as the others are.
     property <bool> menu: root.anchored && root.title == "" && root.about == "" && root.search-placeholder == "";
@@ -4756,25 +4786,30 @@ component Overlay inherits Rectangle {
     callback closed();
     // Only a centred dialog dims the page. One anchored to its button
     // leaves it as it is, and a click anywhere off it still closes it.
-    background: root.anchored ? transparent : #00000099;
+    background: root.anchored ? transparent : #000000.with-alpha(0.6 * root.pop);
     property <int> presses: Presses.count;
     changed presses => {
-        if root.through && !root.on-opener
+        if root.open && root.through && !root.on-opener
             && !Pointer.over(card.absolute-position.x, card.absolute-position.y, card.width, card.height) {
             root.closed();
         }
     }
-    if !root.through: TouchArea {
+    if root.open && !root.through: TouchArea {
         clicked => { root.closed(); }
+        pointer-event(event) => {
+            if root.anchored && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.closed();
+            }
+        }
     }
-    FocusScope {
+    keys := FocusScope {
         // Otherwise, once it has lost focus, it takes the next press
         // itself to get it back, and a click off the card never reaches
         // the TouchArea under it: the overlay wouldn't close.
         focus-on-click: false;
         init => { self.focus(); }
         key-pressed(event) => {
-            if event.text == Key.Escape {
+            if root.open && event.text == Key.Escape {
                 root.closed();
                 return accept;
             }
@@ -4782,6 +4817,13 @@ component Overlay inherits Rectangle {
         }
         card := RaisedCard {
             menu: root.menu;
+            property <float> least: root.anchored ? 0.08 : 0.95;
+            transform-scale: self.least + (1 - self.least) * root.pop;
+            transform-origin: {
+                x: root.anchored ? root.from-x - self.x : self.width / 2,
+                y: root.anchored ? root.from-y - self.y : self.height / 2,
+            };
+            opacity: min(1, root.pop * 3);
             width: min(root.card-width, root.width - 48px);
             // As tall as what it holds, but never past the window's edges
             // (24 px clear of each): what doesn't fit scrolls under the
@@ -4794,8 +4836,9 @@ component Overlay inherits Rectangle {
             property <bool> has-footer: root.primary-text != "" || root.secondary-text != "";
             property <length> footer-height: self.has-footer ? 52px : 0px;
             height: min(self.top + (root.body-height > 0px ? root.body-height : content.preferred-height) + self.footer-height + self.bottom-pad, root.max-card-height, root.height - 48px);
+            property <length> clear: root.menu ? 8px : 24px;
             x: !root.anchored ? (root.width - self.width) / 2
-                : max(24px, min(root.width - self.width - 24px, root.drop ? root.anchor-x : root.anchor-x - self.width));
+                : max(self.clear, min(root.width - self.width - self.clear, root.drop ? root.anchor-x : root.anchor-x - self.width));
             y: !root.anchored ? (root.height - self.height) / 2
                 : root.drop ? root.anchor-y + 8px : max(24px, root.anchor-y - self.height - 8px);
             // Placed one under another rather than in a layout, as a layout
@@ -4896,6 +4939,8 @@ component Overlay inherits Rectangle {
                     clicked => { root.primary(); }
                 }
             }
+            // On its way out nothing in it can be clicked.
+            if !root.open: TouchArea { }
         }
     }
 }
@@ -12218,11 +12263,14 @@ export component AppWindow inherits Window {
     property <int> menu-source;
     property <length> menu-y;
     property <length> menu-height: Menu.height(root.menu-entries.length);
+    property <length> menu-from-x;
+    property <length> menu-from-y;
+    in-out property <bool> context-open;
     // Opens the menu again where it last was, with new entries, such as
     // the list of playlists after "Add to playlist".
     public function reopen-menu() {
         if root.menu-entries.length > 0 {
-            context-menu.show();
+            root.context-open = true;
         }
     }
     // A small box over the window that asks for a name, or to confirm.
@@ -12913,7 +12961,7 @@ export component AppWindow inherits Window {
         || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.singing-open;
+        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.singing-open || root.context-open;
     // The fullscreen video's settings menu. It closes with the fullscreen.
     in-out property <bool> video-menu-open;
     changed video-full => {
@@ -13679,7 +13727,10 @@ export component AppWindow inherits Window {
         if root.menu-entries.length > 0 {
             root.menu-x = x;
             root.menu-y = y;
-            context-menu.show();
+            // On the button, or where it was right clicked.
+            root.menu-from-x = Pointer.x;
+            root.menu-from-y = Pointer.y;
+            root.context-open = true;
         }
     }
 
@@ -22031,37 +22082,19 @@ export component AppWindow inherits Window {
         menu(index, x, y) => { root.show-menu(5, index, x, y); }
     }
 
-    // The right click menu, opened at the mouse by show-menu. It keeps to
-    // the window: near the right edge it opens leftward, near the bottom
-    // it opens upward.
-    context-menu := PopupWindow {
-        x: max(8px, min(root.menu-x, root.width - Menu.width - 8px));
-        y: root.menu-y + root.menu-height > root.height - 8px ? max(8px, root.menu-y - root.menu-height) : root.menu-y;
-        width: Menu.width;
-        height: root.menu-height;
-        MenuCard {
-            for entry[i] in root.menu-entries: MenuRow {
-                text: entry.label;
-                icon: entry.icon;
-                chosen: entry.chosen;
-                enabled: !entry.greyed;
-                heading: entry.heading;
-                parted: entry.heading && i > 0;
-                clicked => {
-                    // What a line does happens on the page, which the list
-                    // would otherwise still cover.
-                    if root.menu-source == 5 {
-                        search.close-from-menu();
-                    }
-                    root.menu-picked(i);
-                }
-            }
-        }
-    }
+    save-menu-pop := Pop { open: root.save-menu-open; }
+    nav-menu-pop := Pop { open: root.nav-menu-open; }
+    save-pop := Pop { open: root.save-open; }
+    singing-pop := Pop { open: root.singing-open; }
+    new-pop := Pop { open: root.new-open; }
+    video-menu-pop := Pop { open: root.video-menu-open; }
+    context-pop := Pop { open: root.context-open; }
 
     // A developer's Save menu, hanging under the button's chevron with its
     // right edge on the button's.
-    if root.save-menu-open: Overlay {
+    if save-menu-pop.shown: Overlay {
+        open: root.save-menu-open;
+        pop: save-menu-pop.t;
         width: root.width;
         height: root.height;
         anchored: true;
@@ -22085,7 +22118,9 @@ export component AppWindow inherits Window {
     }
 
     // The top bar's menu, hanging under its button.
-    if root.nav-menu-open: Overlay {
+    if nav-menu-pop.shown: Overlay {
+        open: root.nav-menu-open;
+        pop: nav-menu-pop.t;
         width: root.width;
         height: root.height;
         anchored: true;
@@ -22119,7 +22154,9 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.save-open: Overlay {
+    if save-pop.shown: Overlay {
+        open: root.save-open;
+        pop: save-pop.t;
         width: root.width;
         height: root.height;
         title: "Add to playlist";
@@ -22248,14 +22285,18 @@ export component AppWindow inherits Window {
     }
 
     // How loud the singing is, over its button in the lyrics.
-    if root.singing-open: Overlay {
+    if singing-pop.shown: Overlay {
+        open: root.singing-open;
+        pop: singing-pop.t;
         width: root.width;
         height: root.height;
         title: "Singing volume";
         tag: root.singing-badge;
-        about: root.singing-trouble != "" ? root.singing-trouble : "On every song, until you close Tonearm.";
+        about: root.singing-trouble;
         anchored: true;
         through: true;
+        from-x: root.singing-x + 18px;
+        from-y: root.singing-y + 18px;
         on-opener: Pointer.over(root.singing-x, root.singing-y, 36px, 36px);
         anchor-x: lyrics-view.x + (lyrics-view.width + root.singing-width) / 2;
         anchor-y: root.singing-y;
@@ -22272,7 +22313,9 @@ export component AppWindow inherits Window {
 
     // Library's New, opening over its button as the phone's sheet rises.
     // A greyed choice leaves it open, as on the phone.
-    if root.new-open: Overlay {
+    if new-pop.shown: Overlay {
+        open: root.new-open;
+        pop: new-pop.t;
         width: root.width;
         height: root.height;
         title: "New";
@@ -24032,7 +24075,9 @@ export component AppWindow inherits Window {
             }
         }
         // Last, so it is over everything, and a click off it closes it.
-        if root.video-menu-open: Overlay {
+        if video-menu-pop.shown: Overlay {
+            open: root.video-menu-open;
+            pop: video-menu-pop.t;
             width: parent.width;
             height: parent.height;
             anchored: true;
@@ -24095,6 +24140,40 @@ export component AppWindow inherits Window {
             font-weight: 500;
             horizontal-alignment: center;
             vertical-alignment: center;
+        }
+    }
+
+    // The right click and more menu, opened by show-menu, over everything.
+    // Near the bottom it opens upward.
+    if context-pop.shown: Overlay {
+        open: root.context-open;
+        pop: context-pop.t;
+        width: root.width;
+        height: root.height;
+        anchored: true;
+        drop: true;
+        anchor-x: root.menu-x;
+        anchor-y: (root.menu-y + root.menu-height > root.height - 8px ? max(8px, root.menu-y - root.menu-height) : root.menu-y) - 8px;
+        from-x: root.menu-from-x;
+        from-y: root.menu-from-y;
+        card-width: Menu.width;
+        closed => { root.context-open = false; }
+        for entry[i] in root.menu-entries: MenuRow {
+            text: entry.label;
+            icon: entry.icon;
+            chosen: entry.chosen;
+            enabled: !entry.greyed;
+            heading: entry.heading;
+            parted: entry.heading && i > 0;
+            clicked => {
+                // What a line does happens on the page, which the list
+                // would otherwise still cover.
+                if root.menu-source == 5 {
+                    search.close-from-menu();
+                }
+                root.context-open = false;
+                root.menu-picked(i);
+            }
         }
     }
 }
