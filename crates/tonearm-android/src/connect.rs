@@ -18,7 +18,7 @@ use tonearm_core::connect::HandOff;
 use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
 use tonearm_core::innertube::model::Item;
 use tonearm_core::queue::Added;
-use tonearm_core::{account, settings};
+use tonearm_core::{account, offline, settings};
 
 /// One of the account's other devices in the Devices sheet, or this phone
 /// ("Move playback here") while another device plays.
@@ -122,8 +122,12 @@ pub(crate) fn begin() {
     std::thread::Builder::new()
         .name("connect-phone".into())
         .spawn(move || {
+            let beat = std::thread::current();
+            if let Some(link) = LINK.lock().unwrap().as_ref() {
+                link.on_event(move || beat.unpark());
+            }
             while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::park_timeout(Duration::from_millis(250));
                 let Some(tonearm) = me.upgrade() else { return };
                 tonearm.connect_beat();
             }
@@ -335,6 +339,14 @@ impl Tonearm {
     fn connect_todo(self: &Arc<Self>, todo: Todo) {
         match todo {
             Todo::Command(command) => self.carry_out_command(command),
+            Todo::GetReady(video_id) => {
+                let resolver = self.resolver.clone();
+                std::thread::spawn(move || {
+                    if !offline::has_local(&video_id) {
+                        resolver.prefetch(&video_id);
+                    }
+                });
+            }
             Todo::GiveUp { to_name } => {
                 let state = self.audio.status.state.load(Ordering::SeqCst);
                 let playing = matches!(self.playback().state, PlayState::Playing);

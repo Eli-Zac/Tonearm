@@ -335,12 +335,16 @@ export class ConnectHub extends DurableObject {
     const storage = this.ctx.storage;
     const now = Date.now();
     if (await storage.get("transfer")) return "a move is already under way";
-    if (!this.isOnline(from) || !(await storage.get(`state:${from}`))) return "nothing is playing there";
+    const kept: Kept | undefined = await storage.get(`state:${from}`);
+    if (!this.isOnline(from) || !kept) return "nothing is playing there";
     const target = this.devices().find((d) => d.id === to);
     if (!target || !target.can_play) return "that device can't play";
     if (to === from) return "it is already playing there";
     const transfer: Transfer = { from, to, by, stage: "giving", started: now, deadline: now + TRANSFER_MS };
     await storage.put("transfer", transfer);
+    // The new device gets the song while the old one hands off.
+    const song: unknown = (kept.state as any)?.song?.video_id;
+    if (typeof song === "string" && SONG_ID.test(song)) this.toDevice(to, { type: "get_ready", video_id: song });
     // Gone quiet, as a phone put away does: it can't hand off, so the
     // move takes over from what it last played.
     if (this.quietFor(from, now) > QUIET_MS && (await this.takeOverFromState(transfer, now))) {

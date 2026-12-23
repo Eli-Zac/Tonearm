@@ -9,7 +9,7 @@
 //! plays. Every button sends a command.
 
 use crate::party::Own;
-use crate::{App, ConnectDevice};
+use crate::{on_ui, App, ConnectDevice};
 use serde_json::Value;
 use slint::{ModelRc, TimerMode, VecModel};
 use std::rc::Rc;
@@ -59,6 +59,7 @@ impl App {
         if let Some(here) = self.party.borrow().as_ref() {
             link.set_party(Some(here.ticket()));
         }
+        link.on_event(|| on_ui(|app| app.connect_tick()));
         *self.connect.borrow_mut() = Some(Linked { link, own: None, asked: None, rows: Vec::new() });
         self.ui.set_connect_live(false);
         let weak = Rc::downgrade(self);
@@ -253,6 +254,7 @@ impl App {
     fn connect_todo(self: &Rc<Self>, todo: Todo) {
         match todo {
             Todo::Command(command) => self.carry_out_command(command),
+            Todo::GetReady(video_id) => self.warm_link(video_id),
             Todo::GiveUp { to_name } => {
                 let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
                 let session = self.current_session().unwrap_or_default();

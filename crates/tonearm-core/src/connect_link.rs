@@ -33,6 +33,9 @@ use std::collections::{HashMap, HashSet};
 pub enum Todo {
     /// Another device asks this one, as its own buttons would.
     Command(Command),
+    /// Playback is about to move here: the app gets this song's stream, so
+    /// it has it by the [`Todo::TakeOver`].
+    GetReady(String),
     /// Playback moves to another device: the app pauses and answers with
     /// [`Link::give_up`].
     GiveUp { to_name: String },
@@ -599,6 +602,12 @@ impl Link {
         self.live.send_library(library);
     }
 
+    /// Calls `wake` from another thread when [`Link::events`] has something
+    /// new, for the app to beat then rather than at its next turn.
+    pub fn on_event(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.live.on_event(wake);
+    }
+
     /// See [`Connect::assistant_reply`].
     pub fn assistant_reply(&self, id: &str, reply: Result<(String, Value), String>) {
         self.live.assistant_reply(id, reply);
@@ -779,6 +788,7 @@ impl Link {
                         todo.extend(Command::from_device(&command, &args).map(Todo::Command));
                     }
                 }
+                Event::GetReady { video_id } => todo.push(Todo::GetReady(video_id)),
                 Event::GiveUp { to_name, .. } => todo.push(Todo::GiveUp { to_name }),
                 Event::TakeOver(hand) => todo.push(Todo::TakeOver(hand)),
                 Event::TakeOverCancelled => todo.push(Todo::TakeOverCancelled),

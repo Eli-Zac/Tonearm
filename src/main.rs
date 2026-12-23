@@ -6766,7 +6766,7 @@ impl App {
     /// at once. YouTube's wait on a fresh link counts from when it was
     /// given out, so getting it early hides that wait too. Skips songs
     /// saved on this computer, and gives up when enough are already going.
-    fn warm_link(&self, video_id: String) {
+    pub(crate) fn warm_link(&self, video_id: String) {
         if offline::local_file(&video_id).is_some() {
             return;
         }

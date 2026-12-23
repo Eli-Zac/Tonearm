@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -56,10 +56,28 @@ pub enum Incoming {
     Removed,
 }
 
+type Wake = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
+
+/// Where the connection's thread puts what came in.
+struct Inbox {
+    to: Sender<Incoming>,
+    wake: Wake,
+}
+
+impl Inbox {
+    fn put(&self, incoming: Incoming) {
+        let _ = self.to.send(incoming);
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+}
+
 /// The connection. Dropping it closes it.
 pub struct Socket {
     out: Sender<Value>,
     incoming: Mutex<Receiver<Incoming>>,
+    wake: Wake,
     stop: Arc<AtomicBool>,
     clock: Arc<Timing>,
 }
@@ -82,6 +100,18 @@ const PING_EVERY: Duration = Duration::from_secs(10);
 /// it is taken as dead and opened again: two pings missed, and a little.
 const QUIET_LIMIT: Duration = Duration::from_secs(25);
 const TIME_EVERY_IDLE: Duration = Duration::from_secs(300);
+/// How long a read waits for a message, and so how long one to send can.
+const READ_WAIT: Duration = Duration::from_millis(100);
+/// The same while messages go back and forth, as a move's do, and for how
+/// long after the last of them.
+const READ_WAIT_BUSY: Duration = Duration::from_millis(10);
+const BUSY_FOR: Duration = Duration::from_secs(2);
+
+/// Whether a message is one of an exchange, rather than the news of what
+/// plays that goes on all the time.
+fn is_exchange(message: &Value) -> bool {
+    message["type"] != "state"
+}
 
 impl Socket {
     pub fn open(options: Options) -> Socket {
@@ -89,12 +119,14 @@ impl Socket {
         let (sender, incoming) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let clock = Arc::new(Timing::default());
+        let wake = Wake::default();
+        let inbox = Inbox { to: sender, wake: wake.clone() };
         let (quit, measured) = (stop.clone(), clock.clone());
         thread::Builder::new()
             .name(options.name.into())
-            .spawn(move || run(options, outgoing, sender, quit, measured))
+            .spawn(move || run(options, outgoing, inbox, quit, measured))
             .ok();
-        Socket { out, incoming: Mutex::new(incoming), stop, clock }
+        Socket { out, incoming: Mutex::new(incoming), wake, stop, clock }
     }
 
     /// Whether anything needs the server's clock kept closely now (a song
@@ -120,6 +152,12 @@ impl Socket {
     /// A way to send from another thread, as `send` does.
     pub fn sender(&self) -> Sender<Value> {
         self.out.clone()
+    }
+
+    /// Calls `wake` from the connection's thread whenever something comes
+    /// in, so it needn't wait to be looked for. Only the first is kept.
+    pub fn on_incoming(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.wake.set(Box::new(wake));
     }
 
     /// What came in since the last call.
@@ -229,13 +267,13 @@ struct Kept {
     timing: bool,
 }
 
-fn run(options: Options, outgoing: Receiver<Value>, incoming: Sender<Incoming>, stop: Arc<AtomicBool>, clock: Arc<Timing>) {
+fn run(options: Options, outgoing: Receiver<Value>, incoming: Inbox, stop: Arc<AtomicBool>, clock: Arc<Timing>) {
     let mut wait = Duration::from_secs(1);
     let mut kept = Kept { resend: Vec::new(), timing: true };
     let mut first = true;
     while !stop.load(Ordering::Relaxed) {
         if !first {
-            let _ = incoming.send(Incoming::Reconnecting);
+            incoming.put(Incoming::Reconnecting);
         }
         first = false;
         let started = Instant::now();
@@ -257,11 +295,19 @@ fn run(options: Options, outgoing: Receiver<Value>, incoming: Sender<Incoming>, 
     }
 }
 
+/// Reads wait only briefly for a while, so what is sent next goes at once.
+fn keep_busy(socket: &tungstenite::WebSocket<Stream>, until: &mut Option<Instant>) {
+    if until.is_none() {
+        let _ = socket.get_ref().tcp().set_read_timeout(Some(READ_WAIT_BUSY));
+    }
+    *until = Some(Instant::now() + BUSY_FOR);
+}
+
 /// One connection, until it drops or is over.
 fn connection(
     options: &Options,
     outgoing: &Receiver<Value>,
-    incoming: &Sender<Incoming>,
+    incoming: &Inbox,
     stop: &AtomicBool,
     kept: &mut Kept,
     clock: &Timing,
@@ -316,7 +362,7 @@ fn connection(
             let status = response.status().as_u16();
             // Not ours any more, or gone: no point trying again.
             if matches!(status, 401 | 404) {
-                let _ = incoming.send(Incoming::Refused(status));
+                incoming.put(Incoming::Refused(status));
                 return Stop::Done;
             }
             return Stop::Retry(format!("the server answered {status}"));
@@ -324,7 +370,8 @@ fn connection(
         Err(e) => return Stop::Retry(e.to_string()),
     };
     // Short reads from here, so sending isn't held up waiting for messages.
-    let _ = socket.get_ref().tcp().set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = socket.get_ref().tcp().set_read_timeout(Some(READ_WAIT));
+    let mut busy_until: Option<Instant> = None;
 
     let send = |socket: &mut tungstenite::WebSocket<Stream>, message: &Value| {
         socket.send(tungstenite::Message::text(message.to_string())).map_err(|e| e.to_string())
@@ -364,6 +411,9 @@ fn connection(
                     if let Err(e) = send(&mut socket, &message) {
                         return Stop::Retry(e);
                     }
+                    if is_exchange(&message) {
+                        keep_busy(&socket, &mut busy_until);
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -400,6 +450,10 @@ fn connection(
                 }
             }
         }
+        if busy_until.is_some_and(|until| Instant::now() > until) {
+            busy_until = None;
+            let _ = socket.get_ref().tcp().set_read_timeout(Some(READ_WAIT));
+        }
         let read = socket.read();
         if read.is_ok() {
             heard = Instant::now();
@@ -426,15 +480,18 @@ fn connection(
                     kept.timing = false;
                     continue;
                 }
+                if is_exchange(&v) {
+                    keep_busy(&socket, &mut busy_until);
+                }
                 let over = v["type"].as_str().is_some_and(|t| options.ends.contains(&t));
-                let _ = incoming.send(Incoming::Message(v));
+                incoming.put(Incoming::Message(v));
                 if over {
                     return Stop::Done;
                 }
             }
             Ok(tungstenite::Message::Close(frame)) => {
                 if frame.as_ref().is_some_and(|f| u16::from(f.code) == 4001) {
-                    let _ = incoming.send(Incoming::Removed);
+                    incoming.put(Incoming::Removed);
                     return Stop::Done;
                 }
                 return Stop::Retry("closed".into());

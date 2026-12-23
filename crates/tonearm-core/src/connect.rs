@@ -86,6 +86,8 @@ pub enum Event {
     /// 1), "shuffle" (`on`), "repeat" (`mode`), "play_item" (`item`) or
     /// "add" (`item`, `next`).
     Command { from: String, from_name: String, command: String, args: Value },
+    /// Playback is about to move here: this song will be wanted.
+    GetReady { video_id: String },
     /// Playback is moving to another device: pause, and answer with
     /// [`Connect::hand_off`].
     GiveUp { to: String, to_name: String },
@@ -214,6 +216,7 @@ fn event(v: &Value) -> Option<Event> {
             command: text(v, "command"),
             args: v["args"].clone(),
         },
+        "get_ready" => Event::GetReady { video_id: v["video_id"].as_str()?.to_string() },
         "give_up" => Event::GiveUp { to: text(v, "to"), to_name: text(v, "to_name") },
         "take_over" => Event::TakeOver(HandOff {
             from: text(v, "from"),
@@ -376,6 +379,11 @@ impl Connect {
             message["at_srv"] = json!(now);
         }
         self.socket.send(message);
+    }
+
+    /// See [`Socket::on_incoming`].
+    pub fn on_event(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.socket.on_incoming(wake);
     }
 
     /// Events since the last call.
