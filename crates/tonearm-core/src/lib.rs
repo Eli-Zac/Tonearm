@@ -26,6 +26,7 @@ pub mod decode;
 pub mod dj;
 pub mod dj_cover;
 pub mod dj_scenes;
+pub mod equaliser;
 pub mod explore;
 pub mod friends;
 pub mod fix_check;

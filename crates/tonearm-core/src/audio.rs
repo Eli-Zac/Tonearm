@@ -548,6 +548,8 @@ struct Mixer {
     /// Pause, play, a skip and a seek fade, so none of them clicks. Kept
     /// here so a move to another output carries on from it.
     fader: Fader,
+    /// Only the handoff that pulls ever takes the lock.
+    equaliser: Mutex<crate::equaliser::Equaliser>,
 }
 
 /// Whether the sound is faded in (heard) or out (silent), how long the
@@ -683,6 +685,7 @@ impl Iterator for Handoff {
                     self.pulled = Some(done);
                 }
             }
+            self.mixer.equaliser.lock().unwrap_or_else(|e| e.into_inner()).shape(&mut chunk, self.rate);
             self.mixer.fader.shape(&mut chunk, self.rate);
             self.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
             self.mixer.pulling.store(false, Ordering::Relaxed);
@@ -1269,6 +1272,7 @@ fn start(
         pulled_ms: AtomicU64::new(clock_ms()),
         pulling: AtomicBool::new(false),
         fader: Fader::new(if fade_in { 0.0 } else { 1.0 }),
+        equaliser: Mutex::default(),
     });
     let out = Out::attach(&mixer, rate, target, volume, false)?;
     Ok(Playing {
