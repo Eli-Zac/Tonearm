@@ -24,10 +24,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 /// The web player's queries: your library's playlists, a playlist's
-/// songs, and Liked Songs.
+/// songs, Liked Songs, an artist and an album.
 const LIBRARY: (&str, &str) = ("libraryV3", "973e511ca44261fda7eebac8b653155e7caee3675abb4fb110cc1b8c78b091c3");
 const PLAYLIST: (&str, &str) = ("fetchPlaylist", "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763");
 const LIKED_SONGS: (&str, &str) = ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240");
+const ARTIST: (&str, &str) = ("queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7");
+const ALBUM: (&str, &str) = ("getAlbum", "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f");
 /// Spotify's own Liked Songs picture, the purple heart.
 pub const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
 /// A request to Spotify's servers made as its web player makes it, signed
@@ -1020,6 +1022,8 @@ pub struct Credit {
     pub name: String,
     /// "Main Artist", "Producer", "Composer", in Spotify's order.
     pub roles: Vec<String>,
+    /// Their Spotify page, which `page` opens.
+    pub page: Option<String>,
 }
 
 const CREDITS_SERVICE: &str = "https://spclient.wg.spotify.com/track-credits-view/v0/experimental";
@@ -1085,7 +1089,8 @@ fn credits_of(root: &Value) -> Vec<Credit> {
                 let at = match people.iter().position(|(_, k, _)| *k == key) {
                     Some(at) => at,
                     None => {
-                        people.push((weight, key, Credit { name, ..Credit::default() }));
+                        let page = key.starts_with(ARTIST_PAGE).then(|| key.clone());
+                        people.push((weight, key, Credit { name, page, ..Credit::default() }));
                         people.len() - 1
                     }
                 };
@@ -1346,8 +1351,133 @@ pub fn is_playlist(id: &str) -> bool {
     id == LIKED || id.starts_with(&format!("{PREFIX}playlist:"))
 }
 
-/// A Spotify page by its browse id: your library as a grid, or a
-/// playlist or Liked Songs with its songs. Songs matched before come back
+/// How the browse ids of an artist's and an album's page start: Spotify's
+/// own names for them.
+pub const ARTIST_PAGE: &str = "spotify:artist:";
+pub const ALBUM_PAGE: &str = "spotify:album:";
+
+/// An artist's page: their popular songs, albums and singles, with the songs
+/// for matching. An error for one Spotify has no music by, as many a writer
+/// is only a name there.
+fn artist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Track>), String> {
+    static ARTISTS: crate::kept::Kept<(Page, Vec<Track>)> = crate::kept::Kept::new(10);
+    let mut problem = String::new();
+    let read = || {
+        let token = crate::spotify_token::web_token(http, cookie)?;
+        artist_of(&query(http, &token, ARTIST, json!({ "uri": id, "locale": "", "preReleaseV2": false }))?)
+    };
+    let found = ARTISTS.get_or(id, || read().map_err(|e| problem = e).ok());
+    let (mut page, tracks) = found.ok_or(problem)?;
+    match_known(&mut page, &tracks);
+    Ok((page, tracks))
+}
+
+fn artist_of(root: &Value) -> Result<(Page, Vec<Track>), String> {
+    let artist = root.pointer("/data/artistUnion").unwrap_or(&Value::Null);
+    let list = |at: &str| artist.pointer(at).and_then(Value::as_array).into_iter().flatten();
+    let name = text(artist, "/profile/name");
+    let tracks: Vec<Track> =
+        list("/discography/topTracks/items").filter_map(|i| track_of(i.get("track")?, &text(i, "/track/uri"))).collect();
+    let releases = |title: &str, at: &str| Shelf {
+        title: title.into(),
+        carousel: true,
+        items: list(at).filter_map(|i| release(i.pointer("/releases/items/0")?)).collect(),
+        ..Shelf::default()
+    };
+    let popular = Shelf { title: "Popular".into(), items: tracks.iter().map(|t| song_item(t, None)).collect(), ..Shelf::default() };
+    let shelves: Vec<Shelf> = [
+        popular,
+        releases("Albums", "/discography/albums/items"),
+        releases("Singles and EPs", "/discography/singles/items"),
+        releases("Appears on", "/relatedContent/appearsOn/items"),
+    ]
+    .into_iter()
+    .filter(|shelf| !shelf.items.is_empty())
+    .collect();
+    if shelves.is_empty() {
+        return Err(if name.is_empty() { "Spotify has no page for them".into() } else { format!("Spotify has no music by {name}") });
+    }
+    let listeners = match artist.pointer("/stats/monthlyListeners").and_then(Value::as_u64) {
+        Some(1) => "1 monthly listener on Spotify".into(),
+        Some(n) => format!("{} monthly listeners on Spotify", crate::lastfm_stats::thousands(n)),
+        None => String::new(),
+    };
+    // Without a photo of them, the cover of their first song.
+    let photo = source(artist.pointer("/visuals/avatarImage/sources"), 640);
+    let cover = || shelves[0].items[0].thumb.clone();
+    let header = Header {
+        kind: PageKind::Artist,
+        label: "Artist".into(),
+        title: name.clone(),
+        meta: listeners,
+        about: html_text(&text(artist, "/profile/biography/text")),
+        thumb: if photo.is_empty() { cover() } else { photo },
+        ..Header::default()
+    };
+    Ok((Page { title: name, shelves, header: Some(header), ..Page::default() }, tracks))
+}
+
+/// An album or single on an artist's page, as a card.
+fn release(data: &Value) -> Option<Item> {
+    let id = data.get("uri").and_then(Value::as_str).filter(|uri| uri.starts_with(ALBUM_PAGE))?;
+    let year = data.pointer("/date/year").and_then(Value::as_u64).map(|year| format!(" • {year}")).unwrap_or_default();
+    let subtitle = format!("{}{year}", release_kind(data));
+    Some(card(id, &text(data, "/name"), subtitle, &source(data.pointer("/coverArt/sources"), 300)))
+}
+
+/// "Album", "Single" or "EP".
+fn release_kind(data: &Value) -> &'static str {
+    match data.get("type").and_then(Value::as_str) {
+        Some("SINGLE") => "Single",
+        Some("EP") => "EP",
+        _ => "Album",
+    }
+}
+
+/// An album with its songs.
+fn album(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Track>), String> {
+    let token = crate::spotify_token::web_token(http, cookie)?;
+    let mut header = Header::default();
+    let mut tracks = Vec::new();
+    paged(
+        http,
+        &token,
+        ALBUM,
+        50,
+        json!({ "uri": id, "locale": "" }),
+        "/data/albumUnion/tracksV2",
+        |root| header = album_header(root),
+        |_, item| tracks.extend(item.get("track").and_then(|t| track_of(t, &text(t, "/uri")))),
+    )?;
+    header.meta = [header.meta, meta(&tracks)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" • ");
+    // Its songs name neither the album nor its cover.
+    for track in &mut tracks {
+        track.album = header.title.clone();
+        track.thumb = header.thumb.clone();
+    }
+    let items = tracks.iter().map(|t| song_item(t, known(t).flatten().as_ref())).collect();
+    let shelves = vec![Shelf { items, ..Shelf::default() }];
+    Ok((Page { title: header.title.clone(), shelves, header: Some(header), ..Page::default() }, tracks))
+}
+
+fn album_header(root: &Value) -> Header {
+    let album = root.pointer("/data/albumUnion").unwrap_or(&Value::Null);
+    let artists = album.pointer("/artists/items").and_then(Value::as_array).cloned().unwrap_or_default();
+    Header {
+        kind: if release_kind(album) == "Album" { PageKind::Album } else { PageKind::Single },
+        label: release_kind(album).into(),
+        title: text(album, "/name"),
+        byline: artists.iter().map(|a| text(a, "/profile/name")).collect::<Vec<_>>().join(", "),
+        byline_browse_id: artists.first().map(|a| text(a, "/uri")).filter(|uri| uri.starts_with(ARTIST_PAGE)),
+        // The year.
+        meta: text(album, "/date/isoString").chars().take(4).collect(),
+        thumb: source(album.pointer("/coverArt/sources"), 640),
+        ..Header::default()
+    }
+}
+
+/// A Spotify page by its browse id: your library as a grid, an artist, or
+/// an album, a playlist or Liked Songs with its songs. Songs matched before come back
 /// ready to play; the tracks go back too, for matching the rest.
 pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Track>), String> {
     if cookie.is_empty() {
@@ -1365,6 +1495,12 @@ pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Tra
             ..Page::default()
         };
         return Ok((page, Vec::new()));
+    }
+    if id.starts_with(ARTIST_PAGE) {
+        return artist(http, cookie, id);
+    }
+    if id.starts_with(ALBUM_PAGE) {
+        return album(http, cookie, id);
     }
     let (list, tracks) = load(http, cookie, id)?;
     // Your own playlist takes the same edits as one on YouTube Music, which
@@ -2069,6 +2205,54 @@ pub fn forget_copy(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_artist_page_has_their_songs_and_releases_and_none_is_an_error() {
+        let release = |id: &str, kind: &str| json!({ "releases": { "items": [{
+            "uri": format!("spotify:album:{id}"), "name": id, "type": kind, "date": { "year": 2020 }
+        }] } });
+        let root = json!({ "data": { "artistUnion": {
+            "profile": { "name": "Elliott Kozel" },
+            "stats": { "monthlyListeners": 12345 },
+            "discography": {
+                "topTracks": { "items": [{ "track": { "uri": "spotify:track:t1", "name": "Song", "artists": { "items": [{ "profile": { "name": "Elliott Kozel" } }] }, "duration": { "totalMilliseconds": 60000 } } }] },
+                "albums": { "items": [release("a1", "ALBUM")] },
+                "singles": { "items": [release("s1", "EP")] },
+            },
+        } } });
+        let (page, tracks) = artist_of(&root).unwrap();
+        assert_eq!(page.shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Popular", "Albums", "Singles and EPs"]);
+        assert_eq!((tracks.len(), tracks[0].id.as_str()), (1, "t1"));
+        let single = &page.shelves[2].items[0];
+        assert_eq!((single.browse_id.as_deref(), single.subtitle.as_str()), (Some("spotify:album:s1"), "EP • 2020"));
+        assert_eq!(page.header.unwrap().meta, "12,345 monthly listeners on Spotify");
+
+        let nobody = json!({ "data": { "artistUnion": { "profile": { "name": "Stint" } } } });
+        assert_eq!(artist_of(&nobody).unwrap_err(), "Spotify has no music by Stint");
+    }
+
+    /// Reads an artist's page and their first album from Spotify, signed in
+    /// as this device is: `SPOTIFY_ARTIST=<id> cargo test -p tonearm-core
+    /// --lib live_artist_page -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_artist_page() {
+        let (http, cookie) = session().expect("Spotify connected");
+        let id = std::env::var("SPOTIFY_ARTIST").expect("SPOTIFY_ARTIST is an artist's id");
+        let show = |id: &str| {
+            let (page, tracks) = page(&http, &cookie, id).unwrap();
+            let header = page.header.unwrap();
+            println!("{} | {} | {} | {}, {} songs", header.label, header.title, header.byline, header.meta, tracks.len());
+            for shelf in &page.shelves {
+                println!("  {} ({})", shelf.title, shelf.items.len());
+                shelf.items.iter().take(3).for_each(|i| println!("    {} | {} | {}", i.title, i.subtitle, i.duration));
+            }
+            page.shelves.iter().flat_map(|s| &s.items).find_map(|i| i.browse_id.clone())
+        };
+        if let Some(album) = show(&format!("{ARTIST_PAGE}{id}")) {
+            show(&album);
+        }
+    }
 
     #[test]
     fn a_video_is_measured_by_its_own_length_not_its_subtitle() {

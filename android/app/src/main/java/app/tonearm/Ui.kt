@@ -2941,7 +2941,7 @@ private fun PageViewBody(
             // only the user's own.
             // A Spotify playlist mixes too: its mix mode is kept under its
             // page id ("spotify:..."), as a YouTube Music one's under its id.
-            val spotifyPage = pageId?.takeIf { it.startsWith("spotify:") && header != null }
+            val spotifyPage = pageId?.takeIf { it.startsWith("spotify:") && header != null && header.label != "Artist" }
             val mixId = playlistId ?: spotifyPage
             val canMix = (header?.canMix == true || spotifyPage != null) && mixId != null
             // Tonearm Mixes always mix.
@@ -2951,7 +2951,7 @@ private fun PageViewBody(
             val sourcePlaylist = playlistId?.takeIf { header.label == "Playlist" || mixLocked }
             // Sorted, a Spotify playlist's songs play as they are shown too.
             val sortedPlaylist = sourcePlaylist ?: spotifyPage.takeIf { sortPick != 0 }
-            val spotifySongs = if (spotifyPage != null) shown.shelves.getOrNull(tracks)?.items.orEmpty() else emptyList()
+            val spotifySongs = if (pageId?.startsWith("spotify:") == true) shown.shelves.getOrNull(tracks)?.items.orEmpty() else emptyList()
             // The user's own playlist, on YouTube Music or Spotify: songs can come out.
             val canRemove = header?.editable == true && playlistId != null
             var removing by remember(key) { mutableStateOf<Item?>(null) }
@@ -3094,15 +3094,15 @@ private fun PageViewBody(
                     if (matches != null) {
                         seen = matches.done
                         page = page?.let { p ->
-                            p.copy(shelves = p.shelves.take(1).map { it.copy(items = matches.items) })
+                            p.copy(shelves = p.shelves.mapIndexed { i, shelf -> if (i == 0) shelf.copy(items = matches.items) else shelf })
                         }
                         if (matches.left > 0u) searched = true
                         else {
                             val missing = matches.missing.toInt()
                             if (searched && missing > 0) {
                                 actions.notify(
-                                    if (missing == 1) "1 song from this playlist isn't on YouTube Music"
-                                    else "$missing songs from this playlist aren't on YouTube Music"
+                                    if (missing == 1) "1 song here isn't on YouTube Music"
+                                    else "$missing songs here aren't on YouTube Music"
                                 )
                             }
                             break
@@ -3342,7 +3342,7 @@ private fun PageViewBody(
                     // Only its own order has transitions, as on the desktop.
                     shelf(it, actions, mixing == true && sortPick == 0, mixRows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
                         onRemove = if (canRemove) ({ removing = it }) else null,
-                        artist = shown.header?.label == "Artist", wrap = wrap)
+                        artist = shown.header?.label == "Artist" && spotifyId == null, wrap = wrap)
                 }
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.

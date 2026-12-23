@@ -589,6 +589,13 @@ impl Tonearm {
             .map(|(name, id)| AlbumRef { name, id })
     }
 
+    /// The page behind a link to a person known only by name, as a song's
+    /// credits have them; any other link is a page's own already.
+    pub fn person_page(&self, link: String) -> Result<String, TonearmError> {
+        let http = innertube::agent(Duration::from_secs(20));
+        Ok(tonearm_core::now_panel::person_page(&self.client, &http, &self.spotify_cookie(), &link)?)
+    }
+
     /// Any page by its browse id: an album, artist, playlist, a mood.
     pub fn browse(&self, id: String, params: Option<String>) -> Result<Page, TonearmError> {
         if id.starts_with(tonearm_core::spotify::PREFIX) {
@@ -598,12 +605,6 @@ impl Tonearm {
         if tonearm_core::dj::is_dj(&id) {
             return Ok(pages::page(&tonearm_core::dj::page(&id)?));
         }
-        // An artist known only by name, as a song's credits have them.
-        let id = match id.strip_prefix(tonearm_core::now_panel::BY_NAME) {
-            Some(name) => tonearm_core::youtube_songs::artist_named(&self.client, name)
-                .ok_or_else(|| format!("Couldn't find {name} on YouTube Music"))?,
-            None => id,
-        };
         // With an artist's next release, and its own page.
         let page = tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?;
         // What Quick access and the history kept of this page takes its
@@ -753,7 +754,7 @@ impl Tonearm {
         if item.video_id.is_some() {
             return self.play_radio(item);
         }
-        if let Some(id) = item.browse_id.clone().filter(|id| tonearm_core::spotify::is_playlist(id)) {
+        if let Some(id) = item.browse_id.clone().filter(|id| id.starts_with(tonearm_core::spotify::PREFIX)) {
             self.spotify_page(&id)?;
             return self.spotify_play(id, None, false);
         }

@@ -2010,8 +2010,8 @@ impl App {
                 self.show(generation, tonearm_core::dj::page(id));
                 return;
             }
-            if let Some(name) = id.strip_prefix(detail::BY_NAME) {
-                self.open_artist_named(generation, name.to_string());
+            if id.starts_with(detail::BY_NAME) {
+                self.open_artist_named(generation, id.clone());
                 return;
             }
             // The user's liked songs by one artist, from Liked Music as read.
@@ -2383,8 +2383,8 @@ impl App {
         }
         if last && open && unmatched > 0 {
             self.toast(match unmatched {
-                1 => "1 song from this playlist isn't on YouTube Music".to_string(),
-                n => format!("{n} songs from this playlist aren't on YouTube Music"),
+                1 => "1 song here isn't on YouTube Music".to_string(),
+                n => format!("{n} songs here aren't on YouTube Music"),
             });
         }
     }

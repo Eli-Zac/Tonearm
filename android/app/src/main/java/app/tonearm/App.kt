@@ -1848,20 +1848,27 @@ fun CrossMark(modifier: Modifier, color: Color) {
 
 // ------------------------------------------------------------------ pages
 
-/** An album, artist or playlist, with a back arrow over it. */
+/** How a link to a person known only by name starts: `core.personPage`
+ *  finds their page. */
+private const val PERSON = "artist-named:"
+
 /** The skeleton that fits a page, from what its id says it is. */
 private fun skeletonOf(id: String) = when {
-    id.startsWith("UC") || id.startsWith("MPLAUC") -> PageSkeleton.Artist
-    id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") || id.startsWith("upcoming:") -> PageSkeleton.Detail
+    id.startsWith("UC") || id.startsWith("MPLAUC") || id.startsWith(PERSON) || id.startsWith("spotify:artist:") -> PageSkeleton.Artist
+    id.startsWith("spotify:album:") || id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") || id.startsWith("upcoming:") -> PageSkeleton.Detail
     id.startsWith("spotify:") -> PageSkeleton.Spotify
     else -> PageSkeleton.Shelves
 }
 
+/** An album, artist or playlist, with a back arrow over it. */
 @Composable
 fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, onBack: () -> Unit) {
     // An artist's whole list of top songs: its rows leave the artist out, as
     // the Popular songs they came from do.
     val songLine: ((Item) -> String)? = if (route.title == POPULAR_TITLE) ({ it.popularLine() }) else null
+    val pageId by produceState(route.id.takeUnless { it.startsWith(PERSON) }, route.id) {
+        if (value == null) value = withContext(Dispatchers.IO) { runCatching { core.personPage(route.id) }.getOrNull() }
+    }
     CompositionLocalProvider(LocalSongLine provides songLine) {
         PageView(
             // A library page loads again when something is saved or followed.
@@ -1872,10 +1879,10 @@ fun PageScreen(route: Route, core: Core, actions: Actions, libraryEpoch: Int, on
                 else -> route
             },
             underStatusBar = true,
-            load = { withContext(Dispatchers.IO) { core.browse(route.id, route.params) } },
+            load = { withContext(Dispatchers.IO) { core.browse(core.personPage(route.id), route.params) } },
             more = { token -> withContext(Dispatchers.IO) { core.more(token) } },
             actions = actions,
-            pageId = route.id,
+            pageId = pageId,
             pageParams = route.params,
             // What kind of page it is shows in its id, so the skeleton fits
             // before anything has loaded; the rest keep their title up.

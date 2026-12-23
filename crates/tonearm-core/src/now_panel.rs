@@ -13,8 +13,36 @@ use crate::youtube_songs;
 pub const CREDITS_SHOWN: usize = 3;
 
 /// A link to an artist YouTube Music gave no page for, found by name when
-/// opened.
+/// opened with [`person_page`]. Their Spotify page, where it is known,
+/// follows the name on a line of its own.
 pub const BY_NAME: &str = "artist-named:";
+
+fn person_link(name: &str, spotify: Option<&str>) -> String {
+    match spotify {
+        Some(page) => format!("{BY_NAME}{name}\n{page}"),
+        None => format!("{BY_NAME}{name}"),
+    }
+}
+
+/// The name in a [`BY_NAME`] link and the Spotify page after it. None for
+/// any other link.
+pub fn named(link: &str) -> Option<(&str, Option<&str>)> {
+    let rest = link.strip_prefix(BY_NAME)?;
+    Some(rest.split_once('\n').map_or((rest, None), |(name, page)| (name, Some(page))))
+}
+
+/// The page a person's link opens: the artist YouTube Music has by that
+/// name, else their Spotify page if there is music on it. Blocks.
+pub fn person_page(client: &Client, http: &ureq::Agent, cookie: &str, link: &str) -> Result<String, String> {
+    let Some((name, spotify_page)) = named(link) else { return Ok(link.to_string()) };
+    if let Some(id) = youtube_songs::artist_named(client, name) {
+        return Ok(id);
+    }
+    match spotify_page.filter(|_| !cookie.is_empty()) {
+        Some(page) => spotify::page(http, cookie, page).map(|_| page.to_string()),
+        None => Err(format!("Couldn't find {name} on YouTube Music")),
+    }
+}
 
 /// A song's first artist, as their page's header has them.
 #[derive(Clone)]
@@ -39,7 +67,7 @@ pub struct CreditLine {
     pub names: String,
     /// A person, on a row of their own that opens `link`.
     pub person: bool,
-    /// Their page, or [`BY_NAME`] and their name.
+    /// Their page, or a [`BY_NAME`] link.
     pub link: String,
     /// Names where the credits came from, under the rest.
     pub foot: bool,
@@ -56,7 +84,7 @@ impl Credits {
                     role: person.roles.join(" • "),
                     names: person.name.clone(),
                     person: true,
-                    link: page_of(song, &person.name).unwrap_or_else(|| format!("{BY_NAME}{}", person.name)),
+                    link: page_of(song, &person.name).unwrap_or_else(|| person_link(&person.name, person.page.as_deref())),
                     foot: false,
                 })
                 .collect(),
@@ -197,10 +225,11 @@ mod tests {
     #[test]
     fn a_credit_opens_the_page_the_song_links_or_finds_one_by_name() {
         let item = song(&[("Wisp", Some("UC-panel"))]);
-        let person = |name: &str, roles: &[&str]| Credit { name: name.into(), roles: roles.iter().map(|r| r.to_string()).collect() };
+        let person = |name: &str, roles: &[&str]| Credit { name: name.into(), roles: roles.iter().map(|r| r.to_string()).collect(), page: Some("spotify:artist:1".into()) };
         let people = Credits::People(vec![person("wisp", &["Main Artist", "Composer"]), person("Elliott Kozel", &["Producer"])]).lines(&item);
         assert_eq!((people[0].role.as_str(), people[0].link.as_str()), ("Main Artist • Composer", "UC-panel"));
-        assert_eq!(people[1].link, "artist-named:Elliott Kozel");
+        assert_eq!(named(&people[1].link), Some(("Elliott Kozel", Some("spotify:artist:1"))));
+        assert_eq!((named("artist-named:Wisp"), named("UC-panel")), (Some(("Wisp", None)), None));
         let text = Credits::Lines(vec![("Performed by".into(), "Wisp".into()), ("Music metadata provided by".into(), "Interscope".into())]).lines(&item);
         assert!(!text[0].foot && !text[0].person && text[1].foot);
     }
