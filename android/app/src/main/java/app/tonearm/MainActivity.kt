@@ -105,10 +105,6 @@ class MainActivity : ComponentActivity() {
         joinParty(intent)
     }
 
-    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        return TapOff.takes(event) || super.dispatchTouchEvent(event)
-    }
-
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         joinParty(intent)

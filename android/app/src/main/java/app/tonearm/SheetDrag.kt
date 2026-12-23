@@ -50,9 +50,10 @@ import kotlinx.coroutines.launch
  */
 /** A sheet over the whole app, as every one of App's sheets is: the
  *  screen dimmed behind (a tap there, or Back, closes it), the sheet rising
- *  from the bottom, and dragged down to close (`DragToClose`). */
+ *  from the bottom, and dragged down to close (`DragToClose`). Not `dim`, the
+ *  screen stays as it is, for a sheet that changes what is on it. */
 @Composable
-fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
+fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, dim: Boolean = true, content: @Composable () -> Unit) {
     // How far off the bottom it is, 1 all the way. Read only while drawing,
     // it moves by parts of a pixel: slid in layout, it went in whole pixels
     // and juddered as it slowed to a stop.
@@ -71,7 +72,7 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { alpha = 1f - off.value }
-            .background(androidx.compose.ui.graphics.Color(0x99000000))
+            .background(if (dim) androidx.compose.ui.graphics.Color(0x99000000) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null,

@@ -10956,6 +10956,10 @@ translate: Cell::new(load_translate()),
     }
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
     app.ui.on_singing_moved(tonearm_core::karaoke::set_level);
+    on!(on_singing_toggled, |app| {
+        tonearm_core::karaoke::toggle();
+        app.ui.set_singing(tonearm_core::karaoke::level());
+    });
     on!(on_equaliser_switched, |app, on| app.equaliser_switched(on));
     on!(on_equaliser_picked, |app, preset| app.equaliser_picked(preset));
     on!(on_equaliser_moved, |app, band, at| app.equaliser_moved(band, at));

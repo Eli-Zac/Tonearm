@@ -2425,6 +2425,9 @@ component IconButton inherits Rectangle {
     in property <string> tip;
     // Off: greyed out, and takes no clicks.
     in property <bool> enabled: true;
+    // The left button going down on it, before `clicked`.
+    callback pressed();
+    callback right-clicked();
     // The icon turned half round: the back arrow pointing forward. The
     // icon font is cut down to the icons used, and has no right arrow.
     in property <bool> turned;
@@ -2511,6 +2514,15 @@ component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? (Scroll.active ? default : pointer) : default;
         clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                if event.button == PointerEventButton.left {
+                    root.pressed();
+                } else if event.button == PointerEventButton.right {
+                    root.right-clicked();
+                }
+            }
+        }
     }
 }
 
@@ -2529,142 +2541,6 @@ component Tag inherits Rectangle {
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
-    }
-}
-
-// An IconButton that stretches up into a tall slider, for what is turned down
-// now and then: press and drag it in one go, or click it open. It fills from
-// the bottom, where its icon stays, and folds away once left alone or
-// clicked off. It grows upwards: place it by its foot.
-component LevelButton inherits Rectangle {
-    in property <float> value: 1;
-    in property <string> icon;
-    // A small glyph at the icon's top left, saying more of what it is for.
-    in property <string> mark;
-    in property <string> tip;
-    // Said beside it while it is open. Empty for nothing.
-    in property <string> note;
-    // A tag under it while it is open, its mark filled in as long as there is
-    // one. Empty for none.
-    in property <string> badge;
-    callback picked(float);
-    property <bool> open;
-    property <int> presses: Presses.count;
-    changed presses => {
-        if !touch.has-hover {
-            root.open = false;
-        }
-    }
-    property <length> side: 36px;
-    property <IconTone> tone: root.open && root.value * root.tall > root.side / 2 ? IconTone.dark : root.value < 1 ? IconTone.on : root.open || root.hovered ? IconTone.strong : IconTone.idle;
-    property <length> tall: 200px;
-    property <bool> hovered: touch.has-hover && !Scroll.active;
-    property <float> t: root.open ? 1 : 0;
-    animate t { duration: 320ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
-    width: root.side;
-    height: root.side + (root.tall - root.side) * root.t;
-    // The press: the value it began at, and whether it has moved it.
-    property <float> from;
-    property <bool> dragged;
-    Rectangle {
-        border-radius: root.side / 4;
-        clip: true;
-        Rectangle {
-            background: Theme.raised;
-            opacity: root.t;
-        }
-        Rectangle {
-            background: touch.pressed ? #ffffff24 : root.hovered ? Theme.hover : transparent;
-            animate background { duration: Fade.hover; }
-        }
-        Rectangle {
-            x: 0;
-            y: parent.height - self.height;
-            height: parent.height * root.value;
-            background: Theme.text;
-            opacity: root.t;
-        }
-        Icon {
-            x: 1px;
-            y: parent.height - self.height + 1px;
-            width: root.side;
-            height: root.side;
-            text: root.icon;
-            tone: root.tone;
-        }
-        ArtGlyph {
-            x: 11px - self.width / 2;
-            y: parent.height - root.side + 11px - self.height / 2;
-            text: root.mark;
-            box: 28px;
-            fill: root.badge != "";
-            tone: root.tone;
-        }
-    }
-    if root.badge != "" && root.t > 0: Tag {
-        x: parent.width - self.width;
-        y: parent.height + 4px;
-        text: root.badge;
-        fill: Theme.text;
-        opacity: root.t;
-    }
-    if root.note != "" && root.t > 0: Rectangle {
-        x: -self.width - 8px;
-        y: parent.height - self.height;
-        width: 220px;
-        height: note-text.preferred-height + 20px;
-        border-radius: Theme.radius;
-        background: Theme.raised;
-        opacity: root.t;
-        note-text := Text {
-            x: Edge.box;
-            y: 10px;
-            width: parent.width - 2 * Edge.box;
-            text: root.note;
-            color: Theme.dim;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-    }
-    TipSource {
-        tip: root.open ? "" : root.tip;
-        hovered: root.hovered;
-        pressed: touch.pressed;
-    }
-    touch := TouchArea {
-        // From the foot, which stays where it is as the button grows.
-        property <length> up: self.height - self.mouse-y;
-        property <length> pressed-up;
-        mouse-cursor: Scroll.active ? default : pointer;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down {
-                self.pressed-up = self.up;
-                root.from = root.value;
-                root.dragged = false;
-            }
-        }
-        moved => {
-            if self.pressed && (root.dragged || abs(self.up - self.pressed-up) > 4px) {
-                root.dragged = true;
-                root.open = true;
-                root.picked(clamp(root.from + (self.up - self.pressed-up) / root.tall, 0, 1));
-            }
-        }
-        clicked => {
-            if root.dragged {
-                return;
-            }
-            if root.open && self.up > root.side {
-                root.picked(clamp(self.up / root.tall, 0, 1));
-            } else {
-                root.open = !root.open;
-            }
-        }
-    }
-    Timer {
-        interval: 2.5s;
-        running: root.open && !touch.has-hover && !touch.pressed;
-        triggered => { root.open = false; }
     }
 }
 
@@ -4817,6 +4693,8 @@ component OverlayAction inherits Rectangle {
 // or Escape calls `closed`. No taller than `max-card-height`: past it the
 // content scrolls between the title and the footer's buttons, which stay,
 // with a line against each.
+// With `through` a click off it closes it and also does what it is on, for a
+// small card open beside what is being used.
 // Anchored with no title, about or search it is a menu, on `Menu`'s measures.
 // A list to pick from has its search box and its row for a new one (`search`
 // and `action`) over the scrolling rows too, all on the title's edge.
@@ -4824,6 +4702,18 @@ component Overlay inherits Rectangle {
     in property <string> title;
     // A line or more under the title, saying what it is about.
     in property <string> about;
+    // A tag at the title's end, fading in and out. Empty for none.
+    in property <string> tag;
+    property <string> last-tag;
+    changed tag => {
+        if self.tag != "" {
+            self.last-tag = self.tag;
+        }
+    }
+    in property <bool> through;
+    // The mouse is on the button that opens a `through` card, whose own
+    // click closes it.
+    in property <bool> on-opener;
     in property <bool> anchored;
     in property <length> anchor-x;
     in property <length> anchor-y;
@@ -4867,7 +4757,14 @@ component Overlay inherits Rectangle {
     // Only a centred dialog dims the page. One anchored to its button
     // leaves it as it is, and a click anywhere off it still closes it.
     background: root.anchored ? transparent : #00000099;
-    TouchArea {
+    property <int> presses: Presses.count;
+    changed presses => {
+        if root.through && !root.on-opener
+            && !Pointer.over(card.absolute-position.x, card.absolute-position.y, card.width, card.height) {
+            root.closed();
+        }
+    }
+    if !root.through: TouchArea {
         clicked => { root.closed(); }
     }
     FocusScope {
@@ -4914,6 +4811,14 @@ component Overlay inherits Rectangle {
                 font-size: 20px;
                 font-weight: 700;
                 wrap: word-wrap;
+            }
+            Tag {
+                x: parent.width - Edge.overlay-text - self.width;
+                y: title-text.y + (title-text.height - self.height) / 2;
+                text: root.tag != "" ? root.tag : root.last-tag;
+                fill: Theme.text;
+                opacity: root.tag != "" ? 1 : 0;
+                animate opacity { duration: 300ms; easing: ease-out; }
             }
             about-text := Text {
                 x: Edge.overlay-text;
@@ -12579,6 +12484,24 @@ export component AppWindow inherits Window {
     in property <string> singing-trouble;
     in property <string> singing-badge;
     callback singing-moved(float);
+    // Off, or back to where it was.
+    callback singing-toggled();
+    function turn-singing(level: float) {
+        root.singing = clamp(level, 0, 1);
+        root.singing-moved(root.singing);
+    }
+    in-out property <bool> singing-open;
+    // Not for a song on another device, whose sound isn't made here.
+    property <bool> singing-here: root.singing-available && root.connect-remote == "" && root.has-track && lyrics-view.visible;
+    changed singing-here => {
+        if !self.singing-here {
+            self.singing-open = false;
+        }
+    }
+    // Its button, in the lyrics' corner, level with Sync and under the
+    // panel's close button.
+    property <length> singing-x: lyrics-view.x + lyrics-view.width - 36px - 14px;
+    property <length> singing-y: lyrics-view.y + lyrics-view.height - 36px - 14px;
     in-out property <int> listening-period: 1;
     callback open-listening();
     callback listening-period-changed();
@@ -12987,7 +12910,7 @@ export component AppWindow inherits Window {
         || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open;
+        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.singing-open;
     // The fullscreen video's settings menu. It closes with the fullscreen.
     in-out property <bool> video-menu-open;
     changed video-full => {
@@ -20685,21 +20608,42 @@ export component AppWindow inherits Window {
         }
     }
 
-    // In the lyrics' corner, level with Sync and under the panel's close
-    // button. Not for a song on another device, whose sound isn't made here.
-    if root.singing-available && root.connect-remote == "" && root.has-track && lyrics-view.visible: LevelButton {
-        x: lyrics-view.x + lyrics-view.width - self.width - 14px;
-        y: lyrics-view.y + lyrics-view.height - self.height - 28px;
-        opacity: lyrics-view.opacity;
-        icon: Icons.lyrics;
-        mark: Icons.sparkle;
-        tip: "Singing volume";
-        note: root.singing-trouble;
-        badge: root.singing-badge;
-        value: root.singing;
-        picked(v) => {
-            root.singing = v;
-            root.singing-moved(v);
+    // The wheel over it sets the level, and a right click turns the singing
+    // off and on.
+    if root.singing-here: TouchArea {
+        x: root.singing-x;
+        y: root.singing-y;
+        width: 36px;
+        height: 36px;
+        scroll-event(event) => {
+            if event.delta-y == 0 {
+                return reject;
+            }
+            root.turn-singing(root.singing + event.delta-y / 1200px);
+            accept
+        }
+        IconButton {
+            property <bool> was-open;
+            opacity: lyrics-view.opacity;
+            icon: Icons.lyrics;
+            tone: root.singing < 1 ? IconTone.on : IconTone.idle;
+            tip: root.singing-open ? "" : "Singing volume";
+            pressed => { self.was-open = root.singing-open; }
+            clicked => { root.singing-open = !self.was-open; }
+            right-clicked => {
+                root.singing-toggled();
+                if root.singing-trouble != "" {
+                    root.singing-open = true;
+                }
+            }
+            ArtGlyph {
+                x: 10px - self.width / 2;
+                y: 10px - self.height / 2;
+                text: Icons.sparkle;
+                box: 28px;
+                fill: root.singing-badge != "";
+                tone: parent.shown-tone;
+            }
         }
     }
 
@@ -22296,6 +22240,29 @@ export component AppWindow inherits Window {
                 labels: ["Familiar", "Balanced", "Discover"];
                 value: root.dj-discover;
                 picked(i) => { root.dj-discover = i; }
+            }
+        }
+    }
+
+    // How loud the singing is, over its button in the lyrics.
+    if root.singing-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: "Singing volume";
+        tag: root.singing-badge;
+        about: root.singing-trouble != "" ? root.singing-trouble : "On every song, until you close Tonearm.";
+        anchored: true;
+        through: true;
+        on-opener: Pointer.over(root.singing-x, root.singing-y, 36px, 36px);
+        anchor-x: root.singing-x + 36px;
+        anchor-y: root.singing-y;
+        card-width: 380px;
+        closed => { root.singing-open = false; }
+        OverlayWords {
+            Bar {
+                value: root.singing;
+                live: true;
+                picked(v) => { root.turn-singing(v); }
             }
         }
     }

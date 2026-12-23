@@ -2195,10 +2195,16 @@ pub fn singing_trouble(video_id: Option<String>) -> String {
     tonearm_core::karaoke::trouble(video_id.as_deref()).into()
 }
 
-/// The badge under the slider for the song playing, or nothing.
+/// The badge by the slider for the song playing, or nothing.
 #[uniffi::export]
 pub fn singing_badge(video_id: Option<String>) -> String {
     tonearm_core::karaoke::badge(video_id.as_deref()).into()
+}
+
+/// Turns the singing off, or back to where it was.
+#[uniffi::export]
+pub fn toggle_singing() {
+    tonearm_core::karaoke::toggle();
 }
 
 #[uniffi::export]

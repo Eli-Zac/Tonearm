@@ -166,8 +166,8 @@ fun rememberSongTime(controller: MediaController, playing: Boolean, song: String
  * a little larger, a fifth of the way down, the rest faint and out of
  * focus by how far they are from it. Words fill syllable by syllable where
  * the source times them. Tap a line to play from it; scroll by hand and
- * the lyrics stay put for a few seconds. Hold a line, or press the button in
- * the corner, to share it: [onShare] gets the song's lines and that one's
+ * the lyrics stay put for a few seconds. Hold a line, or press Share lyrics
+ * from the corner, to share it: [onShare] gets the song's lines and that one's
  * place among them.
  */
 @Composable
@@ -185,16 +185,17 @@ fun LyricsPane(
     }
     Box(modifier) {
         LyricsViews(state, controller, time, share, Modifier.fillMaxSize())
-        val singing = singingHere()
-        if (lyrics != null) {
+        val shareSung = lyrics?.let { { share(if (it.synced) lineAt(it, time.longValue) else 0) } }
+        if (singingHere()) {
+            SingingButton(controller, shareSung, Modifier.align(Alignment.BottomEnd))
+        } else if (shareSung != null) {
             Box(
-                Modifier.align(Alignment.BottomEnd).padding(end = if (singing) 52.dp else 0.dp, bottom = if (singing) SINGING_FOOT else 0.dp).size(48.dp).clip(Tonearm.iconShape)
-                    .clickable { share(if (lyrics.synced) lineAt(lyrics, time.longValue) else 0) }
+                Modifier.align(Alignment.BottomEnd).size(48.dp).clip(Tonearm.iconShape)
+                    .clickable(onClick = shareSung)
                     .semantics { contentDescription = "Share lyrics" },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.shareNetwork, role = IconRole.Secondary, tone = IconTone.Idle) }
         }
-        if (singing) SingingLevel(controller, Modifier.align(Alignment.BottomEnd))
     }
 }
 

@@ -1048,6 +1048,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         Sheet(LyricsShare.open != null, { LyricsShare.open = null }) {
             lyricsShown?.let { song -> LyricsShareSheet(song, onToast = { toast = it }) { LyricsShare.open = null } }
         }
+        // The lyrics stay in sight as their singing is turned down.
+        Sheet(Singing.open, { Singing.open = false }, dim = false) { controller?.let { SingingSheet(it) } }
         // Sound sync for the output playing, from Now Playing's menu.
         Sheet(SoundSync.open, { SoundSync.open = false }) { SoundSyncSheet() }
         // The sleep timer's sheet, the same way.

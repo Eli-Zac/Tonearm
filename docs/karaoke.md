@@ -1,10 +1,14 @@
 # Karaoke: turning the singing down
 
-A button in the corner of the lyrics stretches up into a tall slider that
-turns a song's singing down, or off, as it plays (`LevelButton` in both apps).
-The music plays on. Beside it stands why a song's can't be, when it can't.
-Once a song is heard with the better model's voice map, the sparkle on the
-button fills in and an "Enhanced" tag stands under the open slider.
+A button in the corner of the lyrics opens Singing volume: a slider that turns
+a song's singing down, or off, as it plays. The music plays on. On the phone it
+is a sheet that leaves the lyrics in sight, with Share lyrics under the slider,
+and a tap off it only closes it. On Windows it is a small card over the button,
+and a click off it also does what it is on. Holding the button (a right click on
+Windows, where the wheel moves the level too) turns the singing off, or back to
+where it was. Under the title stands why a song's can't be turned down, when it
+can't. Once a song is heard with the better model's voice map, the sparkle on
+the button fills in and the title has an "Enhanced" tag.
 
 ## How
 
