@@ -12500,8 +12500,11 @@ export component AppWindow inherits Window {
     }
     // Its button, in the lyrics' corner, level with Sync and under the
     // panel's close button.
-    property <length> singing-x: lyrics-view.x + lyrics-view.width - 36px - 14px;
-    property <length> singing-y: lyrics-view.y + lyrics-view.height - 36px - 14px;
+    property <length> singing-x: lyrics-view.x + lyrics-view.width - 36px - 16px;
+    property <length> singing-y: lyrics-view.y + lyrics-view.height - 36px - 16px;
+    // Its card fills the panel, as far from both sides as the button is, and
+    // is centred over the lyrics where they are wider.
+    property <length> singing-width: min(lyrics-view.width - 32px, 480px);
     in-out property <int> listening-period: 1;
     callback open-listening();
     callback listening-period-changed();
@@ -22254,9 +22257,9 @@ export component AppWindow inherits Window {
         anchored: true;
         through: true;
         on-opener: Pointer.over(root.singing-x, root.singing-y, 36px, 36px);
-        anchor-x: root.singing-x + 36px;
+        anchor-x: lyrics-view.x + (lyrics-view.width + root.singing-width) / 2;
         anchor-y: root.singing-y;
-        card-width: 380px;
+        card-width: root.singing-width;
         closed => { root.singing-open = false; }
         OverlayWords {
             Bar {
