@@ -11,7 +11,7 @@
 
 use crate::analysis::{Analysis, ANALYZER_VERSION};
 use crate::transition::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Mutex, OnceLock};
 
@@ -192,6 +192,21 @@ pub fn played_mix(from: &str, to: &str) -> Option<Settings> {
 /// listener's own saved one, or the correction library's.
 pub fn has_made_mix(from: &str, to: &str) -> bool {
     has_library_mix(from, to) || transition(from, to).is_some()
+}
+
+/// The pairs of `ids` with a mix made by hand, the correction library's
+/// first, then the listener's own.
+pub fn made_mixes(ids: &[String]) -> Vec<(String, String)> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else { return Vec::new() };
+    let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut pairs = Vec::new();
+    for table in ["library_mixes", "transitions"] {
+        let Ok(mut query) = db.prepare(&format!("SELECT from_id, to_id FROM {table} ORDER BY from_id, to_id")) else { continue };
+        let Ok(rows) = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) else { continue };
+        pairs.extend(rows.flatten().filter(|(from, to)| ids.contains(from.as_str()) && ids.contains(to.as_str())));
+    }
+    pairs
 }
 
 /// Keeps the library's mixes out of `from_ids` as just fetched, `mixes`

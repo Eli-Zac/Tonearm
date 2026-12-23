@@ -88,12 +88,39 @@ pub(crate) fn keep(asked: &[String], mixes: &Value) {
     ASKED.lock().unwrap().get_or_insert_with(HashSet::new).extend(asked.iter().cloned());
 }
 
+/// Whether a song's mixes are still to be asked for, and can be now.
+fn to_ask(video_id: &str) -> bool {
+    account::token().is_some()
+        && !BACK_OFF.lock().unwrap().is_some_and(|until| std::time::Instant::now() < until)
+        && !ASKED.lock().unwrap().get_or_insert_with(HashSet::new).contains(video_id)
+}
+
+/// Fetches the library's mixes out of `ids`, until a request fails.
+fn fetch(ids: &[String], token: &str) {
+    for chunk in ids.chunks(50) {
+        match account::call("GET", &format!("/v1/mix-library/for?ids={}", chunk.join(",")), Some(token), None) {
+            Ok(answer) => keep(chunk, &answer["mixes"]),
+            Err(e) => {
+                eprintln!("fetching library mixes: {e}");
+                *BACK_OFF.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+                break;
+            }
+        }
+    }
+}
+
+/// Fetches the library's mixes out of the songs not asked about yet, and
+/// waits for them.
+pub(crate) fn fetch_new(ids: &[String]) {
+    let new: Vec<String> = ids.iter().filter(|id| to_ask(id)).cloned().collect();
+    if let Some(token) = account::token().filter(|_| !new.is_empty()) {
+        fetch(&new, &token);
+    }
+}
+
 /// Asks, in the background, for the library's mixes out of a song coming up.
 pub(crate) fn want(video_id: &str) {
-    if account::token().is_none()
-        || BACK_OFF.lock().unwrap().is_some_and(|until| std::time::Instant::now() < until)
-        || ASKED.lock().unwrap().get_or_insert_with(HashSet::new).contains(video_id)
-    {
+    if !to_ask(video_id) {
         return;
     }
     let start = {
@@ -115,16 +142,7 @@ pub(crate) fn want(video_id: &str) {
             WANTED.lock().unwrap().clear();
             break;
         };
-        for chunk in ids.chunks(50) {
-            match account::call("GET", &format!("/v1/mix-library/for?ids={}", chunk.join(",")), Some(&token), None) {
-                Ok(answer) => keep(chunk, &answer["mixes"]),
-                Err(e) => {
-                    eprintln!("fetching library mixes: {e}");
-                    *BACK_OFF.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
-                    break;
-                }
-            }
-        }
+        fetch(&ids, &token);
         WANTED.lock().unwrap().retain(|id| !ids.contains(id));
         if WANTED.lock().unwrap().is_empty() {
             break;

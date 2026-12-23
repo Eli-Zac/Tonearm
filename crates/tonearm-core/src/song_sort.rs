@@ -14,10 +14,10 @@ pub const SORTS: [(i32, &str); 6] =
     [(0, ""), (MIX, "DJ order"), (1, "Title"), (6, "Artist"), (2, "Album"), (5, "Duration")];
 
 /// The places of a list's `songs` in the order that mixes best: each song
-/// the one that best follows the one before, by tempo, key and sound,
-/// starting with the list's first; then the songs not analysed yet, which
-/// can't be placed, in the list's own order. Reads each song's analysis, so
-/// not for the thread that draws.
+/// the one that best follows the one before, by tempo, key and sound, or
+/// that has a mix made by hand from it, starting with the list's first; then the songs not analysed yet, which
+/// can't be placed, in the list's own order. Reads each song's analysis and
+/// may ask the Tonearm account for its verified mixes, so not for the thread that draws.
 pub fn mix_places(songs: &[Item]) -> Vec<usize> {
     let (mut order, unknown) = crate::dj::order_places(songs, false);
     order.extend(unknown);

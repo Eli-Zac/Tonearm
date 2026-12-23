@@ -1143,6 +1143,22 @@ fn radio(songs: &[Song], pools: &[Pool], day: &str, rested: &HashSet<String>, mi
 /// songs, and `most` by one artist. `after`, a song already played, is
 /// followed by the first; otherwise the best scored starts.
 fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usize, most: usize, dice: &mut Dice, after: Option<usize>) -> Vec<usize> {
+    linked_chain(songs, candidates, shape, length, most, dice, after, &HashMap::new())
+}
+
+/// As `chain`, with each song in `links` followed by the one it leads to.
+#[allow(clippy::too_many_arguments)]
+fn linked_chain(
+    songs: &[Song],
+    candidates: &[(usize, f32)],
+    shape: Shape,
+    length: usize,
+    most: usize,
+    dice: &mut Dice,
+    after: Option<usize>,
+    links: &HashMap<usize, usize>,
+) -> Vec<usize> {
+    let led_to: HashSet<usize> = links.values().copied().collect();
     let length = length.min(candidates.len());
     let mut order: Vec<usize> = Vec::new();
     let mut placed = vec![false; songs.len()];
@@ -1162,11 +1178,17 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
     }
     while order.len() < length {
         let Some(last_n) = order.last().copied().or(after) else { break };
+        if let Some(&next) = links.get(&last_n).filter(|n| !placed[**n]) {
+            *per_artist.entry(songs[next].artist.as_str()).or_insert(0) += 1;
+            order.push(next);
+            placed[next] = true;
+            continue;
+        }
         let last = &songs[last_n];
         let at = order.len() as f32 / (length - 1).max(1) as f32;
         let mut costs: Vec<(usize, f32)> = candidates
             .iter()
-            .filter(|(n, _)| !placed[*n] && Some(*n) != after)
+            .filter(|(n, _)| !placed[*n] && Some(*n) != after && !led_to.contains(n))
             .filter(|(n, _)| per_artist.get(songs[*n].artist.as_str()).copied().unwrap_or(0) < most)
             .map(|&(n, score)| {
                 let song = &songs[n];
@@ -1214,9 +1236,33 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
     order
 }
 
+/// Which song leads to which, of the `pairs` with a mix made by hand: each
+/// song in one pair either way, the pairs listed first winning, never round
+/// in a ring, and none leading to `first`, which starts the list.
+fn links(pairs: &[(usize, usize)], first: Option<usize>) -> HashMap<usize, usize> {
+    let mut links = HashMap::new();
+    let mut led_to: HashSet<usize> = first.into_iter().collect();
+    for &(from, to) in pairs {
+        if links.contains_key(&from) || led_to.contains(&to) {
+            continue;
+        }
+        let mut end = to;
+        while let Some(&next) = links.get(&end) {
+            end = next;
+        }
+        if end != from {
+            links.insert(from, to);
+            led_to.insert(to);
+        }
+    }
+    links
+}
+
 /// The places of `items` in an order that mixes, starting with the first, or
 /// with `rising` the calmest of them, building up; and the places of those
-/// with no known beat, which can't be placed.
+/// with no known beat, which can't be placed. Songs with a mix made by hand
+/// between them, verified ones above all, are kept together to play it.
+/// Waits for the correction library's mixes.
 pub fn order_places(items: &[Item], rising: bool) -> (Vec<usize>, Vec<usize>) {
     let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
     let feels = library::feels(&ids);
@@ -1240,7 +1286,17 @@ pub fn order_places(items: &[Item], rising: bool) -> (Vec<usize>, Vec<usize>) {
         candidates.sort_by(|a, b| all[a.0].energy.total_cmp(&all[b.0].energy));
     }
     let shape = if rising { Shape::Build } else { Shape::Level };
-    let order = chain(&all, &candidates, shape, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None);
+    crate::mix_library::fetch_new(&ids);
+    let mut place_of: HashMap<&str, usize> = HashMap::new();
+    for (n, song) in all.iter().enumerate() {
+        place_of.entry(song.item.video_id.as_deref().unwrap_or_default()).or_insert(n);
+    }
+    let pairs: Vec<(usize, usize)> = library::made_mixes(&ids)
+        .iter()
+        .filter_map(|(from, to)| Some((*place_of.get(from.as_str())?, *place_of.get(to.as_str())?)))
+        .collect();
+    let links = links(&pairs, (!rising).then_some(0));
+    let order = linked_chain(&all, &candidates, shape, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None, &links);
     (order.into_iter().map(|n| known[n]).collect(), unknown)
 }
 
@@ -1834,6 +1890,25 @@ mod tests {
     }
 
     #[test]
+    fn songs_with_a_made_mix_stay_together() {
+        // Pairs whose tempos would never put them side by side.
+        let songs: Vec<Song> = (0..20).map(|n| song(n, if n % 2 == 0 { 100.0 } else { 140.0 }, 0, 0.5, &format!("artist {n}"))).collect();
+        let candidates: Vec<(usize, f32)> = (0..20).map(|n| (n, 0.5)).collect();
+        let links = links(&[(4, 7), (7, 10), (3, 16)], Some(0));
+        let order = linked_chain(&songs, &candidates, Shape::Level, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None, &links);
+        assert_eq!((order.len(), order[0]), (20, 0));
+        assert_eq!(order.iter().collect::<HashSet<_>>().len(), 20);
+        for (from, to) in [(4, 7), (7, 10), (3, 16)] {
+            assert!(order.windows(2).any(|w| w == [from, to]), "{from} to {to}: {order:?}");
+        }
+    }
+
+    #[test]
+    fn links_keep_one_each_way_and_no_rings() {
+        assert_eq!(links(&[(1, 2), (1, 3), (4, 2), (2, 3), (3, 1), (5, 0), (6, 6)], Some(0)), HashMap::from([(1, 2), (2, 3)]));
+    }
+
+    #[test]
     fn a_build_rises_then_eases_off() {
         let songs: Vec<Song> = (0..40).map(|n| song(n, 120.0, 0, n as f32 / 40.0, &format!("artist {n}"))).collect();
         let candidates: Vec<(usize, f32)> = (0..40).map(|n| (n, 0.5)).collect();
@@ -1939,5 +2014,9 @@ mod tests {
         let (order, unknown) = order_places(&items, false);
         println!("{} songs, {} unknown: {:?}", items.len(), unknown.len(), began.elapsed());
         println!("ORDER {order:?}");
+        let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
+        let made = library::made_mixes(&ids);
+        let kept = order.windows(2).filter(|w| made.contains(&(ids[w[0]].clone(), ids[w[1]].clone()))).count();
+        println!("made mixes between them {}, played {kept}", made.len());
     }
 }
