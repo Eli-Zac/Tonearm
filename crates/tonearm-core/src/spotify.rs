@@ -330,7 +330,7 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
         "folderUri": null,
         "includeFoldersWhenFlattening": false,
     });
-    let mut lists = Vec::new();
+    let mut lists: Vec<Playlist> = Vec::new();
     paged(http, &token, LIBRARY, 50, vars, "/data/me/libraryV3", |_| {}, |_, entry| {
         let item = &entry["item"];
         let data = &item["data"];
@@ -343,6 +343,10 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
         // Spotify's DJ has no songs to read: Spotify's own apps make it
         // as it plays, with a voice between songs. It opened empty here.
         if name.is_empty() || id == DJ {
+            return;
+        }
+        // One played between two pages moves up, and the next page repeats one.
+        if lists.iter().any(|l| l.id == id) {
             return;
         }
         lists.push(Playlist {
