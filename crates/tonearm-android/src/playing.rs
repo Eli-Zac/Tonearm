@@ -605,6 +605,8 @@ impl Tonearm {
                     let song = self.current_song();
                     if let Some(song) = &song {
                         self.remember(song, 0.75);
+                        let (play, item) = (play.clone(), song_item(song));
+                        std::thread::spawn(move || tonearm_core::listening::counted(&play, &item));
                     }
                     // And in YouTube Music, as a play in its own player
                     // would be.
@@ -613,9 +615,13 @@ impl Tonearm {
                         std::thread::spawn(move || tonearm_core::outbox::keep_play(play, title, artist));
                     }
                 }
+                Moment::Heard(play) => {
+                    std::thread::spawn(move || tonearm_core::listening::heard(&play));
+                }
                 Moment::Ended(play) => {
                     let worker = self.clone();
                     std::thread::spawn(move || {
+                        tonearm_core::listening::heard(&play);
                         tonearm_core::outbox::play_ended(play);
                         if let Some(last) = tonearm_core::outbox::send_plays(&worker.client).last() {
                             worker.history_top_is(last);

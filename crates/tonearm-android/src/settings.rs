@@ -356,6 +356,7 @@ impl Tonearm {
     pub fn clear_history(&self) {
         self.taste.lock().unwrap().clear();
         history::History::delete_file();
+        tonearm_core::listening::clear();
         *self.recent.lock().unwrap() = Some(Vec::new());
         suggest::save_recent("");
     }

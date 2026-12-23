@@ -751,8 +751,11 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     ProfileScreen(
                         core, actions,
                         onOpenSettings = { stack.add(Route(it, null, "")) },
+                        onOpenListening = { stack.add(Route(LISTENING_ROUTE, null, "Listening stats")) },
                         onBack = { stack.removeAt(stack.lastIndex) },
                     )
+                } else if (top?.id == LISTENING_ROUTE) {
+                    ListeningScreen(core, actions) { stack.removeAt(stack.lastIndex) }
                 } else if (top?.id == DOWNLOADS_ROUTE) {
                     DownloadsScreen(core, actions) { stack.removeAt(stack.lastIndex) }
                 } else if (top != null) {

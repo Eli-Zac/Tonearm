@@ -465,7 +465,7 @@ fun ItemRow(
 /** An item's art in a row: round for an artist, 16:9 for a video in
  *  search, with the bars over it while its song plays. */
 @Composable
-private fun ItemArt(item: Item, playing: Boolean) {
+internal fun ItemArt(item: Item, playing: Boolean) {
     PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
         playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
 }

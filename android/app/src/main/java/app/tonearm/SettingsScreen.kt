@@ -852,10 +852,13 @@ private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) 
             }
         }
     }
+    val signedIn = remember(Prefs.version) { core.connections().tonearmSignedIn }
     Card {
         SettingRow(
             "Listening history",
-            "Tonearm remembers what you play and open on this phone, and your recent searches, and puts what you play first in search. It stays on this phone, in storage only Tonearm can read.",
+            "Tonearm remembers what you play and open on this phone, and your recent searches, and puts what you play first in search. " +
+                if (signedIn) "What you play is also kept with your Tonearm account for your listening stats, and Clear forgets it on every device."
+                else "It stays on this phone, in storage only Tonearm can read.",
             Modifier.padding(20.dp),
         ) {
             PillButton("Clear") {
