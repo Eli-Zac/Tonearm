@@ -13,6 +13,7 @@ export interface VoiceMapsEnv {
 const MAX_MAP = 4 * 1024 * 1024; // about 25 minutes of a song
 const MAX_PIECES = 200;
 const QUICK = 1; // the version of the quick model's maps
+const TRIES = 4; // at saving a map while others of its song come in
 const MAX_LIST = 100;
 const MAX_ASKED = 500;
 const MAPS_PER_DAY = 200; // new ones per account, in a UTC day
@@ -72,6 +73,23 @@ async function read(env: VoiceMapsEnv, videoId: string, above: number): Promise<
   });
 }
 
+/** Puts a map in place of an older one: how many bytes that added, or why it
+ * didn't. The file itself says what is there, and is only replaced if it hasn't
+ * changed since, so a quick map can't land on a better one sent just before. */
+async function replace(env: VoiceMapsEnv, videoId: string, bytes: Uint8Array, version: number, listed: number, room: number) {
+  for (let i = 0; i < TRIES; i++) {
+    const there = await env.CLIPS.get(file(videoId), { range: { offset: 0, length: 4 } });
+    const has = there ? new Uint8Array(await there.arrayBuffer())[3] - 0x30 : 0;
+    // One as good that never got its row is sent again.
+    if (has > version || (has === version && listed >= version)) return "already shared";
+    const grows = bytes.length - (there?.size ?? 0);
+    if (grows > room) return "no room";
+    const onlyIf = new Headers(there ? { "if-match": there.httpEtag } : { "if-none-match": "*" });
+    if (await env.CLIPS.put(file(videoId), bytes, { onlyIf, httpMetadata: { contentType: "application/octet-stream" } })) return grows;
+  }
+  return "busy";
+}
+
 // PUT /v1/voice/<video id>, the map as the body  ->  {kept, reason?}
 // The first map of a song is kept, and only a newer version replaces it. A
 // version above the quick model's is for developers to send.
@@ -80,7 +98,6 @@ async function write(env: VoiceMapsEnv, account: string, videoId: string, req: R
   const day = new Date().toISOString().slice(0, 10);
   const held = await env.DB.prepare(
     `SELECT (SELECT version FROM voice_maps WHERE video_id = ?1) AS version,
-            (SELECT size FROM voice_maps WHERE video_id = ?1) AS size,
             (SELECT n FROM voice_map_uploads WHERE account_id = ?2 AND day = ?3) AS today,
             (SELECT bytes FROM voice_map_space) AS total`,
   )
@@ -92,15 +109,14 @@ async function write(env: VoiceMapsEnv, account: string, videoId: string, req: R
   const version = mapVersion(bytes);
   if (version === null) return refuse(400, "not a voice map");
   if (version > QUICK && !(await isDeveloper(env, account))) return refuse(403, "only for Tonearm's developers");
-  if ((held.version ?? 0) >= version) return answer({ kept: false, reason: "already shared" });
-  const grows = bytes.length - (held.size ?? 0);
-  if ((held.total ?? 0) + grows > MAX_TOTAL) return answer({ kept: false, reason: "no room" });
-  await env.CLIPS.put(file(videoId), bytes, { httpMetadata: { contentType: "application/octet-stream" } });
+  const grows = await replace(env, videoId, bytes, version, held.version ?? 0, MAX_TOTAL - (held.total ?? 0));
+  if (typeof grows === "string") return answer({ kept: false, reason: grows });
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO voice_maps (video_id, version, account_id, updated, size) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (video_id) DO UPDATE SET version = excluded.version, account_id = excluded.account_id,
-         updated = excluded.updated, size = excluded.size`,
+         updated = excluded.updated, size = excluded.size
+       WHERE excluded.version >= voice_maps.version`,
     ).bind(videoId, version, account, Date.now(), bytes.length),
     env.DB.prepare("UPDATE voice_map_space SET bytes = bytes + ?").bind(grows),
     env.DB.prepare(
