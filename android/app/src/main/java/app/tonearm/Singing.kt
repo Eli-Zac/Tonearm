@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -102,9 +101,6 @@ private const val OPEN_MS = 2500L
 private fun LevelButton(value: Float, icon: String, mark: String, name: String, note: String, badge: String, modifier: Modifier, onPick: (Float) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
-    // The last press that was its own.
-    var own by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Presses.count) { if (Presses.count != own) open = false }
     val t by animateFloatAsState(if (open) 1f else 0f, tween(320, easing = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)), label = "level")
     val current by rememberUpdatedState(value)
     val pick by rememberUpdatedState(onPick)
@@ -123,7 +119,7 @@ private fun LevelButton(value: Float, icon: String, mark: String, name: String, 
                 }
             }
             Box(
-                Modifier
+                TapOff.closes(open) { open = false }
                     .width(SIDE)
                     .height(SIDE + (TALL - SIDE) * t)
                     .clip(Tonearm.iconShape)
@@ -141,7 +137,6 @@ private fun LevelButton(value: Float, icon: String, mark: String, name: String, 
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             down.consume()
-                            own = Presses.count
                             held = true
                             val from = current
                             // From the foot, which stays where it is as it grows.

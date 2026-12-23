@@ -2547,6 +2547,8 @@ component LevelButton inherits Rectangle {
     // A tag under it while it is open, its mark filled in as long as there is
     // one. Empty for none.
     in property <string> badge;
+    in property <length> canvas-width;
+    in property <length> canvas-height;
     callback picked(float);
     property <bool> open;
     property <int> presses: Presses.count;
@@ -2566,6 +2568,13 @@ component LevelButton inherits Rectangle {
     // The press: the value it began at, and whether it has moved it.
     property <float> from;
     property <bool> dragged;
+    // A click off it only closes it, and never lands on what is under it.
+    if root.t > 0: TouchArea {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: root.canvas-width;
+        height: root.canvas-height;
+    }
     Rectangle {
         border-radius: root.side / 4;
         clip: true;
@@ -20696,6 +20705,8 @@ export component AppWindow inherits Window {
         tip: "Singing volume";
         note: root.singing-trouble;
         badge: root.singing-badge;
+        canvas-width: root.width;
+        canvas-height: root.height;
         value: root.singing;
         picked(v) => {
             root.singing = v;

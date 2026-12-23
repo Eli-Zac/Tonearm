@@ -58,12 +58,6 @@ import androidx.lifecycle.lifecycleScope
 import kotlin.math.roundToInt
 
 @UnstableApi
-/** Every finger put down on the app, wherever it lands: what closes when
- *  tapped off hears of touches that never reach it. */
-object Presses {
-    var count by mutableIntStateOf(0)
-}
-
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     /** The media session, as the screen sees it. Null until connected. */
@@ -112,8 +106,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) Presses.count++
-        return super.dispatchTouchEvent(event)
+        return TapOff.takes(event) || super.dispatchTouchEvent(event)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
