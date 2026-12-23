@@ -1216,6 +1216,11 @@ fn linked_chain(
                 songs[i].item.video_id.as_deref().and_then(library::analysis).map(|a| Ready::new(&a))
             });
         }
+        for (n, cost) in &mut costs[..tried] {
+            if verified(last, &songs[*n]) {
+                *cost -= VERIFIED;
+            }
+        }
         if let Some(out) = &ready[&last_n] {
             std::thread::scope(|scope| {
                 for (n, cost) in &mut costs[..tried] {
@@ -1234,6 +1239,15 @@ fn linked_chain(
         placed[next] = true;
     }
     order
+}
+
+/// What a mix made by hand takes off a pair's cost.
+const VERIFIED: f32 = 1.6;
+
+/// Whether the mix from one song into another was made by hand: yours, or
+/// the library's.
+fn verified(from: &Song, to: &Song) -> bool {
+    matches!((&from.item.video_id, &to.item.video_id), (Some(a), Some(b)) if library::has_made_mix(a, b))
 }
 
 /// Which song leads to which, of the `pairs` with a mix made by hand: each

@@ -32,8 +32,6 @@ const AHEAD: usize = 3;
 const WAYS: usize = 6;
 /// The share of a later song's cost that counts towards a pick.
 const LATER: f32 = 0.6;
-/// What a mix made by hand takes off a pair's cost.
-const VERIFIED: f32 = 1.6;
 /// Songs in one vibe before the set moves on by itself.
 const VIBE_SONGS: usize = 9;
 /// Skips in a row that turn the set. The song after the last is lined up
@@ -699,12 +697,6 @@ fn placed(all: &Crate, item: &Item) -> Option<Song> {
     let fullness = share(all.songs.iter().filter(|s| s.feel.fullness < feel.fullness).count(), all.songs.len());
     feel.drums = share(all.drums.partition_point(|d| *d < feel.drums), all.drums.len());
     Some(Song { item: item.clone(), energy: energy(fullness, feel.bpm), feel, liked: 0.0, artist, new: false, known: 0.0 })
-}
-
-/// Whether the mix from one song into another was made by hand: yours, or
-/// the library's.
-fn verified(from: &Song, to: &Song) -> bool {
-    matches!((&from.item.video_id, &to.item.video_id), (Some(a), Some(b)) if library::has_made_mix(a, b))
 }
 
 /// What a pair costs: how badly it mixes, less for a mix made by hand.

@@ -7,7 +7,8 @@ whole community (docs/community-analysis.md), a mix no longer has to be
 built from what one device happened to analyse, and can be built around a
 **scene**: artists that listeners treat as one sound, like Clairo, Faye
 Webster and The Marias. Every mix is still put in an order that mixes, each
-song into the next at a matched tempo and a nearby key, and plays in mix
+song into the next at a matched tempo and a nearby key, a mix made by hand
+first where there is one, and plays in mix
 mode.
 
 ## The mixes
