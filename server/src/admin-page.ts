@@ -74,7 +74,7 @@ const NAV: { head?: string; items: { path: string; name: string; icon: string }[
   {
     head: "Content",
     items: [
-      { path: "/analyses", name: "Analyses", icon: "waveform" },
+      { path: "/songs", name: "Songs", icon: "waveform" },
       { path: "/transitions", name: "Transitions", icon: "shuffle" },
       { path: "/dj", name: "DJ mixes", icon: "vinyl-record" },
       { path: "/reports", name: "Mix reports", icon: "warning-circle" },
@@ -640,21 +640,24 @@ function sortTh(label, key, q, firstDir, hrefOf, numeric) {
     '><a data-nav href="' + esc(hrefOf(Object.assign({}, q, { sort: key, dir: next, page: 1 }))) + '">' + esc(label) +
     (on ? ic(q.dir === "asc" ? "caret-up" : "caret-down", 14) : "") + "</a></th>";
 }
-// Analysed songs as a table; with sorting when given the list's query and address.
+// Songs and what is kept for each, as a table; with sorting when given the list's query and address.
 function songTable(a, withAccount, sorting, empty) {
-  if (!a.analyses.length) return '<div class="none">' + esc(empty) + "</div>";
+  if (!a.songs.length) return '<div class="none">' + esc(empty) + "</div>";
   const th = (label, key, first, numeric) => sorting ? sortTh(label, key, sorting.q, first, sorting.href, numeric) : "<th" + (numeric ? ' class="num"' : "") + ">" + esc(label) + "</th>";
-  const rows = a.analyses.map((x) => {
-    const meta = [x.bpm ? Math.round(x.bpm) + " BPM" : "", x.key != null ? keyName(x.key).split(" · ")[0] : "", withAccount ? who(x) : "", ago(x.updated)].filter(Boolean).join(" · ");
+  const count = (n) => '<td class="num">' + (n ? num(n) : '<span class="dim">–</span>') + "</td>";
+  const rows = a.songs.map((x) => {
+    const meta = [x.bpm ? Math.round(x.bpm) + " BPM" : "", x.key != null ? keyName(x.key).split(" · ")[0] : "", x.vocals ? "vocals" : "",
+      x.mixes ? plural(x.mixes, "mix", "mixes") : "", x.reports ? plural(x.reports, "report", "reports") : "", withAccount ? who(x) : "", ago(x.updated)].filter(Boolean).join(" · ");
     return '<tr class="tall">' + songCell(x.video_id, x.title, x.artist, meta, !x.title && !x.looked_up) +
       '<td class="num">' + (x.bpm ? x.bpm.toFixed(1) : '<span class="dim">–</span>') + "</td><td>" + (x.key != null ? esc(keyName(x.key)) : '<span class="dim">–</span>') +
-      "</td><td>" + "v" + x.version + (x.version < a.newest ? ' <span class="dim">older</span>' : "") + '</td><td class="num">' + bytes(x.size) + "</td><td>" + esc(ago(x.updated)) + "</td>" +
+      "</td><td>" + "v" + x.version + (x.version < a.newest ? ' <span class="dim">older</span>' : "") + '</td><td class="num">' + bytes(x.size) + '</td><td class="num">' + (x.vocals ? bytes(x.vocals) : '<span class="dim">–</span>') + "</td>" +
+      count(x.mixes) + count(x.reports) + "<td>" + esc(ago(x.updated)) + "</td>" +
       (withAccount ? accountCell(x) : "") + "</tr>";
   });
   return '<table class="wide fold"><thead><tr>' + th("Song", "title", "asc") + th("BPM", "bpm", "desc", true) + "<th>Key</th><th>Analyser</th>" +
-    th("Size", "size", "desc", true) + th("Analysed", "newest", "desc") + (withAccount ? th("Account", "account", "asc") : "") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table>";
+    th("Analysis", "size", "desc", true) + '<th class="num">Vocals</th><th class="num">Verified mixes</th><th class="num">Open reports</th>' + th("Analysed", "newest", "desc") + (withAccount ? th("Account", "account", "asc") : "") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table>";
 }
-// The Analyses list's address, with the defaults left out.
+// The Songs list's address, with the defaults left out.
 function songHref(q) {
   const p = new URLSearchParams();
   if (q.q) p.set("q", q.q);
@@ -662,7 +665,7 @@ function songHref(q) {
   if (q.sort !== "newest") p.set("sort", q.sort);
   if (q.dir !== (q.sort === "title" || q.sort === "account" ? "asc" : "desc")) p.set("dir", q.dir);
   if (q.page > 1) p.set("page", String(q.page));
-  return "/analyses" + (p.toString() ? "?" + p : "");
+  return "/songs" + (p.toString() ? "?" + p : "");
 }
 
 // ---- The pages. Each names the data it needs and fills its parts from
@@ -774,7 +777,7 @@ const VIEWS = {
 
   account: {
     title: "Account",
-    paths: (c) => ["/api/accounts/" + encodeURIComponent(c.id), "/api/analyses?account=" + encodeURIComponent(c.id) + "&page=" + pageParam(c, "apage")],
+    paths: (c) => ["/api/accounts/" + encodeURIComponent(c.id), "/api/songs?account=" + encodeURIComponent(c.id) + "&page=" + pageParam(c, "apage")],
     shell: () => '<a class="back" data-nav href="' + esc(lastList) + '">' + ic("caret-left", 16) + 'Accounts</a><div id="who" class="section"></div>' +
       '<section class="section">' + sectionHead("Devices") + '<div class="table-card" id="devs"></div></section>' +
       '<section class="section">' + sectionHead("Songs analysed", "shared with everyone") + '<div class="table-card" id="songs"></div></section>',
@@ -911,8 +914,8 @@ const VIEWS = {
     },
   },
 
-  analyses: {
-    title: "Analyses",
+  songs: {
+    title: "Songs",
     query: (c) => {
       const sort = ["newest", "title", "account", "size", "bpm"].includes(c.params.get("sort")) ? c.params.get("sort") : "newest";
       const given = c.params.get("dir");
@@ -921,10 +924,10 @@ const VIEWS = {
     },
     paths(c) {
       const q = this.query(c);
-      return ["/api/analyses?" + new URLSearchParams({ q: q.q, sort: q.sort, dir: q.dir, old: q.old ? "1" : "0", page: String(q.page) }).toString()];
+      return ["/api/songs?" + new URLSearchParams({ q: q.q, sort: q.sort, dir: q.dir, old: q.old ? "1" : "0", page: String(q.page) }).toString()];
     },
     shell: () =>
-      '<div class="tools"><label class="search">' + ic("magnifying-glass", 18) + '<input id="search" type="search" placeholder="Search by song, artist or account" autocomplete="off" spellcheck="false" aria-label="Search analyses"><button type="button" class="clear" aria-label="Clear search">' + ic("x", 16) + '</button></label><div class="tabs" id="tabs"></div></div>' +
+      '<div class="tools"><label class="search">' + ic("magnifying-glass", 18) + '<input id="search" type="search" placeholder="Search by song, artist or account" autocomplete="off" spellcheck="false" aria-label="Search songs"><button type="button" class="clear" aria-label="Clear search">' + ic("x", 16) + '</button></label><div class="tabs" id="tabs"></div></div>' +
       '<div class="table-card" id="list"></div>',
     mount(c) {
       const box = byId("search");
@@ -933,7 +936,7 @@ const VIEWS = {
       box.addEventListener("input", () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
-          history.replaceState(null, "", songHref(Object.assign(VIEWS.analyses.query(current), { q: box.value.trim(), page: 1 })));
+          history.replaceState(null, "", songHref(Object.assign(VIEWS.songs.query(current), { q: box.value.trim(), page: 1 })));
           current = context();
           seq++;
           load(true);
@@ -946,7 +949,7 @@ const VIEWS = {
       byId("tabs").innerHTML = [[false, "All"], [true, "Older analyser"]].map((t) =>
         '<a data-nav href="' + esc(songHref(Object.assign({}, q, { old: t[0], page: 1 }))) + '"' + (q.old === t[0] ? ' aria-current="true"' : "") + ">" + t[1] +
         ' <span class="n">' + (a ? num(t[0] ? a.counts.old : a.counts.all) : "") + "</span></a>").join("");
-      if (r.error) { byId("list").innerHTML = failed("analyses", r.error); return; }
+      if (r.error) { byId("list").innerHTML = failed("songs", r.error); return; }
       if (!a) { byId("list").innerHTML = skRows(6); return; }
       byId("list").innerHTML = songTable(a, true, { q: q, href: songHref },
         q.q ? "No songs match." : q.old ? "Every song is from the newest analyser (v" + a.newest + ")." : "No songs analysed yet.") +
@@ -1127,8 +1130,8 @@ const VIEWS = {
     fill(c, [r]) {
       const d = r.data;
       const f = d && d.files;
-      const allFiles = f ? f.analyses.files + f.clips.files + f.other.files : 0;
-      const allBytes = f ? f.analyses.bytes + f.clips.bytes + f.other.bytes : 0;
+      const allFiles = f ? f.analyses.files + f.vocals.files + f.clips.files + f.other.files : 0;
+      const allBytes = f ? f.analyses.bytes + f.vocals.bytes + f.clips.bytes + f.other.bytes : 0;
       byId("tiles").innerHTML = [
         tile("Database", d && (d.database_bytes ? bytes(d.database_bytes) : "–"), d && plural(d.tables.reduce((t, x) => t + (x.rows || 0), 0), "row", "rows")),
         tile("Files", d && num(allFiles), d && (d.files_complete ? "in R2" : "first 20,000 counted")),
@@ -1137,7 +1140,7 @@ const VIEWS = {
       if (r.error) { byId("files").innerHTML = byId("tables").innerHTML = failed("storage", r.error); return; }
       if (!d) { byId("files").innerHTML = byId("tables").innerHTML = skRows(4, false); return; }
       byId("files").innerHTML = table([{ label: "Kind" }, { label: "Files", num: true }, { label: "Space", num: true }],
-        [["Song analyses", f.analyses], ["Transition MP3s", f.clips], ["Other", f.other]].filter((k) => k[0] !== "Other" || k[1].files)
+        [["Song analyses", f.analyses], ["Vocals maps", f.vocals], ["Transition MP3s", f.clips], ["Other", f.other]].filter((k) => k[0] !== "Other" || k[1].files)
           .map((k) => "<tr><td>" + k[0] + '</td><td class="num">' + num(k[1].files) + '</td><td class="num">' + bytes(k[1].bytes) + "</td></tr>"), "No files.");
       byId("tables").innerHTML = table([{ label: "Table" }, { label: "Rows", num: true }],
         d.tables.map((x) => "<tr><td><code>" + esc(x.name) + '</code><div class="dim small">' + esc(x.about) + '</div></td><td class="num">' + (x.rows == null ? '<span class="dim">–</span>' : num(x.rows)) + "</td></tr>"), "No tables.");
@@ -1182,7 +1185,7 @@ function context() {
     history.replaceState(null, "", "/");
     path = "/";
     name = "overview";
-  } else if (["/devices", "/analyses", "/transitions", "/dj", "/reports", "/verified", "/parties", "/health", "/storage"].includes(path)) name = path.slice(1);
+  } else if (["/devices", "/songs", "/transitions", "/dj", "/reports", "/verified", "/parties", "/health", "/storage"].includes(path)) name = path.slice(1);
   const view = VIEWS[name];
   let range = 30;
   if (view.ranges) {

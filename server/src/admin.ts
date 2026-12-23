@@ -37,7 +37,7 @@ const PER_PAGE = 50;
 const SCRIPT = "tonearm-server";
 const SITE = "https://tonearm.eli-zac.dev";
 // The dashboard's own addresses; anything else is its "not found" page.
-const PAGES = /^\/(accounts(\/[^/]+)?|devices|analyses|transitions|dj|reports|verified|parties|health|storage|features)?$/;
+const PAGES = /^\/(accounts(\/[^/]+)?|devices|songs|transitions|dj|reports|verified|parties|health|storage|features)?$/;
 
 const SECURITY = {
   "content-security-policy":
@@ -610,8 +610,27 @@ const SONG_SORTS: Record<string, string> = {
   bpm: "s.bpm",
 };
 
+/**
+ * What else is kept for the songs, by id: the vocals map's size, the verified
+ * mixes and the open reports, in or out of each. Asked for the songs on the
+ * page alone, as each is a few rows by index (the + keeps SQLite from going
+ * through every open report instead).
+ */
+async function keptFor(env: AdminEnv, ids: string[]): Promise<Map<string, any>> {
+  if (!ids.length) return new Map();
+  const { results } = await env.DB.prepare(
+    `SELECT j.value AS video_id,
+            (SELECT size FROM voice_maps WHERE video_id = j.value) AS vocals,
+            (SELECT COUNT(*) FROM mix_library WHERE from_id = j.value) + (SELECT COUNT(*) FROM mix_library WHERE to_id = j.value) AS mixes,
+            (SELECT COUNT(*) FROM mix_reports WHERE from_id = j.value AND +status = 'open')
+              + (SELECT COUNT(*) FROM mix_reports WHERE to_id = j.value AND status = 'open') AS reports
+       FROM json_each(?) j`,
+  ).bind(JSON.stringify(ids)).all();
+  return new Map((results as any[]).map((r) => [r.video_id, r]));
+}
+
 // Every song in the community's analyses, or one account's, a page at a time.
-async function analyses(env: AdminEnv, url: URL): Promise<Response> {
+async function songs(env: AdminEnv, url: URL): Promise<Response> {
   const raw = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
   const q = raw.toLowerCase();
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
@@ -645,10 +664,11 @@ async function analyses(env: AdminEnv, url: URL): Promise<Response> {
   ]);
   const all = counts?.n ?? 0, older = counts?.old ?? 0;
   const list = rows.results as any[];
-  await describe(env, list);
+  const [kept] = await Promise.all([keptFor(env, list.map((r) => r.video_id)), describe(env, list)]);
   return data({
-    analyses: list.map((r) => ({
+    songs: list.map((r) => ({
       video_id: r.video_id, version: r.version, updated: r.updated, size: r.size,
+      vocals: kept.get(r.video_id)?.vocals ?? null, mixes: kept.get(r.video_id)?.mixes ?? 0, reports: kept.get(r.video_id)?.reports ?? 0,
       account_id: r.account_id, email: r.email, username: r.username, picture_hash: r.picture_hash,
       title: r.title, artist: r.artist, looked_up: Number(r.named) > 0, bpm: r.bpm, key: r.song_key,
     })),
@@ -756,7 +776,7 @@ async function verifiedMixes(env: AdminEnv, url: URL): Promise<Response> {
     one(env, "SELECT COUNT(*) AS n FROM mix_library"),
   ]);
   const list = rows.results as any[];
-  // Songs the dashboard hasn't named yet are named now, as on the analyses page.
+  // Songs the dashboard hasn't named yet are named now, as on the Songs page.
   const unnamed = new Map<string, any>();
   for (const r of list) {
     for (const side of ["from", "to"]) {
@@ -832,6 +852,8 @@ const TABLES: [string, string][] = [
   ["listening", "Weeks of plays, for listening stats"],
   ["listening_cleared", "Accounts that cleared their plays"],
   ["mix_library", "Verified mixes, played for everyone"],
+  ["mix_reports", "Mixes reported as sounding off"],
+  ["voice_maps", "Shared vocals maps"],
   ["daily_stats", "The dashboard's daily snapshots"],
   ["server_events", "Errors and limit hits, 30 days"],
   ["admin_sessions", "Dashboard sign-ins"],
@@ -845,13 +867,13 @@ async function storage(env: AdminEnv): Promise<Response> {
     ),
   );
   const probe = await env.DB.prepare("SELECT 1").run();
-  const files = { analyses: { files: 0, bytes: 0 }, clips: { files: 0, bytes: 0 }, other: { files: 0, bytes: 0 } };
+  const files = { analyses: { files: 0, bytes: 0 }, vocals: { files: 0, bytes: 0 }, clips: { files: 0, bytes: 0 }, other: { files: 0, bytes: 0 } };
   let cursor: string | undefined;
   let complete = false;
   for (let i = 0; i < 20; i++) {
     const page = await env.CLIPS.list({ cursor, limit: 1000 });
     for (const o of page.objects) {
-      const group = o.key.startsWith("analysis/") ? files.analyses : o.key.endsWith(".mp3") ? files.clips : files.other;
+      const group = o.key.startsWith("analysis/") ? files.analyses : o.key.startsWith("voice/") ? files.vocals : o.key.endsWith(".mp3") ? files.clips : files.other;
       group.files++;
       group.bytes += Number(o.size) || 0;
     }
@@ -920,7 +942,7 @@ export async function handle(req: Request, env: AdminEnv): Promise<Response> {
   if (path === "/api/health") return health(env, url);
   if (path === "/api/events") return events(env, url);
   if (path === "/api/accounts") return accounts(env, url);
-  if (path === "/api/analyses") return analyses(env, url);
+  if (path === "/api/songs") return songs(env, url);
   if (path === "/api/song-names") return songNames(env, url);
   if (path === "/api/transitions") return sharedTransitions(env, url);
   if (path === "/api/dj") return djMixes(env, url);
