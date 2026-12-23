@@ -60,7 +60,7 @@ pub fn used(client: &Client) -> Result<Vec<Candidate>, String> {
             songs.extend(asked.into_iter().map(|song| song.join().ok().flatten()));
         });
     }
-    let named = ids.iter().zip(songs).map(|(id, song)| song.unwrap_or_else(|| Item { title: id.to_string(), video_id: Some(id.to_string()), ..Item::default() }));
+    let named = ids.iter().zip(songs).map(|(id, song)| song.unwrap_or_else(|| Item { title: "Unknown song".into(), subtitle: id.to_string(), video_id: Some(id.to_string()), ..Item::default() }));
     Ok(named.map(|item| Candidate { item, plays: None }).collect())
 }
 
@@ -185,19 +185,19 @@ impl Speed {
         self.warm > 2.0 * self.fresh
     }
 
-    /// What the page says about it.
-    pub fn says(&self) -> String {
+    /// The verdict, and why.
+    pub fn says(&self) -> (&'static str, String) {
         let minutes = |seconds: f32| match (seconds / 60.0).round() as u32 {
             0 | 1 => "about a minute".to_string(),
             n => format!("about {n} min"),
         };
         let (card, fresh, warm) = (&self.card, minutes(self.fresh), minutes(self.warm));
         if self.slowed() {
-            format!("Not a good fit: {card} slowed down under load, from {fresh} to {warm} a song")
+            ("Not a good fit", format!("{card} slowed down under load, from {fresh} to {warm} a song"))
         } else if self.warm > TEST_SONG as f32 {
-            format!("Too slow: {card} takes {warm} for a 4 minute song")
+            ("Too slow", format!("{card} takes {warm} for a 4 minute song"))
         } else {
-            format!("Ready: {card} takes {warm} for a 4 minute song")
+            ("Ready", format!("{card} takes {warm} for a 4 minute song"))
         }
     }
 }
@@ -284,9 +284,9 @@ mod tests {
     #[test]
     fn a_card_is_judged_by_how_it_ends() {
         let says = |passes: &[f32]| Speed::of("Card".into(), passes).says();
-        assert_eq!(says(&[4.0, 1.0, 1.1, 1.0, 1.0, 3.0, 1.0, 1.1]), "Ready: Card takes about a minute for a 4 minute song");
-        assert_eq!(says(&[4.0, 1.0, 1.0, 1.0, 1.0, 10.0, 10.0]), "Not a good fit: Card slowed down under load, from about a minute to about 10 min a song");
-        assert_eq!(says(&[20.0, 12.0, 12.0]), "Too slow: Card takes about 12 min for a 4 minute song");
+        assert_eq!(says(&[4.0, 1.0, 1.1, 1.0, 1.0, 3.0, 1.0, 1.1]), ("Ready", "Card takes about a minute for a 4 minute song".into()));
+        assert_eq!(says(&[4.0, 1.0, 1.0, 1.0, 1.0, 10.0, 10.0]), ("Not a good fit", "Card slowed down under load, from about a minute to about 10 min a song".into()));
+        assert_eq!(says(&[20.0, 12.0, 12.0]), ("Too slow", "Card takes about 12 min for a 4 minute song".into()));
     }
 
     /// The page's test, on this computer.

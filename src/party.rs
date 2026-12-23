@@ -660,8 +660,7 @@ impl App {
                     if let Some(state) = state {
                         self.party_show_state(state, true);
                     }
-                    let mut letters = message.chars();
-                    self.toast(letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or(message));
+                    self.toast(tonearm_core::account::sentence(&message));
                 }
                 Event::Reconnecting => self.ui.set_party_note("Reconnecting…".into()),
                 Event::Removed => {

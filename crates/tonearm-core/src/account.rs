@@ -12,6 +12,12 @@ use std::time::Duration;
 
 pub const DEFAULT_SERVER: &str = "https://api.tonearm.eli-zac.dev";
 
+/// An error, written to follow another's colon, as a sentence of its own.
+pub fn sentence(error: &str) -> String {
+    let mut letters = error.chars();
+    letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 /// Where the account server is: the environment's choice, else the address
 /// the server last gave, else `DEFAULT_SERVER`.
 pub fn server() -> String {

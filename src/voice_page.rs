@@ -2,13 +2,15 @@
 //! the better model on this computer's graphics card, a batch at a time, for
 //! everyone (`tonearm_core::voice_batch`, docs/voice-maps.md).
 
-use crate::{full_screen, local_files, on_ui, App, Target, VoiceSong};
+use crate::{full_screen, local_files, on_ui, App, Target, VoiceSong, VoiceStage};
 use slint::{Image, Model, ModelRc, VecModel};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tonearm_core::account::sentence;
+use tonearm_core::lastfm_stats::plays_text;
 use tonearm_core::store;
 use tonearm_core::voice_batch::{self, Candidate, Doing};
 
@@ -30,6 +32,8 @@ pub(crate) struct VoicePage {
     lists: [Rc<VecModel<VoiceSong>>; 2],
     /// Stops the batch under way.
     batch: Option<Arc<AtomicBool>>,
+    /// Ticked songs that couldn't be listed this time, kept for the next.
+    unlisted: Vec<String>,
     pace: Pace,
 }
 
@@ -66,7 +70,7 @@ impl App {
             return;
         }
         self.ui.set_voice_loading(true);
-        self.ui.set_voice_line("".into());
+        self.voice_note("", "");
         let client = self.client.clone();
         std::thread::spawn(move || {
             let (used, mine) = std::thread::scope(|scope| {
@@ -79,15 +83,18 @@ impl App {
                 if app.voice.borrow().batch.is_some() {
                     return;
                 }
-                if let Some(e) = used.as_ref().err().or(mine.as_ref().err()) {
-                    app.ui.set_voice_line(format!("Couldn't fetch the songs: {e}").into());
+                let failed = used.as_ref().err().or(mine.as_ref().err());
+                app.ui.set_voice_failed(failed.is_some());
+                if let Some(e) = failed {
+                    app.voice_note("Couldn't fetch the songs", e);
                 }
-                app.voice_show(used.unwrap_or_default(), mine.unwrap_or_default());
+                let failed = failed.is_some();
+                app.voice_show(used.unwrap_or_default(), mine.unwrap_or_default(), failed);
             });
         });
     }
 
-    fn voice_show(self: &Rc<Self>, used: Vec<Candidate>, mut mine: Vec<Candidate>) {
+    fn voice_show(self: &Rc<Self>, used: Vec<Candidate>, mut mine: Vec<Candidate>, failed: bool) {
         let ticked: HashSet<String> = store::load(TICKED).unwrap_or_default().lines().map(str::to_string).collect();
         let id_of = |song: &Candidate| song.item.video_id.clone().unwrap_or_default();
         let listed: HashSet<String> = used.iter().map(id_of).collect();
@@ -101,19 +108,17 @@ impl App {
                     let (id, place) = (id_of(song), ids.len());
                     let on = ticked.contains(&id);
                     ids.push(id);
-                    let state = match song.plays {
-                        Some(1) => "1 play".into(),
-                        Some(plays) => format!("{plays} plays").into(),
-                        None => "".into(),
-                    };
-                    VoiceSong { item: self.list_data(&song.item, place, Target::VoiceCover { generation, id: place }), on, state, problem: "".into() }
+                    let plays = song.plays.map(|plays| plays_text(plays.into())).unwrap_or_default().into();
+                    let item = self.list_data(&song.item, place, Target::VoiceCover { generation, id: place });
+                    VoiceSong { item, on, plays, ..VoiceSong::default() }
                 })
                 .collect();
             Rc::new(VecModel::from(rows))
         });
         self.ui.set_voice_used(ModelRc::from(lists[0].clone()));
         self.ui.set_voice_mine(ModelRc::from(lists[1].clone()));
-        *self.voice.borrow_mut() = VoicePage { generation, ids, lists, ..VoicePage::default() };
+        let unlisted = if failed { ticked.into_iter().filter(|id| !ids.contains(id)).collect() } else { Vec::new() };
+        *self.voice.borrow_mut() = VoicePage { generation, ids, lists, unlisted, ..VoicePage::default() };
         self.voice_count();
     }
 
@@ -147,27 +152,36 @@ impl App {
     /// Shows how many are ticked, and keeps which.
     fn voice_count(&self) {
         let ticked = self.voice_ticked();
-        self.ui.set_voice_ticked(ticked.len() as i32);
         let page = self.voice.borrow();
-        let ids: Vec<&str> = ticked.iter().map(|place| page.ids[*place].as_str()).collect();
+        let used = ticked.iter().filter(|place| **place < page.lists[0].row_count()).count();
+        self.ui.set_voice_used_ticked(used as i32);
+        self.ui.set_voice_mine_ticked((ticked.len() - used) as i32);
+        let ids: Vec<&str> = ticked.iter().map(|place| &page.ids[*place]).chain(&page.unlisted).map(String::as_str).collect();
         store::save_soon(TICKED, &ids.join("\n"));
     }
 
     pub(crate) fn voice_tick(&self, place: usize) {
         if self.voice.borrow().batch.is_none() {
             self.voice_row(place, |song| song.on = !song.on);
+            self.voice_note("", "");
             self.voice_count();
         }
     }
 
-    /// Ticks the most played songs, or clears every tick.
-    pub(crate) fn voice_tick_top(&self, on: bool) {
-        let (first, all) = {
+    /// Ticks what listeners used (`list` 0) or the most played songs (1), or
+    /// clears that list's ticks.
+    pub(crate) fn voice_tick_list(&self, list: usize, on: bool) {
+        let (used, all) = {
             let page = self.voice.borrow();
             (page.lists[0].row_count(), page.ids.len())
         };
-        let places = if on { first..all.min(first + TOP) } else { 0..all };
-        places.for_each(|place| self.voice_row(place, |song| song.on = on));
+        let places = match (list, on) {
+            (0, _) => 0..used,
+            (_, true) => used..all.min(used + TOP),
+            (_, false) => used..all,
+        };
+        places.for_each(|place| self.voice_row(place, |song| song.on = on && song.stage != VoiceStage::Done));
+        self.voice_note("", "");
         self.voice_count();
     }
 
@@ -181,16 +195,16 @@ impl App {
         }
         self.ui.set_voice_running(true);
         self.ui.set_voice_stopping(false);
-        self.voice_say("Getting ready", 0.0);
+        self.voice_say("Getting ready", "", -1.0);
         stop
     }
 
     /// The work is over, with how it went.
-    fn voice_over(&self, line: String) {
+    fn voice_over(&self, title: &str, detail: &str) {
         self.voice.borrow_mut().batch = None;
         self.ui.set_voice_running(false);
         self.ui.set_voice_stopping(false);
-        self.ui.set_voice_line(line.into());
+        self.voice_note(title, detail);
     }
 
     /// Tests whether this computer is up to a batch.
@@ -202,12 +216,12 @@ impl App {
         std::thread::spawn(move || {
             let busy = full_screen::Watch::default().taken();
             let went = voice_batch::test(&stop, busy, |doing| on_ui(move |app| app.voice_doing(doing, &[])));
-            let line = match went {
+            let (title, detail) = match went {
                 Ok(Some(speed)) => speed.says(),
-                Ok(None) => "Test stopped".into(),
-                Err(e) => format!("Couldn't test: {e}"),
+                Ok(None) => ("Test stopped", String::new()),
+                Err(e) => ("Couldn't test", e),
             };
-            on_ui(move |app| app.voice_over(line));
+            on_ui(move |app| app.voice_over(title, &detail));
         });
     }
 
@@ -220,6 +234,12 @@ impl App {
         let places = self.voice_ticked();
         let Some(resolver) = self.resolver.clone().filter(|_| !places.is_empty()) else { return };
         let stop = self.voice_begin();
+        for place in &places {
+            self.voice_row(*place, |song| {
+                song.stage = VoiceStage::Queued;
+                song.problem = "".into();
+            });
+        }
         let songs: Vec<String> = places.iter().map(|place| self.voice.borrow().ids[*place].clone()).collect();
         std::thread::spawn(move || {
             let screen = full_screen::Watch::default();
@@ -249,34 +269,41 @@ impl App {
         if let Some(stop) = &self.voice.borrow().batch {
             stop.store(true, Ordering::SeqCst);
             self.ui.set_voice_stopping(true);
-            self.ui.set_voice_line("Stopping".into());
+            self.voice_note("Stopping", "");
         }
     }
 
-    fn voice_say(&self, line: &str, value: f32) {
+    fn voice_note(&self, title: &str, detail: &str) {
+        self.ui.set_voice_title(title.into());
+        self.ui.set_voice_detail(sentence(detail).into());
+    }
+
+    fn voice_say(&self, title: &str, detail: &str, value: f32) {
         if !self.ui.get_voice_stopping() {
-            self.ui.set_voice_line(line.into());
+            self.voice_note(title, detail);
         }
         self.ui.set_voice_value(value);
     }
 
     fn voice_doing(&self, doing: Doing, places: &[usize]) {
         match doing {
-            Doing::Model(part) => self.voice_say(&format!("Getting the better model: {:.0}%", part * 100.0), part),
-            Doing::Testing(part) => self.voice_say("Testing the graphics card", part),
+            Doing::Model(part) => self.voice_say("Getting the better model", &format!("{:.0}% of 464 MB. This happens once.", part * 100.0), part),
+            Doing::Testing(part) => self.voice_say("Testing the graphics card", "This takes a minute or two", part),
             Doing::Waiting => {
                 self.voice.borrow_mut().pace.wait();
-                self.voice_say("Paused while something is full screen", self.ui.get_voice_value());
+                self.voice_say("Paused", "It goes on once nothing is full screen", self.ui.get_voice_value().max(0.0));
             }
             Doing::Song(at, part) => {
                 let done = at as f32 + part;
                 let left = self.voice.borrow_mut().pace.left(Instant::now(), done, places.len());
                 let left = left.map(|seconds| format!(" • {}", local_files::time_left(seconds))).unwrap_or_default();
-                self.voice_say(&format!("Song {} of {}{left}", at + 1, places.len()), done / places.len() as f32);
+                let mut name = Default::default();
                 self.voice_row(places[at], |song| {
-                    song.state = format!("{:.0}%", part * 100.0).into();
-                    song.problem = "".into();
+                    song.stage = VoiceStage::Making;
+                    song.progress = part;
+                    name = song.item.title.clone();
                 });
+                self.voice_say(&format!("Song {} of {}", at + 1, places.len()), &format!("{name}{left}"), done / places.len() as f32);
             }
         }
     }
@@ -285,11 +312,11 @@ impl App {
         self.voice_row(place, |song| match went {
             Ok(()) => {
                 song.on = false;
-                song.state = "Done".into();
+                song.stage = VoiceStage::Done;
             }
             Err(e) => {
-                song.state = "Failed".into();
-                song.problem = e.into();
+                song.stage = VoiceStage::Failed;
+                song.problem = sentence(&e).into();
             }
         });
         self.voice_count();
@@ -300,17 +327,17 @@ impl App {
         // One stopped halfway starts over.
         for place in &left {
             self.voice_row(*place, |song| {
-                if song.state.ends_with('%') {
-                    song.state = "".into();
+                if song.stage != VoiceStage::Failed {
+                    song.stage = VoiceStage::Idle;
                 }
             });
         }
         let made = all - left.len().min(all);
-        self.voice_over(match ended {
-            Err(e) => format!("Stopped: {e}"),
-            Ok(()) if stopped => format!("Stopped with {made} of {all} made"),
-            Ok(()) => format!("Made {made} of {all}"),
-        });
+        let made = format!("{made} of {all} made");
+        match ended {
+            Err(e) => self.voice_over("Stopped", &format!("{made}: {e}")),
+            Ok(()) => self.voice_over(if stopped { "Stopped" } else { "Finished" }, &made),
+        }
     }
 }
 

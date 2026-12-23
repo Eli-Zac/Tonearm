@@ -592,16 +592,23 @@ export struct LastfmView {
     albums: [LastfmRow],
 }
 
-// A number written out and what it counts.
+// How a song on Voice maps goes.
+export enum VoiceStage { idle, queued, making, done, failed }
+
 // A song on Voice maps: ticked, and how it goes or how often it was played.
 export struct VoiceSong {
     item: ItemData,
     on: bool,
-    state: string,
+    // How often it was played, as "3 plays". Empty when not known.
+    plays: string,
+    stage: VoiceStage,
+    // 0 to 1, while its map is made.
+    progress: float,
     // Why it failed, in place of its line.
     problem: string,
 }
 
+// A number written out and what it counts.
 export struct StatText {
     value: string,
     label: string,
@@ -1421,7 +1428,7 @@ component ProgressBar inherits Rectangle {
     }
 }
 
-// A song's analysis under way, in a playlist row: a bar with "Analysing"
+// A song's analysis under way, in a playlist's row or Voice maps': a bar with "Analysing"
 // in it, the shape of every chip. Worked out here, it fills as it goes;
 // while it is fetched from the community's analyses it shimmers as a
 // Bone, as the mix editor's tempo and key do while they load.
@@ -3687,12 +3694,13 @@ component Section inherits Rectangle {
 // pads itself (a ChoiceSetting).
 component SettingCard inherits Rectangle {
     in property <length> inset: 20px;
+    in property <length> gap: 10px;
     max-width: 880px;
     border-radius: 12px;
     background: #ffffff0a;
     VerticalLayout {
         padding: root.inset;
-        spacing: 10px;
+        spacing: root.gap;
         @children
     }
 }
@@ -3900,6 +3908,45 @@ component StatTile inherits Rectangle {
     }
 }
 
+// The top of a page that lies over the one last opened: its name, what it is
+// about, and what it is set or started with.
+component PageTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> about;
+    max-width: 880px;
+    spacing: 14px;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 32px;
+        font-weight: 800;
+    }
+    Text {
+        text: root.about;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    @children
+}
+
+// The heading of a part of such a page, its controls at the right.
+component PageHeading inherits HorizontalLayout {
+    in property <string> title;
+    height: 32px;
+    spacing: 8px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Theme.text;
+        font-size: 22px;
+        font-weight: 800;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    @children
+}
+
 // A Last.fm top list on the profile: each row's place, name, its artist
 // (for a song or an album) and how often it was played. It keeps room for
 // five rows, so nothing below moves as they load.
@@ -3907,6 +3954,8 @@ component LastfmTop inherits VerticalLayout {
     in property <string> title;
     in property <[LastfmRow]> rows;
     in property <bool> busy;
+    // Said in place of the rows when there are none.
+    in property <string> none;
     horizontal-stretch: 1;
     min-width: 0;
     preferred-width: 0;
@@ -3932,7 +3981,6 @@ component LastfmTop inherits VerticalLayout {
                         font-size: 14px;
                         font-weight: 700;
                         vertical-alignment: center;
-                        horizontal-alignment: right;
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -3965,9 +4013,28 @@ component LastfmTop inherits VerticalLayout {
         if root.rows.length == 0 && !root.busy: Text {
             y: 10px;
             height: self.preferred-height;
-            text: "Nothing played in this time";
-            color: Theme.faint;
-            font-size: 13px;
+            text: root.none;
+            color: Theme.dim;
+            font-size: 14px;
+            overflow: elide;
+        }
+        if root.rows.length == 0 && root.busy: Rectangle {
+            for i in 5: Rectangle {
+                y: i * 44px;
+                height: 44px;
+                Bone {
+                    x: 28px;
+                    y: 8px;
+                    width: (parent.width - 28px) * (0.8 - mod(i * 7, 5) * 0.06);
+                    height: 12px;
+                }
+                Bone {
+                    x: 28px;
+                    y: 27px;
+                    width: (parent.width - 28px) * (0.5 - mod(i * 3, 4) * 0.05);
+                    height: 10px;
+                }
+            }
         }
     }
 }
@@ -4090,8 +4157,8 @@ component StatsChart inherits Rectangle {
     }
 }
 
-// Someone's Last.fm stats: a heading with the period chips, the totals, any
-// error, and the three top lists. Your own on the profile, a friend's in
+// Someone's Last.fm stats: a heading with the period chips, the totals, and
+// the three top lists or, in their room, any error. Your own on the profile, a friend's in
 // their overlay.
 component LastfmStatsBlock inherits VerticalLayout {
     in property <string> title: "On Last.fm";
@@ -4099,17 +4166,8 @@ component LastfmStatsBlock inherits VerticalLayout {
     in-out property <int> period: 1;
     callback period-changed(int);
     spacing: 12px;
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            horizontal-stretch: 1;
-            text: root.title;
-            color: Theme.text;
-            font-size: 22px;
-            font-weight: 800;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+    PageHeading {
+        title: root.title;
         PeriodChips {
             period <=> root.period;
             changed(i) => { root.period-changed(i); }
@@ -4126,28 +4184,51 @@ component LastfmStatsBlock inherits VerticalLayout {
             label: "On Last.fm since";
         }
     }
-    if root.view.error != "": Text {
-        text: root.view.error;
-        color: Theme.dim;
-        font-size: 14px;
-        wrap: word-wrap;
-    }
-    HorizontalLayout {
-        spacing: 24px;
-        LastfmTop {
+    Rectangle {
+        // Too narrow for the three lists in one line.
+        property <bool> narrow: self.width < 480px;
+        property <length> column: self.narrow ? self.width : (self.width - 48px) / 3;
+        property <string> none: root.view.error != "" ? "" : "Nothing played in this time";
+        height: self.narrow ? 3 * artists.height + 48px : artists.height;
+        artists := LastfmTop {
+            x: 0;
+            y: 0;
+            width: parent.column;
+            height: self.preferred-height;
             title: "Top artists";
             rows: root.view.artists;
             busy: root.view.busy;
+            none: parent.none;
         }
         LastfmTop {
+            x: parent.narrow ? 0px : parent.column + 24px;
+            y: parent.narrow ? artists.height + 24px : 0px;
+            width: parent.column;
+            height: self.preferred-height;
             title: "Top songs";
             rows: root.view.songs;
             busy: root.view.busy;
+            none: parent.none;
         }
         LastfmTop {
+            x: parent.narrow ? 0px : 2 * (parent.column + 24px);
+            y: parent.narrow ? 2 * (artists.height + 24px) : 0px;
+            width: parent.column;
+            height: self.preferred-height;
             title: "Top albums";
             rows: root.view.albums;
             busy: root.view.busy;
+            none: parent.none;
+        }
+        if root.view.error != "": Text {
+            x: 0;
+            y: 36px;
+            width: parent.width;
+            height: self.preferred-height;
+            text: root.view.error;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
         }
     }
 }
@@ -4162,8 +4243,8 @@ component ArtistRank inherits Rectangle {
     background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: Edge.row;
+        padding-right: Edge.row;
         spacing: 14px;
         Text {
             width: 22px;
@@ -4172,7 +4253,6 @@ component ArtistRank inherits Rectangle {
             font-size: 16px;
             font-weight: 700;
             vertical-alignment: center;
-            horizontal-alignment: right;
         }
         VerticalLayout {
             alignment: center;
@@ -6371,13 +6451,7 @@ component StatList inherits VerticalLayout {
     preferred-width: 0;
     alignment: start;
     spacing: 8px;
-    Text {
-        text: root.title;
-        color: Theme.text;
-        font-size: 22px;
-        font-weight: 800;
-        overflow: elide;
-    }
+    PageHeading { title: root.title; }
     Rectangle {
         height: root.rows.length * 60px;
         for row[i] in root.rows: StatRow {
@@ -6422,16 +6496,16 @@ component Tick inherits Rectangle {
 // A song on Voice maps: a tick, a shared ArtRow, and at its end how often it
 // was played or how its map goes.
 component VoiceRow inherits ArtRow {
-    in property <bool> on;
-    in property <string> state;
-    in property <string> problem;
+    in property <VoiceSong> song;
     // Off while a batch runs: its songs stay as they are.
     in property <bool> enabled;
     callback clicked;
+    property <length> column: 108px;
+    item: root.song.item;
     art-x: Edge.row + 36px;
-    end: Edge.row + 176px;
+    end: Edge.row + root.column + 12px;
     links: false;
-    line: root.problem != "" ? root.problem : root.item.subtitle;
+    line: root.song.problem != "" ? root.song.problem : root.song.item.subtitle;
     hovered: touch.has-hover && root.enabled && !Scroll.active;
     touch := TouchArea {
         enabled: root.enabled;
@@ -6441,15 +6515,22 @@ component VoiceRow inherits ArtRow {
     Tick {
         x: Edge.row;
         y: (root.height - self.height) / 2;
-        on: root.on;
+        on: root.song.on;
     }
-    Text {
+    if root.song.stage == VoiceStage.making: AnalysisPill {
+        x: root.width - Edge.row - self.width;
+        y: (root.height - self.height) / 2;
+        width: root.column;
+        progress: root.song.progress;
+    }
+    if root.song.stage != VoiceStage.making: Text {
         x: root.width - Edge.row - self.width;
         y: 0;
-        width: 164px;
+        width: root.column;
         height: root.height;
-        text: root.state;
-        color: Theme.dim;
+        text: root.song.stage == VoiceStage.queued ? "Queued" : root.song.stage == VoiceStage.done ? "Done"
+            : root.song.stage == VoiceStage.failed ? "Failed" : root.song.plays;
+        color: root.song.stage == VoiceStage.queued ? Theme.faint : Theme.dim;
         font-size: 13px;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -6457,28 +6538,46 @@ component VoiceRow inherits ArtRow {
     }
 }
 
-// One of Voice maps' two lists.
+// One of Voice maps' two lists, with a button that ticks its songs or, once
+// any is, clears them.
 component VoiceList inherits VerticalLayout {
     in property <string> title;
     in property <string> none;
+    in property <string> tick-text;
+    in property <int> ticked;
     in property <bool> loading;
     in property <bool> enabled;
     in property <[VoiceSong]> songs;
     callback tick(int);
+    callback tick-all(bool);
     alignment: start;
     spacing: 8px;
-    Text {
-        text: root.title;
-        color: Theme.text;
-        font-size: 22px;
-        font-weight: 800;
-        overflow: elide;
+    PageHeading {
+        title: root.title;
+        if root.songs.length > 0: PillButton {
+            text: root.ticked > 0 ? "Clear" : root.tick-text;
+            small: true;
+            enabled: root.enabled;
+            clicked => { root.tick-all(root.ticked == 0); }
+        }
     }
+    // The songs' places held while they come in.
     if root.loading && root.songs.length == 0: VerticalLayout {
-        spacing: 12px;
-        for i in 3: Bone {
-            height: 48px;
-            corner: 8px;
+        for i in 3: Rectangle {
+            height: 60px;
+            Bone {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                corner: 12px;
+            }
+            RowBones {
+                x: 36px - Edge.row;
+                width: parent.width - self.x;
+                title-width: 200px - mod(i * 7, 5) * 14px;
+                line-width: 260px - mod(i * 3, 4) * 22px;
+            }
         }
     }
     if !root.loading && root.songs.length == 0: Text {
@@ -6489,16 +6588,13 @@ component VoiceList inherits VerticalLayout {
     }
     Rectangle {
         height: root.songs.length * 60px;
-        for song[i] in root.songs: VoiceRow {
+        for entry[i] in root.songs: VoiceRow {
             x: -Edge.row;
             y: i * 60px;
             width: parent.width + 2 * Edge.row;
-            item: song.item;
-            on: song.on;
-            state: song.state;
-            problem: song.problem;
+            song: entry;
             enabled: root.enabled;
-            clicked => { root.tick(song.item.id); }
+            clicked => { root.tick(entry.item.id); }
         }
     }
 }
@@ -12257,19 +12353,27 @@ export component AppWindow inherits Window {
     in property <[VoiceSong]> voice-used;
     in property <[VoiceSong]> voice-mine;
     in property <bool> voice-loading;
-    in property <int> voice-ticked;
+    // They couldn't be fetched, as the title says.
+    in property <bool> voice-failed;
+    // How many are ticked in each.
+    in property <int> voice-used-ticked;
+    in property <int> voice-mine-ticked;
+    property <int> voice-ticked: root.voice-used-ticked + root.voice-mine-ticked;
     in-out property <bool> voice-running;
     // Stop was pressed, and the last bit of work goes on.
     in-out property <bool> voice-stopping;
-    // How the batch goes, or went, and how far it is, 0 to 1.
-    in-out property <string> voice-line;
+    // How the work goes, or went (empty before any), more about it, and how
+    // far it is, 0 to 1.
+    in-out property <string> voice-title;
+    in-out property <string> voice-detail;
     in-out property <float> voice-value;
     callback voice-start();
     // Whether this computer is up to it.
     callback voice-test();
     callback voice-tick(int);
-    // The most played songs (true), or none.
-    callback voice-tick-top(bool);
+    // Ticks a list's songs, 0 for listeners' and 1 for the most played, or
+    // clears them.
+    callback voice-tick-list(int, bool);
 
     // Mixes to fix (docs/mix-reports.md): a sidebar page for developers,
     // who fix reported mixes. Rust fetches the list as it opens.
@@ -15279,12 +15383,7 @@ export component AppWindow inherits Window {
 
                     VerticalLayout {
                         spacing: 12px;
-                        Text {
-                            text: "On this computer";
-                            color: Theme.text;
-                            font-size: 22px;
-                            font-weight: 800;
-                        }
+                        PageHeading { title: "On this computer"; }
                         HorizontalLayout {
                             max-width: 880px;
                             spacing: 12px;
@@ -15298,7 +15397,7 @@ export component AppWindow inherits Window {
                             }
                             StatTile {
                                 value: root.profile-opened;
-                                label: "Albums and playlists";
+                                label: "Albums, playlists";
                             }
                         }
                         if root.profile-songs == 0 && root.profile-opened == 0: Text {
@@ -15344,15 +15443,14 @@ export component AppWindow inherits Window {
 
                     if root.profile-artists.length > 0: VerticalLayout {
                         spacing: 8px;
-                        Text {
-                            text: "Your top artists";
-                            color: Theme.text;
-                            font-size: 22px;
-                            font-weight: 800;
-                        }
-                        VerticalLayout {
+                        PageHeading { title: "Your top artists"; }
+                        Rectangle {
                             max-width: 880px;
+                            height: root.profile-artists.length * 48px;
                             for name[i] in root.profile-artists: ArtistRank {
+                                x: -Edge.row;
+                                y: i * 48px;
+                                width: parent.width + 2 * Edge.row;
                                 rank: i + 1;
                                 name: name;
                                 clicked => { root.profile-artist-picked(i); }
@@ -15362,47 +15460,25 @@ export component AppWindow inherits Window {
 
                     if root.profile-played.length > 0: VerticalLayout {
                         spacing: 8px;
-                        Text {
-                            text: "Played lately";
-                            color: Theme.text;
-                            font-size: 22px;
-                            font-weight: 800;
-                        }
-                        Carousel {
-                            cards: root.profile-played;
-                            activated(id) => { root.profile-played-picked(id); }
-                            play(id) => { root.profile-played-play(id); }
+                        PageHeading { title: "Played lately"; }
+                        Rectangle {
+                            height: played-lately.height;
+                            played-lately := Carousel {
+                                x: -Edge.card;
+                                y: 0;
+                                width: parent.width + 2 * Edge.card;
+                                cards: root.profile-played;
+                                activated(id) => { root.profile-played-picked(id); }
+                                play(id) => { root.profile-played-play(id); }
+                                open(b) => { root.open-browse(b); }
+                                menu(id, x, y) => { root.show-menu(10, id, x, y); }
+                            }
                         }
                     }
 
                     VerticalLayout {
                         spacing: 12px;
-                        Text {
-                            text: "Connections";
-                            color: Theme.text;
-                            font-size: 22px;
-                            font-weight: 800;
-                        }
-                        SubpageRow {
-                            logo: @image-url("discord.svg");
-                            brand: #5865f2;
-                            title: "Discord";
-                            subtitle: root.discord-account-linked ? "Linked as " + root.discord-account-name : root.discord-on ? "Showing what you play" : "Not linked";
-                            clicked => {
-                                root.open-page = 10;
-                                root.navigate(3);
-                            }
-                        }
-                        SubpageRow {
-                            logo: @image-url("lastfm.svg");
-                            brand: #d51007;
-                            title: "Last.fm";
-                            subtitle: root.lastfm-user != "" ? "Scrobbling as " + root.lastfm-user : "Not linked";
-                            clicked => {
-                                root.open-page = 9;
-                                root.navigate(3);
-                            }
-                        }
+                        PageHeading { title: "Connections"; }
                         SubpageRow {
                             logo: @image-url("spotify.svg");
                             brand: #1db954;
@@ -15410,6 +15486,26 @@ export component AppWindow inherits Window {
                             subtitle: root.canvas-linked ? "Library, sync and Canvas" : "Not signed in";
                             clicked => {
                                 root.open-page = 8;
+                                root.navigate(3);
+                            }
+                        }
+                        SubpageRow {
+                            logo: @image-url("lastfm.svg");
+                            brand: #d51007;
+                            title: "Last.fm";
+                            subtitle: root.lastfm-user != "" ? "Connected as " + root.lastfm-user : "Not connected";
+                            clicked => {
+                                root.open-page = 9;
+                                root.navigate(3);
+                            }
+                        }
+                        SubpageRow {
+                            logo: @image-url("discord.svg");
+                            brand: #5865f2;
+                            title: "Discord";
+                            subtitle: root.discord-account-linked ? "Linked as " + root.discord-account-name : root.discord-on ? "Showing what you play" : "Off";
+                            clicked => {
+                                root.open-page = 10;
                                 root.navigate(3);
                             }
                         }
@@ -15825,21 +15921,9 @@ export component AppWindow inherits Window {
                     padding-top: 26px;
                     spacing: 28px;
                     alignment: start;
-                    VerticalLayout {
-                        max-width: 880px;
-                        spacing: 14px;
-                        Text {
-                            text: "Listening stats";
-                            color: Theme.text;
-                            font-size: 32px;
-                            font-weight: 800;
-                        }
-                        Text {
-                            text: root.listening.note;
-                            color: Theme.dim;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
+                    PageTitle {
+                        title: "Listening stats";
+                        about: root.listening.note;
                         PeriodChips {
                             period <=> root.listening-period;
                             changed(i) => { root.listening-period-changed(); }
@@ -15924,76 +16008,92 @@ export component AppWindow inherits Window {
                     padding-top: 26px;
                     spacing: 28px;
                     alignment: start;
-                    VerticalLayout {
+                    PageTitle {
+                        title: "Voice maps";
+                        about: "Tick songs and press Start. This computer finds their singing again with the better model, so Singing volume sounds better on them for everyone. It uses most of the graphics card, and pauses while anything is full screen.";
+                    }
+                    Rectangle {
                         max-width: 880px;
-                        spacing: 14px;
-                        Text {
-                            text: "Voice maps";
-                            color: Theme.text;
-                            font-size: 32px;
-                            font-weight: 800;
-                        }
-                        Text {
-                            text: "Tick songs and press Start: this computer finds their singing again with the better model, and everyone's Singing slider sounds better on them. It takes about a minute a song and most of the graphics card, and waits while a game is open.";
-                            color: Theme.dim;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 8px;
-                            PillButton {
-                                text: root.voice-running ? "Stop" : "Start";
-                                primary: !root.voice-running;
-                                enabled: root.voice-running ? !root.voice-stopping : root.voice-ticked > 0;
-                                clicked => { root.voice-start(); }
+                        SettingCard {
+                            Rectangle {
+                                property <bool> narrow: self.width < 480px;
+                                height: self.narrow ? words.height + 14px + buttons.height : max(words.height, buttons.height);
+                                words := VerticalLayout {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.narrow ? parent.width : parent.width - buttons.width - 20px;
+                                    height: self.preferred-height;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.voice-title != "" ? root.voice-title
+                                            : root.voice-ticked == 0 ? "No songs ticked"
+                                            : root.voice-ticked == 1 ? "1 song ticked" : root.voice-ticked + " songs ticked";
+                                        color: Theme.text;
+                                        font-size: 16px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    // One line while it works, so the lists stay put.
+                                    Text {
+                                        height: self.preferred-height;
+                                        text: root.voice-title != "" ? root.voice-detail : "Each takes about a minute";
+                                        color: Theme.dim;
+                                        font-size: 14px;
+                                        wrap: root.voice-running ? no-wrap : word-wrap;
+                                        overflow: elide;
+                                    }
+                                }
+                                buttons := HorizontalLayout {
+                                    x: parent.narrow ? 0px : parent.width - self.width;
+                                    y: parent.narrow ? words.height + 14px : (parent.height - self.height) / 2;
+                                    width: self.preferred-width;
+                                    height: 36px;
+                                    spacing: 8px;
+                                    PillButton {
+                                        text: root.voice-running ? "Stop" : "Start";
+                                        primary: !root.voice-running;
+                                        enabled: root.voice-running ? !root.voice-stopping : root.voice-ticked > 0;
+                                        clicked => { root.voice-start(); }
+                                    }
+                                    PillButton {
+                                        text: "Test this computer";
+                                        enabled: !root.voice-running && !root.voice-loading;
+                                        clicked => { root.voice-test(); }
+                                    }
+                                }
                             }
-                            PillButton {
-                                text: "Tick my top 50";
-                                enabled: !root.voice-running && root.voice-mine.length > 0;
-                                clicked => { root.voice-tick-top(true); }
-                            }
-                            PillButton {
-                                text: "Clear";
-                                enabled: !root.voice-running && root.voice-ticked > 0;
-                                clicked => { root.voice-tick-top(false); }
-                            }
-                            PillButton {
-                                text: "Test this computer";
-                                enabled: !root.voice-running && !root.voice-loading;
-                                clicked => { root.voice-test(); }
-                            }
                         }
-                        // Their place is kept, so nothing moves as a batch starts.
-                        Text {
-                            text: root.voice-line != "" ? root.voice-line
-                                : root.voice-ticked == 1 ? "1 song ticked" : root.voice-ticked + " songs ticked";
-                            color: Theme.dim;
-                            font-size: 14px;
-                            overflow: elide;
-                        }
-                        ProgressBar {
+                        // In the card's bottom room, so nothing moves as work starts.
+                        if root.voice-running: ProgressBar {
+                            x: 20px;
+                            y: parent.height - 12px;
+                            width: parent.width - 40px;
                             value: root.voice-value;
-                            opacity: root.voice-running ? 1 : 0;
                         }
                     }
                     VoiceList {
                         max-width: 880px;
                         title: "Used by listeners";
-                        none: "Every song someone turned the singing down on has its better map.";
+                        none: root.voice-failed ? "" : "Every song someone turned the singing down on has its better map.";
                         loading: root.voice-loading;
                         enabled: !root.voice-running;
                         songs: root.voice-used;
+                        ticked: root.voice-used-ticked;
+                        tick-text: "Tick all";
                         tick(id) => { root.voice-tick(id); }
+                        tick-all(on) => { root.voice-tick-list(0, on); }
                     }
                     VoiceList {
                         max-width: 880px;
                         title: "Your most played";
-                        none: "Nothing here yet: songs show up as you play them.";
+                        none: root.voice-failed ? "" : "Nothing here: the songs you play most show up until they have a better map.";
                         loading: root.voice-loading;
                         enabled: !root.voice-running;
                         songs: root.voice-mine;
+                        ticked: root.voice-mine-ticked;
+                        tick-text: "Tick top 50";
                         tick(id) => { root.voice-tick(id); }
+                        tick-all(on) => { root.voice-tick-list(1, on); }
                     }
                 }
                 ScrollThumb {
@@ -16016,51 +16116,40 @@ export component AppWindow inherits Window {
                 fix-page := VerticalLayout {
                     padding: 28px;
                     padding-top: 26px;
-                    spacing: 14px;
+                    spacing: 28px;
                     alignment: start;
-                    Text {
-                        text: "Mixes to fix";
-                        color: Theme.text;
-                        font-size: 32px;
-                        font-weight: 800;
-                    }
-                    Text {
-                        max-width: 880px;
-                        text: root.fix-note != "" ? root.fix-note
-                            : "Mixes listeners reported, most reported first. Play one to hear it as Auto mixes it now, then fix it in Edit transition and save: it's marked fixed.";
-                        color: Theme.dim;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        PillButton {
-                            text: "Share saved mixes";
-                            clicked => { root.share-picker(); }
+                    PageTitle {
+                        title: "Mixes to fix";
+                        about: "Mixes listeners reported, most reported first. Play one to hear how Auto mixes it now. Saving it in Edit transition marks it fixed.";
+                        HorizontalLayout {
+                            alignment: start;
+                            PillButton {
+                                text: "Share saved mixes";
+                                clicked => { root.share-picker(); }
+                            }
                         }
                     }
-                    // The cards' place held while the list comes in.
-                    if root.fix-loading && root.fix-mixes.length == 0: VerticalLayout {
+                    VerticalLayout {
                         spacing: 14px;
-                        for i in 3: Bone {
-                            max-width: 880px;
-                            height: 132px;
-                            corner: 12px;
+                        // The cards' place held while the list comes in.
+                        if root.fix-loading && root.fix-mixes.length == 0: VerticalLayout {
+                            spacing: 14px;
+                            for i in 3: Bone {
+                                max-width: 880px;
+                                height: 164px;
+                                corner: 12px;
+                            }
                         }
-                    }
-                    if !root.fix-loading && root.fix-mixes.length == 0 && root.fix-note == "": Text {
-                        text: "Nothing to fix: every reported mix has been handled.";
-                        color: Theme.dim;
-                        font-size: 14px;
-                    }
-                    for mix[i] in root.fix-mixes: Rectangle {
-                        max-width: 880px;
-                        border-radius: 12px;
-                        background: #ffffff0a;
-                        opacity: mix.busy ? 0.5 : 1;
-                        VerticalLayout {
-                            padding: 20px;
-                            spacing: 12px;
+                        if root.fix-note != "" || (!root.fix-loading && root.fix-mixes.length == 0): Text {
+                            max-width: 880px;
+                            text: root.fix-note != "" ? root.fix-note : "Nothing to fix: every reported mix has been handled.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        for mix[i] in root.fix-mixes: SettingCard {
+                            gap: 12px;
+                            opacity: mix.busy ? 0.5 : 1;
                             MixPair {
                                 from: mix.from;
                                 from-artist: mix.from-artist;
@@ -16081,29 +16170,48 @@ export component AppWindow inherits Window {
                                 font-size: 14px;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                alignment: start;
-                                spacing: 8px;
-                                PillButton {
-                                    text: "Play";
-                                    primary: true;
-                                    small: true;
-                                    clicked => { root.fix-play(i); }
+                            // Two lines of them where one is too narrow.
+                            Rectangle {
+                                property <bool> narrow: self.width < 440px;
+                                height: self.narrow ? 72px : 32px;
+                                fixing := HorizontalLayout {
+                                    x: 0;
+                                    y: 0;
+                                    width: self.preferred-width;
+                                    height: 32px;
+                                    spacing: 8px;
+                                    PillButton {
+                                        text: "Play";
+                                        primary: true;
+                                        small: true;
+                                        enabled: !mix.busy;
+                                        clicked => { root.fix-play(i); }
+                                    }
+                                    PillButton {
+                                        text: "Edit transition";
+                                        small: true;
+                                        enabled: !mix.busy;
+                                        clicked => { root.fix-edit(i); }
+                                    }
                                 }
-                                PillButton {
-                                    text: "Edit transition";
-                                    small: true;
-                                    clicked => { root.fix-edit(i); }
-                                }
-                                PillButton {
-                                    text: "Beats were wrong";
-                                    small: true;
-                                    clicked => { if !mix.busy { root.fix-settle(i, true); } }
-                                }
-                                PillButton {
-                                    text: "Dismiss";
-                                    small: true;
-                                    clicked => { if !mix.busy { root.fix-settle(i, false); } }
+                                HorizontalLayout {
+                                    x: parent.narrow ? 0px : fixing.width + 8px;
+                                    y: parent.narrow ? 40px : 0px;
+                                    width: self.preferred-width;
+                                    height: 32px;
+                                    spacing: 8px;
+                                    PillButton {
+                                        text: "Wrong beats";
+                                        small: true;
+                                        enabled: !mix.busy;
+                                        clicked => { root.fix-settle(i, true); }
+                                    }
+                                    PillButton {
+                                        text: "Dismiss";
+                                        small: true;
+                                        enabled: !mix.busy;
+                                        clicked => { root.fix-settle(i, false); }
+                                    }
                                 }
                             }
                         }

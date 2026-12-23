@@ -13,6 +13,10 @@ use tonearm_core::transition::Settings;
 // the rows fit the dialog's width.
 const ROWS: [i32; 9] = [0, 0, 1, 1, 1, 2, 3, 2, 3];
 
+fn title_of(side: &mix_report::Side) -> &str {
+    if side.title.is_empty() { "Unknown song" } else { &side.title }
+}
+
 impl App {
     pub(crate) fn open_mix_report(self: &Rc<Self>) {
         let Some(last) = mix_report::last() else {
@@ -23,11 +27,10 @@ impl App {
             self.toast("Sign in to your Tonearm account to report a mix");
             return;
         }
-        let name = |s: &mix_report::Side| if s.title.is_empty() { "Unknown song".to_string() } else { s.title.clone() };
         let ui = &self.ui;
-        ui.set_report_from(name(&last.from).into());
+        ui.set_report_from(title_of(&last.from).into());
         ui.set_report_from_artist(last.from.artist.as_str().into());
-        ui.set_report_to(name(&last.to).into());
+        ui.set_report_to(title_of(&last.to).into());
         ui.set_report_to_artist(last.to.artist.as_str().into());
         ui.set_report_when(mix_report::when(&last).into());
         // Covers from the queue, where both songs usually still are; else,
@@ -197,7 +200,6 @@ impl App {
     }
 
     fn show_fix_list(self: &Rc<Self>, list: &[mix_report::Reported]) {
-        let name = |s: &mix_report::Side| if s.title.is_empty() { s.video_id.clone() } else { s.title.clone() };
         let cover = |s: &mix_report::Side| {
             let thumb = s.item().map(|i| i.thumb).unwrap_or_default();
             let video_id = <[u8; 11]>::try_from(s.video_id.as_bytes()).ok()?;
@@ -211,10 +213,10 @@ impl App {
                 FixMix {
                     from_id: r.from.video_id.as_str().into(),
                     to_id: r.to.video_id.as_str().into(),
-                    from: name(&r.from).into(),
+                    from: title_of(&r.from).into(),
                     from_artist: r.from.artist.as_str().into(),
                     from_art: cover(&r.from).unwrap_or_default(),
-                    to: name(&r.to).into(),
+                    to: title_of(&r.to).into(),
                     to_artist: r.to.artist.as_str().into(),
                     to_art: cover(&r.to).unwrap_or_default(),
                     about: about.into(),

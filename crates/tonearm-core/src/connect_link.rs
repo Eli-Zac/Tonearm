@@ -806,9 +806,7 @@ impl Link {
                     crate::audio::note(&format!("Tonearm Connect refused a message: {message}"));
                 }
                 Event::Refused(message) => {
-                    let mut letters = message.chars();
-                    let message = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or(message);
-                    todo.push(Todo::Refused(message));
+                    todo.push(Todo::Refused(crate::account::sentence(&message)));
                 }
                 Event::Reconnecting => self.live_now = false,
                 Event::SignedOut => todo.push(Todo::SignedOut),

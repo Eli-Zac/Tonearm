@@ -147,6 +147,8 @@ const SORT: i32 = 7;
 const SLEEP: i32 = 8;
 /// A row on Listening stats.
 const LISTENING: i32 = 9;
+/// A card under the profile's Played lately.
+const PLAYED: i32 = 10;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -289,6 +291,12 @@ impl App {
             }
             LISTENING => {
                 if let Some(item) = self.listening_item(id) {
+                    self.item_lines(&mut lines, &item, false);
+                }
+            }
+            PLAYED => {
+                let item = self.profile.borrow().played.get(id).cloned();
+                if let Some(item) = item {
                     self.item_lines(&mut lines, &item, false);
                 }
             }
