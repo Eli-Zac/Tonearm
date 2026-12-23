@@ -33,3 +33,38 @@ pub fn session(model: &[u8]) -> Result<Session, ort::Error> {
         .with_intra_threads(2)?
         .commit_from_memory(model)
 }
+
+/// A model run on graphics card `card`, by its number in Windows' list.
+#[cfg(windows)]
+pub fn session_on_card(model: &std::path::Path, card: i32) -> Result<Session, ort::Error> {
+    // DirectML runs a model's steps in order and plans its memory itself.
+    Session::builder(environment().ok_or_else(|| ort::Error::new("no runtime"))?)?
+        .with_execution_providers([ort::ep::DirectML::default().with_device_id(card).build().error_on_failure()])?
+        .with_memory_pattern(false)?
+        .with_parallel_execution(false)?
+        .commit_from_file(model)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// Times a separator on a graphics card: `PROBE_MODEL` its file,
+    /// `PROBE_CARD` the card's number.
+    #[test]
+    #[ignore]
+    fn probe_card() {
+        let model = std::env::var("PROBE_MODEL").unwrap();
+        let card = std::env::var("PROBE_CARD").unwrap().parse().unwrap();
+        let began = std::time::Instant::now();
+        let mut session = super::session_on_card(model.as_ref(), card).unwrap();
+        println!("loaded in {:.1} s", began.elapsed().as_secs_f32());
+        let sound: Vec<f32> = (0..4 * 1025 * 801).map(|i| (i as f32 * 0.7).sin() * 5.0).collect();
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            let input = ort::value::Tensor::from_array(([1usize, 4, 1025, 801], sound.clone())).unwrap();
+            let out = session.run(ort::inputs![input]).unwrap();
+            let (shape, voice) = out[0].try_extract_tensor::<f32>().unwrap();
+            let sum: f64 = voice.iter().map(|v| v.abs() as f64).sum();
+            println!("{:.2} s, {shape:?}, {sum:.1}", began.elapsed().as_secs_f32());
+        }
+    }
+}

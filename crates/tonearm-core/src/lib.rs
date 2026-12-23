@@ -37,6 +37,8 @@ pub mod hook;
 pub mod innertube;
 pub mod karaoke;
 mod voice_share;
+#[cfg(all(windows, feature = "voice-model"))]
+pub mod voice_batch;
 pub mod kept;
 pub mod library;
 #[cfg(any(feature = "beat-model", feature = "voice-model"))]

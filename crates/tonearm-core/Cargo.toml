@@ -40,7 +40,7 @@ mp4ameta = "0.11"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 ureq = { version = "2.12", default-features = false, features = ["json", "gzip", "native-tls", "proxy-from-env"] }
 native-tls = "0.2"
-# Statically linked. No GPU providers, which come with copy-dylibs.
+# Statically linked, with no GPU provider but Windows' own (below).
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-native", "api-31"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -59,4 +59,11 @@ ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, fea
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Threading"] }
-windows = { version = "0.58", features = ["Win32_NetworkManagement_Dns", "Win32_Foundation"] }
+windows = { version = "0.58", features = ["Win32_NetworkManagement_Dns", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+
+# Runs the larger voice model on the graphics card.
+[target.'cfg(windows)'.dependencies.ort]
+version = "=2.0.0-rc.15"
+optional = true
+default-features = false
+features = ["directml"]

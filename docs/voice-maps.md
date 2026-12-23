@@ -17,6 +17,10 @@ When the slider is first turned down on a song:
 4. Else, on a device that can't run the model, the slider says the song isn't
    ready yet, and the song plays as recorded.
 
+A quick map kept here is used at once, and the first time its song plays after
+the app starts, the server is asked for a better one, which is kept for the
+next time.
+
 So only songs someone sings along to ever get a map. A device that falls
 behind while making one stops, turns the singing back up and says so.
 
@@ -33,8 +37,29 @@ JPEG, 1024 frequencies wide, a row for every second frame. About 0.7 to 1 MB
 for four minutes, with an error 28 dB under the music. No sound can be got out
 of it: it says where a voice is, not what it sounds like.
 
-A better model or another layout gets the next digit, and replaces what is
-there. Older apps take a digit they don't know for no map.
+The digit is the version. 1 is the quick model's, made on any device. 2 is the
+better model's, laid out alike, and replaces a 1. Older apps take a digit they
+don't know for no map.
+
+## The better maps
+
+The better model (Mel-Band RoFormer, `karaoke/best.rs`) sounds better than the
+quick one but needs a graphics card with 8 GB of its own memory: about a
+quarter of the song's length on an RTX 3070 Ti. So developers make its maps, a
+batch at a time, on the Voice maps page (Windows, `src/voice_page.rs`), and
+everyone's Singing slider uses them.
+
+- **Used by listeners** are the songs that only have a quick map, the newest
+  first. **Your most played** comes from the account's listening stats, less
+  the songs that have a better map.
+- The ticks are kept, so a batch stopped halfway goes on from the song it was
+  on. A map that was made but couldn't be sent is kept and sent the next time.
+- While a game or another app has the whole screen, even minimised, the model
+  is dropped from the card's memory and the batch waits.
+- The model (464 MB) is fetched from where its makers put it the first time
+  Start is pressed. Tonearm never passes it on, only the maps.
+- **Before any of its maps are released:** the model's page says MIT, but not
+  what it was trained on. That has to be settled first.
 
 ## Server
 
@@ -45,7 +70,12 @@ there. Older apps take a digit they don't know for no map.
 - The map is in R2 (`CLIPS`) at `voice/<video id>`. `voice_maps` in D1 keeps
   its version, size, and the account that sent it, only so bad ones can be
   found and removed.
-- The first map of a song is kept; only a newer version replaces it.
+- The first map of a song is kept; only a newer version replaces it, and only
+  developers can send a version above 1.
+- `GET /v1/voice/<video id>?above=1` answers 404 unless the map is better than
+  that.
+- For developers: `GET /v1/voice` lists the ids that only have a quick map, and
+  `POST /v1/voice/better` says which of up to 500 ids have a better one.
 - A map has to be whole and at most 4 MB (about 25 minutes). An account sends
   at most 200 a day, and all of them together take at most 6 GB, after which
   no more are kept.

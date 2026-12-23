@@ -144,7 +144,7 @@ pub(crate) fn fetch_checked(
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
     let mut bytes = Vec::with_capacity(size as usize);
-    let mut reader = response.into_reader().take(256 * 1024 * 1024);
+    let mut reader = response.into_reader().take(size.max(256 * 1024 * 1024) + 1);
     let mut chunk = vec![0u8; 64 * 1024];
     progress(0, size);
     loop {

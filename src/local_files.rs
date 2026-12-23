@@ -144,7 +144,7 @@ fn status_text(s: &Status) -> String {
 }
 
 /// "about 25 min left", "about a minute left".
-fn time_left(seconds: u64) -> String {
+pub(crate) fn time_left(seconds: u64) -> String {
     match seconds {
         0..=89 => "about a minute left".into(),
         90..=3599 => format!("about {} min left", (seconds + 30) / 60),

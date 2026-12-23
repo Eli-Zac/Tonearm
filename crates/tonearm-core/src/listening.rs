@@ -219,6 +219,24 @@ pub fn times_played() -> HashMap<String, u64> {
     times
 }
 
+/// Every song played that YouTube Music has, with how many times, the most
+/// played first. Reads a database, so not on the window's thread.
+pub fn most_played() -> Vec<(Item, u64)> {
+    let Some((plays, songs)) = with(|db| Ok((all_plays(db)?, all_songs(db)?))) else { return Vec::new() };
+    let mut times: HashMap<String, (&Item, u64)> = HashMap::new();
+    for item in distinct(plays).iter().filter_map(|play| songs.get(&play.song)) {
+        let (shown, plays) = times.entry(song_name(item)).or_insert((item, 0));
+        *plays += 1;
+        // Last.fm knows a song only by its name.
+        if item.video_id.is_some() {
+            *shown = item;
+        }
+    }
+    let mut times: Vec<(Item, u64)> = times.into_values().filter(|(item, _)| item.video_id.is_some()).map(|(item, plays)| (item.clone(), plays)).collect();
+    times.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    times
+}
+
 /// Oldest first.
 fn all_plays(db: &Connection) -> rusqlite::Result<Vec<Heard>> {
     let mut rows = db.prepare("SELECT at, song, CASE log WHEN ?1 THEN NULL ELSE heard END FROM plays ORDER BY at")?;

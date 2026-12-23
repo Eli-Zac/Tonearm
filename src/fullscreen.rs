@@ -146,7 +146,7 @@ unsafe fn attribute(hwnd: HWND, which: DWMWINDOWATTRIBUTE, value: u32) {
 }
 
 /// The whole of the screen most of `rect` is on.
-unsafe fn screen_of(rect: &RECT) -> RECT {
+pub(crate) unsafe fn screen_of(rect: &RECT) -> RECT {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     if GetMonitorInfoW(MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
         info.rcMonitor

@@ -8,7 +8,11 @@ use super::{BINS, HOP, PIECE};
 use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
 use image::{ColorType, ExtendedColorType, ImageDecoder};
 
-const MARK: &[u8; 4] = b"TVM1";
+const MARK: &[u8; 3] = b"TVM";
+/// The versions of a map, the digit after its mark: the quick model's, and
+/// the better one's (`best`). Laid out alike.
+pub(super) const QUICK: u8 = 1;
+pub(super) const BEST: u8 = 2;
 const ROWS: usize = PIECE / 2;
 /// Barely below the full mask to the ear: its error is 28 dB under the music.
 const QUALITY: u8 = 30;
@@ -47,6 +51,7 @@ pub(super) fn unpack(packed: &[u8]) -> Result<Box<[u8]>, String> {
 
 /// Every piece of a song, packed.
 pub(super) struct Map {
+    pub version: u8,
     /// The rate of the samples its frames are counted in: another file of
     /// the song can have another.
     pub rate: u32,
@@ -56,6 +61,7 @@ pub(super) struct Map {
 impl Map {
     pub fn write(&self) -> Vec<u8> {
         let mut out = MARK.to_vec();
+        out.push(b'0' + self.version);
         out.extend(self.rate.to_le_bytes());
         out.extend((self.pieces.len() as u32).to_le_bytes());
         for piece in &self.pieces {
@@ -67,7 +73,8 @@ impl Map {
 
     /// None for anything but a whole map.
     pub fn read(bytes: &[u8]) -> Option<Map> {
-        let mut left = bytes.strip_prefix(MARK)?;
+        let (digit, mut left) = bytes.strip_prefix(MARK)?.split_first()?;
+        let version = digit.checked_sub(b'0').filter(|v| (QUICK..=BEST).contains(v))?;
         let number = |left: &mut &[u8]| {
             let (first, rest) = left.split_first_chunk::<4>()?;
             *left = rest;
@@ -82,7 +89,7 @@ impl Map {
             pieces.push(piece.to_vec());
             left = rest;
         }
-        left.is_empty().then_some(Map { rate, pieces })
+        left.is_empty().then_some(Map { version, rate, pieces })
     }
 
     /// The piece that has `seconds` into the song.
@@ -129,10 +136,10 @@ mod tests {
 
     #[test]
     fn a_map_reads_back_only_when_it_is_whole() {
-        let map = Map { rate: 48_000, pieces: vec![vec![1, 2, 3], vec![], vec![4]] };
+        let map = Map { version: BEST, rate: 48_000, pieces: vec![vec![1, 2, 3], vec![], vec![4]] };
         let bytes = map.write();
         let back = Map::read(&bytes).unwrap();
-        assert_eq!((back.rate, back.pieces), (map.rate, map.pieces));
+        assert_eq!((back.version, back.rate, back.pieces), (map.version, map.rate, map.pieces));
         assert!(Map::read(&bytes[..bytes.len() - 1]).is_none());
         assert!(Map::read(&[bytes.as_slice(), &[0]].concat()).is_none());
         assert!(Map::read(b"something else").is_none());

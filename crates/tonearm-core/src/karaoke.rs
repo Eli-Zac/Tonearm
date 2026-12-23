@@ -14,6 +14,8 @@
 //! time it needs no network, and shared (`voice_share`), so a device without
 //! the model can use it too.
 
+#[cfg(all(windows, feature = "voice-model"))]
+pub(crate) mod best;
 mod map;
 
 use crate::analysis::{hann, Fft};
@@ -21,6 +23,7 @@ use crate::decode::Track;
 use crate::{offline, voice_share};
 use map::Map;
 use rodio::Source;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -134,6 +137,11 @@ fn download_model(path: &std::path::Path) -> Result<(), String> {
     let url = format!("{}/v1/models/vocals-1.onnx", crate::account::server());
     let http = crate::innertube::agent(Duration::from_secs(120));
     let bytes = crate::releases::fetch_checked(&http, &url, MODEL_SIZE, Some(MODEL_SHA256), |_, _| {})?;
+    put_model(path, &bytes)
+}
+
+/// Keeps a model that came in whole.
+pub(crate) fn put_model(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     let partial = path.with_extension("part");
     std::fs::create_dir_all(path.parent().ok_or("no data folder")?)
         .and_then(|()| std::fs::write(&partial, bytes))
@@ -400,12 +408,38 @@ impl Pace {
 /// A song's map, from this device or, kept from then on, the server.
 fn known(song: &str) -> Option<Map> {
     let kept = offline::voice_map(song).and_then(|bytes| Map::read(&bytes));
-    kept.or_else(|| {
-        let bytes = voice_share::fetch(song)?;
-        let map = Map::read(&bytes)?;
-        offline::keep_voice_map(song, &bytes);
-        Some(map)
-    })
+    if let Some(map) = kept {
+        if map.version < map::BEST {
+            look_for_better(song);
+        }
+        return Some(map);
+    }
+    let bytes = voice_share::fetch(song, 0)?;
+    let map = Map::read(&bytes)?;
+    offline::keep_voice_map(song, &bytes);
+    Some(map)
+}
+
+/// The better map kept here, as it is sent.
+#[cfg(all(windows, feature = "voice-model"))]
+pub(crate) fn kept_better(song: &str) -> Option<Vec<u8>> {
+    offline::voice_map(song).filter(|bytes| Map::read(bytes).is_some_and(|map| map.version >= map::BEST))
+}
+
+/// Whether someone has made a better map than the quick one kept here, for
+/// the next time the song plays. Asked once a song each time the app runs.
+fn look_for_better(song: &str) {
+    static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let first = ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert(song.to_string());
+    if !first || !voice_share::reachable() {
+        return;
+    }
+    let song = song.to_string();
+    std::thread::spawn(move || {
+        if let Some(bytes) = voice_share::fetch(&song, map::QUICK).filter(|bytes| Map::read(bytes).is_some()) {
+            offline::keep_voice_map(&song, &bytes);
+        }
+    });
 }
 
 fn fill(mask: &Weak<Mask>, map: &Map, from: f64) -> Result<(), String> {
@@ -449,9 +483,11 @@ fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Resu
             let pieces = mask.pieces.lock().unwrap_or_else(|e| e.into_inner());
             pieces.iter().take(song.pieces()).flatten().map(|piece| map::pack(piece)).collect::<Result<_, _>>()?
         };
-        let map = Map { rate: song.rate, pieces }.write();
+        let map = Map { version: map::QUICK, rate: song.rate, pieces }.write();
         offline::keep_voice_map(id, &map);
-        voice_share::send(id, &map);
+        if let Err(e) = voice_share::send(id, &map) {
+            eprintln!("sharing the voice map of {id}: {e}");
+        }
     }
     Ok(())
 }
@@ -687,7 +723,7 @@ mod tests {
     fn a_kept_mask_takes_the_same_voice_out() {
         let (both, rest, mut down) = song();
         let piece: Vec<u8> = (0..PIECE * BINS).map(|i| if i % BINS > 100 { 255 } else { 0 }).collect();
-        let map = Map { rate: 48_000, pieces: vec![map::pack(&piece).unwrap(); 2] };
+        let map = Map { version: map::QUICK, rate: 48_000, pieces: vec![map::pack(&piece).unwrap(); 2] };
         down.mask = Arc::default();
         fill(&Arc::downgrade(&down.mask), &map, 0.0).unwrap();
         turn(&mut down, 0.0);

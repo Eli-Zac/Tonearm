@@ -593,6 +593,15 @@ export struct LastfmView {
 }
 
 // A number written out and what it counts.
+// A song on Voice maps: ticked, and how it goes or how often it was played.
+export struct VoiceSong {
+    item: ItemData,
+    on: bool,
+    state: string,
+    // Why it failed, in place of its line.
+    problem: string,
+}
+
 export struct StatText {
     value: string,
     label: string,
@@ -6371,6 +6380,115 @@ component StatList inherits VerticalLayout {
     }
 }
 
+// The round tick at a row's end or start: empty until it is on.
+component Tick inherits Rectangle {
+    in property <bool> on;
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+    border-width: root.on ? 0px : 1.5px;
+    border-color: Theme.dim;
+    background: root.on ? Theme.accent : transparent;
+    animate background { duration: Fade.hover; }
+    if root.on: Path {
+        x: 6px;
+        y: 6px;
+        width: 12px;
+        height: 12px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 1.5 5.2 L 4 7.6 L 8.6 2.6";
+        fill: transparent;
+        stroke: #ffffff;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+    }
+}
+
+// A song on Voice maps: a tick, a shared ArtRow, and at its end how often it
+// was played or how its map goes.
+component VoiceRow inherits ArtRow {
+    in property <bool> on;
+    in property <string> state;
+    in property <string> problem;
+    // Off while a batch runs: its songs stay as they are.
+    in property <bool> enabled;
+    callback clicked;
+    art-x: Edge.row + 36px;
+    end: Edge.row + 176px;
+    links: false;
+    line: root.problem != "" ? root.problem : root.item.subtitle;
+    hovered: touch.has-hover && root.enabled && !Scroll.active;
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled && !Scroll.active ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    Tick {
+        x: Edge.row;
+        y: (root.height - self.height) / 2;
+        on: root.on;
+    }
+    Text {
+        x: root.width - Edge.row - self.width;
+        y: 0;
+        width: 164px;
+        height: root.height;
+        text: root.state;
+        color: Theme.dim;
+        font-size: 13px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// One of Voice maps' two lists.
+component VoiceList inherits VerticalLayout {
+    in property <string> title;
+    in property <string> none;
+    in property <bool> loading;
+    in property <bool> enabled;
+    in property <[VoiceSong]> songs;
+    callback tick(int);
+    alignment: start;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 22px;
+        font-weight: 800;
+        overflow: elide;
+    }
+    if root.loading && root.songs.length == 0: VerticalLayout {
+        spacing: 12px;
+        for i in 3: Bone {
+            height: 48px;
+            corner: 8px;
+        }
+    }
+    if !root.loading && root.songs.length == 0: Text {
+        text: root.none;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: root.songs.length * 60px;
+        for song[i] in root.songs: VoiceRow {
+            x: -Edge.row;
+            y: i * 60px;
+            width: parent.width + 2 * Edge.row;
+            item: song.item;
+            on: song.on;
+            state: song.state;
+            problem: song.problem;
+            enabled: root.enabled;
+            clicked => { root.tick(song.item.id); }
+        }
+    }
+}
+
 // A playlist in the Add to playlist picker: a shared ArtRow, the service's
 // logo before its line, and a tick at its end while the song is on it.
 component PlaylistPickRow inherits ArtRow {
@@ -6398,29 +6516,10 @@ component PlaylistPickRow inherits ArtRow {
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { root.clicked(); }
     }
-    Rectangle {
+    Tick {
         x: root.width - 12px - self.width;
         y: (root.height - self.height) / 2;
-        width: 24px;
-        height: 24px;
-        border-radius: 12px;
-        border-width: root.on ? 0px : 1.5px;
-        border-color: Theme.dim;
-        background: root.on ? Theme.accent : transparent;
-        animate background { duration: Fade.hover; }
-        if root.on: Path {
-            x: 6px;
-            y: 6px;
-            width: 12px;
-            height: 12px;
-            viewbox-width: 10;
-            viewbox-height: 10;
-            commands: "M 1.5 5.2 L 4 7.6 L 8.6 2.6";
-            fill: transparent;
-            stroke: #ffffff;
-            stroke-width: 1.8px;
-            stroke-line-cap: round;
-        }
+        on: root.on;
     }
 }
 
@@ -12136,6 +12235,26 @@ export component AppWindow inherits Window {
     callback report-toggle(int);
     callback report-send();
 
+    // Settings, the profile, Mixes to fix, Listening stats and Voice maps lie
+    // over the page last opened.
+    property <bool> covered: root.nav == 3 || root.nav == 5 || root.nav == 7 || root.nav == 8 || root.nav == 9;
+    // Voice maps (docs/voice-maps.md): a sidebar page for developers
+    // (src/voice_page.rs).
+    in property <[VoiceSong]> voice-used;
+    in property <[VoiceSong]> voice-mine;
+    in property <bool> voice-loading;
+    in property <int> voice-ticked;
+    in-out property <bool> voice-running;
+    // Stop was pressed, and the last bit of work goes on.
+    in-out property <bool> voice-stopping;
+    // How the batch goes, or went, and how far it is, 0 to 1.
+    in-out property <string> voice-line;
+    in-out property <float> voice-value;
+    callback voice-start();
+    callback voice-tick(int);
+    // The most played songs (true), or none.
+    callback voice-tick-top(bool);
+
     // Mixes to fix (docs/mix-reports.md): a sidebar page for developers,
     // who fix reported mixes. Rust fetches the list as it opens.
     in property <bool> developer;
@@ -13819,6 +13938,17 @@ export component AppWindow inherits Window {
                     root.navigate(7);
                 }
             }
+            if root.developer: NavItem {
+                icon: Icons.lyrics;
+                label: "Voice maps";
+                can-fill: false;
+                collapsed: root.menu-collapsed;
+                selected: root.nav == 9;
+                clicked => {
+                    root.np-expanded = false;
+                    root.navigate(9);
+                }
+            }
             // Quick access takes what is left of the menu, and scrolls when
             // there are more pins than fit.
             Rectangle {
@@ -13956,7 +14086,7 @@ export component AppWindow inherits Window {
         // Hidden once the editor covers it whole.
         visible: root.full-t < 1 && !root.video-full;
         VerticalLayout {
-            if root.nav != 3 && root.nav != 5 && root.nav != 7: VerticalLayout {
+            if !root.covered: VerticalLayout {
                 // Room above the page, except over a detail page's hero,
                 // whose art runs to the top edge.
                 padding-top: root.header.kind == 0 ? 14px : 0px;
@@ -15761,6 +15891,96 @@ export component AppWindow inherits Window {
                     content-y <=> listening-flick.content-y;
                     content-height: listening-flick.content-height;
                     view-height: listening-flick.height;
+                }
+            }
+
+            // Voice maps: songs ticked here get their singing found again by
+            // the better model, for everyone.
+            if root.nav == 9: voice-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: voice-page.preferred-height;
+                voice-page := VerticalLayout {
+                    x: 0;
+                    width: voice-flick.width;
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 28px;
+                    alignment: start;
+                    VerticalLayout {
+                        max-width: 880px;
+                        spacing: 14px;
+                        Text {
+                            text: "Voice maps";
+                            color: Theme.text;
+                            font-size: 32px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: "Tick songs and press Start: this computer finds their singing again with the better model, and everyone's Singing slider sounds better on them. It takes about a minute a song and most of the graphics card, and waits while a game is open.";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            PillButton {
+                                text: root.voice-running ? "Stop" : "Start";
+                                primary: !root.voice-running;
+                                enabled: root.voice-running ? !root.voice-stopping : root.voice-ticked > 0;
+                                clicked => { root.voice-start(); }
+                            }
+                            PillButton {
+                                text: "Tick my top 50";
+                                enabled: !root.voice-running && root.voice-mine.length > 0;
+                                clicked => { root.voice-tick-top(true); }
+                            }
+                            PillButton {
+                                text: "Clear";
+                                enabled: !root.voice-running && root.voice-ticked > 0;
+                                clicked => { root.voice-tick-top(false); }
+                            }
+                        }
+                        // Their place is kept, so nothing moves as a batch starts.
+                        Text {
+                            text: root.voice-line != "" ? root.voice-line
+                                : root.voice-ticked == 1 ? "1 song ticked" : root.voice-ticked + " songs ticked";
+                            color: Theme.dim;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+                        ProgressBar {
+                            value: root.voice-value;
+                            opacity: root.voice-running ? 1 : 0;
+                        }
+                    }
+                    VoiceList {
+                        max-width: 880px;
+                        title: "Used by listeners";
+                        none: "Every song someone turned the singing down on has its better map.";
+                        loading: root.voice-loading;
+                        enabled: !root.voice-running;
+                        songs: root.voice-used;
+                        tick(id) => { root.voice-tick(id); }
+                    }
+                    VoiceList {
+                        max-width: 880px;
+                        title: "Your most played";
+                        none: "Nothing here yet: songs show up as you play them.";
+                        loading: root.voice-loading;
+                        enabled: !root.voice-running;
+                        songs: root.voice-mine;
+                        tick(id) => { root.voice-tick(id); }
+                    }
+                }
+                ScrollThumb {
+                    x: voice-flick.width - self.width;
+                    y: -voice-flick.content-y;
+                    height: voice-flick.height;
+                    content-y <=> voice-flick.content-y;
+                    content-height: voice-flick.content-height;
+                    view-height: voice-flick.height;
                 }
             }
 
@@ -21546,7 +21766,7 @@ export component AppWindow inherits Window {
         width: 40px;
         height: 40px;
         icon: Icons.back;
-        tone: root.can-back || root.nav == 3 || root.nav == 5 || root.nav == 7 || root.nav == 8 ? IconTone.strong : IconTone.off;
+        tone: root.can-back || root.covered ? IconTone.strong : IconTone.off;
         tip: "Back";
         clicked => { root.go-back(); }
     }

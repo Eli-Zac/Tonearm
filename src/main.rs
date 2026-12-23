@@ -25,6 +25,7 @@ mod images;
 mod list_page;
 mod live_dj;
 mod listening_page;
+mod voice_page;
 mod lyrics_clock;
 mod local_files;
 #[cfg(windows)]
@@ -50,6 +51,7 @@ mod sign_in;
 mod single;
 #[cfg(windows)]
 mod fullscreen;
+mod full_screen;
 #[cfg(windows)]
 mod placement;
 #[cfg(windows)]
@@ -372,6 +374,8 @@ enum Target {
     ProfilePhoto,
     /// A row on Listening stats, by its place in all the lists together.
     Listening { generation: u64, id: usize },
+    /// A song's cover on Voice maps, by its place among both lists.
+    VoiceCover { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
     Profile { generation: u64, index: usize },
     /// An entry in Quick access, in the side menu.
@@ -879,6 +883,7 @@ struct App {
     pinned_rows: RefCell<PinnedRows>,
     profile: RefCell<Profile>,
     listening: RefCell<listening_page::ListeningPage>,
+    voice: RefCell<voice_page::VoicePage>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
     /// One thread, so history saves land in the order they were made.
@@ -1653,6 +1658,7 @@ impl App {
                 }
             }
             Target::Listening { generation, id } => self.listening_art(generation, id, image),
+            Target::VoiceCover { generation, id } => self.voice_cover(generation, id, image),
             Target::ProfilePhoto => {
                 if self.ui.get_signed_in() {
                     self.ui.set_profile_art(image);
@@ -3862,6 +3868,7 @@ impl App {
             5 => self.show_profile(),
             7 => self.fix_open(),
             listening_page::NAV => self.listening_open(),
+            voice_page::NAV => self.voice_open(),
             _ => {
                 self.ui.set_mix_full(false);
                 self.ui.set_nav(3);
@@ -9223,9 +9230,10 @@ impl App {
 }
 
 /// Whether the window's page `nav` lies over the page last opened, which Back
-/// shows again: Settings, the profile, Mixes to fix and Listening stats.
+/// shows again: Settings, the profile, Mixes to fix, Listening stats and Voice
+/// maps. The window's `covered` says the same.
 fn covers_page(nav: i32) -> bool {
-    matches!(nav, 3 | 5 | 7 | listening_page::NAV)
+    matches!(nav, 3 | 5 | 7 | listening_page::NAV | voice_page::NAV)
 }
 
 /// Fisher Yates with a xorshift seeded from the clock. Good enough for a
@@ -10716,6 +10724,7 @@ fn main() -> Result<(), slint::PlatformError> {
         pinned_rows: RefCell::default(),
         profile: RefCell::default(),
         listening: RefCell::default(),
+        voice: RefCell::default(),
         account_photo: RefCell::default(),
         disk: pool::Pool::new("disk", 1),
         session_saved: Cell::new(Instant::now()),
@@ -11021,6 +11030,9 @@ translate: Cell::new(load_translate()),
     on!(on_report_toggle, |app, i| app.toggle_report_reason(i));
     on!(on_report_send, |app| app.send_mix_report());
     on!(on_fix_play, |app, i| app.fix_play(i));
+    on!(on_voice_start, |app| app.voice_start());
+    on!(on_voice_tick, |app, place| app.voice_tick(place as usize));
+    on!(on_voice_tick_top, |app, on| app.voice_tick_top(on));
     on!(on_share_picker, |app| app.open_share_picker());
     on!(on_share_toggle, |app, i, on| app.share_toggle(i as usize, on));
     on!(on_share_all, |app| app.share_all());

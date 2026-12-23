@@ -3,6 +3,8 @@
 // in R2 at voice/<video id>; voice_maps keeps its version, size and sender.
 // The model that finds the singing is in R2 too, at models/<name>.
 
+import { isDeveloper } from "./mix-reports";
+
 export interface VoiceMapsEnv {
   DB: any; // D1Database
   CLIPS: any; // R2Bucket
@@ -10,6 +12,9 @@ export interface VoiceMapsEnv {
 
 const MAX_MAP = 4 * 1024 * 1024; // about 25 minutes of a song
 const MAX_PIECES = 200;
+const QUICK = 1; // the version of the quick model's maps
+const MAX_LIST = 100;
+const MAX_ASKED = 500;
 const MAPS_PER_DAY = 200; // new ones per account, in a UTC day
 const MAX_TOTAL = 6 * 1024 * 1024 * 1024; // of the 10 GB R2 gives, which other files share
 
@@ -54,8 +59,12 @@ function mapVersion(bytes: Uint8Array): number | null {
   return at === bytes.length ? version : null;
 }
 
-// GET /v1/voice/<video id>  ->  the map
-async function read(env: VoiceMapsEnv, videoId: string): Promise<Response> {
+// GET /v1/voice/<video id>[?above=1]  ->  the map, if its version is above that
+async function read(env: VoiceMapsEnv, videoId: string, above: number): Promise<Response> {
+  if (above > 0) {
+    const held = await env.DB.prepare("SELECT version FROM voice_maps WHERE video_id = ?").bind(videoId).first();
+    if ((held?.version ?? 0) <= above) return refuse(404, "no better voice map yet");
+  }
   const object = await env.CLIPS.get(file(videoId));
   if (!object) return refuse(404, "no voice map yet");
   return new Response(object.body, {
@@ -64,7 +73,8 @@ async function read(env: VoiceMapsEnv, videoId: string): Promise<Response> {
 }
 
 // PUT /v1/voice/<video id>, the map as the body  ->  {kept, reason?}
-// The first map of a song is kept, and only a newer version replaces it.
+// The first map of a song is kept, and only a newer version replaces it. A
+// version above the quick model's is for developers to send.
 async function write(env: VoiceMapsEnv, account: string, videoId: string, req: Request): Promise<Response> {
   if (Number(req.headers.get("content-length") ?? 0) > MAX_MAP) return refuse(413, "voice map too large");
   const day = new Date().toISOString().slice(0, 10);
@@ -81,6 +91,7 @@ async function write(env: VoiceMapsEnv, account: string, videoId: string, req: R
   if (bytes.length > MAX_MAP) return refuse(413, "voice map too large");
   const version = mapVersion(bytes);
   if (version === null) return refuse(400, "not a voice map");
+  if (version > QUICK && !(await isDeveloper(env, account))) return refuse(403, "only for Tonearm's developers");
   if ((held.version ?? 0) >= version) return answer({ kept: false, reason: "already shared" });
   const grows = bytes.length - (held.size ?? 0);
   if ((held.total ?? 0) + grows > MAX_TOTAL) return answer({ kept: false, reason: "no room" });
@@ -99,9 +110,36 @@ async function write(env: VoiceMapsEnv, account: string, videoId: string, req: R
   return answer({ kept: true });
 }
 
+// GET /v1/voice?limit=100  ->  {songs}, the ids that only have a quick map,
+// the newest first. Developers only.
+async function quick(env: VoiceMapsEnv, limit: number): Promise<Response> {
+  const count = Math.min(Math.max(Math.trunc(limit) || MAX_LIST, 1), MAX_LIST);
+  const { results } = await env.DB.prepare("SELECT video_id FROM voice_maps WHERE version = 1 ORDER BY updated DESC LIMIT ?").bind(count).all();
+  return answer({ songs: results.map((r: any) => r.video_id) });
+}
+
+// POST /v1/voice/better {songs}  ->  {songs}, those of them with a better map.
+// Developers only.
+async function better(env: VoiceMapsEnv, req: Request): Promise<Response> {
+  const asked = ((await req.json().catch(() => null)) as any)?.songs;
+  if (!Array.isArray(asked) || asked.length > MAX_ASKED || !asked.every((id) => typeof id === "string" && /^[A-Za-z0-9_-]{6,20}$/.test(id))) {
+    return refuse(400, "not a list of songs");
+  }
+  const { results } = await env.DB.prepare(
+    "SELECT v.video_id FROM json_each(?) j CROSS JOIN voice_maps v ON v.video_id = j.value WHERE v.version > 1",
+  ).bind(JSON.stringify(asked)).all();
+  return answer({ songs: results.map((r: any) => r.video_id) });
+}
+
 export async function route(req: Request, env: VoiceMapsEnv, url: URL, account: string): Promise<Response | null> {
   const song = /^\/v1\/voice\/([A-Za-z0-9_-]{6,20})$/.exec(url.pathname);
-  if (song && req.method === "GET") return read(env, song[1]);
+  const listing = url.pathname === "/v1/voice" && req.method === "GET";
+  const asking = url.pathname === "/v1/voice/better" && req.method === "POST";
+  if (listing || asking) {
+    if (!(await isDeveloper(env, account))) return refuse(403, "only for Tonearm's developers");
+    return listing ? quick(env, Number(url.searchParams.get("limit"))) : better(env, req);
+  }
+  if (song && req.method === "GET") return read(env, song[1], Number(url.searchParams.get("above")) || 0);
   if (song && req.method === "PUT") return write(env, account, song[1], req);
   return null;
 }
