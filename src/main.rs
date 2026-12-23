@@ -68,6 +68,7 @@ mod update;
 mod overscroll;
 mod page_keep;
 mod save_to;
+mod sound_sync_page;
 mod waiting_page;
 mod wheel;
 
@@ -8197,11 +8198,12 @@ impl App {
 
         self.show_chapter(time as u64);
         self.mini_tick(time);
+        let heard = self.heard_time(time, remote);
         // Expanded Now playing shows them beside other panels too.
         let lyrics_live = (seen && (matches!(ui.get_panel(), 2 | 3) || ui.get_np_expanded()) || ui.get_video_full()) && self.lyrics.borrow().synced;
         if lyrics_live {
             let heard_playing = state == audio::PLAYING || remote_playing;
-            let now = self.lyrics_clock.read(time, heard_playing);
+            let now = self.lyrics_clock.read(heard, heard_playing);
             let lyrics = self.lyrics.borrow();
             let line_before = ui.get_lyrics_line();
             // How far through a long wait between lines, for the video's dots.
@@ -8249,7 +8251,7 @@ impl App {
         // The full screen cover's pulse, half a tick ahead so a hit never
         // shows late.
         let pulsing = ui.get_cover_pulse() && seen && expanded && plays;
-        let hit = if pulsing { self.bass_hit(&playing, time + FAST_TICK.as_millis() as u64 / 2) } else { 0.0 };
+        let hit = if pulsing { self.bass_hit(&playing, heard + FAST_TICK.as_millis() as u64 / 2) } else { 0.0 };
         if ui.get_bass_hit() != hit {
             ui.set_bass_hit(hit);
         }
@@ -10844,6 +10846,8 @@ translate: Cell::new(load_translate()),
         .suggestion_picked(index as usize));
     on!(on_clear_history, |app| app.clear_history());
     on!(on_logs_open, |app| app.open_logs());
+    on!(on_sound_sync_open, |app| app.sound_sync_show());
+    on!(on_sound_sync_moved, |app, index, step| app.sound_sync_moved(index, step));
     on!(on_waiting_open, |app| app.waiting_show());
     on!(on_waiting_send, |app| app.waiting_send());
     on!(on_logs_export, |app| app.export_logs());

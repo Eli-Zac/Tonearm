@@ -621,6 +621,14 @@ export struct EqualiserView {
     bands: [EqualiserBand],
 }
 
+// An output on the Sound sync page (sound_sync_page.rs): its extra delay as
+// an index into `sound-labels`.
+export struct SoundOutput {
+    name: string,
+    line: string,
+    step: int,
+}
+
 // A play waiting to be told to Last.fm or YouTube Music.
 export struct WaitingPlay {
     title: string,
@@ -12144,6 +12152,12 @@ export component AppWindow inherits Window {
     callback open-profile();
     // Listening stats, opened from the profile.
     in property <ListeningView> listening;
+    in property <[SoundOutput]> sound-outputs;
+    in property <[string]> sound-labels;
+    // Index into them of no extra delay.
+    in property <int> sound-unmoved;
+    callback sound-sync-open();
+    callback sound-sync-moved(int, int);
     in property <WaitingView> waiting;
     callback waiting-open();
     callback waiting-send();
@@ -12699,6 +12713,9 @@ export component AppWindow inherits Window {
         if root.settings-page == 5 {
             root.waiting-open();
         }
+        if root.settings-page == 17 {
+            root.sound-sync-open();
+        }
     }
     in property <string> services-note;
     callback save-services();
@@ -13069,6 +13086,11 @@ export component AppWindow inherits Window {
     // plays through (src/output_device.rs): its name, and whether it is
     // headphones.
     in property <string> output-name;
+    changed output-name => {
+        if root.settings-page == 17 {
+            root.sound-sync-open();
+        }
+    }
     in property <bool> output-headphones;
     // A move picked in the Devices panel, until it lands: the device's name
     // ("This computer" for here). The panel closes at once; the strip
@@ -15355,6 +15377,12 @@ export component AppWindow inherits Window {
                         subtitle: root.equaliser.on ? root.equaliser.presets[root.equaliser-preset] : "Off";
                         clicked => { root.settings-page = 15; }
                     }
+                    SubpageRow {
+                        icon: Icons.speaker-high;
+                        title: "Sound sync";
+                        subtitle: "Lyrics and visuals in step with what you hear";
+                        clicked => { root.settings-page = 17; }
+                    }
                     Rectangle {
                         max-width: 880px;
                         border-radius: 12px;
@@ -15983,6 +16011,57 @@ export component AppWindow inherits Window {
                     content-y <=> storage-flick.content-y;
                     content-height: storage-flick.content-height;
                     view-height: storage-flick.height;
+                }
+            }
+            // Settings sub page: each output's own extra delay.
+            if root.nav == 3 && root.settings-page == 17: sound-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: sound-page.preferred-height;
+                // A drag moves a slider.
+                mouse-drag-pan-enabled: false;
+                sound-page := VerticalLayout {
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Sound sync";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    SettingCard {
+                        SettingRow {
+                            title: "Lyrics and visuals in step";
+                            subtitle: "Tonearm can't tell how long a Bluetooth speaker or earbuds hold the sound back. If the lyrics or the cover's pulse come early on one, move its slider later.";
+                        }
+                    }
+                    for output[i] in root.sound-outputs: SettingCard {
+                        SettingRow {
+                            title: output.name;
+                            subtitle: output.line;
+                            PillButton {
+                                text: "Reset";
+                                small: true;
+                                enabled: output.step != root.sound-unmoved;
+                                clicked => { root.sound-sync-moved(i, root.sound-unmoved); }
+                            }
+                        }
+                        StepSlider {
+                            labels: root.sound-labels;
+                            value: output.step;
+                            picked(step) => { root.sound-sync-moved(i, step); }
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: sound-flick.width - self.width;
+                    y: -sound-flick.content-y;
+                    height: sound-flick.height;
+                    content-y <=> sound-flick.content-y;
+                    content-height: sound-flick.content-height;
+                    view-height: sound-flick.height;
                 }
             }
             // Settings sub page: plays not yet told to Last.fm or YouTube Music.
@@ -21268,7 +21347,7 @@ export component AppWindow inherits Window {
     // own Back and Forward keys (wheel.rs).
     public function go-back() {
         if root.nav == 3 && root.settings-page != 0 {
-            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 ? 4 : root.settings-page == 16 ? 5 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
+            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 || root.settings-page == 17 ? 4 : root.settings-page == 16 ? 5 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
         } else {
             root.back();
         }

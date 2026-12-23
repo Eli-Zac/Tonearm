@@ -2139,9 +2139,6 @@ pub fn backdrop_wave(base: Vec<u8>, t: f32) -> Vec<u8> {
     }
 }
 
-/// A song's bass hits for the pulsing cover, as seconds and strength (0 to
-/// 1) one after the other; empty until the song is analysed, which this asks
-/// for.
 /// How long after the song's place its sound is heard, in ms, as the output
 /// stream measures it; 0 until it has.
 #[uniffi::export]
@@ -2171,6 +2168,12 @@ pub fn sound_outputs() -> Vec<SoundOutput> {
 #[uniffi::export]
 pub fn sound_sync_steps() -> Vec<i32> {
     tonearm_core::sound_sync::steps()
+}
+
+/// What each of them reads.
+#[uniffi::export]
+pub fn sound_sync_labels() -> Vec<String> {
+    tonearm_core::sound_sync::labels()
 }
 
 /// `name` is the output the phone plays through now.
@@ -2214,6 +2217,9 @@ pub fn waiting_line() -> String {
     tonearm_core::outbox::waiting_line(&tonearm_core::outbox::waiting(playing::unix_now()))
 }
 
+/// A song's bass hits for the pulsing cover, as seconds and strength (0 to
+/// 1) one after the other; empty until the song is analysed, which this asks
+/// for.
 #[uniffi::export]
 pub fn bass_hits(video_id: String) -> Vec<f32> {
     tonearm_core::analysis::request(&video_id);

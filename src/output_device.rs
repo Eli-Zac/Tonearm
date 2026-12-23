@@ -1,6 +1,6 @@
 //! What this computer plays through: the default audio output's name, and
 //! whether it is headphones (a Bluetooth pair or a headset), for the
-//! Devices panel's card and the player bar's Devices icon. Read every few
+//! Devices panel's card, the player bar's Devices icon and Sound sync. Read every few
 //! seconds on a thread of its own, as switching outputs sends no message
 //! the app already listens for.
 
@@ -24,6 +24,8 @@ pub(crate) fn watch(ui: &AppWindow) {
             let now = read().unwrap_or_default();
             if shown.as_ref() != Some(&now) {
                 shown = Some(now.clone());
+                let name = if now.name.is_empty() { "This computer" } else { &now.name };
+                tonearm_core::sound_sync::use_output(name, crate::canvas::unix_now());
                 let sent = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_output_name(now.name.into());
                     ui.set_output_headphones(now.headphones);

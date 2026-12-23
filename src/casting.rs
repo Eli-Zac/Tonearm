@@ -227,6 +227,11 @@ impl App {
         }
     }
 
+    /// Whether a Cast device plays the music.
+    pub(crate) fn is_casting(&self) -> bool {
+        self.casting.borrow().session.is_some()
+    }
+
     /// Sends the slider's level to the device while casting. Returns
     /// whether it did, so this computer's volume is left alone.
     pub(crate) fn cast_volume(&self, level: f32) -> bool {

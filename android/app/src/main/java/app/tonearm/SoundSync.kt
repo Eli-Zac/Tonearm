@@ -19,11 +19,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
 import uniffi.tonearm_android.SoundOutput
 import uniffi.tonearm_android.agoText
 import uniffi.tonearm_android.setSoundSync
 import uniffi.tonearm_android.soundOutputs
+import uniffi.tonearm_android.soundSyncLabels
 import uniffi.tonearm_android.soundSyncSteps
 import uniffi.tonearm_android.useSoundOutput
 
@@ -49,7 +49,7 @@ fun OutputDevice?.soundName(): String = this?.name ?: "Phone speaker"
 @Composable
 private fun SoundSyncControls(output: SoundOutput, playing: Boolean, modifier: Modifier = Modifier) {
     val steps = remember { soundSyncSteps() }
-    val labels = remember(steps) { steps.map { "${if (it > 0) "+" else if (it < 0) "−" else ""}${abs(it)} ms" } }
+    val labels = remember { soundSyncLabels() }
     var extra by remember(output) { mutableIntStateOf(output.extraMs) }
     val set = { ms: Int ->
         extra = ms

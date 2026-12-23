@@ -1,7 +1,9 @@
 //! Sound sync: how much later each output (the phone's speaker, a car,
-//! earbuds) is heard than the phone can tell. The output stream measures its
-//! buffers and the delay the output reports (`audio::heard_delay_ms`), but a
-//! car or speaker can hold the sound longer without saying so. The user sets
+//! earbuds) is heard than the device can tell. On Android the output stream
+//! measures its buffers and the delay the output reports
+//! (`audio::heard_delay_ms`), on Windows the sound card's buffer is known
+//! (`audio::OUTPUT_BUFFER`), but a car or speaker can hold the sound longer
+//! without saying so. The user sets
 //! that much more for it, and the lyrics, haptics and cover's pulse wait it
 //! out on that output.
 
@@ -35,6 +37,12 @@ static EXTRA_MS: AtomicI32 = AtomicI32::new(0);
 /// The extra delays that can be set, in ms, from the earliest.
 pub fn steps() -> Vec<i32> {
     (LEAST_MS..=MOST_MS).step_by(STEP_MS as usize).collect()
+}
+
+/// What each of [`steps`] reads: "−50 ms", "0 ms", "+50 ms".
+pub fn labels() -> Vec<String> {
+    let sign = |ms: i32| if ms > 0 { "+" } else if ms < 0 { "−" } else { "" };
+    steps().into_iter().map(|ms| format!("{}{} ms", sign(ms), ms.abs())).collect()
 }
 
 /// The outputs played through, the latest first.
@@ -143,5 +151,6 @@ mod tests {
         assert_eq!(stepped(900), MOST_MS);
         assert_eq!(steps().first(), Some(&LEAST_MS));
         assert_eq!(steps().last(), Some(&MOST_MS));
+        assert_eq!(labels()[3..6], ["−50 ms", "0 ms", "+50 ms"]);
     }
 }
