@@ -787,6 +787,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                         MiniPlayer(
                             now, controller, cast, connect,
                             onDevices = { castOpen = true },
+                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             saved = liked == true || listed,
                             onSave = { SaveTo.open = core.nowPlaying()?.takeIf { it.videoId == now.id }?.asItem() },
                         ) { nowPlayingOpen = true }

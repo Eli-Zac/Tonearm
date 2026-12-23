@@ -5,6 +5,9 @@ import uniffi.tonearm_android.playStatusParts
 import uniffi.tonearm_android.playStatusSame
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -156,6 +159,7 @@ fun NowPlayingScreen(
         PlayerPage(
             cover, open,
             scrolls = panel == Panel.Cover,
+            bar = { onTop -> MiniPlayer(now, controller, cast, connect, onCast, saved = saved, onSave = onSave, onOpen = onTop) },
             under = {
                 NowCards(
                     core, now, playing, onQueue, onOpenArtist, onFollow,
@@ -488,19 +492,22 @@ fun NowPlayingScreen(
 /**
  * The [player] fills the screen down to the system's own bar. The page
  * scrolls up to what is [under] it, whose top shows behind that bar, or in
- * [PEEK] on a phone with none.
+ * [PEEK] on a phone with none. Scrolled past the player's own buttons, the
+ * [bar] stands in for them at the top; it is given what goes back up.
  */
 @Composable
 private fun PlayerPage(
     cover: String?,
     open: Boolean,
     scrolls: Boolean,
+    bar: @Composable (onTop: () -> Unit) -> Unit,
     under: @Composable () -> Unit,
     player: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = rememberScrollState()
     LaunchedEffect(open) { if (open) scroll.scrollTo(0) }
     LaunchedEffect(scrolls) { if (!scrolls) scroll.animateScrollTo(0) }
+    val scope = rememberCoroutineScope()
     val bars = WindowInsets.systemBars
     val sides = Modifier.windowInsetsPadding(bars.only(WindowInsetsSides.Horizontal)).padding(horizontal = 24.dp)
     BoxWithConstraints(Modifier.fillMaxSize().background(Tonearm.bg)) {
@@ -515,10 +522,26 @@ private fun PlayerPage(
             )
             Box(sides.windowInsetsPadding(bars.only(WindowInsetsSides.Bottom)).padding(bottom = 24.dp)) { under() }
         }
+        val past = with(LocalDensity.current) { (page - BUTTONS_FOOT).roundToPx() }
+        val pinned by remember(past) { derivedStateOf { scroll.value > past } }
+        AnimatedVisibility(
+            pinned,
+            enter = slideInVertically(tween(220, easing = panelEasing)) { -it },
+            exit = slideOutVertically(tween(220, easing = panelEasing)) { -it },
+        ) {
+            // The cards pass under it, dimmed out before the status bar.
+            Box(
+                Modifier.background(Brush.verticalGradient(0.6f to Tonearm.bg, 1f to Color.Transparent))
+                    .windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides).padding(top = 6.dp, bottom = 16.dp),
+            ) { bar { scope.launch { scroll.animateScrollTo(0) } } }
+        }
     }
 }
 
 private val PEEK = 14.dp
+
+/** How far above the player's foot its play button stands. */
+private val BUTTONS_FOOT = 160.dp
 
 /** The song's tempo and key, once known, across from its scrobbles. */
 @Composable

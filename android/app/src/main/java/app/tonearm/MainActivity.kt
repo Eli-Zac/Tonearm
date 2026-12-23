@@ -336,6 +336,7 @@ fun MiniPlayer(
     cast: uniffi.tonearm_android.CastState?,
     connect: uniffi.tonearm_android.ConnectView?,
     onDevices: () -> Unit,
+    modifier: Modifier = Modifier,
     /** Add to playlist; [saved] while the song is liked or just saved. */
     saved: Boolean = false,
     onSave: () -> Unit = {},
@@ -418,8 +419,7 @@ fun MiniPlayer(
 
     val line = miniLine(now, cast, output, car)
     Column(
-        Modifier
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+        modifier
             .fillMaxWidth()
             .clip(Tonearm.tileShape)
             .background(Tonearm.island)
