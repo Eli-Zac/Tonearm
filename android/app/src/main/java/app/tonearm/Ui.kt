@@ -13,6 +13,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
@@ -918,7 +919,9 @@ private fun CardRow(items: List<Item>, actions: Actions) {
 fun SongPages(items: List<Item>, actions: Actions, onTap: (Item) -> Unit) {
     val pages = remember(items) { items.chunked(4) }
     var tallest by remember(items) { mutableIntStateOf(0) }
-    val state = rememberPagerState { pages.size }
+    // Not saved with the page: come back to on its last column, often a song
+    // or two, the row looked as if the rest had gone.
+    val state = remember(items) { PagerState { pages.size } }
     val peek = 40.dp
     val column = LocalConfiguration.current.screenWidthDp.dp - peek
     HorizontalPager(
