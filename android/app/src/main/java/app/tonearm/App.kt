@@ -685,22 +685,11 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // The account's picture, opening the sidebar, at the top of Home,
     // Explore and Library alike.
     val headerButtons: @Composable RowScope.() -> Unit = { HeaderButtons(core) }
-    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || newOpen || artistMixOpen || collabOpen != null || editOpen != null || castOpen || SaveTo.open != null || LyricsShare.open != null || sleepOpen || SoundSync.open || LiveDj.open || MixReport.open != null || menuItem != null || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
+    BackHandler(enabled = Sidebar.panel.open || mixEdit != null || artistMixOpen || queueOpen || nowPlayingOpen || stack.isNotEmpty() || tab != Tab.Home) {
         when {
             Sidebar.panel.open -> Sidebar.panel.open = false
             mixEdit != null -> mixEdit = null
-            newOpen -> newOpen = false
             artistMixOpen -> artistMixOpen = false
-            collabOpen != null -> collabOpen = null
-            editOpen != null -> editOpen = null
-            castOpen -> castOpen = false
-            SaveTo.open != null -> SaveTo.open = null
-            LyricsShare.open != null -> LyricsShare.open = null
-            LiveDj.open -> LiveDj.open = false
-            MixReport.open != null -> MixReport.open = null
-            sleepOpen -> sleepOpen = false
-            SoundSync.open -> SoundSync.open = false
-            menuItem != null -> menuItem = null
             queueOpen -> queueOpen = false
             nowPlayingOpen -> nowPlayingOpen = false
             stack.isNotEmpty() -> stack.removeAt(stack.lastIndex)
@@ -1185,7 +1174,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         Sheet(partyUi.sheet, { partyUi.sheet = false }) {
             PartySheet(core, partyUi)
         }
-        androidx.activity.compose.BackHandler(partyUi.sheet) { partyUi.sheet = false }
         if (partyUi.chooser) PartyChooser(core, partyUi)
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
         val belowDp = with(LocalDensity.current) { below.toDp() }

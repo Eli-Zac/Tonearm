@@ -1,5 +1,6 @@
 package app.tonearm
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -48,8 +49,8 @@ import kotlinx.coroutines.launch
  * tap closed the sheet when the finger lifted, up or down.
  */
 /** A sheet over the whole app, as every one of App's sheets is: the
- *  screen dimmed behind (a tap there closes it), the sheet rising from the
- *  bottom, and dragged down to close (`DragToClose`). */
+ *  screen dimmed behind (a tap there, or Back, closes it), the sheet rising
+ *  from the bottom, and dragged down to close (`DragToClose`). */
 @Composable
 fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
     // How far off the bottom it is, 1 all the way. Read only while drawing,
@@ -65,6 +66,8 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
     }
     val showing by remember { derivedStateOf { off.value < 1f } }
     if (!open && !showing) return
+    // Composed as it opens, so it comes before the pages' and sheets' under it.
+    if (open) BackHandler(onBack = onClose)
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { alpha = 1f - off.value }
