@@ -19,6 +19,7 @@ mod cover_fade;
 #[cfg(windows)]
 mod covered;
 mod home_fade;
+mod equaliser_page;
 mod friends;
 mod images;
 mod list_page;
@@ -10895,6 +10896,10 @@ translate: Cell::new(load_translate()),
         });
     }
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
+    on!(on_equaliser_switched, |app, on| app.equaliser_switched(on));
+    on!(on_equaliser_picked, |app, preset| app.equaliser_picked(preset));
+    on!(on_equaliser_moved, |app, band, at| app.equaliser_moved(band, at));
+    on!(on_equaliser_let_go, |app| app.disk.run(tonearm_core::equaliser::save));
     on!(on_videos_choice_changed, |app, choice| app.set_videos_choice(choice));
     on!(on_video_full_asked, |app, full| app.set_video_full(full));
     on!(on_video_cursor_hidden, |app, hidden| app.hide_pointer(hidden));
@@ -11210,6 +11215,7 @@ translate: Cell::new(load_translate()),
     app.show_cast_parts();
     app.show_dev_status();
     app.ui.set_levelling_choice(app.levelling.get());
+    app.equaliser_show();
     app.ui.set_videos_choice(tonearm_core::settings::videos());
     app.ui.set_performance_choice(i32::from(store::load_switch("performance", false)));
     let mesh = store::load_switch("backdrop-style", false);

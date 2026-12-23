@@ -607,6 +607,20 @@ export struct StatBar {
     share: float,
 }
 
+// The equaliser as shown (`tonearm_core::equaliser::Shown`).
+export struct EqualiserBand {
+    name: string,
+    // Where its knob sits: 0 at the bottom, 1 at the top.
+    at: float,
+    value: string,
+}
+
+export struct EqualiserView {
+    on: bool,
+    presets: [string],
+    bands: [EqualiserBand],
+}
+
 // Listening stats as shown (`tonearm_core::listening::Shown`).
 export struct ListeningView {
     loaded: bool,
@@ -4986,6 +5000,135 @@ component StepSlider inherits HorizontalLayout {
         font-weight: 600;
         horizontal-alignment: right;
         vertical-alignment: center;
+    }
+}
+
+// The equaliser's six bands: a knob each to drag up or down, heard as it
+// moves, on one line that shows the shape they make. A double click puts a
+// band back to 0. The phone's EqualiserBands.
+component EqualiserBands inherits Rectangle {
+    in property <[EqualiserBand]> bands;
+    in property <bool> on;
+    callback moved(int, float);
+    callback let-go();
+    property <int> held: -1;
+    property <length> plot-y: 40px;
+    property <length> plot-h: 176px;
+    property <length> column: self.width / 6;
+    property <duration> glide: root.held >= 0 ? 0ms : 150ms;
+    // One each rather than a list, as only properties glide.
+    property <float> at0: root.bands[0].at;
+    property <float> at1: root.bands[1].at;
+    property <float> at2: root.bands[2].at;
+    property <float> at3: root.bands[3].at;
+    property <float> at4: root.bands[4].at;
+    property <float> at5: root.bands[5].at;
+    animate at0, at1, at2, at3, at4, at5 { duration: root.glide; easing: ease-out; }
+    pure function at(i: int) -> float {
+        i == 0 ? root.at0 : i == 1 ? root.at1 : i == 2 ? root.at2 : i == 3 ? root.at3 : i == 4 ? root.at4 : root.at5
+    }
+    pure function x-of(i: int) -> float { (i + 0.5) * root.column / 1px }
+    pure function y-of(i: int) -> float { (1 - root.at(i)) * root.plot-h / 1px }
+    // The line from the band before to this one, level at both.
+    pure function reach(i: int) -> string {
+        " C \{root.x-of(i) - root.column / 2px} \{root.y-of(i - 1)} \{root.x-of(i) - root.column / 2px} \{root.y-of(i)} \{root.x-of(i)} \{root.y-of(i)}"
+    }
+    property <string> curve: "M 0 \{root.y-of(0)} L \{root.x-of(0)} \{root.y-of(0)}" + root.reach(1) + root.reach(2) + root.reach(3) + root.reach(4) + root.reach(5) + " L \{root.width / 1px} \{root.y-of(5)}";
+    height: root.plot-y + root.plot-h + 36px;
+    opacity: root.on ? 1 : 0.5;
+    animate opacity { duration: Fade.hover; }
+    Rectangle {
+        x: 0;
+        y: root.plot-y + root.plot-h / 2;
+        width: parent.width;
+        height: 1px;
+        background: #ffffff1a;
+    }
+    Path {
+        x: 0;
+        y: root.plot-y;
+        width: root.width;
+        height: root.plot-h;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.plot-h / 1px;
+        commands: root.curve + " L \{root.width / 1px} \{root.plot-h / 2px} L 0 \{root.plot-h / 2px} Z";
+        fill: Theme.accent.with-alpha(0.16);
+    }
+    // A stroked path is drawn half its line in from its box on every side.
+    Path {
+        x: -1.5px;
+        y: root.plot-y - 1.5px;
+        width: root.width + 3px;
+        height: root.plot-h + 3px;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.plot-h / 1px;
+        commands: root.curve;
+        stroke: Theme.accent;
+        stroke-width: 3px;
+    }
+    for i in 6: Rectangle {
+        x: i * root.column;
+        y: 0;
+        width: root.column;
+        height: root.height;
+        Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            text: root.bands[i].value;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.plot-y;
+            width: 1px;
+            height: root.plot-h;
+            background: #ffffff1a;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.plot-y + root.y-of(i) * 1px - self.height / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px; // round: a knob
+            background: #ffffff;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #00000060;
+        }
+        Text {
+            x: 0;
+            y: root.height - self.height;
+            width: parent.width;
+            text: root.bands[i].name;
+            color: Theme.dim;
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            function follow() {
+                root.moved(i, clamp(1 - (self.mouse-y - root.plot-y) / root.plot-h, 0, 1));
+            }
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.held = i;
+                    self.follow();
+                } else if root.held == i && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.held = -1;
+                    root.let-go();
+                }
+            }
+            moved => {
+                if root.held == i { self.follow(); }
+            }
+            double-clicked => {
+                root.moved(i, 0.5);
+                root.let-go();
+            }
+        }
     }
 }
 
@@ -11957,6 +12100,13 @@ export component AppWindow inherits Window {
     callback open-profile();
     // Listening stats, opened from the profile.
     in property <ListeningView> listening;
+    in property <EqualiserView> equaliser;
+    // Index into its presets.
+    in-out property <int> equaliser-preset;
+    callback equaliser-switched(bool);
+    callback equaliser-picked(int);
+    callback equaliser-moved(int, float);
+    callback equaliser-let-go();
     in-out property <int> listening-period: 1;
     callback open-listening();
     callback listening-period-changed();
@@ -15133,6 +15283,12 @@ export component AppWindow inherits Window {
                             changed(i) => { root.levelling-choice-changed(i); }
                         }
                     }
+                    SubpageRow {
+                        icon: Icons.equaliser;
+                        title: "Equaliser";
+                        subtitle: root.equaliser.on ? root.equaliser.presets[root.equaliser-preset] : "Off";
+                        clicked => { root.settings-page = 15; }
+                    }
                     Rectangle {
                         max-width: 880px;
                         border-radius: 12px;
@@ -15167,6 +15323,64 @@ export component AppWindow inherits Window {
                             options: ["Low", "Normal", "High"];
                             selected <=> root.quality-download-choice;
                             changed(i) => { root.quality-choice-changed(2, i); }
+                        }
+                    }
+                }
+            }
+            if root.nav == 3 && root.settings-page == 15: equaliser-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-height: equaliser-page.preferred-height;
+                // A drag moves a band.
+                mouse-drag-pan-enabled: false;
+                equaliser-page := VerticalLayout {
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 14px;
+                    alignment: start;
+                    Text {
+                        text: "Equaliser";
+                        color: Theme.text;
+                        font-size: 32px;
+                        font-weight: 800;
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        HorizontalLayout {
+                            padding: 20px;
+                            SettingRow {
+                                title: "Equaliser";
+                                subtitle: "Shapes the sound of everything Tonearm plays here, on a Cast device too. Each of your devices keeps its own, to suit its speakers or headphones.";
+                                Switch {
+                                    on: root.equaliser.on;
+                                    toggled(on) => { root.equaliser-switched(on); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        max-width: 880px;
+                        border-radius: 12px;
+                        background: #ffffff0a;
+                        VerticalLayout {
+                            ChoiceSetting {
+                                title: "Preset";
+                                about: "A sound to start from. Move a band and it becomes your own, kept as Custom.";
+                                options: root.equaliser.presets;
+                                selected <=> root.equaliser-preset;
+                                changed(i) => { root.equaliser-picked(i); }
+                            }
+                            HorizontalLayout {
+                                padding: 20px;
+                                EqualiserBands {
+                                    bands: root.equaliser.bands;
+                                    on: root.equaliser.on;
+                                    moved(i, at) => { root.equaliser-moved(i, at); }
+                                    let-go => { root.equaliser-let-go(); }
+                                }
+                            }
                         }
                     }
                 }
@@ -20868,7 +21082,7 @@ export component AppWindow inherits Window {
     // own Back and Forward keys (wheel.rs).
     public function go-back() {
         if root.nav == 3 && root.settings-page != 0 {
-            root.settings-page = root.settings-page == 14 ? 13 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
+            root.settings-page = root.settings-page == 14 ? 13 : root.settings-page == 15 ? 4 : (root.settings-page == 2 || root.settings-page == 6 || (root.settings-page >= 8 && root.settings-page < 12)) ? 7 : 0;
         } else {
             root.back();
         }

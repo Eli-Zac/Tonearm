@@ -679,6 +679,14 @@
       "note": "listening stats"
     },
     {
+      "name": "equaliser",
+      "code": "e432",
+      "weights": [
+        "regular"
+      ],
+      "note": "sliders"
+    },
+    {
       "name": "clock",
       "code": "e19a",
       "weights": [
