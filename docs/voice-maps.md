@@ -17,9 +17,8 @@ When the slider is first turned down on a song:
 4. Else, on a device that can't run the model, the slider says the song isn't
    ready yet, and the song plays as recorded.
 
-A quick map kept here is used at once, and the first time its song plays after
-the app starts, the server is asked for a better one, which is kept for the
-next time.
+A quick map kept here is used at once. The server is then asked for a better
+one, at most once an hour a song, which takes over while the song plays.
 
 So only songs someone sings along to ever get a map. A device that falls
 behind while making one stops, turns the singing back up and says so.

@@ -23,9 +23,9 @@ use crate::decode::Track;
 use crate::{offline, voice_share};
 use map::Map;
 use rodio::Source;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// The spectrogram's frame and hop, in samples, and the bins the model reads
@@ -43,6 +43,8 @@ const PIECE: usize = READ - 2 * BORDER;
 /// How long the voice takes to go from full to none, in seconds, so moving
 /// the slider never clicks.
 const GLIDE: f32 = 0.15;
+/// How long after no better map of a song was found it is asked for again.
+const ASK_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// A squared Hann window, summed over the frames a quarter apart that cover
 /// a sample.
 const OVERLAP: f32 = 1.5;
@@ -169,21 +171,30 @@ pub type Open = Box<dyn FnOnce() -> Result<Track, String> + Send>;
 /// song as it plays or, made from another file of it, at that file's `rate`.
 #[derive(Default)]
 struct Mask {
-    pieces: Mutex<Vec<Option<Box<[u8]>>>>,
+    made: Mutex<Made>,
     /// The piece being played.
     playing: AtomicUsize,
-    rate: OnceLock<u32>,
+}
+
+#[derive(Default)]
+struct Made {
+    pieces: Vec<Option<Box<[u8]>>>,
+    rate: Option<u32>,
 }
 
 impl Mask {
-    /// The voice's share of each bin at `frame`, between frames too. False
-    /// where it isn't made yet.
-    fn at(&self, frame: f64, share: &mut [f32; BINS]) -> bool {
-        let frame = frame.max(0.0);
+    fn made(&self) -> MutexGuard<'_, Made> {
+        self.made.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The voice's share of each bin at `seconds` into the song, which plays
+    /// at `rate`, between frames too. False where it isn't made yet.
+    fn at(&self, seconds: f64, rate: u32, share: &mut [f32; BINS]) -> bool {
+        let made = self.made();
+        let frame = (seconds * made.rate.unwrap_or(rate) as f64 / HOP as f64).max(0.0);
         let (first, between) = (frame as usize, frame.fract() as f32);
         self.playing.store(first / PIECE, Ordering::Relaxed);
-        let pieces = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
-        let row = |f: usize| Some(&pieces.get(f / PIECE)?.as_deref()?[f % PIECE * BINS..][..BINS]);
+        let row = |f: usize| Some(&made.pieces.get(f / PIECE)?.as_deref()?[f % PIECE * BINS..][..BINS]);
         let Some(this) = row(first) else { return false };
         let next = row(first + 1).unwrap_or(this);
         for (share, (&a, &b)) in share.iter_mut().zip(this.iter().zip(next)) {
@@ -196,16 +207,23 @@ impl Mask {
     /// before it.
     fn missing(&self, count: usize) -> Option<usize> {
         let playing = self.playing.load(Ordering::Relaxed).min(count);
-        let pieces = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
-        (playing..count).chain(0..playing).find(|&i| !pieces.get(i).is_some_and(Option::is_some))
+        let made = self.made();
+        (playing..count).chain(0..playing).find(|&i| !made.pieces.get(i).is_some_and(Option::is_some))
     }
 
     fn put(&self, index: usize, piece: Box<[u8]>) {
-        let mut pieces = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
+        let pieces = &mut self.made().pieces;
         if pieces.len() <= index {
             pieces.resize_with(index + 1, || None);
         }
         pieces[index] = Some(piece);
+    }
+
+    /// Goes by `map` instead from here on, all of it at once.
+    fn replace(&self, map: &Map) -> Result<(), String> {
+        let pieces = map.pieces.iter().map(|piece| map::unpack(piece).map(Some)).collect::<Result<_, _>>()?;
+        *self.made() = Made { pieces, rate: Some(map.rate) };
+        Ok(())
     }
 }
 
@@ -325,8 +343,7 @@ impl VoiceDown {
             self.level += (level - self.level).clamp(-step, step);
             self.off.resize(FRAME * 2, 0.0);
             let seconds = start + (done + FRAME / 2) as f64 / rate as f64;
-            let middle = seconds * *self.mask.rate.get().unwrap_or(&rate) as f64 / HOP as f64;
-            if self.mask.at(middle, &mut self.share) && self.level < 1.0 {
+            if self.mask.at(seconds, rate, &mut self.share) && self.level < 1.0 {
                 self.take_off(samples, channels, done, rate);
             }
             let hop = HOP.min(frames - done);
@@ -373,13 +390,15 @@ fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
     let _ = worker.spawn(move || {
         step_back();
         let song = song.as_deref();
-        let map = song.and_then(known);
+        let kept = song.and_then(|song| Map::read(&offline::voice_map(song)?));
+        let old = song.filter(|_| kept.as_ref().is_some_and(|map| map.version < map::BEST));
+        let map = kept.or_else(|| shared(song?, 0));
         if let Some(song) = song {
             let made_here = if finds_singing() { map::QUICK } else { 0 };
             set_heard(song, map.as_ref().map_or(made_here, |map| map.version));
         }
         let done = match map {
-            Some(map) => fill(&mask, &map, from),
+            Some(map) => fill(&mask, &map, from).and_then(|()| old.map_or(Ok(()), |song| improve(&mask, song))),
             None if finds_singing() => make(&mask, song, open, from),
             None => Ok(()),
         };
@@ -418,16 +437,10 @@ impl Pace {
     }
 }
 
-/// A song's map, from this device or, kept from then on, the server.
-fn known(song: &str) -> Option<Map> {
-    let kept = offline::voice_map(song).and_then(|bytes| Map::read(&bytes));
-    if let Some(map) = kept {
-        if map.version < map::BEST {
-            look_for_better(song);
-        }
-        return Some(map);
-    }
-    let bytes = voice_share::fetch(song, 0)?;
+/// The server's map of a song, of a version above `above`, kept here from
+/// then on.
+fn shared(song: &str, above: u8) -> Option<Map> {
+    let bytes = voice_share::fetch(song, above)?;
     let map = Map::read(&bytes)?;
     offline::keep_voice_map(song, &bytes);
     Some(map)
@@ -439,25 +452,30 @@ pub(crate) fn kept_better(song: &str) -> Option<Vec<u8>> {
     offline::voice_map(song).filter(|bytes| Map::read(bytes).is_some_and(|map| map.version >= map::BEST))
 }
 
-/// Whether someone has made a better map than the quick one kept here, for
-/// the next time the song plays. Asked once a song each time the app runs.
-fn look_for_better(song: &str) {
-    static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    let first = ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert(song.to_string());
-    if !first || !voice_share::reachable() {
-        return;
+/// Swaps the quick map a song plays by for the better one, if someone has made
+/// it by now.
+fn improve(mask: &Weak<Mask>, song: &str) -> Result<(), String> {
+    static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    if !voice_share::reachable() {
+        return Ok(());
     }
-    let song = song.to_string();
-    std::thread::spawn(move || {
-        if let Some(bytes) = voice_share::fetch(&song, map::QUICK).filter(|bytes| Map::read(bytes).is_some()) {
-            offline::keep_voice_map(&song, &bytes);
+    {
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.get(song).is_some_and(|at| at.elapsed() < ASK_AGAIN) {
+            return Ok(());
         }
-    });
+        asked.insert(song.to_string(), Instant::now());
+    }
+    if let (Some(map), Some(mask)) = (shared(song, map::QUICK), mask.upgrade()) {
+        mask.replace(&map)?;
+        set_heard(song, map.version);
+    }
+    Ok(())
 }
 
 fn fill(mask: &Weak<Mask>, map: &Map, from: f64) -> Result<(), String> {
     if let Some(mask) = mask.upgrade() {
-        let _ = mask.rate.set(map.rate);
+        mask.made().rate = Some(map.rate);
         mask.playing.store(map.piece_at(from), Ordering::Relaxed);
     }
     while let Some(mask) = mask.upgrade() {
@@ -493,8 +511,8 @@ fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Resu
     }
     if let (Some(id), Some(mask)) = (song_id, mask.upgrade()) {
         let pieces = {
-            let pieces = mask.pieces.lock().unwrap_or_else(|e| e.into_inner());
-            pieces.iter().take(song.pieces()).flatten().map(|piece| map::pack(piece)).collect::<Result<_, _>>()?
+            let made = mask.made();
+            made.pieces.iter().take(song.pieces()).flatten().map(|piece| map::pack(piece)).collect::<Result<_, _>>()?
         };
         let map = Map { version: map::QUICK, rate: song.rate, pieces }.write();
         offline::keep_voice_map(id, &map);
@@ -755,6 +773,26 @@ mod tests {
     }
 
     #[test]
+    fn a_better_map_takes_over_while_the_song_plays() {
+        let (both, rest, mut down) = song();
+        down.mask = Arc::default();
+        let map = |version, rate, share: u8| {
+            let piece: Vec<u8> = (0..PIECE * BINS).map(|i| if i % BINS > 100 { share } else { 0 }).collect();
+            Map { version, rate, pieces: vec![map::pack(&piece).unwrap(); 2] }
+        };
+        fill(&Arc::downgrade(&down.mask), &map(map::QUICK, RATE, 0), 0.0).unwrap();
+        turn(&mut down, 0.0);
+        let mut out = both.clone();
+        let half = RATE as usize * 5;
+        let done = down.run(&mut out[..half * 2], 2, RATE, 0.0, 0, false);
+        down.mask.replace(&map(map::BEST, 48_000, 255)).unwrap();
+        down.run(&mut out, 2, RATE, 0.0, done, true);
+        let gap = |from: usize, to: usize, other: &[f32]| loudest(&out[from * 2..to * 2], &other[from * 2..to * 2]);
+        assert!(gap(RATE as usize, half - 2 * FRAME, &both) < 0.01);
+        assert!(gap(half + 2 * FRAME, RATE as usize * 9, &rest) < 0.01);
+    }
+
+    #[test]
     fn a_device_is_too_slow_only_when_it_stays_behind() {
         let (slow, quick, plays) = (Duration::from_secs(5), Duration::from_secs(1), Duration::from_secs(9));
         let mut pace = Pace::default();
@@ -791,7 +829,7 @@ mod tests {
             let mask = Arc::downgrade(&mask);
             std::thread::spawn(move || make(&mask, None, Box::new(open), 40.0))
         };
-        while mask.pieces.lock().unwrap().iter().flatten().count() == 0 && !worker.is_finished() {
+        while mask.made().pieces.iter().flatten().count() == 0 && !worker.is_finished() {
             std::thread::sleep(Duration::from_millis(5));
         }
         println!("first piece after {:.2} s", began.elapsed().as_secs_f64());
