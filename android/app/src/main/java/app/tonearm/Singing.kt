@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -68,7 +70,7 @@ fun SingingLevel(controller: MediaController, modifier: Modifier = Modifier) {
             delay(500)
         }
     }
-    LevelButton(level, Icons.singing, "Singing", trouble, modifier) {
+    LevelButton(level, Icons.lyrics, Icons.sparkle, "Singing volume", trouble, modifier) {
         setSingingLevel(it)
         level = singingLevel()
     }
@@ -83,13 +85,17 @@ private const val OPEN_MS = 2500L
 /**
  * An icon button that stretches up into a tall slider, as the desktop's
  * LevelButton: press and drag it in one go, or tap it open. It fills from the
- * bottom, where its icon stays, and folds away once left alone. [note] is
- * said beside it while it is open.
+ * bottom, where its icon stays, and folds away once left alone or tapped off.
+ * [mark] is a small glyph at the icon's top left, saying more of what it is
+ * for; [note] is said beside it while it is open.
  */
 @Composable
-private fun LevelButton(value: Float, icon: String, name: String, note: String, modifier: Modifier, onPick: (Float) -> Unit) {
+private fun LevelButton(value: Float, icon: String, mark: String, name: String, note: String, modifier: Modifier, onPick: (Float) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
+    // The last press that was its own.
+    var own by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Presses.count) { if (Presses.count != own) open = false }
     val t by animateFloatAsState(if (open) 1f else 0f, tween(320, easing = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)), label = "level")
     val current by rememberUpdatedState(value)
     val pick by rememberUpdatedState(onPick)
@@ -125,6 +131,7 @@ private fun LevelButton(value: Float, icon: String, name: String, note: String, 
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         down.consume()
+                        own = Presses.count
                         held = true
                         val from = current
                         // From the foot, which stays where it is as it grows.
@@ -155,7 +162,9 @@ private fun LevelButton(value: Float, icon: String, name: String, note: String, 
         ) {
             Box(Modifier.size(SIDE), contentAlignment = Alignment.Center) {
                 val covered = open && TALL * value > SIDE / 2
-                Icon(icon, role = IconRole.Secondary, tone = if (covered) IconTone.Dark else if (value < 1f) IconTone.On else if (open) IconTone.Strong else IconTone.Idle)
+                val tone = if (covered) IconTone.Dark else if (value < 1f) IconTone.On else if (open) IconTone.Strong else IconTone.Idle
+                Icon(icon, Modifier.offset(1.dp, 1.dp), role = IconRole.Secondary, tone = tone)
+                ArtGlyph(mark, 28.dp, Modifier.offset((-7).dp, (-7).dp), tone)
             }
         }
     }

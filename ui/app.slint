@@ -2495,17 +2495,26 @@ component IconButton inherits Rectangle {
 
 // An IconButton that stretches up into a tall slider, for what is turned down
 // now and then: press and drag it in one go, or click it open. It fills from
-// the bottom, where its icon stays, and folds away once left alone. It grows
-// upwards: place it by its foot.
+// the bottom, where its icon stays, and folds away once left alone or
+// clicked off. It grows upwards: place it by its foot.
 component LevelButton inherits Rectangle {
     in property <float> value: 1;
     in property <string> icon;
+    // A small glyph at the icon's top left, saying more of what it is for.
+    in property <string> mark;
     in property <string> tip;
     // Said beside it while it is open. Empty for nothing.
     in property <string> note;
     callback picked(float);
     property <bool> open;
+    property <int> presses: Presses.count;
+    changed presses => {
+        if !touch.has-hover {
+            root.open = false;
+        }
+    }
     property <length> side: 36px;
+    property <IconTone> tone: root.open && root.value * root.tall > root.side / 2 ? IconTone.dark : root.value < 1 ? IconTone.on : root.open || root.hovered ? IconTone.strong : IconTone.idle;
     property <length> tall: 200px;
     property <bool> hovered: touch.has-hover && !Scroll.active;
     property <float> t: root.open ? 1 : 0;
@@ -2534,12 +2543,19 @@ component LevelButton inherits Rectangle {
             opacity: root.t;
         }
         Icon {
-            x: 0;
-            y: parent.height - self.height;
+            x: 1px;
+            y: parent.height - self.height + 1px;
             width: root.side;
             height: root.side;
             text: root.icon;
-            tone: root.open && root.value * root.tall > root.side / 2 ? IconTone.dark : root.value < 1 ? IconTone.on : root.open || root.hovered ? IconTone.strong : IconTone.idle;
+            tone: root.tone;
+        }
+        ArtGlyph {
+            x: 11px - self.width / 2;
+            y: parent.height - root.side + 11px - self.height / 2;
+            text: root.mark;
+            box: 28px;
+            tone: root.tone;
         }
     }
     if root.note != "" && root.t > 0: Rectangle {
@@ -20300,8 +20316,9 @@ export component AppWindow inherits Window {
         x: lyrics-view.x + lyrics-view.width - self.width - 14px;
         y: lyrics-view.y + lyrics-view.height - self.height - 28px;
         opacity: lyrics-view.opacity;
-        icon: Icons.singing;
-        tip: "Singing";
+        icon: Icons.lyrics;
+        mark: Icons.sparkle;
+        tip: "Singing volume";
         note: root.singing-trouble;
         value: root.singing;
         picked(v) => {
