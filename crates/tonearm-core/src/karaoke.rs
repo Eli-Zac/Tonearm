@@ -43,8 +43,10 @@ const PIECE: usize = READ - 2 * BORDER;
 /// How long the voice takes to go from full to none, in seconds, so moving
 /// the slider never clicks.
 const GLIDE: f32 = 0.15;
-/// How long after no better map of a song was found it is asked for again.
-const ASK_AGAIN: Duration = Duration::from_secs(60 * 60);
+/// How long after no better map of a song was found it is asked for again,
+/// while it plays, and how often it is seen whether it still does.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
+const LOOK: Duration = Duration::from_secs(2);
 /// A squared Hann window, summed over the frames a quarter apart that cover
 /// a sample.
 const OVERLAP: f32 = 1.5;
@@ -107,6 +109,25 @@ pub fn set_level(level: f32) {
         return;
     }
     LEVEL.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+/// The level the singing was at when it was last turned off by `toggle`.
+static KEPT: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Turns the singing off, or back to where it was.
+pub fn toggle() {
+    let (level, kept) = toggled(level(), f32::from_bits(KEPT.load(Ordering::Relaxed)));
+    KEPT.store(kept.to_bits(), Ordering::Relaxed);
+    set_level(level);
+}
+
+/// The level after a toggle, and the one to go back to.
+fn toggled(level: f32, kept: f32) -> (f32, f32) {
+    if level > 0.0 {
+        (0.0, level)
+    } else {
+        (kept, kept)
+    }
 }
 
 fn model_path() -> Option<std::path::PathBuf> {
@@ -385,23 +406,28 @@ impl VoiceDown {
 /// for as long as something still plays by it: with the one kept or shared, or
 /// else by listening to the song.
 fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
+    if let Some(song) = &song {
+        let mut playing = playing();
+        playing.retain(|(_, mask)| mask.strong_count() > 0);
+        playing.push((song.clone(), Arc::downgrade(mask)));
+    }
     let mask = Arc::downgrade(mask);
     let worker = std::thread::Builder::new().name("voice".into());
     let _ = worker.spawn(move || {
         step_back();
         let song = song.as_deref();
         let kept = song.and_then(|song| Map::read(&offline::voice_map(song)?));
-        let old = song.filter(|_| kept.as_ref().is_some_and(|map| map.version < map::BEST));
         let map = kept.or_else(|| shared(song?, 0));
         if let Some(song) = song {
             let made_here = if finds_singing() { map::QUICK } else { 0 };
             set_heard(song, map.as_ref().map_or(made_here, |map| map.version));
         }
         let done = match map {
-            Some(map) => fill(&mask, &map, from).and_then(|()| old.map_or(Ok(()), |song| improve(&mask, song))),
+            Some(map) => fill(&mask, &map, from),
             None if finds_singing() => make(&mask, song, open, from),
             None => Ok(()),
-        };
+        }
+        .and_then(|()| song.map_or(Ok(()), |song| improve(&mask, song)));
         if let Err(e) = done {
             crate::audio::note(&format!("voice: {e}"));
         }
@@ -437,9 +463,20 @@ impl Pace {
     }
 }
 
+/// The songs playing with their singing down, or that were, and their masks.
+static PLAYING: Mutex<Vec<(String, Weak<Mask>)>> = Mutex::new(Vec::new());
+
+fn playing() -> MutexGuard<'static, Vec<(String, Weak<Mask>)>> {
+    PLAYING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// When the server was last asked for each song's map.
+static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
 /// The server's map of a song, of a version above `above`, kept here from
 /// then on.
 fn shared(song: &str, above: u8) -> Option<Map> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert(song.to_string(), Instant::now());
     let bytes = voice_share::fetch(song, above)?;
     let map = Map::read(&bytes)?;
     offline::keep_voice_map(song, &bytes);
@@ -452,25 +489,41 @@ pub(crate) fn kept_better(song: &str) -> Option<Vec<u8>> {
     offline::voice_map(song).filter(|bytes| Map::read(bytes).is_some_and(|map| map.version >= map::BEST))
 }
 
-/// Swaps the quick map a song plays by for the better one, if someone has made
-/// it by now.
-fn improve(mask: &Weak<Mask>, song: &str) -> Result<(), String> {
-    static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
-    if !voice_share::reachable() {
+/// Keeps a better map made here, and swaps it in where its song plays now.
+#[cfg(any(test, all(windows, feature = "voice-model")))]
+pub(crate) fn keep_better(song: &str, bytes: &[u8]) -> Result<(), String> {
+    offline::keep_voice_map(song, bytes);
+    let masks: Vec<_> = playing().iter().filter(|(id, _)| id == song).filter_map(|(_, mask)| mask.upgrade()).collect();
+    if masks.is_empty() {
         return Ok(());
     }
-    {
-        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
-        if asked.get(song).is_some_and(|at| at.elapsed() < ASK_AGAIN) {
+    let map = Map::read(bytes).ok_or("a map made here can't be read")?;
+    masks.iter().try_for_each(|mask| mask.replace(&map))?;
+    set_heard(song, map.version);
+    Ok(())
+}
+
+/// Swaps the map a song plays by, or none, for a better one as soon as someone
+/// has made it, for as long as the song goes on. The server is asked only
+/// while it is heard with its singing down: not paused, nor with it back up.
+fn improve(mask: &Weak<Mask>, song: &str) -> Result<(), String> {
+    let mut last = None;
+    loop {
+        let version = heard(Some(song)).unwrap_or(0);
+        let Some(now) = mask.upgrade().map(|mask| mask.playing.load(Ordering::Relaxed)) else { return Ok(()) };
+        if version >= map::BEST {
             return Ok(());
         }
-        asked.insert(song.to_string(), Instant::now());
+        let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(song).copied();
+        if last != Some(now) && asked.is_none_or(|at| at.elapsed() >= ASK_AGAIN) && voice_share::reachable() {
+            last = Some(now);
+            if let (Some(map), Some(mask)) = (shared(song, version), mask.upgrade()) {
+                mask.replace(&map)?;
+                set_heard(song, map.version);
+            }
+        }
+        std::thread::sleep(LOOK);
     }
-    if let (Some(map), Some(mask)) = (shared(song, map::QUICK), mask.upgrade()) {
-        mask.replace(&map)?;
-        set_heard(song, map.version);
-    }
-    Ok(())
 }
 
 fn fill(mask: &Weak<Mask>, map: &Map, from: f64) -> Result<(), String> {
@@ -508,6 +561,10 @@ fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Resu
         if let Some(mask) = mask.upgrade() {
             mask.put(index, piece);
         }
+    }
+    // The better one took over meanwhile: it stays the one kept.
+    if heard(song_id) == Some(map::BEST) {
+        return Ok(());
     }
     if let (Some(id), Some(mask)) = (song_id, mask.upgrade()) {
         let pieces = {
@@ -646,6 +703,35 @@ mod tests {
     /// Turns `down` alone, as `set_level` would every song playing.
     fn turn(down: &mut VoiceDown, level: f32) {
         down.wanted = Box::leak(Box::new(AtomicU32::new(level.to_bits())));
+    }
+
+    #[test]
+    fn a_better_map_made_here_takes_over_where_its_song_plays() {
+        let map = |version, share| Map { version, rate: 44_100, pieces: vec![map::pack(&vec![share; PIECE * BINS]).unwrap()] };
+        let (this, other) = (Arc::new(Mask::default()), Arc::new(Mask::default()));
+        for (song, mask) in [("test-this", &this), ("test-other", &other)] {
+            mask.replace(&map(map::QUICK, 0)).unwrap();
+            playing().push((song.into(), Arc::downgrade(mask)));
+        }
+        keep_better("test-this", &map(map::BEST, 255).write()).unwrap();
+        let share = |mask: &Mask| {
+            let mut share = [0.0; BINS];
+            assert!(mask.at(1.0, 44_100, &mut share));
+            share[BINS / 2]
+        };
+        assert!(share(&this) > 0.9);
+        assert!(share(&other) < 0.1);
+        assert_eq!(badge(Some("test-this")), "Enhanced");
+        // It has the best there is, so nothing goes on asking for it.
+        improve(&Arc::downgrade(&this), "test-this").unwrap();
+    }
+
+    #[test]
+    fn a_toggle_goes_back_to_where_the_singing_was() {
+        assert_eq!(toggled(0.4, 1.0), (0.0, 0.4));
+        assert_eq!(toggled(0.0, 0.4), (0.4, 0.4));
+        // Dragged to nothing before any toggle: back to as recorded.
+        assert_eq!(toggled(0.0, 1.0), (1.0, 1.0));
     }
 
     /// Ten seconds of a low and a high tone, the high one the "voice", and a

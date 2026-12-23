@@ -228,7 +228,7 @@ pub fn run(
         match map {
             Ok(Some(map)) if map.len() > voice_share::MAX => done(at, Err("it's too long".into())),
             Ok(Some(map)) => {
-                offline::keep_voice_map(song, &map);
+                karaoke::keep_better(song, &map)?;
                 if stopped() {
                     return Ok(());
                 }
