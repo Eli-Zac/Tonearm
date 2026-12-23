@@ -671,6 +671,14 @@
       "note": "text-aa: sorting by title"
     },
     {
+      "name": "chart",
+      "code": "e150",
+      "weights": [
+        "regular"
+      ],
+      "note": "listening stats"
+    },
+    {
       "name": "clock",
       "code": "e19a",
       "weights": [

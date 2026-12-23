@@ -592,6 +592,33 @@ export struct LastfmView {
     albums: [LastfmRow],
 }
 
+// A number written out and what it counts.
+export struct StatText {
+    value: string,
+    label: string,
+}
+
+// A bar of the listening chart: its label under it ("" for none), what it
+// is called in full, its time, and its height as a share of the tallest.
+export struct StatBar {
+    label: string,
+    name: string,
+    time: string,
+    share: float,
+}
+
+// Listening stats as shown (`tonearm_core::listening::Shown`).
+export struct ListeningView {
+    loaded: bool,
+    tiles: [StatText],
+    bars: [StatBar],
+    average: string,
+    note: string,
+    songs: [ItemData],
+    artists: [ItemData],
+    albums: [ItemData],
+}
+
 // A playlist in Add to playlist: ticked when the song is in it.
 export struct SaveRow {
     id: string,
@@ -3688,6 +3715,124 @@ component LastfmTop inherits VerticalLayout {
     }
 }
 
+// One of a few choices, such as Home's moods or a period; the lit one is on.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 8px;
+    background: root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    label := Text {
+        text: root.text;
+        color: root.on ? #08080a : Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The time some stats are over, as `Period::from_index` numbers them.
+component PeriodChips inherits HorizontalLayout {
+    in-out property <int> period;
+    callback changed(int);
+    alignment: start;
+    spacing: 8px;
+    for label[i] in ["Week", "Month", "Year", "All time"]: Chip {
+        text: label;
+        on: i == root.period;
+        clicked => {
+            if !self.on {
+                root.period = i;
+                root.changed(i);
+            }
+        }
+    }
+}
+
+// Minutes heard as bars, a day, a month or a year each. The line over them
+// says the average, or the bar's own time under the mouse.
+component StatsChart inherits Rectangle {
+    in property <[StatBar]> bars;
+    in property <string> average;
+    property <int> at: -1;
+    property <length> bar-w: clamp((self.width + 4px) / max(1, root.bars.length) - 4px, 2px, 44px);
+    // From one bar to the next, the first and last on the chart's edges.
+    property <length> step: root.bars.length > 1 ? (self.width - root.bar-w) / (root.bars.length - 1) : root.bar-w;
+    property <length> plot-y: 40px;
+    property <length> plot-h: 140px;
+    height: root.plot-y + root.plot-h + 28px;
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        text: root.at >= 0 && root.at < root.bars.length ? root.bars[root.at].time : root.average;
+        color: Theme.text;
+        font-size: 16px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        text: root.at >= 0 && root.at < root.bars.length ? root.bars[root.at].name : "";
+        color: Theme.dim;
+        font-size: 14px;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 0;
+        y: root.plot-y + root.plot-h;
+        width: parent.width;
+        height: 1px;
+        background: #ffffff1a;
+    }
+    for bar[i] in root.bars: Rectangle {
+        x: i * root.step - (root.step - root.bar-w) / 2;
+        y: root.plot-y;
+        width: root.step;
+        height: root.height - root.plot-y;
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.plot-h - self.height;
+            width: root.bar-w;
+            height: bar.share > 0 ? max(3px, root.plot-h * bar.share) : 0px;
+            border-top-left-radius: min(4px, self.width / 3);
+            border-top-right-radius: self.border-top-left-radius;
+            background: Theme.accent;
+            opacity: root.at < 0 || root.at == i ? 1 : 0.4;
+            animate opacity { duration: Fade.hover; }
+        }
+        // Centred under its bar, over its neighbours' room; the ones at the
+        // ends stay inside the chart.
+        if bar.label != "": Text {
+            x: clamp((parent.width - self.width) / 2, -parent.x, root.width - parent.x - self.width);
+            y: root.plot-h + 10px;
+            text: bar.label;
+            color: Theme.dim;
+            font-size: 12px;
+        }
+        TouchArea {
+            changed has-hover => {
+                if self.has-hover {
+                    root.at = i;
+                } else if root.at == i {
+                    root.at = -1;
+                }
+            }
+        }
+    }
+}
+
 // Someone's Last.fm stats: a heading with the period chips, the totals, any
 // error, and the three top lists. Your own on the profile, a friend's in
 // their overlay.
@@ -3708,31 +3853,9 @@ component LastfmStatsBlock inherits VerticalLayout {
             vertical-alignment: center;
             overflow: elide;
         }
-        for label[i] in ["Week", "Month", "Year", "All time"]: Rectangle {
-            property <bool> picked: i == root.period;
-            y: (parent.height - self.height) / 2;
-            height: 30px;
-            width: period-label.preferred-width + 24px;
-            border-radius: 8px;
-            background: self.picked ? Theme.text : (period-touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
-            animate background { duration: Fade.hover; }
-            period-label := Text {
-                text: label;
-                color: parent.picked ? #08080a : Theme.text;
-                font-size: 13px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            period-touch := TouchArea {
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => {
-                    if !parent.picked {
-                        root.period = i;
-                        root.period-changed(i);
-                    }
-                }
-            }
+        PeriodChips {
+            period <=> root.period;
+            changed(i) => { root.period-changed(i); }
         }
     }
     HorizontalLayout {
@@ -5819,6 +5942,83 @@ component CreditRow inherits ArtRow {
         text: Icons.right;
         tone: IconTone.idle;
         role: IconRole.small;
+    }
+}
+
+// A row of a top list: its place, the shared ArtRow, and how often it was
+// played.
+component StatRow inherits ArtRow {
+    in property <int> rank;
+    callback clicked;
+    art-x: Edge.row + 32px;
+    end: Edge.row + 96px;
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    Text {
+        x: Edge.row;
+        y: 0;
+        width: 22px;
+        height: root.height;
+        text: root.rank;
+        color: root.rank <= 3 ? Theme.accent : Theme.dim;
+        font-size: 14px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Text {
+        x: root.width - Edge.row - self.width;
+        y: 0;
+        height: root.height;
+        text: root.item.plays;
+        color: Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+}
+
+// A top list on Listening stats. Its rows' words line up with its heading;
+// their hovers reach past.
+component StatList inherits VerticalLayout {
+    in property <string> title;
+    in property <[ItemData]> rows;
+    // A song plays from its row; an artist or album opens.
+    in property <bool> playable;
+    callback picked(int);
+    callback open(string);
+    callback menu(int, length, length);
+    horizontal-stretch: 1;
+    min-width: 0;
+    preferred-width: 0;
+    alignment: start;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 22px;
+        font-weight: 800;
+        overflow: elide;
+    }
+    Rectangle {
+        height: root.rows.length * 60px;
+        for row[i] in root.rows: StatRow {
+            x: -Edge.row;
+            y: i * 60px;
+            width: parent.width + 2 * Edge.row;
+            rank: i + 1;
+            item: row;
+            playable: root.playable;
+            clicked => { root.picked(row.id); }
+            open(b) => { root.open(b); }
+            menu(x, y) => { root.menu(row.id, x, y); }
+        }
     }
 }
 
@@ -8468,37 +8668,13 @@ component VideoCarousel inherits Rectangle {
     }
 }
 
-// Home's moods, such as Relax and Workout. The lit one is the mood showing;
-// `explicit` marks it, as chips have no other use for it.
-component Chip inherits Rectangle {
-    in property <string> text;
-    in property <bool> on;
-    callback clicked;
-    height: 32px;
-    width: label.preferred-width + 28px;
-    border-radius: 8px;
-    background: root.on ? Theme.text : (touch.has-hover && !Scroll.active) ? #ffffff24 : #ffffff14;
-    animate background { duration: Fade.hover; }
-    label := Text {
-        text: root.text;
-        color: root.on ? #08080a : Theme.text;
-        font-size: 14px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 component ChipRow inherits Rectangle {
     // Home's glows behind, for the edge fades (see EdgeFades).
     in property <bool> glows;
     in property <length> glow-x;
     in property <length> glow-y;
     in property <length> glow-width;
+    // `explicit` marks the one that is on, as chips have no other use for it.
     in property <[ItemData]> chips;
     callback clicked(int);
     height: 52px;
@@ -11779,6 +11955,12 @@ export component AppWindow inherits Window {
     in property <int> profile-artist-count;
     in property <int> profile-opened;
     callback open-profile();
+    // Listening stats, opened from the profile.
+    in property <ListeningView> listening;
+    in-out property <int> listening-period: 1;
+    callback open-listening();
+    callback listening-period-changed();
+    callback listening-picked(int);
     callback profile-played-picked(int);
     callback profile-played-play(int);
     callback profile-artist-picked(int);
@@ -14575,10 +14757,16 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.profile-songs == 0 && root.profile-opened == 0: Text {
-                            text: "Nothing yet. What you play and open shows up here. It stays on this computer.";
+                            text: "Nothing yet. What you play and open shows up here.";
                             color: Theme.dim;
                             font-size: 14px;
                             wrap: word-wrap;
+                        }
+                        SubpageRow {
+                            icon: Icons.chart;
+                            title: "Listening stats";
+                            subtitle: "Your top songs, artists and albums";
+                            clicked => { root.open-listening(); }
                         }
                     }
 
@@ -14983,6 +15171,107 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // Listening stats, over the profile it opens from.
+            if root.nav == 8: listening-flick := Flickable {
+                max-width: 100000px;
+                horizontal-stretch: 1;
+                content-width: self.width;
+                content-height: listening-page.preferred-height;
+                // Too narrow for the totals, or two lists, in one line.
+                property <bool> narrow: self.width < 700px;
+                listening-page := VerticalLayout {
+                    x: 0;
+                    width: listening-flick.width;
+                    padding: 28px;
+                    padding-top: 26px;
+                    spacing: 28px;
+                    alignment: start;
+                    VerticalLayout {
+                        max-width: 880px;
+                        spacing: 14px;
+                        Text {
+                            text: "Listening stats";
+                            color: Theme.text;
+                            font-size: 32px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: root.listening.note;
+                            color: Theme.dim;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        PeriodChips {
+                            period <=> root.listening-period;
+                            changed(i) => { root.listening-period-changed(); }
+                        }
+                    }
+                    if root.listening.loaded: Rectangle {
+                        max-width: 880px;
+                        property <int> across: listening-flick.narrow ? 2 : 4;
+                        property <length> tile-w: (self.width - (self.across - 1) * 12px) / self.across;
+                        height: listening-flick.narrow ? 180px : 84px;
+                        for tile[i] in root.listening.tiles: StatTile {
+                            x: mod(i, parent.across) * (parent.tile-w + 12px);
+                            y: floor(i / parent.across) * 96px;
+                            width: parent.tile-w;
+                            shown: tile.value;
+                            label: tile.label;
+                        }
+                    }
+                    if root.listening.loaded: StatsChart {
+                        max-width: 880px;
+                        bars: root.listening.bars;
+                        average: root.listening.average;
+                    }
+                    if root.listening.songs.length > 0: StatList {
+                        max-width: 880px;
+                        title: "Top songs";
+                        rows: root.listening.songs;
+                        playable: true;
+                        picked(id) => { root.listening-picked(id); }
+                        open(b) => { root.open-browse(b); }
+                        menu(id, x, y) => { root.show-menu(9, id, x, y); }
+                    }
+                    if root.listening.artists.length > 0: Rectangle {
+                        max-width: 880px;
+                        property <length> column: listening-flick.narrow ? self.width : (self.width - 32px) / 2;
+                        height: listening-flick.narrow ? top-artists.preferred-height + 28px + top-albums.preferred-height
+                            : max(top-artists.preferred-height, top-albums.preferred-height);
+                        top-artists := StatList {
+                            x: 0;
+                            y: 0;
+                            width: parent.column;
+                            height: self.preferred-height;
+                            title: "Top artists";
+                            rows: root.listening.artists;
+                            picked(id) => { root.listening-picked(id); }
+                            open(b) => { root.open-browse(b); }
+                            menu(id, x, y) => { root.show-menu(9, id, x, y); }
+                        }
+                        top-albums := StatList {
+                            x: listening-flick.narrow ? 0px : parent.column + 32px;
+                            y: listening-flick.narrow ? top-artists.height + 28px : 0px;
+                            width: parent.column;
+                            height: self.preferred-height;
+                            title: "Top albums";
+                            rows: root.listening.albums;
+                            picked(id) => { root.listening-picked(id); }
+                            open(b) => { root.open-browse(b); }
+                            menu(id, x, y) => { root.show-menu(9, id, x, y); }
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: listening-flick.width - self.width;
+                    y: -listening-flick.content-y;
+                    height: listening-flick.height;
+                    content-y <=> listening-flick.content-y;
+                    content-height: listening-flick.content-height;
+                    view-height: listening-flick.height;
+                }
+            }
+
             // Mixes to fix: each reported mix as a card, most reported first.
             // Play hears it as Auto mixes it now; saving it in Edit
             // transition marks it fixed.
@@ -15329,7 +15618,7 @@ export component AppWindow inherits Window {
                             padding: 20px;
                             SettingRow {
                                 title: "Listening history";
-                                subtitle: "Tonearm remembers what you play and open on this computer, and your recent searches, and puts what you play first in search. It stays encrypted on this computer.";
+                                subtitle: "Tonearm remembers what you play and open on this computer, and your recent searches, and puts what you play first in search. " + (root.tonearm-email != "" ? "What you play is also kept with your Tonearm account for your listening stats, and Clear forgets it on every device." : "It stays on this computer.");
                                 PillButton {
                                     text: "Clear";
                                     clicked => { root.clear-history(); }
@@ -20610,7 +20899,7 @@ export component AppWindow inherits Window {
         width: 40px;
         height: 40px;
         icon: Icons.back;
-        tone: root.can-back || root.nav == 3 || root.nav == 5 || root.nav == 7 ? IconTone.strong : IconTone.off;
+        tone: root.can-back || root.nav == 3 || root.nav == 5 || root.nav == 7 || root.nav == 8 ? IconTone.strong : IconTone.off;
         tip: "Back";
         clicked => { root.go-back(); }
     }

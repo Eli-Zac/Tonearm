@@ -145,6 +145,8 @@ const MIX_BAND: i32 = 6;
 const SORT: i32 = 7;
 /// The player's sleep timer button.
 const SLEEP: i32 = 8;
+/// A row on Listening stats.
+const LISTENING: i32 = 9;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -284,6 +286,11 @@ impl App {
             MIX_BAND => {
                 let edit = lines.icons.get_edit();
                 lines.glyph("Edit transition", edit, Action::EditNextMix);
+            }
+            LISTENING => {
+                if let Some(item) = self.listening_item(id) {
+                    self.item_lines(&mut lines, &item, false);
+                }
             }
             SORT => self.sort_lines(&mut lines),
             SLEEP => self.sleep_lines(&mut lines),

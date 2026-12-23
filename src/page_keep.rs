@@ -43,7 +43,7 @@ fn key(route: &Route) -> Option<String> {
         Route::Browse { id, .. } if id == "FEmusic_home" => None,
         Route::Browse { id, params } => Some(format!("page|{id}|{}", params.as_deref().unwrap_or_default())),
         Route::Search(query, tab) => Some(format!("search|{tab}|{query}")),
-        Route::Home | Route::Library | Route::Downloads => None,
+        Route::Home | Route::Library | Route::Downloads | Route::Cover(_) => None,
     }
 }
 
@@ -175,8 +175,7 @@ impl App {
             && page.sort == (0, false)
             && self.ui.get_page_at_top()
             && self.reorder.borrow().is_none()
-            // Settings, the profile and Mixes to fix lie over the page.
-            && !matches!(self.ui.get_nav(), 3 | 5 | 7)
+            && !crate::covers_page(self.ui.get_nav())
     }
 }
 

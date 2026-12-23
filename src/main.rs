@@ -23,6 +23,7 @@ mod friends;
 mod images;
 mod list_page;
 mod live_dj;
+mod listening_page;
 mod lyrics_clock;
 mod local_files;
 #[cfg(windows)]
@@ -176,6 +177,9 @@ enum Route {
     Search(String, usize),
     /// Songs saved on this computer. Opens with no connection.
     Downloads,
+    /// A page that lies over the others (`covers_page`), by its `nav`. In
+    /// the history only once another page is opened from it.
+    Cover(i32),
 }
 
 /// Home's picture: the link last asked for, with its ticket, and the link
@@ -363,6 +367,8 @@ enum Target {
     Account,
     /// The account's picture at the top of the profile page.
     ProfilePhoto,
+    /// A row on Listening stats, by its place in all the lists together.
+    Listening { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
     Profile { generation: u64, index: usize },
     /// An entry in Quick access, in the side menu.
@@ -858,6 +864,7 @@ struct App {
     quick_access: RefCell<quick_access::QuickAccess>,
     pinned_rows: RefCell<PinnedRows>,
     profile: RefCell<Profile>,
+    listening: RefCell<listening_page::ListeningPage>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
     /// One thread, so history saves land in the order they were made.
@@ -1629,6 +1636,7 @@ impl App {
                     self.ui.set_account_has_art(true);
                 }
             }
+            Target::Listening { generation, id } => self.listening_art(generation, id, image),
             Target::ProfilePhoto => {
                 if self.ui.get_signed_in() {
                     self.ui.set_profile_art(image);
@@ -1853,8 +1861,19 @@ impl App {
             self.open_sign_in();
             return;
         }
+        if let Route::Cover(nav) = route {
+            self.show_cover(nav);
+            self.ui.set_can_forward(!self.forward.borrow().is_empty());
+            return;
+        }
         if push {
-            self.history.borrow_mut().push(route.clone());
+            let over = self.ui.get_nav();
+            let mut history = self.history.borrow_mut();
+            // Back comes to the page this one was opened from.
+            if covers_page(over) && !matches!(history.last(), Some(Route::Cover(nav)) if *nav == over) {
+                history.push(Route::Cover(over));
+            }
+            history.push(route.clone());
             self.forward.borrow_mut().clear();
         }
         match &route {
@@ -2172,6 +2191,7 @@ impl App {
                 // All is grouped, and its mixed rows labelled, in `show`.
                 Route::Search(query, tab) => tonearm_core::youtube_songs::search_in(&client, query, *tab),
                 Route::Downloads => Ok(offline::downloads_page()),
+                Route::Cover(_) => return,
             };
             on_ui(move |app| app.page_came(asked, result.map(|page| (page, Vec::new()))));
         });
@@ -3787,11 +3807,20 @@ impl App {
 
     pub(crate) fn back(self: &Rc<Self>) {
         self.ui.set_mix_full(false);
-        if matches!(self.ui.get_nav(), 3 | 5 | 7) {
-            // Settings, the profile and Mixes to fix sit on top of the page.
-            // Leaving them shows the page again.
-            let current = self.history.borrow().last().cloned();
-            if let Some(route) = current {
+        if self.ui.get_nav() == listening_page::NAV {
+            self.show_profile();
+            return;
+        }
+        if covers_page(self.ui.get_nav()) {
+            // Leaving them shows the page under them.
+            let under = {
+                let mut history = self.history.borrow_mut();
+                while matches!(history.last(), Some(Route::Cover(_))) {
+                    history.pop();
+                }
+                history.last().cloned()
+            };
+            if let Some(route) = under {
                 self.open(route, false);
             }
             return;
@@ -3808,6 +3837,20 @@ impl App {
         };
         if let Some(route) = previous {
             self.open(route, false);
+        }
+    }
+
+    /// Shows one of the pages that lie over the others.
+    fn show_cover(self: &Rc<Self>, nav: i32) {
+        match nav {
+            5 => self.show_profile(),
+            7 => self.fix_open(),
+            listening_page::NAV => self.listening_open(),
+            _ => {
+                self.ui.set_mix_full(false);
+                self.ui.set_nav(3);
+                self.show_storage();
+            }
         }
     }
 
@@ -4305,6 +4348,7 @@ impl App {
     fn clear_history(self: &Rc<Self>) {
         self.taste.borrow_mut().clear();
         self.disk.run(history::History::delete_file);
+        self.disk.run(tonearm_core::listening::clear);
         self.recent_searches.borrow_mut().clear();
         self.disk.run(|| {
             suggest::save_recent("");
@@ -8429,8 +8473,10 @@ impl App {
                         let player = self.player.borrow();
                         player.queue.current().cloned()
                     };
-                    if let Some(item) = &item {
-                        self.remember(item, 0.75);
+                    if let Some(item) = item.clone() {
+                        self.remember(&item, 0.75);
+                        let play = play.clone();
+                        self.disk.run(move || tonearm_core::listening::counted(&play, &item));
                     }
                     // And in YouTube Music, as a play in its own player
                     // would be. A play from a lossless file counts only
@@ -8441,7 +8487,10 @@ impl App {
                         self.api.run(move || tonearm_core::outbox::keep_play(play, title, artist));
                     }
                 }
+                Moment::Heard(play) => self.disk.run(move || tonearm_core::listening::heard(&play)),
                 Moment::Ended(play) => {
+                    let heard = play.clone();
+                    self.disk.run(move || tonearm_core::listening::heard(&heard));
                     let client = self.client.clone();
                     self.api.run(move || {
                         tonearm_core::outbox::play_ended(play);
@@ -9128,6 +9177,12 @@ impl App {
             self.open(Route::Search(name, 0), true);
         }
     }
+}
+
+/// Whether the window's page `nav` lies over the page last opened, which Back
+/// shows again: Settings, the profile, Mixes to fix and Listening stats.
+fn covers_page(nav: i32) -> bool {
+    matches!(nav, 3 | 5 | 7 | listening_page::NAV)
 }
 
 /// Fisher Yates with a xorshift seeded from the clock. Good enough for a
@@ -10519,8 +10574,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.upgrade().is_some_and(|ui| {
                             let p = ui.get_page_at();
                             let h = ui.get_ro_list_h();
-                            ui.get_nav() != 3
-                                && ui.get_nav() != 5
+                            !covers_page(ui.get_nav())
                                 && !ui.get_overlay_open()
                                 // Full screen Now playing covers it.
                                 && !ui.get_np_expanded()
@@ -10618,6 +10672,7 @@ fn main() -> Result<(), slint::PlatformError> {
         quick_access: RefCell::new(quick_access::QuickAccess::load()),
         pinned_rows: RefCell::default(),
         profile: RefCell::default(),
+        listening: RefCell::default(),
         account_photo: RefCell::default(),
         disk: pool::Pool::new("disk", 1),
         session_saved: Cell::new(Instant::now()),
@@ -10758,16 +10813,14 @@ translate: Cell::new(load_translate()),
         2 => app.open(Route::Library, true),
         4 => app.open(Route::Downloads, true),
         6 => app.open(Route::Browse { id: syncing::ALL.into(), params: None }, true),
-        7 => app.fix_open(),
-        _ => {
-            app.ui.set_mix_full(false);
-            app.ui.set_nav(3);
-            app.show_storage();
-        }
+        cover => app.show_cover(cover),
     });
     on!(on_back, |app| app.back());
     on!(on_forward, |app| app.forward());
-    on!(on_open_profile, |app| app.show_profile());
+    on!(on_open_profile, |app| app.show_cover(5));
+    on!(on_open_listening, |app| app.show_cover(listening_page::NAV));
+    on!(on_listening_period_changed, |app| app.listening_load());
+    on!(on_listening_picked, |app, id| app.listening_picked(id.max(0) as usize));
     on!(on_profile_played_picked, |app, index| app.profile_played(index.max(0) as usize));
     on!(on_profile_played_play, |app, index| app.profile_played(index.max(0) as usize));
     on!(on_profile_artist_picked, |app, index| app.profile_artist(index.max(0) as usize));
