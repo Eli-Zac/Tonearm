@@ -95,7 +95,7 @@ fn with<T>(change: impl FnOnce(&mut Vec<Output>) -> T) -> T {
     let out = change(&mut all);
     if all != before {
         let list = all.iter().map(|o| json!({ "name": o.name, "extra_ms": o.extra_ms, "used": o.used }));
-        let _ = crate::store::save(NAME, &Value::Array(list.collect()).to_string());
+        crate::store::save_soon(NAME, &Value::Array(list.collect()).to_string());
     }
     out
 }

@@ -199,6 +199,7 @@ fn tools() -> Value {
 
 /// Speaks MCP over stdin and stdout until the assistant closes them.
 pub fn serve_stdio() {
+    store::always_read_fresh();
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };

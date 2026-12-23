@@ -47,7 +47,7 @@ pub fn config() -> Config {
 }
 
 pub fn set_config(config: Config) {
-    let _ = store::save("stealth", &config.to_json().to_string());
+    store::save_soon("stealth", &config.to_json().to_string());
 }
 
 /// Whether stealth mode is on, and since when nothing has played.
@@ -102,7 +102,7 @@ fn turned_off(state: &mut State, playing: bool, now: Instant, off_after: Duratio
 /// app starts again in case it quit with stealth mode on.
 pub fn note_private(set: bool) {
     if set {
-        let _ = store::save("stealth-private", "1");
+        store::save_soon("stealth-private", "1");
     } else {
         store::clear("stealth-private");
     }

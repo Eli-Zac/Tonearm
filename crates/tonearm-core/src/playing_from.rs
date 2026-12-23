@@ -114,7 +114,7 @@ impl PlayingFrom {
     /// Kept with the queue, for the next start.
     pub fn save(&self) {
         let json = serde_json::json!({ "label": self.label, "name": self.name, "key": self.key });
-        let _ = store::save(KEY, &json.to_string());
+        store::save_soon(KEY, &json.to_string());
     }
 
     /// The one saved with the queue last time.

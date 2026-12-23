@@ -60,7 +60,7 @@ impl Songs {
 
     fn save(at: u64, items: &[Item]) {
         let songs: Vec<Value> = items.iter().map(Item::to_json).collect();
-        let _ = crate::store::save(FILE, &json!({ "at": at, "songs": songs }).to_string());
+        crate::store::save_soon(FILE, &json!({ "at": at, "songs": songs }).to_string());
     }
 }
 

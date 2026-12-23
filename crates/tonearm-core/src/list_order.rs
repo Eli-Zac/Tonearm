@@ -32,7 +32,7 @@ pub fn library_choice() -> usize {
 }
 
 pub fn set_library_choice(choice: usize) {
-    let _ = crate::store::save(LIBRARY_ORDER, &choice.to_string());
+    crate::store::save_soon(LIBRARY_ORDER, &choice.to_string());
 }
 
 /// Puts cards or rows in `order`.
@@ -133,7 +133,7 @@ fn note_earlier_plays() {
             library::set_page_played(key, Some(at));
         }
     }
-    let _ = crate::store::save(NOTED, "yes");
+    crate::store::save_soon(NOTED, "yes");
 }
 
 /// What each queue picked here was started from, and when, out of

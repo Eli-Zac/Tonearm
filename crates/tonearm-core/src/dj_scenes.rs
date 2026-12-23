@@ -85,7 +85,7 @@ fn remember(found: Vec<(String, Artist)>) {
     let mut all = known();
     all.extend(found);
     let text = Value::Object(all.iter().map(|(k, a)| (k.clone(), artist_json(a))).collect()).to_string();
-    let _ = crate::store::save(FILE, &text);
+    crate::store::save_soon(FILE, &text);
     *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 
@@ -164,7 +164,7 @@ fn remember_faces(seen: Vec<(String, String)>) {
     }
     let mut all = faces();
     all.extend(seen.into_iter().filter(|(_, url)| !url.is_empty()));
-    let _ = crate::store::save(FACES_FILE, &json!(all).to_string());
+    crate::store::save_soon(FACES_FILE, &json!(all).to_string());
     *FACES.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 

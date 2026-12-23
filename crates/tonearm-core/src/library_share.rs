@@ -112,7 +112,7 @@ fn key() -> String {
     }
     hasher.update(format!("{:?}", std::time::SystemTime::now()).as_bytes());
     let key: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let _ = crate::store::save("library-key", &key);
+    crate::store::save_soon("library-key", &key);
     key
 }
 

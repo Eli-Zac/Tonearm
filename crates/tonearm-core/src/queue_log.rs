@@ -22,7 +22,7 @@ pub fn note(cause: &str, songs: usize, first: &str) {
     let mut lines: Vec<String> = store::load(NAME).unwrap_or_default().lines().map(String::from).collect();
     lines.push(line);
     let skip = lines.len().saturating_sub(KEPT);
-    let _ = store::save(NAME, &lines[skip..].join("\n"));
+    store::save_soon(NAME, &lines[skip..].join("\n"));
 }
 
 /// The record, oldest first.

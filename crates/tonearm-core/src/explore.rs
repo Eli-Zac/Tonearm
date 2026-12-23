@@ -113,6 +113,6 @@ fn find_chart(client: &Client) -> Option<String> {
             .find(|i| i.title == title)
             .and_then(|i| i.browse_id)
     })?;
-    let _ = store::save(&key, &id);
+    store::save_soon(&key, &id);
     Some(id)
 }

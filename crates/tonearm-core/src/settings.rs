@@ -27,7 +27,7 @@ pub fn crossfade_choice() -> usize {
 pub fn set_crossfade_choice(choice: i32) -> u32 {
     let seconds = CROSSFADE_CHOICES.get(choice.max(0) as usize).copied().unwrap_or(0);
     keep_crossfade();
-    let _ = store::save("crossfade", &seconds.to_string());
+    store::save_soon("crossfade", &seconds.to_string());
     keep_crossfade();
     seconds
 }
@@ -38,7 +38,7 @@ pub fn set_crossfade_choice(choice: i32) -> u32 {
 pub(crate) fn keep_crossfade() {
     let seconds = crossfade();
     if seconds > 0 {
-        let _ = store::save("crossfade-last", &seconds.to_string());
+        store::save_soon("crossfade-last", &seconds.to_string());
     }
 }
 
@@ -187,7 +187,7 @@ pub fn levelling() -> i32 {
 /// Saves a levelling choice, giving it back in range.
 pub fn set_levelling(choice: i32) -> i32 {
     let choice = choice.clamp(0, LEVELLING.len() as i32 - 1);
-    let _ = store::save("levelling", &choice.to_string());
+    store::save_soon("levelling", &choice.to_string());
     choice
 }
 
@@ -237,7 +237,7 @@ pub fn translate() -> usize {
 /// Saves a language choice, giving it back in range.
 pub fn set_translate(choice: i32) -> usize {
     let index = (choice.max(0) as usize).min(TRANSLATE_CHOICES.len() - 1);
-    let _ = store::save("translate", TRANSLATE_CHOICES[index]);
+    store::save_soon("translate", TRANSLATE_CHOICES[index]);
     index
 }
 
@@ -259,7 +259,7 @@ pub fn cover_choices() -> (i32, i32) {
 }
 
 pub fn save_cover_choices(choices: (i32, i32)) {
-    let _ = store::save("cover-choices", &format!("{},{}", choices.0, choices.1));
+    store::save_soon("cover-choices", &format!("{},{}", choices.0, choices.1));
 }
 
 /// Music videos in the cover's place, in Settings: off, only on Wi-Fi (on
@@ -281,7 +281,7 @@ pub fn videos() -> i32 {
 /// Saves the music videos choice, giving it back in range.
 pub fn set_videos(choice: i32) -> i32 {
     let choice = choice.clamp(VIDEOS_OFF, VIDEOS_ALWAYS);
-    let _ = store::save("music-videos", &choice.to_string());
+    store::save_soon("music-videos", &choice.to_string());
     choice
 }
 
@@ -365,7 +365,7 @@ pub fn quality(metered: bool) -> i32 {
 /// Saves a playback quality choice, giving it back in range.
 pub fn set_quality(metered: bool, choice: i32) -> i32 {
     let choice = choice.clamp(QUALITY_LOW, QUALITY_ALWAYS_HIGH);
-    let _ = store::save(quality_key(metered), &choice.to_string());
+    store::save_soon(quality_key(metered), &choice.to_string());
     choice
 }
 
@@ -392,7 +392,7 @@ pub fn download_quality() -> i32 {
 /// Saves the download quality, giving it back in range.
 pub fn set_download_quality(choice: i32) -> i32 {
     let choice = choice.clamp(QUALITY_LOW, QUALITY_HIGH);
-    let _ = store::save("quality-download", &choice.to_string());
+    store::save_soon("quality-download", &choice.to_string());
     choice
 }
 

@@ -196,12 +196,12 @@ impl Tonearm {
             .collect();
         ids.push(video_id.to_string());
         let skip = ids.len().saturating_sub(PLAYED_HERE_KEPT);
-        let _ = store::save(PLAYED_HERE, &ids[skip..].join("\n"));
+        store::save_soon(PLAYED_HERE, &ids[skip..].join("\n"));
     }
 
     /// This phone's play reached the account's history, at its top.
     pub(crate) fn history_top_is(&self, video_id: &str) {
-        let _ = store::save(HISTORY_TOP, video_id);
+        store::save_soon(HISTORY_TOP, video_id);
     }
 
     /// Reads the top of the account's history and, when something new was

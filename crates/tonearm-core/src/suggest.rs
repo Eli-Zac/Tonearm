@@ -214,7 +214,7 @@ pub fn remember(recent: &mut Vec<String>, query: &str) -> String {
 }
 
 pub fn save_recent(text: &str) {
-    let _ = store::save(RECENT, text);
+    store::save_soon(RECENT, text);
 }
 
 #[cfg(test)]

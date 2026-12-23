@@ -146,7 +146,7 @@ fn change(to: Settings) {
 /// Writes the settings down, as a slider lets go or a choice is made.
 pub fn save() {
     let Settings { on, bands, own } = settings();
-    let _ = store::save(FILE, &json!({ "on": on, "bands": bands, "own": own }).to_string());
+    store::save_soon(FILE, &json!({ "on": on, "bands": bands, "own": own }).to_string());
 }
 
 pub fn shown() -> Shown {

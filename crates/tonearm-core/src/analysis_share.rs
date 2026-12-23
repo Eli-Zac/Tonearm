@@ -218,7 +218,7 @@ pub fn share_backlog() {
                     }
                 }
                 mark = (at, video_id);
-                let _ = store::save(BACKLOG_MARK, &format!("{} {}", mark.0, mark.1));
+                store::save_soon(BACKLOG_MARK, &format!("{} {}", mark.0, mark.1));
                 // Gently, and under the account's 120 saves a minute, which
                 // the app's other saves share.
                 std::thread::sleep(std::time::Duration::from_millis(700));

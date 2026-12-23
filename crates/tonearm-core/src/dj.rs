@@ -611,7 +611,7 @@ impl Gathered {
     }
 
     fn save(&self) {
-        let _ = crate::store::save(Self::FILE, &self.to_json());
+        crate::store::save_soon(Self::FILE, &self.to_json());
     }
 
     fn to_json(&self) -> String {
@@ -1481,7 +1481,7 @@ fn from_text(text: &str) -> Vec<Mix> {
 /// Keeps `mixes` as the ones in use, in memory and on disk, and their songs
 /// as resting.
 fn keep(day: &str, mixes: Vec<Mix>) -> Vec<Mix> {
-    let _ = crate::store::save(FILE, &json!({ "day": day, "data": to_text(&mixes) }).to_string());
+    crate::store::save_soon(FILE, &json!({ "day": day, "data": to_text(&mixes) }).to_string());
     *MIXES.lock().unwrap_or_else(|e| e.into_inner()) = Some((day.to_string(), mixes.clone()));
     rest_songs(day, &mixes);
     mixes
@@ -1514,7 +1514,7 @@ fn rest_songs(day: &str, mixes: &[Mix]) {
     let mut days = rested_days();
     days.insert(day.into(), mixes.iter().flat_map(|m| m.songs.iter().filter_map(|s| s.video_id.clone())).collect());
     days.retain(|d, _| days_between(d, day).is_some_and(|n| (0..=REST_DAYS).contains(&n)));
-    let _ = crate::store::save(RESTED_FILE, &json!(days).to_string());
+    crate::store::save_soon(RESTED_FILE, &json!(days).to_string());
 }
 
 /// The songs resting on `day`: those of the mixes of the days before it.

@@ -65,7 +65,8 @@ impl App {
         let weak = Rc::downgrade(self);
         self.connect_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             if let Some(app) = weak.upgrade() {
-                app.connect_tick();
+                crate::ui_timing::event_over();
+                crate::ui_timing::time("connect", || app.connect_tick());
             }
         });
     }

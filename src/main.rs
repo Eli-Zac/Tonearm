@@ -1148,10 +1148,12 @@ fn on_ui(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || {
         let app = APP.with(|slot| slot.borrow().clone());
         if let Some(app) = app {
+            ui_timing::event_over();
             let started = Instant::now();
             f(&app);
             // Anything holding the window this long is felt as a freeze.
             let took = started.elapsed();
+            ui_timing::held(took, || from.to_string());
             if took > Duration::from_millis(150) {
                 eprintln!("slow on the window: {took:?} from {from}");
             }
@@ -5483,6 +5485,7 @@ impl App {
     }
 
     fn show_track(self: &Rc<Self>, index: usize) -> Option<(Item, u64)> {
+        let _span = ui_timing::span("song change");
         self.log_change(index);
         if index != self.player.borrow().queue.index() {
             let seconds = |ms: &AtomicU64| ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -5620,8 +5623,8 @@ impl App {
         }
         #[cfg(windows)]
         {
-            self.update_keys(&item.title, &artist, seconds, &item.thumb);
-            taskbar::set_song(&item.title, &artist);
+            ui_timing::time("media keys", || self.update_keys(&item.title, &artist, seconds, &item.thumb));
+            ui_timing::time("taskbar", || taskbar::set_song(&item.title, &artist));
         }
         self.show_now();
         Some((item, generation))
@@ -7364,7 +7367,7 @@ impl App {
     fn backdrop_of(&self, image: &Image) {
         match image.to_rgba8() {
             Some(pixels) => {
-                let base = blur::backdrop(&pixels);
+                let base = ui_timing::time("cover blur", || blur::backdrop(&pixels));
                 let last = self.backdrop_base.borrow_mut().replace(base);
                 // The last song's colours fade into these, where the
                 // background moves to show it. A fade under way keeps
@@ -10554,7 +10557,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     startup_mark("window made");
     frames::install(&ui);
-    ui_timing::install(&ui);
+    ui_timing::install();
     home_fade::install(&ui);
     cover_fade::install(&ui);
     output_device::watch(&ui);
@@ -10973,11 +10976,9 @@ translate: Cell::new(load_translate()),
     on!(on_save_new, |app| app.save_to_new());
     on!(on_save_cancel, |app| app.save_to_cancel());
     on!(on_save_done, |app| app.save_to_done());
-    on!(on_widths_changed, |app, menu, panel| {
-        app.disk.run(move || {
-            let _ = store::save("menu-width", &menu.round().to_string());
-            let _ = store::save("panel-width", &panel.round().to_string());
-        });
+    on!(on_widths_changed, |_app, menu, panel| {
+        store::save_soon("menu-width", &menu.round().to_string());
+        store::save_soon("panel-width", &panel.round().to_string());
     });
     on!(on_menu_collapsed_changed, |app, collapsed| {
         app.disk.run(move || {
@@ -11064,9 +11065,7 @@ translate: Cell::new(load_translate()),
         // Kept for the next start; the other panels (Friends, Devices…) are
         // passing visits, never left open.
         if (0..=3).contains(&panel) {
-            app.disk.run(move || {
-                let _ = store::save("side-panel", &panel.to_string());
-            });
+            store::save_soon("side-panel", &panel.to_string());
         }
         // Now playing previews the lyrics, so it needs them too.
         if panel == 2 || panel == 3 {
@@ -11317,6 +11316,7 @@ translate: Cell::new(load_translate()),
     let weak = Rc::downgrade(&app);
     app.timer.start(TimerMode::Repeated, SLOW_TICK, move || {
         if let Some(app) = weak.upgrade() {
+            ui_timing::event_over();
             ui_timing::time("tick", || app.tick());
         }
     });
@@ -11391,8 +11391,9 @@ translate: Cell::new(load_translate()),
     let watch = slint::Timer::default();
     watch.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
         let gap = beat.replace(Instant::now()).elapsed();
+        let by = ui_timing::take_held();
         if gap > Duration::from_millis(300) {
-            startup_mark(&format!("window held {} ms", gap.as_millis()));
+            startup_mark(&format!("window held {} ms ({by})", gap.as_millis()));
         }
     });
     let result = slint::run_event_loop_until_quit();
@@ -11416,6 +11417,7 @@ translate: Cell::new(load_translate()),
         let _ = done.send(());
     });
     let _ = wait.recv_timeout(Duration::from_secs(3));
+    store::finish_saves();
     APP.with(|slot| slot.borrow_mut().take());
     // Let go first, so an updated copy started now is not turned away.
     #[cfg(windows)]

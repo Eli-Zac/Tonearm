@@ -55,7 +55,7 @@ pub fn without_account() -> bool {
 
 pub fn set_without_account(on: bool) {
     if on {
-        let _ = store::save(WITHOUT_ACCOUNT, "on");
+        store::save_soon(WITHOUT_ACCOUNT, "on");
     } else {
         store::clear(WITHOUT_ACCOUNT);
     }
@@ -111,7 +111,7 @@ pub fn finish(step: Step) {
     if !done.iter().any(|d| d == step.key()) {
         done.push(step.key().to_string());
         done.sort();
-        let _ = store::save(KEY, &done.join(","));
+        store::save_soon(KEY, &done.join(","));
     }
 }
 

@@ -194,7 +194,7 @@ impl App {
         let at = to.window().position();
         if mini.seen.replace(at) == at && mini.kept.replace(at) != at {
             self.disk.run(move || {
-                let _ = store::save(PLACE, &format!("{} {}", at.x, at.y));
+                store::save_soon(PLACE, &format!("{} {}", at.x, at.y));
             });
         }
     }

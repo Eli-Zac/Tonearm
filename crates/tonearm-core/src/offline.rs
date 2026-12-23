@@ -351,7 +351,7 @@ pub fn set_cache_limit_mb(mb: u64) {
     // The last size the cache had, for turning it on again.
     let kept = if mb > 0 { mb } else { cache_limit_mb() };
     if kept > 0 {
-        let _ = crate::store::save("cache-last", &kept.to_string());
+        crate::store::save_soon("cache-last", &kept.to_string());
     }
     state().cache_mb = Some(mb);
     if let Some(path) = limit_file() {

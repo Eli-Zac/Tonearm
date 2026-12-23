@@ -154,7 +154,7 @@ fn playing() -> std::sync::MutexGuard<'static, Option<Set>> {
 pub fn begin(client: &Client, style: Style) -> Result<Pick, String> {
     let mut set = Set::start(client, style)?;
     let first = set.next(None).ok_or("There are no songs left to pick")?;
-    let _ = crate::store::save(STYLE, &set.style.to_json());
+    crate::store::save_soon(STYLE, &set.style.to_json());
     *playing() = Some(set);
     Ok(first)
 }

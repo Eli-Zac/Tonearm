@@ -1193,7 +1193,7 @@ impl Link {
         let Some(since) = self.since else { return };
         self.held_saved = Some(std::time::Instant::now());
         let until = self.paused_at.unwrap_or(now);
-        let _ = crate::store::save(HOLD_KEY, &json!({ "since": since, "until": until }).to_string());
+        crate::store::save_soon(HOLD_KEY, &json!({ "since": since, "until": until }).to_string());
     }
 }
 

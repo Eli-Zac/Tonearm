@@ -38,7 +38,8 @@ pub fn save_settled(window: &slint::Window) {
 }
 
 fn keep(place: String) {
-    if SAVED.with_borrow(|saved| *saved != place) && tonearm_core::store::save(NAME, &place).is_ok() {
+    if SAVED.with_borrow(|saved| *saved != place) {
+        tonearm_core::store::save_soon(NAME, &place);
         SAVED.set(place);
     }
 }

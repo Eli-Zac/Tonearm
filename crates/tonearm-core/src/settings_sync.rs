@@ -100,7 +100,7 @@ fn load_state() -> Option<State> {
 }
 
 fn save_state(state: &State) {
-    let _ = store::save(STATE, &json!({ "since": state.since, "base": state.base }).to_string());
+    store::save_soon(STATE, &json!({ "since": state.since, "base": state.base }).to_string());
 }
 
 /// Forgets what was agreed, as signing out does.
@@ -205,7 +205,7 @@ fn write_local(key: &str, value: Option<&str>) {
         }
         match value {
             Some(v) => {
-                let _ = store::save(key, v);
+                store::save_soon(key, v);
             }
             None => store::clear(key),
         }

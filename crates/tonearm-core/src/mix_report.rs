@@ -199,7 +199,7 @@ fn count_one() {
         n = 0;
     }
     n += 1;
-    let _ = store::save(COUNT_KEY, &format!("{day} {n}"));
+    store::save_soon(COUNT_KEY, &format!("{day} {n}"));
     if n == 1 || n % SEND_EVERY == 0 {
         send_count(day, n);
     }
