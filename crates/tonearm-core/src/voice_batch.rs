@@ -68,14 +68,21 @@ pub enum Wait {
     FullScreen,
     /// Other apps have its memory.
     Memory,
+    /// Someone is using the computer, and the batch is for when nobody is.
+    InUse,
 }
 
-/// Songs listeners turned the singing down on that only have the quick map,
-/// the newest first. Blocks on the network.
-pub fn used(client: &Client) -> Result<Vec<Candidate>, String> {
+/// The ids of songs listeners turned the singing down on that only have the
+/// quick map, the newest first. Blocks on the network.
+pub fn wanted() -> Result<Vec<String>, String> {
     let token = account::token().ok_or("Sign in to your Tonearm account first")?;
     let answer = account::call("GET", &format!("/v1/voice?limit={LIST}"), Some(&token), None)?;
-    let ids: Vec<&str> = answer["songs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    Ok(answer["songs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
+}
+
+/// The `wanted` songs, with their names. Blocks on the network.
+pub fn used(client: &Client) -> Result<Vec<Candidate>, String> {
+    let ids = wanted()?;
     // The server only knows their ids. Each name takes a request.
     let mut songs: Vec<Option<Item>> = Vec::new();
     for some in ids.chunks(8) {

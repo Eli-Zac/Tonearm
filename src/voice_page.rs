@@ -3,7 +3,7 @@
 //! everyone (`tonearm_core::voice_batch`, docs/voice-maps.md).
 
 use crate::{full_screen, local_files, on_ui, App, Target, VoiceSong, VoiceStage};
-use slint::{Image, Model, ModelRc, VecModel};
+use slint::{Image, Model, ModelRc, TimerMode, VecModel};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +13,18 @@ use tonearm_core::account::sentence;
 use tonearm_core::lastfm_stats::plays_text;
 use tonearm_core::store;
 use tonearm_core::voice_batch::{self, Candidate, Doing, Wait};
+use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
 
 /// The page among the window's (`nav`).
 pub(crate) const NAV: i32 = 9;
 /// The ids of the ticked songs, kept so a batch goes on where it stopped.
 const TICKED: &str = "voice-batch";
+/// Whether batches start by themselves ("1") while nobody uses the computer.
+const AUTOMATIC: &str = "voice-automatic";
+/// How often such a batch looks for songs.
+const LOOK: Duration = Duration::from_secs(10 * 60);
+/// Untouched this long, nobody is using the computer.
+const AWAY: Duration = Duration::from_secs(5 * 60);
 /// How many of the most played songs one button ticks.
 const TOP: usize = 50;
 /// Start takes Stop's place, and a double click on Stop isn't meant for it.
@@ -34,8 +41,10 @@ pub(crate) struct VoicePage {
     lists: [Rc<VecModel<VoiceSong>>; 2],
     /// Stops the batch under way.
     batch: Option<Arc<AtomicBool>>,
-    /// How many songs it has. None is the test.
-    songs: usize,
+    /// The places of its songs. None is the test.
+    songs: Vec<usize>,
+    /// The ids of songs that failed, which no batch starts on by itself.
+    failed: HashSet<String>,
     stopped: Option<Instant>,
     /// Ticked songs that couldn't be listed this time, kept for the next.
     unlisted: Vec<String>,
@@ -71,9 +80,13 @@ impl App {
     pub(crate) fn voice_open(self: &Rc<Self>) {
         self.ui.set_mix_full(false);
         self.ui.set_nav(NAV);
-        if self.voice.borrow().batch.is_some() {
-            return;
+        if self.voice.borrow().batch.is_none() {
+            self.voice_load(|_| ());
         }
+    }
+
+    /// Fetches both lists again, then goes on to `then`.
+    fn voice_load(self: &Rc<Self>, then: impl FnOnce(&Rc<App>) + Send + 'static) {
         self.ui.set_voice_loading(true);
         self.voice_note("", "");
         let client = self.client.clone();
@@ -95,12 +108,13 @@ impl App {
                 }
                 let failed = failed.is_some();
                 app.voice_show(used.unwrap_or_default(), mine.unwrap_or_default(), failed);
+                then(app);
             });
         });
     }
 
     fn voice_show(self: &Rc<Self>, used: Vec<Candidate>, mut mine: Vec<Candidate>, failed: bool) {
-        let ticked: HashSet<String> = store::load(TICKED).unwrap_or_default().lines().map(str::to_string).collect();
+        let ticked: HashSet<String> = kept_ticks().into_iter().collect();
         let id_of = |song: &Candidate| song.item.video_id.clone().unwrap_or_default();
         let listed: HashSet<String> = used.iter().map(id_of).collect();
         mine.retain(|song| !listed.contains(&id_of(song)));
@@ -123,7 +137,8 @@ impl App {
         self.ui.set_voice_used(ModelRc::from(lists[0].clone()));
         self.ui.set_voice_mine(ModelRc::from(lists[1].clone()));
         let unlisted = if failed { ticked.into_iter().filter(|id| !ids.contains(id)).collect() } else { Vec::new() };
-        *self.voice.borrow_mut() = VoicePage { generation, ids, lists, unlisted, ..VoicePage::default() };
+        let failed = std::mem::take(&mut self.voice.borrow_mut().failed);
+        *self.voice.borrow_mut() = VoicePage { generation, ids, lists, unlisted, failed, ..VoicePage::default() };
         self.voice_count();
     }
 
@@ -190,9 +205,10 @@ impl App {
         self.voice_count();
     }
 
-    /// Work starts: a batch of `songs`, or the test (0). True in what comes
-    /// back stops it, and nothing it says after that is shown.
-    fn voice_begin(&self, songs: usize) -> Arc<AtomicBool> {
+    /// Work starts: a batch of the `songs` at these places, or the test
+    /// (none). True in what comes back stops it, and nothing it says after that
+    /// is shown.
+    fn voice_begin(&self, songs: Vec<usize>) -> Arc<AtomicBool> {
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut page = self.voice.borrow_mut();
@@ -217,7 +233,7 @@ impl App {
         if self.voice.borrow().batch.is_some() {
             return;
         }
-        let stop = self.voice_begin(0);
+        let stop = self.voice_begin(Vec::new());
         std::thread::spawn(move || {
             let busy = full_screen::Watch::default().taken();
             let went = voice_batch::test(&stop, busy, |doing| unless(&stop, move |app| app.voice_doing(doing, &[])));
@@ -239,9 +255,65 @@ impl App {
         if self.voice.borrow().stopped.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
             return;
         }
-        let places = self.voice_ticked();
+        self.voice_run(self.voice_ticked(), false);
+    }
+
+    /// Batches start by themselves while nobody uses the computer, if that is
+    /// on.
+    pub(crate) fn voice_begin_automatic(self: &Rc<Self>) {
+        let on = store::load(AUTOMATIC).as_deref() == Some("1");
+        self.ui.set_voice_automatic(on);
+        if !on {
+            self.voice_timer.stop();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.voice_timer.start(TimerMode::Repeated, LOOK, move || {
+            if let Some(app) = weak.upgrade() {
+                app.voice_look();
+            }
+        });
+    }
+
+    pub(crate) fn voice_set_automatic(self: &Rc<Self>, on: bool) {
+        store::save_soon(AUTOMATIC, if on { "1" } else { "0" });
+        self.voice_begin_automatic();
+    }
+
+    /// Starts on the songs listeners used and the ticked ones, if there are
+    /// any and nobody is using the computer.
+    fn voice_look(self: &Rc<Self>) {
+        let free = |app: &App| app.voice.borrow().batch.is_none() && !app.ui.get_voice_loading();
+        if !self.ui.get_developer() || !free(self) || full_screen::unused_for() < AWAY {
+            return;
+        }
+        std::thread::spawn(move || {
+            let Ok(mut songs) = voice_batch::wanted() else { return };
+            songs.extend(kept_ticks());
+            on_ui(move |app| {
+                let new = songs.iter().any(|id| !app.voice.borrow().failed.contains(id));
+                if new && free(app) {
+                    app.voice_load(|app| {
+                        let mut places = app.voice_ticked();
+                        places.extend(0..app.voice.borrow().lists[0].row_count());
+                        places.sort_unstable();
+                        places.dedup();
+                        places.retain(|place| {
+                            let page = app.voice.borrow();
+                            !page.failed.contains(&page.ids[*place])
+                        });
+                        app.voice_run(places, true);
+                    });
+                }
+            });
+        });
+    }
+
+    /// Starts on the songs at `places`. A batch that started by itself pauses
+    /// while the computer is used.
+    fn voice_run(self: &Rc<Self>, places: Vec<usize>, automatic: bool) {
         let Some(resolver) = self.resolver.clone().filter(|_| !places.is_empty()) else { return };
-        let stop = self.voice_begin(places.len());
+        let stop = self.voice_begin(places.clone());
         for place in &places {
             self.voice_row(*place, |song| {
                 song.stage = VoiceStage::Queued;
@@ -250,13 +322,20 @@ impl App {
         }
         let songs: Vec<String> = places.iter().map(|place| self.voice.borrow().ids[*place].clone()).collect();
         std::thread::spawn(move || {
+            // SAFETY: a plain call. The computer stays awake until this thread
+            // ends.
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
             let screen = full_screen::Watch::default();
+            let busy = || {
+                let in_use = || (automatic && full_screen::unused_for() < AWAY).then_some(Wait::InUse);
+                screen.taken().then_some(Wait::FullScreen).or_else(in_use)
+            };
             let of_doing = places.clone();
             let ended = voice_batch::run(
                 &songs,
                 resolver.as_ref(),
                 &stop,
-                || screen.taken().then_some(Wait::FullScreen),
+                busy,
                 |doing| {
                     let places = of_doing.clone();
                     unless(&stop, move |app| app.voice_doing(doing, &places));
@@ -276,16 +355,17 @@ impl App {
     /// Stops at once. The graphics card is done with the few seconds of music
     /// it is on a moment later.
     pub(crate) fn voice_stop(&self) {
-        let songs = {
+        let test = {
             let mut page = self.voice.borrow_mut();
             let Some(stop) = &page.batch else { return };
             stop.store(true, Ordering::SeqCst);
             page.stopped = Some(Instant::now());
-            page.songs
+            page.songs.is_empty()
         };
-        match songs {
-            0 => self.voice_over("Test stopped", ""),
-            _ => self.voice_ended("Stopped", ""),
+        if test {
+            self.voice_over("Test stopped", "");
+        } else {
+            self.voice_ended("Stopped", "");
         }
     }
 
@@ -308,6 +388,7 @@ impl App {
                 let until = match wait {
                     Wait::FullScreen => "It goes on once nothing is full screen",
                     Wait::Memory => "It goes on once other apps need less of the graphics card's memory",
+                    Wait::InUse => "It goes on once nobody has used this computer for five minutes",
                 };
                 self.voice_say("Paused", until, self.ui.get_voice_value().max(0.0));
             }
@@ -327,6 +408,11 @@ impl App {
     }
 
     fn voice_made(&self, place: usize, went: Result<(), String>) {
+        if went.is_err() {
+            let mut page = self.voice.borrow_mut();
+            let id = page.ids[place].clone();
+            page.failed.insert(id);
+        }
         self.voice_row(place, |song| match went {
             Ok(()) => {
                 song.on = false;
@@ -342,18 +428,22 @@ impl App {
 
     /// A batch is over: `title`, and `why` after how many were made.
     fn voice_ended(&self, title: &str, why: &str) {
-        let (left, all) = (self.voice_ticked(), self.voice.borrow().songs);
-        // One stopped halfway starts over.
-        for place in &left {
-            self.voice_row(*place, |song| {
-                if song.stage != VoiceStage::Failed {
-                    song.stage = VoiceStage::Idle;
-                }
+        let songs = self.voice.borrow().songs.clone();
+        let mut made = 0;
+        for place in &songs {
+            self.voice_row(*place, |song| match song.stage {
+                VoiceStage::Done => made += 1,
+                VoiceStage::Failed => {}
+                // One stopped halfway starts over.
+                _ => song.stage = VoiceStage::Idle,
             });
         }
-        let made = all - left.len().min(all);
-        self.voice_over(title, &format!("{made} of {all} made{why}"));
+        self.voice_over(title, &format!("{made} of {} made{why}", songs.len()));
     }
+}
+
+fn kept_ticks() -> Vec<String> {
+    store::load(TICKED).unwrap_or_default().lines().map(str::to_string).collect()
 }
 
 /// Runs `show` on the window's thread, unless `stop` came first.

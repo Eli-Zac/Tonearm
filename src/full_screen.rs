@@ -1,8 +1,11 @@
-//! Whether a game, or another app, has a whole screen: work that takes the
-//! graphics card waits until it's gone.
+//! Whether a game, or another app, has a whole screen, and whether anyone is
+//! at the computer: work that takes the graphics card waits for both.
 
 use std::cell::Cell;
+use std::time::Duration;
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow};
 
@@ -33,6 +36,14 @@ impl Watch {
             still
         }
     }
+}
+
+/// How long since the mouse or the keyboard was last used.
+pub(crate) fn unused_for() -> Duration {
+    let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: plain queries.
+    let ticks = unsafe { GetLastInputInfo(&mut last).as_bool().then(|| GetTickCount().wrapping_sub(last.dwTime)) };
+    Duration::from_millis(ticks.unwrap_or(0).into())
 }
 
 unsafe fn fills_screen(window: HWND) -> bool {

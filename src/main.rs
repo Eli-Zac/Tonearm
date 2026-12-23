@@ -1120,6 +1120,7 @@ struct App {
     /// Friends (src/friends.rs), and its fetch while nothing comes live.
     friends: RefCell<friends::Friends>,
     friends_timer: Timer,
+    voice_timer: Timer,
     /// What the toast's button does, while it shows one.
     toast_action: RefCell<Option<Box<dyn Fn(&Rc<App>)>>>,
     release: RefCell<Option<update::Release>>,
@@ -10829,6 +10830,7 @@ translate: Cell::new(load_translate()),
         connect_timer: Timer::default(),
         friends: RefCell::default(),
         friends_timer: Timer::default(),
+        voice_timer: Timer::default(),
         toast_action: RefCell::default(),
         release: RefCell::new(None),
         suggest: RefCell::default(),
@@ -11034,6 +11036,7 @@ translate: Cell::new(load_translate()),
     on!(on_fix_play, |app, i| app.fix_play(i));
     on!(on_voice_start, |app| app.voice_start());
     on!(on_voice_test, |app| app.voice_test());
+    on!(on_voice_automatic_changed, |app, on| app.voice_set_automatic(on));
     on!(on_voice_tick, |app, place| app.voice_tick(place as usize));
     on!(on_voice_tick_list, |app, list, on| app.voice_tick_list(list as usize, on));
     on!(on_share_picker, |app| app.open_share_picker());
@@ -11355,6 +11358,7 @@ translate: Cell::new(load_translate()),
     app.schedule_syncs();
     app.schedule_dj();
     app.start_cast_search();
+    app.voice_begin_automatic();
     // Opened with a link (tonearm://party/K7Q-M4P, a friend's, or their web
     // links): open it.
     if let Some(link) = args.iter().find(|a| is_app_link(a)) {

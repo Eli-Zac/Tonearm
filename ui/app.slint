@@ -12368,6 +12368,9 @@ export component AppWindow inherits Window {
     callback voice-start();
     // Whether this computer is up to it.
     callback voice-test();
+    // Whether it makes them by itself while nobody uses the computer.
+    in-out property <bool> voice-automatic;
+    callback voice-automatic-changed(bool);
     callback voice-tick(int);
     // Ticks a list's songs, 0 for listeners' and 1 for the most played, or
     // clears them.
@@ -16067,6 +16070,19 @@ export component AppWindow inherits Window {
                             y: parent.height - 12px;
                             width: parent.width - 40px;
                             value: root.voice-value;
+                        }
+                    }
+                    SettingCard {
+                        SettingRow {
+                            title: "Make them while I'm away";
+                            subtitle: "While Tonearm is open and nobody has used this computer for five minutes, it makes the maps of songs used by listeners, and any you ticked. It pauses when you're back.";
+                            Switch {
+                                on: root.voice-automatic;
+                                toggled(on) => {
+                                    root.voice-automatic = on;
+                                    root.voice-automatic-changed(on);
+                                }
+                            }
                         }
                     }
                     VoiceList {
