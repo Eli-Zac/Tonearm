@@ -148,8 +148,8 @@ pub fn clear() {
 }
 
 /// Brings in what other devices and Last.fm have, telling `more` each time
-/// there is more to show. Blocks: minutes the first time, for a long
-/// Last.fm history.
+/// there is more to show. Blocks: a minute or so the first time, for a
+/// long Last.fm history.
 pub fn catch_up(more: impl Fn()) {
     if account::sync() {
         more();

@@ -15,12 +15,26 @@ use std::time::Duration;
 const USER: &str = "lastfm-user";
 const NEWEST: &str = "lastfm-newest";
 const OLDEST: &str = "lastfm-oldest";
-/// The most Last.fm gives at once.
-const PAGE: &str = "200";
-/// Between requests: Last.fm asks for no more than five a second.
-const PAUSE: Duration = Duration::from_millis(400);
-/// Shown again after this many pages, not after each.
-const SHOW_EVERY: usize = 10;
+/// The most Last.fm gives at once, whatever its docs say (200): a page takes
+/// it a few seconds.
+const PAGE: &str = "1000";
+/// Pages asked for at once, well under the five requests a second it allows.
+const AT_ONCE: u64 = 5;
+/// At a page, as Last.fm now and then fails one.
+const TRIES: usize = 3;
+const PAUSE: Duration = Duration::from_secs(2);
+
+/// How much of the history is in, in percent, while more than a page of it is
+/// being fetched.
+static GETTING: Mutex<Option<u64>> = Mutex::new(None);
+
+pub(super) fn getting() -> Option<u64> {
+    *GETTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_getting(percent: Option<u64>) -> Option<u64> {
+    std::mem::replace(&mut *GETTING.lock().unwrap_or_else(|e| e.into_inner()), percent)
+}
 
 struct Scrobble {
     at: u64,
@@ -38,7 +52,7 @@ pub(super) fn fetch(more: &impl Fn()) {
     static ONE: Mutex<()> = Mutex::new(());
     let Ok(_one) = ONE.try_lock() else { return };
     let user = crate::services::Settings::load().lastfm_user;
-    let Some((newest, oldest, cleared)) = with(|db| {
+    let Some((newest, oldest, cleared, have)) = with(|db| {
         if note(db, USER)?.as_deref() != Some(&user) {
             db.execute("DELETE FROM plays WHERE log = ?1", [LASTFM])?;
             super::drop_unplayed(db)?;
@@ -46,85 +60,127 @@ pub(super) fn fetch(more: &impl Fn()) {
             set_note(db, USER, &user)?;
         }
         let time = |name: &str| -> rusqlite::Result<Option<u64>> { Ok(note(db, name)?.and_then(|v| v.parse().ok())) };
-        Ok((time(NEWEST)?, time(OLDEST)?, time(account::CLEARED)?.unwrap_or(0)))
+        let have = db.query_row("SELECT COUNT(*) FROM plays WHERE log = ?1", [LASTFM], |row| row.get::<_, i64>(0))?;
+        Ok((time(NEWEST)?, time(OLDEST)?, time(account::CLEARED)?.unwrap_or(0), have.max(0) as u64))
     }) else {
         return;
     };
     if user.is_empty() {
         return;
     }
-    let http = crate::innertube::agent(Duration::from_secs(20));
-    if let Err(e) = fetch_all(&http, &user, newest, oldest, cleared, more) {
+    let http = crate::innertube::agent(Duration::from_secs(30));
+    let mut fetching = Fetching { http: &http, user: &user, have, lengths: None, more };
+    if let Err(e) = fetching.all(newest, oldest, cleared) {
         eprintln!("listening: scrobbles: {e}");
     }
-}
-
-fn fetch_all(http: &ureq::Agent, user: &str, newest: Option<u64>, oldest: Option<u64>, cleared: u64, more: &impl Fn()) -> Result<(), String> {
-    let mut lengths = None;
-    let mut pages = 0;
-    let mut waiting = false;
-    // From now down to what is kept already, then from there on down.
-    let mut newer = newest.map(|newest| (super::now(), newest.max(cleared)));
-    let mut older = Some((oldest.unwrap_or_else(super::now), cleared));
-    if oldest == Some(0) {
-        older = None;
-    }
-    while let Some((to, floor)) = newer.or(older) {
-        let page = recent(http, user, to, floor)?;
-        // Down to the last of the page; an empty one is the end.
-        let reached = page.iter().map(|s| s.at).min();
-        if !page.is_empty() && lengths.is_none() {
-            lengths = Some(song_lengths(http, user).unwrap_or_default());
-        }
-        let top = page.iter().map(|s| s.at).max();
-        with(|db| {
-            keep(db, page, lengths.as_ref())?;
-            if newer.is_some() {
-                // Only once all the new ones are in is there no gap below.
-                if reached.is_none() {
-                    set_note(db, NEWEST, &super::now().to_string())?;
-                }
-            } else {
-                set_note(db, OLDEST, &reached.unwrap_or(0).to_string())?;
-                if let (None, None, Some(top)) = (newest, note(db, NEWEST)?, top) {
-                    set_note(db, NEWEST, &top.to_string())?;
-                }
-            }
-            Ok(())
-        })
-        .ok_or("couldn't be kept")?;
-        waiting |= reached.is_some();
-        match (newer.is_some(), reached) {
-            (true, Some(at)) => newer = Some((at, floor)),
-            (true, None) => newer = None,
-            (false, Some(at)) => older = Some((at, floor)),
-            (false, None) => older = None,
-        }
-        pages += 1;
-        if waiting && pages % SHOW_EVERY == 1 {
-            waiting = false;
-            more();
-        }
-        std::thread::sleep(PAUSE);
-    }
-    if waiting {
+    if set_getting(None).is_some() {
         more();
     }
-    Ok(())
 }
 
-/// A page of scrobbles from before `to` and after `floor`, the latest first.
-fn recent(http: &ureq::Agent, user: &str, to: u64, floor: u64) -> Result<Vec<Scrobble>, String> {
-    if to <= floor + 1 {
-        return Ok(Vec::new());
+struct Fetching<'a, M: Fn()> {
+    http: &'a ureq::Agent,
+    user: &'a str,
+    /// How many scrobbles are kept.
+    have: u64,
+    lengths: Option<Lengths>,
+    more: &'a M,
+}
+
+impl<M: Fn()> Fetching<'_, M> {
+    fn all(&mut self, newest: Option<u64>, oldest: Option<u64>, cleared: u64) -> Result<(), String> {
+        let now = super::now();
+        if let Some(newest) = newest {
+            // Only once all the new ones are in is there no gap below.
+            self.span(now, newest.max(cleared), |db, _, last| if last { set_note(db, NEWEST, &now.to_string()) } else { Ok(()) })?;
+        }
+        let from = newest.and(oldest);
+        if from != Some(0) {
+            self.span(from.unwrap_or(now), cleared, |db, reached, last| {
+                if newest.is_none() {
+                    set_note(db, NEWEST, &now.to_string())?;
+                }
+                set_note(db, OLDEST, &if last { 0 } else { reached }.to_string())
+            })?;
+        }
+        Ok(())
     }
-    let (from, to) = ((floor + 1).to_string(), to.to_string());
-    let answer = call(http, "user.getRecentTracks", user, &[("limit", PAGE), ("from", &from), ("to", &to), ("extended", "0")])?;
-    let list = &answer["recenttracks"]["track"];
+
+    /// Keeps the scrobbles from before `to` and after `floor`, the latest
+    /// first. `mark` notes how far down it is, and whether that was the last.
+    fn span(&mut self, to: u64, floor: u64, mark: impl Fn(&Connection, u64, bool) -> rusqlite::Result<()>) -> Result<(), String> {
+        let first = recent(self.http, self.user, to, floor, 1)?;
+        let (pages, whole) = (first.pages, self.have + first.total);
+        let (mut got, mut next, mut reached) = (vec![first], 2, to);
+        loop {
+            let rows: Vec<Scrobble> = got.into_iter().flat_map(|page| page.rows).collect();
+            let (some, last) = (rows.len() as u64, next > pages);
+            if some > 0 && self.lengths.is_none() {
+                self.lengths = Some(song_lengths(self.http, self.user).unwrap_or_default());
+            }
+            reached = rows.iter().map(|s| s.at).min().unwrap_or(reached);
+            with(|db| {
+                keep(db, rows, self.lengths.as_ref())?;
+                mark(db, reached, last)
+            })
+            .ok_or("couldn't be kept")?;
+            self.have += some;
+            if !last {
+                set_getting(Some((self.have * 100 / whole.max(1)).min(99)));
+            }
+            if some > 0 {
+                (self.more)();
+            }
+            if last {
+                return Ok(());
+            }
+            let some = next..=pages.min(next + AT_ONCE - 1);
+            next += AT_ONCE;
+            let (http, user) = (self.http, self.user);
+            got = std::thread::scope(|scope| {
+                let asked: Vec<_> = some.map(|page| scope.spawn(move || recent(http, user, to, floor, page))).collect();
+                asked.into_iter().map(|page| page.join().unwrap_or_else(|_| Err("a page failed".into()))).collect::<Result<Vec<_>, _>>()
+            })?;
+        }
+    }
+}
+
+struct Page {
+    rows: Vec<Scrobble>,
+    /// Of the whole span: how many pages it is, and scrobbles.
+    pages: u64,
+    total: u64,
+}
+
+/// A page of the scrobbles from before `to` and after `floor`, the latest
+/// first.
+fn recent(http: &ureq::Agent, user: &str, to: u64, floor: u64, page: u64) -> Result<Page, String> {
+    if to <= floor + 1 {
+        return Ok(Page { rows: Vec::new(), pages: 0, total: 0 });
+    }
+    let (from, until, page) = ((floor + 1).to_string(), to.to_string(), page.to_string());
+    let ask = || call(http, "user.getRecentTracks", user, &[("limit", PAGE), ("page", &page), ("from", &from), ("to", &until), ("extended", "0")]);
+    let mut answer = ask();
+    for _ in 1..TRIES {
+        if answer.is_ok() {
+            break;
+        }
+        std::thread::sleep(PAUSE);
+        answer = ask();
+    }
+    Ok(read_page(&answer?["recenttracks"], to))
+}
+
+fn read_page(answer: &Value, to: u64) -> Page {
+    let list = &answer["track"];
     let rows = list.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(list));
-    let bound: u64 = to.parse().unwrap_or(u64::MAX);
-    // The song playing now comes too, without a time.
-    Ok(rows.iter().filter_map(scrobble).filter(|s| s.at < bound).collect())
+    let about = &answer["@attr"];
+    Page {
+        // The song playing now comes too, without a time.
+        rows: rows.iter().filter_map(scrobble).filter(|s| s.at < to).collect(),
+        pages: number(&about["totalPages"]),
+        total: number(&about["total"]),
+    }
 }
 
 fn scrobble(row: &Value) -> Option<Scrobble> {
@@ -185,6 +241,28 @@ mod tests {
         let read = scrobble(&row).unwrap();
         assert_eq!((read.at, read.item.title.as_str(), read.item.subtitle.as_str()), (1_700_000_000, "Tibet", "Wisp"));
         assert_eq!(read.item.album.unwrap().0, "Pandora");
-        assert!(scrobble(&json!({ "name": "Tibet", "artist": { "#text": "Wisp" }, "@attr": { "nowplaying": "true" } })).is_none());
+        let playing = json!({ "name": "Tibet", "artist": { "#text": "Wisp" }, "@attr": { "nowplaying": "true" } });
+        assert!(scrobble(&playing).is_none());
+
+        let page = read_page(&json!({ "track": [playing, row], "@attr": { "totalPages": "51", "total": "50426" } }), 1_800_000_000);
+        assert_eq!((page.rows.len(), page.pages, page.total), (1, 51, 50_426));
+        let one = read_page(&json!({ "track": row, "@attr": { "totalPages": "1", "total": "1" } }), 1_800_000_000);
+        assert_eq!((one.rows.len(), one.pages), (1, 1));
+        assert_eq!(read_page(&json!({ "track": [], "@attr": { "totalPages": "0", "total": "0" } }), 1_800_000_000).rows.len(), 0);
+    }
+
+    /// Times a whole history, of a public account and into the test profile's
+    /// database: `PROBE_USER=name`, `PROBE_FLOOR=unix seconds`.
+    #[test]
+    #[ignore]
+    fn probe_history_speed() {
+        let http = crate::innertube::agent(Duration::from_secs(30));
+        let user = std::env::var("PROBE_USER").unwrap();
+        let floor = std::env::var("PROBE_FLOOR").unwrap().parse().unwrap();
+        let began = std::time::Instant::now();
+        let more = || println!("{:.1} s: {:?} %", began.elapsed().as_secs_f32(), getting());
+        let mut fetching = Fetching { http: &http, user: &user, have: 0, lengths: None, more: &more };
+        fetching.all(None, None, floor).unwrap();
+        println!("{} scrobbles in {:.1} s", fetching.have, began.elapsed().as_secs_f32());
     }
 }

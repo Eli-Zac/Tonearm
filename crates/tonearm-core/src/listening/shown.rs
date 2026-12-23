@@ -88,8 +88,17 @@ fn shown(stats: &Stats) -> Shown {
         songs: rows(&stats.top_songs),
         artists: rows(&stats.top_artists),
         albums: rows(&stats.top_albums),
-        note: note_of(stats.since, crate::account::token().is_some(), scrobbles::linked()),
+        note: match scrobbles::getting() {
+            Some(percent) => getting_note(percent, stats.since),
+            None => note_of(stats.since, crate::account::token().is_some(), scrobbles::linked()),
+        },
     }
+}
+
+/// While the numbers still go up.
+fn getting_note(percent: u64, since: Option<u64>) -> String {
+    let back = since.map(|since| format!(", back to {}", day_of(since).format("%-d %B %Y"))).unwrap_or_default();
+    format!("Getting your Last.fm history: {percent}% so far{back}.")
 }
 
 fn note_of(since: Option<u64>, account: bool, lastfm: bool) -> String {
