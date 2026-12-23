@@ -2,9 +2,9 @@
 
 The Singing slider turns a song's singing down as it plays (core `karaoke`).
 To do that it needs to know how much of each frequency, at each moment, is the
-voice: the song's voice map. Finding that takes a neural network and a
-computer's speed. Using it takes next to nothing, so a map is made once, on a
-computer, and every other device reads it.
+voice: the song's voice map. Finding that takes a neural network. Using it
+takes next to nothing, so a map is made once, on the first device to need it,
+and every other device reads it.
 
 ## What a device does
 
@@ -12,10 +12,10 @@ When the slider is first turned down on a song:
 
 1. A map kept in the cache is used, with no network.
 2. Else, signed in, the server is asked for one, which is then kept.
-3. Else a computer makes it (fetching the model first, once), from the place the song is at, and
+3. Else the device makes it (fetching the model first, once), from the place the song is at, and
    once it is whole keeps it and sends it.
-4. Else the slider says the song isn't ready yet, and the song plays as
-   recorded.
+4. Else, on a device that can't run the model, the slider says the song isn't
+   ready yet, and the song plays as recorded.
 
 So only songs someone sings along to ever get a map. A device that falls
 behind while making one stops, turns the singing back up and says so.

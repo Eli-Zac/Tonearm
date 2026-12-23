@@ -42,7 +42,7 @@ SOFTWARE.
 
 The Singing slider finds a song's voice with the vocals model of Deezer's
 Spleeter (2 stems), as converted to ONNX by the sherpa-onnx project. Tonearm
-for Windows downloads it the first time it is needed.
+downloads it the first time it is needed.
 
 - Hennequin, Khlif, Voituret and Moussallam, "Spleeter: a fast and efficient
   music source separation tool with pre-trained models", JOSS 2020.
@@ -75,8 +75,8 @@ SOFTWARE.
 
 ## ONNX Runtime
 
-The models run on Microsoft's ONNX Runtime, linked into Tonearm through the
-`ort` crate (MIT or Apache-2.0).
+The models run on Microsoft's ONNX Runtime, linked into Tonearm for Windows
+and carried by the Android app, through the `ort` crate (MIT or Apache-2.0).
 
 - <https://github.com/microsoft/onnxruntime>
 

@@ -1,6 +1,6 @@
-//! Voice maps shared by every user (docs/voice-maps.md): a computer that has
-//! found where a song's singing is sends it, and any device, a phone without
-//! the model above all, takes it from there.
+//! Voice maps shared by every user (docs/voice-maps.md): a device that has
+//! found where a song's singing is sends it, and any other takes it
+//! from there.
 
 use crate::account;
 use crate::innertube::agent;

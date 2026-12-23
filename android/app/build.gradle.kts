@@ -99,11 +99,18 @@ android {
     }
 }
 
-// Releases carry the core for arm64 only, so Play must not offer the app
-// to x86_64 devices because of the other libraries.
+// Releases carry the core for arm64 only, so the other libraries' x86_64
+// halves would only make them bigger, and have Play offer the app to devices
+// it can't run on.
 androidComponents {
-    onVariants(selector().withBuildType("play")) {
-        it.packaging.jniLibs.excludes.add("**/x86_64/**")
+    for (type in listOf("release", "play")) {
+        onVariants(selector().withBuildType(type)) {
+            it.packaging.jniLibs.excludes.add("**/x86_64/**")
+        }
+    }
+    onVariants {
+        // ONNX Runtime's Java side, which the core doesn't go through.
+        it.packaging.jniLibs.excludes.add("**/libonnxruntime4j_jni.so")
     }
     onVariants {
         it.sources.kotlin?.addGeneratedSourceDirectory(generateIcons, GenerateIcons::outputDir)
@@ -243,6 +250,8 @@ dependencies {
     implementation("androidx.media3:media3-ui-compose:1.11.1")
     // UniFFI's Kotlin calls into Rust through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // Runs the Singing slider's model: the core loads its libonnxruntime.so.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
     implementation("io.coil-kt.coil3:coil-compose:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     // Scans a pairing QR code in Google's own scanner screen, so Tonearm
