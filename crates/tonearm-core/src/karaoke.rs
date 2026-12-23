@@ -9,13 +9,19 @@
 //!
 //! Only the voice is taken off, so with the singing at full the samples pass
 //! through untouched, and where the mask isn't made yet the song just plays.
+//!
+//! A whole mask is kept beside the song in the cache ([`map`]), so the next
+//! time it needs no network.
+
+mod map;
 
 use crate::analysis::{hann, Fft};
 use crate::decode::Track;
+use map::Map;
 use rodio::Source;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 /// The spectrogram's frame and hop, in samples, and the bins the model reads
 /// at `MODEL_RATE`: up to 11 kHz.
@@ -43,8 +49,27 @@ pub fn level() -> f32 {
     f32::from_bits(LEVEL.load(Ordering::Relaxed))
 }
 
+/// Set when this device was too slow at it, until Tonearm closes.
+static TOO_SLOW: AtomicBool = AtomicBool::new(false);
+
+pub fn too_slow() -> bool {
+    TOO_SLOW.load(Ordering::Relaxed)
+}
+
+/// What both apps say under the slider's title.
+pub fn about() -> &'static str {
+    if too_slow() {
+        "This device is too slow to turn the singing down as a song plays."
+    } else {
+        "Turn it down to sing along yourself. The music plays on."
+    }
+}
+
 /// Heard at once, on every song from now on until Tonearm closes.
 pub fn set_level(level: f32) {
+    if too_slow() {
+        return;
+    }
     LEVEL.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
@@ -54,19 +79,21 @@ fn model_path() -> Option<std::path::PathBuf> {
 
 /// Whether this device has what it takes: the model isn't part of the app.
 pub fn available() -> bool {
-    cfg!(feature = "voice-model") && model_path().is_some_and(|p| p.is_file())
+    model_path().is_some_and(|p| p.is_file()) && Model::runs()
 }
 
 /// Opens the song once more, at its own rate, for the mask's reading of it.
 pub type Open = Box<dyn FnOnce() -> Result<Track, String> + Send>;
 
 /// How much of a song is voice: a byte for each of `BINS` at each frame, in
-/// pieces of `PIECE` frames. Frame `f` is centred on sample `f * HOP`.
+/// pieces of `PIECE` frames. Frame `f` is centred on sample `f * HOP`, of the
+/// song as it plays or, made from another file of it, at that file's `rate`.
 #[derive(Default)]
 struct Mask {
     pieces: Mutex<Vec<Option<Box<[u8]>>>>,
     /// The piece being played.
     playing: AtomicUsize,
+    rate: OnceLock<u32>,
 }
 
 impl Mask {
@@ -162,6 +189,8 @@ impl Spectrum {
 /// Takes the voice out of a song's samples as they are decoded.
 pub struct VoiceDown {
     mask: Arc<Mask>,
+    /// The song's video id, which its mask is kept by.
+    song: Option<String>,
     /// Until the mask is first wanted.
     open: Option<Open>,
     /// Where the slider is, and how loud the singing is on its way there.
@@ -176,9 +205,10 @@ pub struct VoiceDown {
 }
 
 impl VoiceDown {
-    pub fn new(open: Open) -> VoiceDown {
+    pub fn new(song: Option<String>, open: Open) -> VoiceDown {
         VoiceDown {
             mask: Arc::default(),
+            song,
             open: Some(open),
             wanted: &LEVEL,
             level: 1.0,
@@ -210,13 +240,13 @@ impl VoiceDown {
                 break;
             }
             if let Some(open) = self.open.take() {
-                listen(&self.mask, open, start + done as f64 / rate as f64);
+                listen(&self.mask, self.song.take(), open, start + done as f64 / rate as f64);
             }
             let step = HOP as f32 / rate as f32 / GLIDE;
             self.level += (level - self.level).clamp(-step, step);
             self.off.resize(FRAME * 2, 0.0);
-            // Counted in the song's own samples, as the mask was.
-            let middle = (start * rate as f64 + (done + FRAME / 2) as f64) / HOP as f64;
+            let seconds = start + (done + FRAME / 2) as f64 / rate as f64;
+            let middle = seconds * *self.mask.rate.get().unwrap_or(&rate) as f64 / HOP as f64;
             if self.mask.at(middle, &mut self.share) && self.level < 1.0 {
                 self.take_off(samples, channels, done, rate);
             }
@@ -255,32 +285,96 @@ impl VoiceDown {
     }
 }
 
-/// Makes `mask` on a thread of its own, from `from` seconds into the song,
-/// for as long as something still plays by it.
-fn listen(mask: &Arc<Mask>, open: Open, from: f64) {
+/// Fills `mask` on a thread of its own, from `from` seconds into the song,
+/// for as long as something still plays by it: with the one kept, or else by
+/// listening to the song.
+fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
     let mask = Arc::downgrade(mask);
     let worker = std::thread::Builder::new().name("voice".into());
     let _ = worker.spawn(move || {
-        if let Err(e) = make(&mask, open, from) {
+        step_back();
+        let kept = song.as_deref().and_then(crate::offline::voice_map).and_then(|bytes| Map::read(&bytes));
+        let done = match kept {
+            Some(map) => fill(&mask, &map, from),
+            None => make(&mask, song.as_deref(), open, from),
+        };
+        if let Err(e) = done {
             crate::audio::note(&format!("voice: {e}"));
         }
     });
 }
 
-fn make(mask: &Weak<Mask>, open: Open, from: f64) -> Result<(), String> {
+/// Lets everything else, the player first, go before this thread. On Android
+/// the model's own threads, started from it, take that on.
+fn step_back() {
+    #[cfg(target_os = "android")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+/// Tells a device that can't keep up from one that was busy for a moment.
+#[derive(Default)]
+struct Pace {
+    behind: u32,
+}
+
+impl Pace {
+    /// Whether to give up, after a piece that plays for `plays` took `took`.
+    /// Half its time is the most it may take, as two songs play in a mix.
+    fn too_slow(&mut self, took: Duration, plays: Duration) -> bool {
+        self.behind = if took * 2 > plays { self.behind + 1 } else { 0 };
+        self.behind >= 3
+    }
+}
+
+fn fill(mask: &Weak<Mask>, map: &Map, from: f64) -> Result<(), String> {
+    if let Some(mask) = mask.upgrade() {
+        let _ = mask.rate.set(map.rate);
+        mask.playing.store(map.piece_at(from), Ordering::Relaxed);
+    }
+    while let Some(mask) = mask.upgrade() {
+        let Some(index) = mask.missing(map.pieces.len()) else { break };
+        mask.put(index, map::unpack(&map.pieces[index])?);
+    }
+    Ok(())
+}
+
+/// Listens to the song for its voice, and keeps the mask once it is whole.
+fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Result<(), String> {
     let mut model = Model::load()?;
     let mut song = Song::new(open()?);
     if let Some(mask) = mask.upgrade() {
         mask.playing.store((from * song.rate as f64) as usize / HOP / PIECE, Ordering::Relaxed);
     }
+    let plays = Duration::from_secs_f64((PIECE * HOP) as f64 / song.rate as f64);
+    let mut pace = Pace::default();
     // `mask` isn't held while the song is read, which can wait on the download.
     while let Some(index) = mask.upgrade().and_then(|m| m.missing(song.pieces())) {
         let first = (index * PIECE) as isize - BORDER as isize;
         let heard = song.strengths(first)?;
+        let began = Instant::now();
         let piece = model.voice(&heard)?;
+        if pace.too_slow(began.elapsed(), plays) {
+            set_level(1.0);
+            TOO_SLOW.store(true, Ordering::Relaxed);
+            return Err(format!("too slow: {:.1} s for {:.1} s of the song", began.elapsed().as_secs_f32(), plays.as_secs_f32()));
+        }
         if let Some(mask) = mask.upgrade() {
             mask.put(index, piece);
         }
+    }
+    if let (Some(id), Some(mask)) = (song_id, mask.upgrade()) {
+        let pieces = {
+            let pieces = mask.pieces.lock().unwrap_or_else(|e| e.into_inner());
+            pieces.iter().take(song.pieces()).flatten().map(|piece| map::pack(piece)).collect::<Result<_, _>>()?
+        };
+        crate::offline::keep_voice_map(id, &Map { rate: song.rate, pieces }.write());
     }
     Ok(())
 }
@@ -356,6 +450,10 @@ struct Model(ort::session::Session);
 
 #[cfg(feature = "voice-model")]
 impl Model {
+    fn runs() -> bool {
+        crate::onnx::ready()
+    }
+
     fn load() -> Result<Model, String> {
         let bytes = std::fs::read(model_path().ok_or("no data folder")?).map_err(|e| e.to_string())?;
         crate::onnx::session(&bytes).map(Model).map_err(|e| e.to_string())
@@ -382,6 +480,10 @@ struct Model;
 
 #[cfg(not(feature = "voice-model"))]
 impl Model {
+    fn runs() -> bool {
+        false
+    }
+
     fn load() -> Result<Model, String> {
         Err("not in this build".into())
     }
@@ -408,7 +510,7 @@ mod tests {
         let tone = |hz: f32, i: usize| (2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin() * 0.3;
         let both: Vec<f32> = (0..RATE as usize * 10).flat_map(|i| [tone(200.0, i) + tone(3000.0, i), tone(200.0, i) - tone(3000.0, i)]).collect();
         let rest: Vec<f32> = (0..RATE as usize * 10).flat_map(|i| [tone(200.0, i); 2]).collect();
-        let mut down = VoiceDown::new(Box::new(|| Err(String::new())));
+        let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
         down.open = None;
         for piece in 0..2 {
             down.mask.put(piece, (0..PIECE * BINS).map(|i| if i % BINS > 100 { 255 } else { 0 }).collect());
@@ -477,7 +579,7 @@ mod tests {
             let file: &[u8] = include_bytes!("fixtures/sweep-96k.m4a");
             let mut track = Track::open(Box::new(std::io::Cursor::new(file)), 48_000).unwrap();
             if let Some(share) = share {
-                let mut down = VoiceDown::new(Box::new(|| Err(String::new())));
+                let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
                 down.open = None;
                 turn(&mut down, 0.0);
                 (0..3).for_each(|i| down.mask.put(i, vec![share; PIECE * BINS].into()));
@@ -500,6 +602,29 @@ mod tests {
             let left = gone[part].iter().fold(0.0f32, |most, s| most.max(s.abs()));
             assert!(left < 0.01, "{left}");
         }
+    }
+
+    /// The song's mask as kept from a file at another rate: the same voice
+    /// goes, as the place is counted in time.
+    #[test]
+    fn a_kept_mask_takes_the_same_voice_out() {
+        let (both, rest, mut down) = song();
+        let piece: Vec<u8> = (0..PIECE * BINS).map(|i| if i % BINS > 100 { 255 } else { 0 }).collect();
+        let map = Map { rate: 48_000, pieces: vec![map::pack(&piece).unwrap(); 2] };
+        down.mask = Arc::default();
+        fill(&Arc::downgrade(&down.mask), &map, 0.0).unwrap();
+        turn(&mut down, 0.0);
+        let out = played(&mut down, &both, 1024);
+        let (from, to) = (RATE as usize, RATE as usize * 9);
+        assert!(loudest(&out[from * 2..to * 2], &rest[from * 2..to * 2]) < 0.01);
+    }
+
+    #[test]
+    fn a_device_is_too_slow_only_when_it_stays_behind() {
+        let (slow, quick, plays) = (Duration::from_secs(5), Duration::from_secs(1), Duration::from_secs(9));
+        let mut pace = Pace::default();
+        let gave_up: Vec<bool> = [slow, slow, quick, slow, slow, slow].map(|took| pace.too_slow(took, plays)).into();
+        assert_eq!(gave_up, [false, false, false, false, false, true]);
     }
 
     #[test]
@@ -529,7 +654,7 @@ mod tests {
         let began = std::time::Instant::now();
         let worker = {
             let mask = Arc::downgrade(&mask);
-            std::thread::spawn(move || make(&mask, Box::new(open), 40.0))
+            std::thread::spawn(move || make(&mask, None, Box::new(open), 40.0))
         };
         while mask.pieces.lock().unwrap().iter().flatten().count() == 0 && !worker.is_finished() {
             std::thread::sleep(Duration::from_millis(5));
@@ -542,7 +667,7 @@ mod tests {
         let (rate, channels) = (track.source_rate(), track.channels() as usize);
         let mut samples: Vec<f32> = track.by_ref().collect();
         let whole = samples.clone();
-        let mut down = VoiceDown::new(Box::new(|| Err(String::new())));
+        let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
         down.open = None;
         down.mask = mask;
         turn(&mut down, 0.0);

@@ -2146,6 +2146,30 @@ pub fn heard_delay_ms() -> u32 {
     tonearm_core::audio::heard_delay_ms()
 }
 
+/// Whether this phone can turn a song's singing down
+/// (`tonearm_core::karaoke`).
+#[uniffi::export]
+pub fn singing_available() -> bool {
+    tonearm_core::karaoke::available()
+}
+
+/// How loud the singing is, 0 to 1 as recorded.
+#[uniffi::export]
+pub fn singing_level() -> f32 {
+    tonearm_core::karaoke::level()
+}
+
+/// What is said under the slider's title.
+#[uniffi::export]
+pub fn singing_about() -> String {
+    tonearm_core::karaoke::about().into()
+}
+
+#[uniffi::export]
+pub fn set_singing_level(level: f32) {
+    tonearm_core::karaoke::set_level(level);
+}
+
 /// An output played through, for Sound sync (`tonearm_core::sound_sync`).
 #[derive(uniffi::Record)]
 pub struct SoundOutput {

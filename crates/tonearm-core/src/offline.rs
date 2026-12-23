@@ -47,6 +47,7 @@ pub const CACHE_CHOICES: [u64; 5] = [0, 512, 1024, 2048, 5120];
 
 const AUDIO: &str = "m4a";
 const COVER: &str = "jpg";
+const VOICE: &str = "voice";
 const COVER_PX: u32 = 544;
 
 struct Saved {
@@ -116,6 +117,10 @@ fn cache_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(cache_dir()?.join(format!("{video_id}.{AUDIO}"))))?
 }
 
+fn voice_file(video_id: &str) -> Option<PathBuf> {
+    safe(video_id).then(|| Some(cache_dir()?.join(format!("{video_id}.{VOICE}"))))?
+}
+
 fn download_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(downloads_dir()?.join(format!("{video_id}.{AUDIO}"))))?
 }
@@ -136,7 +141,8 @@ fn now() -> u64 {
 fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     let folder = path.parent().ok_or("No local data folder")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    let partial = path.with_extension("part");
+    let mut partial = path.clone().into_os_string();
+    partial.push(".part");
     std::fs::write(&partial, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&partial, path).map_err(|e| e.to_string())
 }
@@ -163,10 +169,15 @@ pub fn file_here(video_id: &str) -> Option<PathBuf> {
         }
     }
     let path = cache_file(video_id).filter(|p| p.is_file())?;
-    if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+    touch(&path);
+    Some(path)
+}
+
+/// Marks a cached file as just used, so it is among the last to go.
+fn touch(path: &PathBuf) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
     }
-    Some(path)
 }
 
 /// The download or cached copy of a song, to read without counting it as
@@ -418,10 +429,43 @@ fn listing(folder: Option<PathBuf>, extension: &str) -> Vec<(PathBuf, u64, Syste
     files
 }
 
+/// The song whose cached copy or download `path` is. None for a file of the
+/// user's own.
+pub(crate) fn song_of(path: &std::path::Path) -> Option<String> {
+    let ours = [cache_dir(), downloads_dir()].into_iter().flatten().any(|dir| path.parent() == Some(&dir));
+    ours.then(|| Some(path.file_stem()?.to_str()?.to_string()))?
+}
+
+/// Where a song's singing is, as `karaoke` kept it.
+pub(crate) fn voice_map(video_id: &str) -> Option<Vec<u8>> {
+    let path = voice_file(video_id)?;
+    let bytes = std::fs::read(&path).ok()?;
+    touch(&path);
+    Some(bytes)
+}
+
+pub(crate) fn keep_voice_map(video_id: &str, bytes: &[u8]) {
+    if cache_limit_mb() == 0 {
+        return;
+    }
+    if voice_file(video_id).is_some_and(|path| write_atomic(&path, bytes).is_ok()) {
+        trim_cache();
+    }
+}
+
+/// Everything in the cache, the songs and where their singing is, the least
+/// recently played first.
+fn cached() -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut files = listing(cache_dir(), AUDIO);
+    files.extend(listing(cache_dir(), VOICE));
+    files.sort_by_key(|f| f.2);
+    files
+}
+
 /// Drops the least recently played tracks until the cache fits its limit.
 fn trim_cache() {
     let limit = cache_limit_mb() * 1024 * 1024;
-    let files = listing(cache_dir(), AUDIO);
+    let files = cached();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     for (path, size, _) in files {
         if total <= limit {
@@ -434,7 +478,7 @@ fn trim_cache() {
 }
 
 pub fn clear_cache() {
-    for (path, _, _) in listing(cache_dir(), AUDIO) {
+    for (path, _, _) in cached() {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -443,7 +487,7 @@ pub fn clear_cache() {
 pub fn usage() -> (u64, u64) {
     let sum = |folder, ext| listing(folder, ext).iter().map(|f| f.1).sum::<u64>();
     (
-        sum(cache_dir(), AUDIO),
+        cached().iter().map(|f| f.1).sum(),
         sum(downloads_dir(), AUDIO) + sum(downloads_dir(), COVER),
     )
 }

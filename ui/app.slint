@@ -12172,6 +12172,7 @@ export component AppWindow inherits Window {
     // it down.
     in property <bool> singing-available;
     in-out property <float> singing: 1;
+    in property <string> singing-about;
     callback singing-moved(float);
     property <bool> singing-open;
     property <length> singing-x;
@@ -21615,7 +21616,7 @@ export component AppWindow inherits Window {
         anchor-y: root.singing-y;
         card-width: 320px;
         title: "Singing";
-        about: "Turn it down to sing along yourself. The music plays on.";
+        about: root.singing-about;
         closed => { root.singing-open = false; }
         OverlayWords {
             spacing: 14px;

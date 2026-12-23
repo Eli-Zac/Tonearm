@@ -1138,6 +1138,7 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
             cache_as,
         } => {
             let source = HttpSource::open(url, headers, cache_as.clone());
+            let song = cache_as.clone();
             let shared = source.shared.clone();
             let stand_in = Arc::new(crate::decode::StandIn::default());
             if rescues > 0 {
@@ -1154,7 +1155,7 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
             open_streamed(source, spare, rate)
                 .map(|mut track| {
                     track.stand_by(stand_in);
-                    track.sing_along(VoiceDown::new(Box::new(move || open_streamed(listener, spare_listener, 0))));
+                    track.sing_along(VoiceDown::new(song, Box::new(move || open_streamed(listener, spare_listener, 0))));
                     track
                 })
                 .map_err(|e| {
@@ -1166,7 +1167,7 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
         Input::File(path) => {
             let opened = open_saved(&path, rate).map(|mut track| {
                 let again = path.clone();
-                track.sing_along(VoiceDown::new(Box::new(move || open_saved(&again, 0))));
+                track.sing_along(VoiceDown::new(crate::offline::song_of(&path), Box::new(move || open_saved(&again, 0))));
                 track
             });
             if opened.is_err() {

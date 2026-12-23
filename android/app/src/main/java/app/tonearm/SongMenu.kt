@@ -177,6 +177,12 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             // Only while this phone plays it: elsewhere, its outputs aren't heard.
             if (request.nowPlaying && !CarLag.elsewhere) {
                 Column(Modifier.padding(bottom = 6.dp)) {
+                    if (Singing.available) {
+                        MenuEntry(Icons.singing, "Singing") {
+                            onClose()
+                            Singing.open = true
+                        }
+                    }
                     MenuEntry(Icons.speakerHigh, "Sound sync") {
                         onClose()
                         SoundSync.open = true
