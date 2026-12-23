@@ -1150,14 +1150,11 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
                 });
             }
             let spare = source.reader();
-            let listener = source.listener();
-            // A file with its index at the end cannot open from the
-            // head. Try again the slow way, reading the whole file.
-            open_from_head(source, rate)
-                .or_else(|_| crate::decode::Track::open(Box::new(spare), rate))
+            let (listener, spare_listener) = (source.listener(), source.listener());
+            open_streamed(source, spare, rate)
                 .map(|mut track| {
                     track.stand_by(stand_in);
-                    track.sing_along(VoiceDown::new(Box::new(move || Some(Box::new(listener)))));
+                    track.sing_along(VoiceDown::new(Box::new(move || open_streamed(listener, spare_listener, 0))));
                     track
                 })
                 .map_err(|e| {
@@ -1167,20 +1164,28 @@ fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decod
                 })
         }
         Input::File(path) => {
-            let opened = std::fs::File::open(&path)
-                .map_err(|e| format!("Cannot open the saved song: {e}"))
-                .and_then(|file| crate::decode::Track::open(Box::new(file), rate))
-                .map(|mut track| {
-                    let again = path.clone();
-                    track.sing_along(VoiceDown::new(Box::new(move || Some(Box::new(std::fs::File::open(again).ok()?)))));
-                    track
-                });
+            let opened = open_saved(&path, rate).map(|mut track| {
+                let again = path.clone();
+                track.sing_along(VoiceDown::new(Box::new(move || open_saved(&again, 0))));
+                track
+            });
             if opened.is_err() {
                 crate::offline::discard_broken(&path);
             }
             opened
         }
     }
+}
+
+fn open_saved(path: &std::path::Path, rate: u32) -> Result<crate::decode::Track, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Cannot open the saved song: {e}"))?;
+    crate::decode::Track::open(Box::new(file), rate)
+}
+
+/// Opens a song still downloading. A file with its index at the end cannot
+/// open from the head: `spare` tries again the slow way, reading it all.
+fn open_streamed(source: HttpSource, spare: HttpSource, rate: u32) -> Result<crate::decode::Track, String> {
+    open_from_head(source, rate).or_else(|_| crate::decode::Track::open(Box::new(spare), rate))
 }
 
 /// Opens a track from only the head of its file, so playback starts after the
@@ -2488,6 +2493,42 @@ fn a_song_cut_off_goes_over_to_another_quality_unheard() {
             assert!(off < there * 0.25, "in time {in_time}: {:.2} s in, {off} off of {there}", n as f32 * 0.05);
         }
     }
+}
+
+/// A song is listened to for its voice from what has come of it, without
+/// waiting for the rest, and the listening ends when the song is let go of.
+#[cfg(test)]
+#[test]
+fn a_listener_follows_a_download_and_never_holds_it() {
+    use std::io::Write;
+    static SONG: &[u8] = include_bytes!("fixtures/sweep-96k.m4a");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", server.local_addr().unwrap());
+    let (_stalled, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut stream = server.accept().unwrap().0;
+        let _ = stream.read(&mut [0u8; 4096]);
+        let head = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\n\r\n",
+            SONG.len() - 1, SONG.len(), SONG.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&SONG[..SONG.len() / 2]);
+        let _ = wait.recv();
+    });
+    let source = HttpSource::open(url, Vec::new(), None);
+    let (listener, spare) = (source.listener(), source.listener());
+    let shared = source.shared.clone();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut track = open_streamed(listener, spare, 0).unwrap();
+        tell.send(track.by_ref().take(44_100).count()).unwrap();
+        tell.send(track.count()).unwrap();
+    });
+    assert_eq!(told.recv_timeout(Duration::from_secs(10)), Ok(44_100), "it waited for the rest of the song");
+    assert_eq!(shared.reading.load(Ordering::SeqCst), 0, "the player's place isn't moved");
+    drop(source);
+    assert!(shared.stopped(), "a listener doesn't keep the download going");
 }
 
 #[cfg(test)]
