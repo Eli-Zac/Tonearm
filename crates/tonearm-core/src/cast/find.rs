@@ -118,9 +118,10 @@ mod platform {
     use super::Device;
     use std::net::{IpAddr, Ipv4Addr};
     use std::cell::UnsafeCell;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, LazyLock, Mutex};
     use std::time::{Duration, Instant};
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::NetworkManagement::Dns::*;
@@ -190,17 +191,41 @@ mod platform {
             let mut record = records;
             while !record.is_null() {
                 let r = &*record;
-                // A time to live of zero is a device saying goodbye. It is
-                // forgotten when it stops answering.
-                if r.wType == DNS_TYPE_PTR.0 && r.dwTtl > 0 {
+                if r.wType == DNS_TYPE_PTR.0 {
                     if let Ok(name) = r.Data.PTR.pNameHost.to_string() {
-                        resolve(&name);
+                        // A time to live of zero is a device saying goodbye.
+                        // The list forgets it when it stops answering.
+                        if r.dwTtl == 0 {
+                            KNOWN.lock().unwrap().remove(&name);
+                        } else if let Some(device) = known(&name) {
+                            tell(device);
+                        } else {
+                            resolve(&name);
+                        }
                     }
                 }
                 record = r.pNext;
             }
         }
         DnsFree(Some(records as *const _), DnsFreeRecordList);
+    }
+
+    /// How long a device's address and name are good for. Asking again at
+    /// every answer, several a search, piled up threads here and in the DNS
+    /// service: hundreds an hour on one computer.
+    const KEPT: Duration = Duration::from_secs(5 * 60);
+
+    /// The devices resolved lately, by their service's instance name.
+    static KNOWN: LazyLock<Mutex<HashMap<String, (Device, Instant)>>> = LazyLock::new(Mutex::default);
+
+    fn known(name: &str) -> Option<Device> {
+        KNOWN.lock().unwrap().get(name).filter(|(_, when)| when.elapsed() < KEPT).map(|(device, _)| device.clone())
+    }
+
+    fn tell(device: Device) {
+        if let Some(sink) = SINK.lock().unwrap().as_ref() {
+            let _ = sink.send(device);
+        }
     }
 
     /// How long a resolve may wait for its device before it is cancelled.
@@ -285,7 +310,6 @@ mod platform {
         let done = Arc::from_raw(context as *const Resolving);
         done.done.store(true, Ordering::SeqCst);
         IN_FLIGHT.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &done));
-        drop(done);
         if instance.is_null() {
             return;
         }
@@ -306,12 +330,41 @@ mod platform {
             // Stored as the address's four bytes in order.
             let ip = IpAddr::V4(Ipv4Addr::from((*i.ip4Address).to_ne_bytes()));
             if let Some(device) = super::device(&txt, ip, i.wPort) {
-                if let Some(sink) = SINK.lock().unwrap().as_ref() {
-                    let _ = sink.send(device);
-                }
+                KNOWN.lock().unwrap().insert(done.name.clone(), (device.clone(), Instant::now()));
+                tell(device);
             }
         }
         DnsServiceFreeInstance(instance);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// What searching over and over leaves behind: `PROBE_TIMES` searches of
+    /// `PROBE_FOR` ms each, then half a minute without any.
+    #[test]
+    #[ignore]
+    fn probe_search() {
+        let var = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let threads = || {
+            let me = std::process::id();
+            let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(Get-Process -Id {me}).Threads.Count")]).output();
+            out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+        };
+        println!("threads before {}", threads());
+        let mut heard = 0;
+        for _ in 0..var("PROBE_TIMES", 25) {
+            let (tx, rx) = mpsc::channel();
+            let search = platform::Search::start(tx);
+            std::thread::sleep(Duration::from_millis(var("PROBE_FOR", 1000)));
+            drop(search);
+            heard += rx.try_iter().count();
+        }
+        println!("heard {heard}, threads after {}", threads());
+        std::thread::sleep(Duration::from_secs(30));
+        println!("threads half a minute later {}", threads());
     }
 }
 
