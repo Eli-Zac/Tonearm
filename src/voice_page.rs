@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tonearm_core::account::sentence;
 use tonearm_core::lastfm_stats::plays_text;
 use tonearm_core::store;
-use tonearm_core::voice_batch::{self, Candidate, Doing};
+use tonearm_core::voice_batch::{self, Candidate, Doing, Wait};
 
 /// The page among the window's (`nav`).
 pub(crate) const NAV: i32 = 9;
@@ -256,7 +256,7 @@ impl App {
                 &songs,
                 resolver.as_ref(),
                 &stop,
-                || screen.taken(),
+                || screen.taken().then_some(Wait::FullScreen),
                 |doing| {
                     let places = of_doing.clone();
                     unless(&stop, move |app| app.voice_doing(doing, &places));
@@ -303,9 +303,13 @@ impl App {
         match doing {
             Doing::Model(part) => self.voice_say("Getting the better model", &format!("{:.0}% of 464 MB. This happens once.", part * 100.0), part),
             Doing::Testing(part) => self.voice_say("Testing the graphics card", "This takes a minute or two", part),
-            Doing::Waiting => {
+            Doing::Waiting(wait) => {
                 self.voice.borrow_mut().pace.wait();
-                self.voice_say("Paused", "It goes on once nothing is full screen", self.ui.get_voice_value().max(0.0));
+                let until = match wait {
+                    Wait::FullScreen => "It goes on once nothing is full screen",
+                    Wait::Memory => "It goes on once other apps need less of the graphics card's memory",
+                };
+                self.voice_say("Paused", until, self.ui.get_voice_value().max(0.0));
             }
             Doing::Song(at, part) => {
                 let done = at as f32 + part;

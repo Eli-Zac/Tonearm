@@ -44,8 +44,8 @@ don't know for no map.
 ## The better maps
 
 The better model (Mel-Band RoFormer, `karaoke/best.rs`) sounds better than the
-quick one but needs a graphics card with 8 GB of its own memory: about a
-quarter of the song's length on an RTX 3070 Ti. So developers make its maps, a
+quick one but needs a graphics card with 6 GB of its own memory: about a
+fifth of the song's length on an RTX 3070. So developers make its maps, a
 batch at a time, on the Voice maps page (Windows, `src/voice_page.rs`), and
 everyone's Singing slider uses them.
 
@@ -57,7 +57,11 @@ everyone's Singing slider uses them.
 - The ticks are kept, so a batch stopped halfway goes on from the song it was
   on. A map that was made but couldn't be sent is kept and sent the next time.
 - While a game or another app has the whole screen, even minimised, the model
-  is dropped from the card's memory and the batch waits.
+  is dropped from the card's memory and the batch waits. So it does while
+  other apps have that memory. A model Windows moved out to the computer's own
+  memory, where it crawls, is loaded again.
+- DirectML's graph fusion is off (`onnx::session_on_card`): with it the model
+  asks for more than an 8 GB card has free, and took 11 s a pass, not 0.8.
 - **Test this computer** makes the map of a made up four minute song and says
   how long that takes. A card with a heat or power problem is quick for the first
   half a minute, so it goes by the speed at the end. It needs no server and

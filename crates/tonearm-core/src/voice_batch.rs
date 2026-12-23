@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use windows::core::Interface;
+use windows::Win32::Graphics::Dxgi::*;
 
 /// The better model. It is only ever fetched here, from where its makers
 /// put it: Tonearm shares the maps, never the model.
@@ -19,7 +21,12 @@ const MODEL_URL: &str = "https://huggingface.co/audiojs/mel-roformer/resolve/c1a
 const MODEL_SIZE: u64 = 464_050_097;
 const MODEL_SHA256: &str = "adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef";
 /// The graphics memory it takes, with a little to spare.
-const NEEDS_MEMORY: usize = 7 << 30;
+const TAKES: u64 = 4 << 30;
+/// The memory a card has to have, for Windows and its apps to have some too.
+const NEEDS_MEMORY: usize = 5 << 30;
+/// This much of it in the computer's own memory instead is the model, put out
+/// by a game. There it crawls, and Windows doesn't bring it back.
+const SPILLED: u64 = 1 << 30;
 /// The most songs a list has.
 const LIST: usize = 100;
 /// The most songs the server is asked about at once.
@@ -46,12 +53,21 @@ fn at_work() -> MutexGuard<'static, ()> {
 pub enum Doing {
     /// Fetching the model, this much of it so far.
     Model(f32),
-    /// Waiting for a game, or another full screen app, to close.
-    Waiting,
+    /// Leaving the graphics card alone for now.
+    Waiting(Wait),
     /// On the song at this place in the list, this far through it.
     Song(usize, f32),
     /// Testing the computer, this much of it so far.
     Testing(f32),
+}
+
+/// What the graphics card is left alone for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wait {
+    /// A game, or another full screen app.
+    FullScreen,
+    /// Other apps have its memory.
+    Memory,
 }
 
 /// Songs listeners turned the singing down on that only have the quick map,
@@ -92,14 +108,15 @@ pub fn run(
     songs: &[String],
     resolver: &dyn Resolver,
     stop: &Arc<AtomicBool>,
-    busy: impl Fn() -> bool,
+    busy: impl Fn() -> Option<Wait>,
     doing: impl Fn(Doing),
     done: impl Fn(usize, Result<(), String>),
 ) -> Result<(), String> {
     let _at_work = at_work();
-    let (card, _) = card()?;
+    let card = Card::best()?;
     let stopped = || stop.load(Ordering::SeqCst);
     let Some(file) = model(stop, &doing)? else { return Ok(()) };
+    let busy = || busy().or_else(|| (!card.has_room()).then_some(Wait::Memory));
     let mut session = None;
     for (at, song) in songs.iter().enumerate() {
         if stopped() {
@@ -123,20 +140,20 @@ pub fn run(
         let map = best::map_of(
             &sound,
             |heard| {
-                if busy() {
-                    // Its memory is the game's now.
+                if card.spilled() {
                     session = None;
-                    doing(Doing::Waiting);
-                    while busy() && !stopped() {
-                        std::thread::sleep(Duration::from_secs(2));
-                    }
+                }
+                while let Some(wait) = busy().filter(|_| !stopped()) {
+                    session = None;
+                    doing(Doing::Waiting(wait));
+                    std::thread::sleep(Duration::from_secs(2));
                 }
                 if stopped() {
                     return Err(String::new());
                 }
                 let session = match &mut session {
                     Some(session) => session,
-                    none => none.insert(onnx::session_on_card(&file, card).map_err(|e| e.to_string())?),
+                    none => none.insert(onnx::session_on_card(&file, card.number).map_err(|e| e.to_string())?),
                 };
                 separate(session, heard)
             },
@@ -218,13 +235,16 @@ impl Speed {
 /// up to one. None when stopped. Needs no server, and shares nothing.
 pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Option<Speed>, String> {
     let _at_work = at_work();
-    let (card, name) = card()?;
+    let card = Card::best()?;
     if busy {
         return Err("close the full screen app first".into());
     }
+    if !card.has_room() {
+        return Err("other apps have the graphics card's memory".into());
+    }
     let Some(file) = model(stop, &doing)? else { return Ok(None) };
     doing(Doing::Testing(0.0));
-    let mut session = onnx::session_on_card(&file, card).map_err(|e| e.to_string())?;
+    let mut session = onnx::session_on_card(&file, card.number).map_err(|e| e.to_string())?;
     let (began, mut last) = (Instant::now(), None::<Instant>);
     let mut passes: Vec<f32> = Vec::new();
     best::map_of(
@@ -239,7 +259,7 @@ pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Opti
             !long_enough && !stop.load(Ordering::SeqCst)
         },
     )?;
-    Ok((!stop.load(Ordering::SeqCst)).then(|| Speed::of(name, &passes)))
+    Ok((!stop.load(Ordering::SeqCst)).then(|| Speed::of(card.name, &passes)))
 }
 
 /// Refused, or with no network, the songs after it would fail too.
@@ -287,18 +307,49 @@ fn model(stop: &AtomicBool, doing: &impl Fn(Doing)) -> Result<Option<PathBuf>, S
     Ok(Some(path))
 }
 
-/// The graphics card with the most memory, if that is enough: its number and
-/// its name.
-fn card() -> Result<(i32, String), String> {
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-    // SAFETY: plain queries of Windows' list of cards.
-    let cards = unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| e.message())?;
-        (0..).map_while(|i| factory.EnumAdapters1(i).ok()?.GetDesc1().ok()).collect::<Vec<_>>()
-    };
-    let most = cards.iter().enumerate().max_by_key(|(_, card)| card.DedicatedVideoMemory);
-    let (at, card) = most.filter(|(_, card)| card.DedicatedVideoMemory >= NEEDS_MEMORY).ok_or("this needs a graphics card with 8 GB of its own memory")?;
-    Ok((at as i32, String::from_utf16_lossy(&card.Description).trim_end_matches('\0').to_string()))
+/// The graphics card with the most memory.
+struct Card {
+    /// Its place in Windows' list.
+    number: i32,
+    name: String,
+    adapter: IDXGIAdapter3,
+}
+
+impl Card {
+    /// An error when none has enough.
+    fn best() -> Result<Card, String> {
+        // SAFETY: plain queries of Windows' list of cards.
+        let cards = unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| e.message())?;
+            (0..).map_while(|i| factory.EnumAdapters1(i).ok()).collect::<Vec<_>>()
+        };
+        let described = cards.iter().enumerate().filter_map(|(i, card)| Some((i, card, unsafe { card.GetDesc1() }.ok()?)));
+        let most = described.max_by_key(|(_, _, about)| about.DedicatedVideoMemory).filter(|(_, _, about)| about.DedicatedVideoMemory >= NEEDS_MEMORY);
+        let (number, card, about) = most.ok_or("this needs a graphics card with 6 GB of its own memory")?;
+        Ok(Card {
+            number: number as i32,
+            name: String::from_utf16_lossy(&about.Description).trim_end_matches('\0').to_string(),
+            adapter: card.cast().map_err(|e| e.message())?,
+        })
+    }
+
+    /// What Windows lets this app have of the card's memory (or, for the
+    /// other kind, of the computer's own), and what it has.
+    fn memory(&self, kind: DXGI_MEMORY_SEGMENT_GROUP) -> DXGI_QUERY_VIDEO_MEMORY_INFO {
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: a plain query. One that fails leaves zeroes.
+        let _ = unsafe { self.adapter.QueryVideoMemoryInfo(0, kind, &mut info) };
+        info
+    }
+
+    fn has_room(&self) -> bool {
+        let info = self.memory(DXGI_MEMORY_SEGMENT_GROUP_LOCAL);
+        info.Budget == 0 || info.Budget >= TAKES
+    }
+
+    fn spilled(&self) -> bool {
+        self.memory(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL).CurrentUsage > SPILLED
+    }
 }
 
 #[cfg(test)]
@@ -320,6 +371,17 @@ mod tests {
         println!("{:?}", test(&AtomicBool::new(false), false, |doing| println!("{doing:?}")));
     }
 
+    /// The card's memory: what this app may have, and has.
+    #[test]
+    #[ignore]
+    fn probe_memory() {
+        let card = Card::best().unwrap();
+        for kind in [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL] {
+            let info = card.memory(kind);
+            println!("{}: {} MB allowed, {} MB used, room {}", card.name, info.Budget >> 20, info.CurrentUsage >> 20, card.has_room());
+        }
+    }
+
     /// Makes the map of a song's file on the graphics card, and times it:
     /// `PROBE_FILE` the song, `PROBE_MODEL` the model, `PROBE_OUT` the map.
     #[test]
@@ -327,7 +389,7 @@ mod tests {
     fn probe_map() {
         let var = |name: &str| std::env::var(name).unwrap();
         let sound = best::read(std::fs::read(var("PROBE_FILE")).unwrap()).unwrap();
-        let mut session = onnx::session_on_card(var("PROBE_MODEL").as_ref(), card().unwrap().0).unwrap();
+        let mut session = onnx::session_on_card(var("PROBE_MODEL").as_ref(), Card::best().unwrap().number).unwrap();
         let began = std::time::Instant::now();
         let map = best::map_of(&sound, |heard| separate(&mut session, heard), |_| true).unwrap().unwrap();
         println!("{:.1} s for {:.0} s of sound, {} KB", began.elapsed().as_secs_f32(), sound.len() as f32 / 88_200.0, map.len() / 1024);
