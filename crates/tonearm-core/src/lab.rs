@@ -157,8 +157,9 @@ impl Job<'_> {
         if let Some(bytes) = offline::saved_file(self.song).and_then(|path| std::fs::read(path).ok()) {
             return Ok(bytes);
         }
-        let stream = self.resolver.resolve(self.song).map_err(Failed::Song)?;
-        crate::audio::fetch_all_until(&stream.url, &stream.headers, self.stop.clone()).map_err(Failed::Song)
+        let fetched = self.resolver.resolve(self.song);
+        let fetched = fetched.and_then(|stream| crate::audio::fetch_all_until(&stream.url, &stream.headers, self.stop.clone()));
+        fetched.map_err(|why| if self.stopped() || offline::online() { Failed::Song(why) } else { Failed::Batch("no connection".into()) })
     }
 }
 
