@@ -9,7 +9,9 @@ Windows, where the wheel moves the level too) turns the singing off, or back to
 where it was. Under the title stands why a song's can't be turned down, when it
 can't. Once a song is heard with the better model's voice map, the sparkle on
 the button fills in and the title has an "Enhanced" tag. On the computer making
-that map it says "Enhancing" until then, with a spinner.
+that map it says "Enhancing" until then, with a spinner and light passing over
+the card. A computer that can make it (docs/voice-maps.md) says "Enhance" before
+that, which a click starts, or "Not enhanced" while it is busy with others.
 
 ## How
 

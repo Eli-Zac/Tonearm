@@ -8131,7 +8131,9 @@ impl App {
             if ui.get_singing_available() {
                 let song = self.playing_id();
                 ui.set_singing_trouble(tonearm_core::karaoke::trouble(song.as_deref()).into());
-                ui.set_singing_badge(tonearm_core::karaoke::badge(song.as_deref()).into());
+                let (badge, can_enhance) = self.singing_badge(song.as_deref());
+                ui.set_singing_badge(badge.into());
+                ui.set_singing_can_enhance(can_enhance);
                 ui.set_singing_enhanced(tonearm_core::karaoke::enhanced(song.as_deref()));
                 ui.set_singing(tonearm_core::karaoke::level());
             }
@@ -11043,6 +11045,7 @@ translate: Cell::new(load_translate()),
     on!(on_fix_play, |app, i| app.fix_play(i));
     on!(on_voice_start, |app| app.voice_start());
     on!(on_voice_test, |app| app.voice_test());
+    on!(on_enhance_singing, |app| app.voice_enhance());
     on!(on_voice_automatic_changed, |app, on| app.voice_set_automatic(on));
     on!(on_voice_tick, |app, place| app.voice_tick(place as usize));
     on!(on_voice_tick_list, |app, list, on| app.voice_tick_list(list as usize, on));

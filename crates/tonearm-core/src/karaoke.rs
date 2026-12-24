@@ -92,6 +92,12 @@ pub fn enhanced(song: Option<&str>) -> bool {
     !too_slow() && heard(song).is_some_and(|version| version >= map::BEST)
 }
 
+/// Whether `song` plays with the quick model's map, which a better one can
+/// take the place of.
+pub fn quick(song: Option<&str>) -> bool {
+    !too_slow() && heard(song).is_some_and(|version| (1..map::BEST).contains(&version))
+}
+
 /// What both apps' badge by the slider says while `song` plays: that its map
 /// is the better model's, or being made here, or nothing.
 pub fn badge(song: Option<&str>) -> &'static str {
@@ -533,6 +539,13 @@ fn playing() -> MutexGuard<'static, Vec<(String, Weak<Mask>)>> {
 /// When the server was last asked for each song's map.
 static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
 
+/// Has the server asked for a better map of `song` soon, if it plays: there is
+/// one by now.
+#[cfg(all(windows, feature = "voice-model"))]
+pub(crate) fn ask_soon(song: &str) {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).remove(song);
+}
+
 /// The server's map of a song, of a version above `above`, kept here from
 /// then on.
 fn shared(song: &str, above: u8) -> Option<Map> {
@@ -830,6 +843,7 @@ mod tests {
         for (version, says) in [(0, ""), (map::QUICK, ""), (map::BEST, "Enhanced")] {
             set_heard("badge-song", version);
             assert_eq!(badge(Some("badge-song")), says);
+            assert_eq!(quick(Some("badge-song")), version == map::QUICK);
         }
         set_making(Some("badge-song"));
         for (version, says) in [(map::QUICK, "Enhancing"), (map::BEST, "Enhanced")] {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tonearm_core::account::sentence;
 use tonearm_core::lastfm_stats::plays_text;
+use tonearm_core::karaoke;
 use tonearm_core::store;
 use tonearm_core::voice_batch::{self, Candidate, Doing, Wait};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
@@ -41,6 +42,12 @@ pub(crate) struct VoicePage {
     batch: Option<Arc<AtomicBool>>,
     /// The places of its songs. None is the test.
     songs: Vec<usize>,
+    /// It started by itself.
+    automatic: bool,
+    /// It leaves the graphics card alone for now.
+    waiting: bool,
+    /// The id of its song, if the singing card asked for it.
+    asked: Option<String>,
     /// The ids of songs that failed, which no batch starts on by itself.
     failed: HashSet<String>,
     stopped: Option<Instant>,
@@ -221,7 +228,13 @@ impl App {
 
     /// The work is over, with how it went.
     fn voice_over(&self, title: &str, detail: &str) {
-        self.voice.borrow_mut().batch = None;
+        {
+            let mut page = self.voice.borrow_mut();
+            page.batch = None;
+            page.asked = None;
+            page.automatic = false;
+            page.waiting = false;
+        }
         self.ui.set_voice_running(false);
         self.voice_note(title, detail);
     }
@@ -242,6 +255,54 @@ impl App {
             };
             unless(&stop, move |app| app.voice_over(title, &detail));
         });
+    }
+
+    /// What the singing card's badge says while `song` plays, and whether a
+    /// click on it has its better map made. On a computer that makes those it
+    /// also says when a song has none.
+    pub(crate) fn singing_badge(&self, song: Option<&str>) -> (&'static str, bool) {
+        let says = karaoke::badge(song);
+        if !says.is_empty() || !karaoke::quick(song) || !self.ui.get_developer() || !voice_batch::has_model() {
+            return (says, false);
+        }
+        let page = self.voice.borrow();
+        if page.asked.is_some() && page.asked.as_deref() == song {
+            (if page.waiting { "Waiting" } else { "Enhancing" }, false)
+        } else if page.batch.is_none() || page.automatic {
+            ("Enhance", true)
+        } else {
+            ("Not enhanced", false)
+        }
+    }
+
+    /// Makes the better map of the song playing, before any batch that started
+    /// by itself.
+    pub(crate) fn voice_enhance(self: &Rc<Self>) {
+        let Some(song) = self.player.borrow().queue.current().cloned() else { return };
+        let Some(id) = song.video_id.clone() else { return };
+        if !self.singing_badge(Some(&id)).1 {
+            return;
+        }
+        self.voice_stop();
+        let known = self.voice.borrow().ids.iter().position(|other| *other == id);
+        let place = known.unwrap_or_else(|| {
+            let (generation, place) = (self.voice.borrow().generation, self.voice.borrow().ids.len());
+            let item = self.list_data(&song, place, Target::VoiceCover { generation, id: place });
+            let mut page = self.voice.borrow_mut();
+            page.ids.push(id.clone());
+            page.lists[1].push(VoiceSong { item, ..VoiceSong::default() });
+            self.ui.set_voice_mine(ModelRc::from(page.lists[1].clone()));
+            place
+        });
+        self.voice_run(vec![place], false);
+        self.voice.borrow_mut().asked = Some(id);
+    }
+
+    /// Says why the song the singing card asked for has no better map.
+    fn voice_refused(self: &Rc<Self>, why: &str) {
+        if self.voice.borrow().asked.is_some() {
+            self.toast_problem(format!("Couldn't enhance this song: {why}"));
+        }
     }
 
     /// Starts on the ticked songs, or stops the batch under way.
@@ -314,6 +375,7 @@ impl App {
     fn voice_run(self: &Rc<Self>, places: Vec<usize>, automatic: bool) {
         let Some(resolver) = self.resolver.clone().filter(|_| !places.is_empty()) else { return };
         let stop = self.voice_begin(places.clone());
+        self.voice.borrow_mut().automatic = automatic;
         for place in &places {
             self.voice_row(*place, |song| {
                 song.stage = VoiceStage::Queued;
@@ -347,7 +409,10 @@ impl App {
             );
             unless(&stop, move |app| match ended {
                 Ok(()) => app.voice_ended("Finished", ""),
-                Err(e) => app.voice_ended("Stopped", &format!(": {e}")),
+                Err(e) => {
+                    app.voice_refused(&e);
+                    app.voice_ended("Stopped", &format!(": {e}"));
+                }
             });
         });
     }
@@ -380,6 +445,7 @@ impl App {
     }
 
     fn voice_doing(&self, doing: Doing, places: &[usize]) {
+        self.voice.borrow_mut().waiting = matches!(doing, Doing::Waiting(_));
         match doing {
             Doing::Model(part) => self.voice_say("Getting the better model", &format!("{:.0}% of 464 MB. This happens once.", part * 100.0), part),
             Doing::Testing(part) => self.voice_say("Testing the graphics card", "This takes a minute or two", part),
@@ -407,8 +473,9 @@ impl App {
         }
     }
 
-    fn voice_made(&self, place: usize, went: Result<(), String>) {
-        if went.is_err() {
+    fn voice_made(self: &Rc<Self>, place: usize, went: Result<(), String>) {
+        if let Err(e) = &went {
+            self.voice_refused(e);
             let mut page = self.voice.borrow_mut();
             let id = page.ids[place].clone();
             page.failed.insert(id);

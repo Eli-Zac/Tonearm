@@ -200,7 +200,11 @@ fn make(
     let busy = || busy().or_else(|| (!card.has_room()).then_some(Wait::Memory));
     let mut session = None;
     let mut left = 0..songs.len();
-    while let Some(at) = next_song(songs, &mut left, stopped, |at| done(at, Ok(())))? {
+    let skipped = |at: usize| {
+        karaoke::ask_soon(&songs[at]);
+        done(at, Ok(()));
+    };
+    while let Some(at) = next_song(songs, &mut left, stopped, skipped)? {
         let song = &songs[at];
         doing(Doing::Song(at, 0.0));
         // One made here that didn't get to the server.
@@ -363,13 +367,22 @@ fn file_of(resolver: &dyn Resolver, song: &str, stop: &Arc<AtomicBool>) -> Resul
     crate::audio::fetch_all_until(&stream.url, &stream.headers, stop.clone())
 }
 
+fn model_path() -> Option<PathBuf> {
+    Some(crate::store::data_dir()?.join("models").join("vocals-best.onnx"))
+}
+
+/// Whether the model is on this computer.
+pub fn has_model() -> bool {
+    model_path().is_some_and(|path| path.is_file())
+}
+
 /// The model's file, fetched the first time. None when stopped.
 fn model(stop: &AtomicBool, doing: &impl Fn(Doing)) -> Result<Option<PathBuf>, String> {
     let stopped = || stop.load(Ordering::SeqCst);
     if stopped() {
         return Ok(None);
     }
-    let path = crate::store::data_dir().ok_or("no data folder")?.join("models").join("vocals-best.onnx");
+    let path = model_path().ok_or("no data folder")?;
     if path.is_file() {
         return Ok(Some(path));
     }

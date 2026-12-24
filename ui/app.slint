@@ -2564,17 +2564,28 @@ component Tag inherits Rectangle {
     in property <color> fill;
     // A spinner after the words, while what they say goes on.
     in property <bool> busy;
+    // Grey, for what there is less to say about, and one to click.
+    in property <bool> quiet;
+    in property <bool> action;
+    callback clicked();
+    property <color> ink: root.quiet ? Theme.text : #101014;
     width: tag-text.preferred-width + 10px + (root.busy ? 15px : 0px);
     height: 20px;
     border-radius: 5px;
-    background: root.fill;
+    background: root.quiet ? Theme.faint.with-alpha(touch.has-hover ? 0.36 : 0.18) : root.fill;
+    animate background { duration: Fade.hover; }
+    touch := TouchArea {
+        enabled: root.action;
+        mouse-cursor: root.action ? pointer : default;
+        clicked => { root.clicked(); }
+    }
     tag-text := Text {
         x: 5px;
         y: 0px;
         width: self.preferred-width;
         height: parent.height;
         text: root.text;
-        color: #101014;
+        color: root.ink;
         font-size: 12px;
         font-weight: 700;
         vertical-alignment: center;
@@ -2584,7 +2595,7 @@ component Tag inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 10px;
         height: 10px;
-        tint: #101014;
+        tint: root.ink;
     }
 }
 
@@ -4368,6 +4379,23 @@ component RaisedCard inherits Rectangle {
     TouchArea { }
 }
 
+// Light passing over a card again and again, while what it is about goes on.
+component CardShine inherits Rectangle {
+    in property <bool> running;
+    border-radius: 16px;
+    clip: true;
+    opacity: root.running ? 1 : 0;
+    animate opacity { duration: 300ms; easing: ease-out; }
+    clock := Pulse { running: root.running; period: 2000ms; }
+    Rectangle {
+        x: (clock.phase * 2 - 1) * parent.width;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff16 50%, #ffffff00 100%);
+    }
+}
+
 // The menu a `ButtonMenu` has open, drawn over the window by AppWindow.
 global OpenMenu {
     in-out property <bool> open;
@@ -4798,12 +4826,18 @@ component Overlay inherits Rectangle {
     // A tag at the title's end, fading in and out, and out before it says
     // something else. Empty for none.
     in property <string> tag;
+    // With a spinner, and light passing over the card.
     in property <bool> tag-busy;
+    in property <bool> tag-quiet;
+    in property <bool> tag-action;
+    callback tag-clicked();
     property <string> drawn-tag;
     property <bool> drawn-busy;
+    property <bool> drawn-quiet;
     function draw-tag() {
         root.drawn-tag = root.tag;
         root.drawn-busy = root.tag != "" && root.tag-busy;
+        root.drawn-quiet = root.tag-quiet;
     }
     changed tag => {
         if title-tag.opacity == 0 {
@@ -4939,6 +4973,13 @@ component Overlay inherits Rectangle {
             // Placed one under another rather than in a layout, as a layout
             // under-counts the lines of wrapped text, and the card came out
             // short.
+            if root.tag != "": CardShine {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                running: root.tag-busy;
+            }
             title-text := Text {
                 x: Edge.overlay-text;
                 y: Edge.overlay;
@@ -4955,6 +4996,9 @@ component Overlay inherits Rectangle {
                 y: title-text.y + (title-text.height - self.height) / 2;
                 text: root.drawn-tag;
                 busy: root.drawn-busy;
+                quiet: root.drawn-quiet;
+                action: root.tag-action && root.tag == root.drawn-tag;
+                clicked => { root.tag-clicked(); }
                 fill: Theme.text;
                 opacity: root.tag != "" && root.tag == root.drawn-tag ? 1 : 0;
                 animate opacity { duration: 300ms; easing: ease-out; }
@@ -12625,6 +12669,8 @@ export component AppWindow inherits Window {
     in property <string> singing-trouble;
     in property <string> singing-badge;
     in property <bool> singing-enhanced;
+    in property <bool> singing-can-enhance;
+    callback enhance-singing();
     callback singing-moved(float);
     // Off, or back to where it was.
     callback singing-toggled();
@@ -22390,7 +22436,10 @@ export component AppWindow inherits Window {
         height: root.height;
         title: "Singing volume";
         tag: root.singing-badge;
-        tag-busy: !root.singing-enhanced;
+        tag-busy: root.singing-badge == "Enhancing";
+        tag-quiet: !root.singing-enhanced && !self.tag-busy;
+        tag-action: root.singing-can-enhance;
+        tag-clicked => { root.enhance-singing(); }
         about: root.singing-trouble;
         anchored: true;
         through: true;
