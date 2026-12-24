@@ -4613,6 +4613,8 @@ global OpenMenu {
     in-out property <int> number;
     in-out property <int> picks;
     in-out property <int> picked;
+    // The line under the mouse, -1 for none.
+    in-out property <int> over: -1;
     in-out property <[string]> options;
     in-out property <int> chosen;
     in-out property <int> danger;
@@ -4632,7 +4634,12 @@ component ButtonMenu {
     in property <int> danger: -1;
     in property <length> menu-width: 200px;
     callback picked(int);
+    // The mouse came to a line, to show what picking it would do; -1 once it
+    // is on none.
+    callback tried(int);
     property <int> number: -1;
+    property <int> over: OpenMenu.open && OpenMenu.number == root.number ? OpenMenu.over : -1;
+    changed over => { root.tried(root.over); }
     property <int> picks: OpenMenu.picks;
     changed picks => {
         if OpenMenu.number == root.number {
@@ -4650,6 +4657,7 @@ component ButtonMenu {
         OpenMenu.right = x + width;
         OpenMenu.above = y;
         OpenMenu.below = y + height;
+        OpenMenu.over = -1;
         OpenMenu.open = true;
     }
 }
@@ -4732,6 +4740,8 @@ component Dropdown inherits Rectangle {
     in property <bool> enabled: true;
     in-out property <int> selected;
     callback changed(int);
+    // As `ButtonMenu`'s.
+    callback tried(int);
     // The pointer is on the button.
     out property <bool> hovered: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     // Just the choice and chevron, no button: sized to the row it is laid
@@ -4790,6 +4800,7 @@ component Dropdown inherits Rectangle {
         options: root.options;
         chosen: root.selected;
         menu-width: root.menu-width;
+        tried(i) => { root.tried(i); }
         picked(i) => {
             root.selected = i;
             root.changed(i);
@@ -12101,6 +12112,8 @@ component MixChoice inherits Rectangle {
     in property <bool> enabled: true;
     in-out property <int> selected;
     callback changed(int);
+    // As `ButtonMenu`'s.
+    callback tried(int);
     // Which setting the row is (-1 for none) and the editor's, hovered one:
     // the pointer on the row has the picture show only its line.
     in property <int> key: -1;
@@ -12152,6 +12165,7 @@ component MixChoice inherits Rectangle {
         options: root.options;
         menu-min: 300px;
         selected <=> root.selected;
+        tried(i) => { root.tried(i); }
         changed(i) => { root.changed(i); }
     }
 }
@@ -12774,6 +12788,9 @@ export component AppWindow inherits Window {
     // to 1 through the mix.
     callback mix-vocals-moved(int, float);
     callback mix-length-picked(int);
+    // The mouse on a line of a choice's menu: the choice (`CHOICE_…`) and the
+    // line, -1 for none.
+    callback mix-tried(int, int);
     callback mix-beatmatch-toggled();
     callback mix-key-lock-toggled();
     // A choice of the Save menu, by `SaveAct`'s number; the button itself
@@ -20511,6 +20528,7 @@ export component AppWindow inherits Window {
                             y: picture.height - self.height / 2;
                             options: root.mix-lengths;
                             selected <=> root.mix-length;
+                            tried(i) => { root.mix-tried(0, i); }
                             changed(i) => { root.mix-length-picked(i); }
                         }
                     }
@@ -20571,6 +20589,7 @@ export component AppWindow inherits Window {
                             accent: #4fb3ff;
                             options: root.mix-volumes;
                             selected <=> root.mix-volume;
+                            tried(i) => { root.mix-tried(1, i); }
                             changed(i) => { root.mix-volume-picked(i); }
                         }
                         MixChoice {
@@ -20580,6 +20599,7 @@ export component AppWindow inherits Window {
                             accent: #f5c542;
                             options: root.mix-eqs;
                             selected <=> root.mix-eq;
+                            tried(i) => { root.mix-tried(2, i); }
                             changed(i) => { root.mix-eq-picked(i); }
                         }
                         MixChoice {
@@ -20589,6 +20609,7 @@ export component AppWindow inherits Window {
                             accent: #c58af9;
                             options: root.mix-filters;
                             selected <=> root.mix-filter;
+                            tried(i) => { root.mix-tried(3, i); }
                             changed(i) => { root.mix-filter-picked(i); }
                         }
                         MixChoice {
@@ -20598,6 +20619,7 @@ export component AppWindow inherits Window {
                             accent: #e8e8ec;
                             options: root.mix-effects;
                             selected <=> root.mix-effect;
+                            tried(i) => { root.mix-tried(4, i); }
                             changed(i) => { root.mix-effect-picked(i); }
                         }
                         MixChoice {
@@ -20607,6 +20629,7 @@ export component AppWindow inherits Window {
                             accent: #ff9f43;
                             options: root.mix-loops;
                             selected <=> root.mix-loop;
+                            tried(i) => { root.mix-tried(5, i); }
                             changed(i) => { root.mix-loop-picked(i); }
                         }
                         MixChoice {
@@ -20617,6 +20640,7 @@ export component AppWindow inherits Window {
                             options: root.mix-vocals;
                             enabled: root.mix-vocals.length > 1;
                             selected <=> root.mix-vocal;
+                            tried(i) => { root.mix-tried(6, i); }
                             changed(i) => { root.mix-vocals-picked(i); }
                         }
                         MixToggle {
@@ -20646,6 +20670,7 @@ export component AppWindow inherits Window {
                                 accent: #4fb3ff;
                                 options: root.mix-volumes;
                                 selected <=> root.mix-volume;
+                                tried(i) => { root.mix-tried(1, i); }
                                 changed(i) => { root.mix-volume-picked(i); }
                             }
                             MixChoice {
@@ -20655,6 +20680,7 @@ export component AppWindow inherits Window {
                                 accent: #f5c542;
                                 options: root.mix-eqs;
                                 selected <=> root.mix-eq;
+                                tried(i) => { root.mix-tried(2, i); }
                                 changed(i) => { root.mix-eq-picked(i); }
                             }
                             MixChoice {
@@ -20664,6 +20690,7 @@ export component AppWindow inherits Window {
                                 accent: #c58af9;
                                 options: root.mix-filters;
                                 selected <=> root.mix-filter;
+                                tried(i) => { root.mix-tried(3, i); }
                                 changed(i) => { root.mix-filter-picked(i); }
                             }
                             MixChoice {
@@ -20674,6 +20701,7 @@ export component AppWindow inherits Window {
                                 options: root.mix-vocals;
                                 enabled: root.mix-vocals.length > 1;
                                 selected <=> root.mix-vocal;
+                                tried(i) => { root.mix-tried(6, i); }
                                 changed(i) => { root.mix-vocals-picked(i); }
                             }
                         }
@@ -20685,6 +20713,7 @@ export component AppWindow inherits Window {
                                 accent: #e8e8ec;
                                 options: root.mix-effects;
                                 selected <=> root.mix-effect;
+                                tried(i) => { root.mix-tried(4, i); }
                                 changed(i) => { root.mix-effect-picked(i); }
                             }
                             MixChoice {
@@ -20694,6 +20723,7 @@ export component AppWindow inherits Window {
                                 accent: #ff9f43;
                                 options: root.mix-loops;
                                 selected <=> root.mix-loop;
+                                tried(i) => { root.mix-tried(5, i); }
                                 changed(i) => { root.mix-loop-picked(i); }
                             }
                             MixToggle {
@@ -25030,6 +25060,16 @@ export component AppWindow inherits Window {
             text: option;
             chosen: i == OpenMenu.chosen;
             danger: i == OpenMenu.danger;
+            // Its half of the gaps beside it too, so nothing comes between
+            // two lines.
+            property <bool> under: Pointer.over(self.absolute-position.x, self.absolute-position.y - Menu.gap / 2, self.width, self.height + Menu.gap);
+            changed under => {
+                if self.under {
+                    OpenMenu.over = i;
+                } else if OpenMenu.over == i {
+                    OpenMenu.over = -1;
+                }
+            }
             clicked => {
                 root.button-menu-open = false;
                 OpenMenu.picked = i;

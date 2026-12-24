@@ -71,6 +71,14 @@ pub struct Editing {
     has_own: bool,
 }
 
+/// What the editor shows of a mix, and how far apart in it the beats are that
+/// a dragged song snaps to, the old song's and the new one's.
+struct EditorView {
+    data: tonearm_core::mix_editor::EditorData,
+    snap_step: f64,
+    in_step: f64,
+}
+
 /// A key's colour on the Camelot wheel: round the hue circle by number,
 /// paler for the majors.
 pub fn key_color(camelot: &str) -> slint::Color {
@@ -1021,6 +1029,23 @@ impl App {
         self.update_mix(|settings| tonearm_core::mix_editor::pick_choice(settings, part as usize, index));
     }
 
+    /// The mouse on a line of a choice's menu: the picture shows the mix as
+    /// it would be with it, and as it is again once the mouse is on none.
+    /// Nothing is changed, nor what plays.
+    pub fn mix_choice_tried(&self, part: usize, index: Option<usize>) {
+        use tonearm_core::mix_editor::{pick_choice, pick_vocals, CHOICE_VOCALS};
+        let mapped = self.editor_mapped();
+        let editing = self.editing.borrow();
+        let Some(e) = editing.as_ref() else {
+            return;
+        };
+        let tried = index.and_then(|i| match part {
+            CHOICE_VOCALS => pick_vocals(e.settings, i, &mapped).ok(),
+            _ => pick_choice(e.settings, part, i).ok(),
+        });
+        self.show_picture(self.view_of(e, tried.unwrap_or(e.settings)).data.picture);
+    }
+
     pub fn mix_vocals_picked(self: &Rc<Self>, index: usize) {
         let mapped = self.editor_mapped();
         self.update_mix(|settings| tonearm_core::mix_editor::pick_vocals(settings, index, &mapped));
@@ -1309,15 +1334,8 @@ impl App {
         }
     }
 
-    /// Puts the transition being edited on screen: its choices, what the
-    /// songs allow, and the picture.
-    fn show_editor(&self) {
-        let editing = self.editing.borrow();
-        let Some(e) = editing.as_ref() else {
-            return;
-        };
-        let s = e.settings;
-        let ui = &self.ui;
+    /// The mix of the songs being edited, were it made with `s`.
+    fn view_of(&self, e: &Editing, s: Settings) -> EditorView {
         let out = e.from.video_id.as_deref().and_then(|v| self.analysis_of(v));
         let inn = e.to.video_id.as_deref().and_then(|v| self.analysis_of(v));
         let out_length = out.as_ref().map_or(credits(&e.from).1 as f64, |a| a.length as f64);
@@ -1328,7 +1346,6 @@ impl App {
             .as_deref()
             .zip(e.to.video_id.as_deref())
             .map(|(a, b)| tonearm_core::transition::Voices::of(a, b));
-        let width = self.mix_shape.get() as f64;
         let data = tonearm_core::mix_editor::editor_data_at(
             s,
             e.saved,
@@ -1339,8 +1356,22 @@ impl App {
             snap_step,
             voices.as_ref(),
             &self.editor_mapped(),
-            width,
+            self.mix_shape.get() as f64,
         );
+        let in_step = tonearm_core::transition::in_lane_step(&s, out.as_deref(), out_length, inn.as_deref(), self.mix_length());
+        EditorView { data, snap_step, in_step }
+    }
+
+    /// Puts the transition being edited on screen: its choices, what the
+    /// songs allow, and the picture.
+    fn show_editor(&self) {
+        let editing = self.editing.borrow();
+        let Some(e) = editing.as_ref() else {
+            return;
+        };
+        let s = e.settings;
+        let ui = &self.ui;
+        let EditorView { data, snap_step, in_step } = self.view_of(e, s);
         ui.set_mix_preset(data.preset_selected);
         ui.set_mix_length(data.choices[0].selected as i32);
         ui.set_mix_volume(data.choices[1].selected as i32);
@@ -1361,11 +1392,8 @@ impl App {
         // toggle says. When not, the tempos say why and the toggle is off.
         ui.set_mix_can_beatmatch(data.can_beatmatch);
         let warning = data.why_unmatched;
-        let picture = data.picture;
-        ui.set_mix_span(picture.span);
         // The beat lines a dragged song snaps to, a beat apart.
         ui.set_mix_snap_step(snap_step as f32);
-        let in_step = tonearm_core::transition::in_lane_step(&s, out.as_deref(), out_length, inn.as_deref(), self.mix_length());
         ui.set_mix_in_snap_step(in_step as f32);
 
         for (get, set) in [
@@ -1378,6 +1406,13 @@ impl App {
                 set(ui, song);
             }
         }
+        self.show_picture(data.picture);
+    }
+
+    fn show_picture(&self, picture: tonearm_core::mix_editor::Picture) {
+        let ui = &self.ui;
+        let width = self.mix_shape.get();
+        ui.set_mix_span(picture.span);
         ui.set_mix_out_wave(picture.out_wave.into());
         ui.set_mix_out_low(picture.out_low.into());
         ui.set_mix_in_wave(picture.in_wave.into());
@@ -1394,9 +1429,8 @@ impl App {
         ui.set_mix_in_sung(picture.in_sung.into());
         ui.set_mix_out_sung_until(picture.out_sung_until.unwrap_or(-1.0));
         ui.set_mix_in_sung_from(picture.in_sung_from.unwrap_or(-1.0));
-        ui.set_mix_units(width as f32);
+        ui.set_mix_units(width);
         let marks = |list: &[(f32, i32)]| {
-            let width = width as f32;
             ModelRc::new(VecModel::from(list.iter().map(|&(x, n)| crate::MixMark { x: x / width, n }).collect::<Vec<_>>()))
         };
         ui.set_mix_out_marks(marks(&picture.out_marks));
@@ -1404,7 +1438,6 @@ impl App {
         ui.set_mix_bars_path(picture.bars.into());
         ui.set_mix_beats_path(picture.beats.into());
         ui.set_mix_centre_path(picture.centre.into());
-
     }
 }
 

@@ -11242,6 +11242,7 @@ translate: Cell::new(load_translate()),
         on!(on_mix_vocals_picked, |app, i| app.mix_vocals_picked(i as usize));
         on!(on_mix_vocals_moved, |app, side, at| app.mix_vocals_moved(side as usize, at as f64));
         on!(on_mix_length_picked, |app, i| app.mix_choice_picked(CHOICE_LENGTH as u8, i as usize));
+        on!(on_mix_tried, |app, part, i| app.mix_choice_tried(part as usize, usize::try_from(i).ok()));
     }
     on!(on_mix_beatmatch_toggled, |app| app.mix_beatmatch_toggled());
     on!(on_mix_key_lock_toggled, |app| app.mix_key_lock_toggled());
