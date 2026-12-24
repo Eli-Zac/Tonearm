@@ -1944,7 +1944,9 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                     // then the seal and its word in the accent.
                     if (row.verified) {
                         Bullet(13.sp)
-                        Icon(Icons.sealCheck, role = IconRole.Mark, filled = true, tone = IconTone.On)
+                        // A step up from the mark before the label, which fills
+                        // its size, as the seal's glyph does not.
+                        Icon(Icons.sealCheck, role = IconRole.Small, filled = true, tone = IconTone.On)
                         Spacer(Modifier.width(6.dp))
                         Title("Verified", size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.accent)
                     }
@@ -2580,6 +2582,7 @@ val CHIP_RADIUS = 8.dp // = Tonearm.chipShape's
 fun PillButton(
     text: String,
     primary: Boolean = false,
+    /** A soft red, or with [primary], a dialog's last word on it, a solid one. */
     danger: Boolean = false,
     modifier: Modifier = Modifier,
     small: Boolean = false,
@@ -2597,6 +2600,7 @@ fun PillButton(
     val pressed by press.collectIsPressedAsState()
     val background = when {
         !enabled -> Color(0x0AFFFFFF)
+        primary && danger -> if (pressed) Color(0xFFC8102A) else Color(0xFFE91429)
         primary -> if (pressed) Color.White else Color(0xFFF0F0F3)
         danger -> if (pressed) Color(0x33FF4F6D) else Color(0x1AFF4F6D)
         overPicture -> if (pressed) Color(0xB3747474) else Color(0x995C5C5C)
@@ -2615,6 +2619,7 @@ fun PillButton(
             text,
             color = when {
                 !enabled -> Tonearm.faint
+                primary && danger -> Color.White
                 primary -> Color(0xFF08080A)
                 danger -> Color(0xFFFF8095)
                 else -> Tonearm.text

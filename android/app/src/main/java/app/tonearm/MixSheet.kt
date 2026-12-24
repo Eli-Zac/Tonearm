@@ -411,7 +411,7 @@ fun MixSheet(
                     // nothing to save too (to remove a verified mix).
                     val usable = menu.choices.any { it.enabled }
                     Box(
-                        Modifier.size(32.dp, 36.dp).clip(Tonearm.iconShape)
+                        Modifier.size(48.dp, 36.dp).clip(Tonearm.iconShape)
                             .background(if (lit) Color(0xFFF0F0F3) else if (usable) Color(0x14FFFFFF) else Color(0x0AFFFFFF))
                             .clickable(enabled = usable) {
                                 val offered = menu.choices.filter { it.enabled }

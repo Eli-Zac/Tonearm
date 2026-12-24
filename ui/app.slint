@@ -2919,7 +2919,8 @@ component CloseButton inherits Rectangle {
 component PillButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
-    // For actions that undo something, like unlinking an account.
+    // For actions that undo something, like unlinking an account: a soft
+    // red, or with `primary`, a card's last word on it, a solid one.
     in property <bool> danger;
     // Bars before the label, for the Play button of what is playing.
     in property <bool> bars;
@@ -2945,7 +2946,7 @@ component PillButton inherits Rectangle {
     // verified mix to remove and nothing to save).
     in property <bool> menu-enabled: root.enabled;
     callback menu-clicked(length, length);
-    property <length> chevron: root.split ? 28px : 0px;
+    property <length> chevron: root.split ? IconSize.control + 20px : 0px;
     property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
     property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
     height: small ? 32px : 36px;
@@ -2953,6 +2954,7 @@ component PillButton inherits Rectangle {
     border-radius: self.height / 4;
     background: !root.enabled && !(root.split && root.menu-enabled) ? #ffffff0a
         : !root.enabled ? (root.hot ? #ffffff24 : #ffffff14)
+        : primary && danger ? (touch.pressed ? #c8102a : root.hot ? #ff2a40 : #e91429)
         : primary ? (root.hot ? #ffffff : #f0f0f3)
         : danger ? (root.hot ? #ff4f6d33 : #ff4f6d1a)
         : over-picture ? (touch.has-hover ? #747474b3 : #5c5c5c99)
@@ -2992,7 +2994,7 @@ component PillButton inherits Rectangle {
         x: root.start;
         width: self.preferred-width;
         text: root.text;
-        color: !root.enabled ? Theme.faint : primary ? #08080a : danger ? #ff8095 : Theme.text;
+        color: !root.enabled ? Theme.faint : primary && danger ? #ffffff : primary ? #08080a : danger ? #ff8095 : Theme.text;
         font-size: root.small ? 13px : 14px;
         font-weight: 600;
         horizontal-alignment: center;
@@ -3007,7 +3009,7 @@ component PillButton inherits Rectangle {
         background: root.primary ? #00000026 : #ffffff1f;
     }
     if root.split: IconBeside {
-        x: parent.width - root.chevron + 5px;
+        x: parent.width - root.chevron + (root.chevron - IconSize.control) / 2;
         height: parent.height;
         label-size: 13px;
         text: Icons.down;
@@ -4613,7 +4615,8 @@ component Dropdown inherits Rectangle {
     animate background { duration: Fade.hover; }
     label := Text {
         x: 14px;
-        width: parent.width - 14px - (root.plain ? 40px : 34px);
+        // Without the chevron, on to the edge the switches beside it end on.
+        width: parent.width - 14px - (!root.plain ? 34px : root.enabled ? 40px : 16px);
         overflow: elide;
         text: root.options[root.selected];
         color: root.plain ? Theme.dim : Theme.text;
@@ -7504,7 +7507,7 @@ component SongRow inherits Rectangle {
             // A verified mix adds a bullet, the seal and its word.
             width: 10px + 14px + 6px + chip-label.preferred-width + (root.mix-verified ? verified-end : 0px) + 12px;
             // How far the bullet, seal and word reach past the label.
-            property <length> verified-end: 6px + verified-dot.preferred-width + 6px + 15px + 6px + verified-word.preferred-width;
+            property <length> verified-end: 6px + verified-dot.preferred-width + 6px + IconSize.small + 6px + verified-word.preferred-width;
             height: 28px;
             border-radius: self.height / 4;
             background: chip-touch.pressed ? #3a3a42 : (chip-touch.has-hover && !Scroll.active) ? #34343b : #26262c;
@@ -7551,15 +7554,17 @@ component SongRow inherits Rectangle {
             Icon {
                 visible: root.mix-verified;
                 x: verified-dot.x + verified-dot.width + 6px;
-                width: 15px;
+                // A step up from the mark before the label, which fills its
+                // size, as the seal's glyph does not.
+                width: IconSize.small;
                 text: Icons.seal-check;
                 fill: true;
                 tone: IconTone.on;
-                role: IconRole.mark;
+                role: IconRole.small;
             }
             verified-word := Text {
                 visible: root.mix-verified;
-                x: verified-dot.x + verified-dot.width + 6px + 15px + 6px;
+                x: verified-dot.x + verified-dot.width + 6px + IconSize.small + 6px;
                 width: self.preferred-width;
                 text: "Verified";
                 color: Theme.accent;
@@ -11415,19 +11420,19 @@ component NavItem inherits Rectangle {
     }
     // On the centre line of Quick access's covers, so folding the menu
     // leaves it where it is.
-    property <length> icon-x: Edge.row + (SideMenu.art - IconSize.control) / 2;
+    property <length> icon-x: Edge.row + (SideMenu.art - IconSize.nav) / 2;
     // The page you are on shows its icon solid.
     IconBeside {
         x: root.icon-x;
         label-size: 16px;
-        width: IconSize.control;
+        width: IconSize.nav;
         text: icon;
         fill: root.selected && root.can-fill;
-        role: IconRole.control;
+        role: IconRole.nav;
         tone: selected ? IconTone.strong : IconTone.idle;
     }
     Text {
-        x: root.icon-x + IconSize.control + 14px;
+        x: root.icon-x + IconSize.nav + 14px;
         width: self.preferred-width;
         text: label;
         color: selected ? Theme.text : Theme.dim;
@@ -19651,15 +19656,21 @@ export component AppWindow inherits Window {
                 width: parent.width - 40px;
                 height: 32px;
                 spacing: 4px;
-                Text {
-                    text: "Edit transition";
-                    color: Theme.text;
-                    font-size: 17px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
+                // The title gives way where the buttons need the row: Save &
+                // Verify is a wide one.
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text {
+                        x: 0;
+                        width: self.preferred-width;
+                        visible: self.width <= parent.width;
+                        text: "Edit transition";
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
                 }
                 // Undo and redo, greyed when there is nothing to go
                 // back or forward to.
@@ -22115,7 +22126,7 @@ export component AppWindow inherits Window {
             }
             PillButton {
                 text: root.prompt-action;
-                primary: !root.prompt-confirm;
+                primary: true;
                 danger: root.prompt-confirm;
                 clicked => {
                     if root.prompt-confirm || root.prompt-text != "" {
@@ -22396,51 +22407,25 @@ export component AppWindow inherits Window {
         about: root.discard-then <= -2 ? "If you open another transition now, you'll lose your changes to this one." : "If you go back now, you'll lose your changes.";
         closed => { root.discard-open = false; }
         HorizontalLayout {
-            height: 44px;
+            height: 36px;
             alignment: end;
-            spacing: 8px;
-            Rectangle {
-                width: keep-text.preferred-width + 32px;
-                border-radius: self.height / 4;
-                background: (keep-touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
-                animate background { duration: Fade.hover; }
-                keep-text := Text {
-                    text: "Keep editing";
-                    horizontal-alignment: center;
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                keep-touch := TouchArea {
-                    mouse-cursor: Scroll.active ? default : pointer;
-                    clicked => { root.discard-open = false; }
-                }
+            spacing: 10px;
+            PillButton {
+                text: "Keep editing";
+                clicked => { root.discard-open = false; }
             }
-            Rectangle {
-                width: discard-text.preferred-width + 48px;
-                border-radius: self.height / 4;
-                background: discard-touch.pressed ? #c8102a : (discard-touch.has-hover && !Scroll.active) ? #ff2a40 : #e91429;
-                animate background { duration: Fade.hover; }
-                discard-text := Text {
-                    text: "Discard";
-                    horizontal-alignment: center;
-                    color: #ffffff;
-                    font-size: 15px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                discard-touch := TouchArea {
-                    mouse-cursor: Scroll.active ? default : pointer;
-                    clicked => {
-                        root.discard-open = false;
-                        if root.discard-then <= -2 {
-                            root.mix-swap(root.discard-row, root.discard-then == -3);
-                        } else if root.discard-then < 0 {
-                            root.close-mix-panel();
-                        } else {
-                            root.switch-panel(root.discard-then);
-                        }
+            PillButton {
+                text: "Discard";
+                primary: true;
+                danger: true;
+                clicked => {
+                    root.discard-open = false;
+                    if root.discard-then <= -2 {
+                        root.mix-swap(root.discard-row, root.discard-then == -3);
+                    } else if root.discard-then < 0 {
+                        root.close-mix-panel();
+                    } else {
+                        root.switch-panel(root.discard-then);
                     }
                 }
             }
@@ -23668,6 +23653,7 @@ export component AppWindow inherits Window {
             }
             PillButton {
                 text: root.collab-confirm-button;
+                primary: true;
                 danger: true;
                 clicked => {
                     root.collab-confirm-open = false;

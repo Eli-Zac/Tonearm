@@ -1279,7 +1279,7 @@ fun ConfirmDialog(
             Spacer(Modifier.height(20.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 PillButton(cancel, onClick = onDismiss)
-                PillButton(confirm, primary = !danger, danger = danger, onClick = onConfirm)
+                PillButton(confirm, primary = true, danger = danger, onClick = onConfirm)
             }
         }
     }

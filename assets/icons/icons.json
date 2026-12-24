@@ -36,12 +36,12 @@
     "control": {
       "windows": 20,
       "android": 26,
-      "use": "buttons: the player's, a row's, a sheet's or dialog's, play in a disc, the side menu on Windows; ink 16 on Windows, 21 on Android"
+      "use": "buttons: the player's, a row's, a sheet's or dialog's, play in a disc; ink 16 on Windows, 21 on Android"
     },
     "nav": {
       "windows": 26,
       "android": 26,
-      "use": "navigation: the phone's tab bar and a page's actions there, search, the side menu's step up, like beside Now playing's title on Windows; ink 21"
+      "use": "navigation: the phone's tab bar and a page's actions there, the top bar's and the side menu on Windows, search, like beside Now playing's title on Windows; ink 21"
     },
     "page": {
       "windows": 35,
