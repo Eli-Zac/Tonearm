@@ -153,6 +153,7 @@ impl App {
             && page.sort == (0, false)
             && page.find.is_empty()
             && page.continuation.is_none()
+            && !page.loading_more
             && page.header.as_ref().and_then(|h| h.playlist_id.as_deref()).is_some_and(|id| id != spotify::LIKED)
     }
 
@@ -302,7 +303,10 @@ impl App {
             return;
         }
         let list = self.page.borrow().header.as_ref().and_then(|h| Some((h.playlist_id.clone()?, h.title.clone())));
-        let (Some((playlist, title)), Some(songs)) = (list, self.own_songs()) else { return };
+        let Some((playlist, title)) = list else { return };
+        let Some(songs) = self.own_songs() else {
+            return self.toast("Some songs here can't be moved, so none can be added between them.");
+        };
         let before: Vec<String> = songs.into_iter().map(|(.., place)| place).collect();
         let (client, item, key) = (self.client.clone(), held.item, self.page_key());
         self.tick_player_for(&item);

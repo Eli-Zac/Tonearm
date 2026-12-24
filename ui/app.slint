@@ -2202,6 +2202,10 @@ component SongGap inherits DropArea {
     property <int> own: SongDrag.list == root.list ? SongDrag.row : -1;
     can-drop(event) => {
         root.gap = event.position.y > self.height / 2 ? root.index + 1 : root.index;
+        // Asked at each move, as a page opened by the drag is still loading.
+        if root.list == 0 && !SongDrag.page-takes() {
+            return DragAction.none;
+        }
         return root.own >= 0 && (root.gap == root.own || root.gap == root.own + 1) ? DragAction.none : DragAction.move;
     }
     dropped(event) => {
@@ -15118,7 +15122,7 @@ export component AppWindow inherits Window {
                                     open(b) => { root.open-browse(b); }
                                     menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
                                 }
-                                if SongDrag.on && row.kind == 1 && row.style == 2 && root.ro-can-lift && !root.ro-open && SongDrag.page-takes(): SongGap {
+                                if SongDrag.on && row.kind == 1 && row.style == 2 && root.ro-can-lift && !root.ro-open: SongGap {
                                     x: Edge.page - Edge.row;
                                     y: 0;
                                     width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
