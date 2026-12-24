@@ -2562,17 +2562,29 @@ component IconButton inherits Rectangle {
 component Tag inherits Rectangle {
     in property <string> text;
     in property <color> fill;
-    width: tag-text.preferred-width + 10px;
+    // A spinner after the words, while what they say goes on.
+    in property <bool> busy;
+    width: tag-text.preferred-width + 10px + (root.busy ? 15px : 0px);
     height: 20px;
     border-radius: 5px;
     background: root.fill;
     tag-text := Text {
+        x: 5px;
+        y: 0px;
+        width: self.preferred-width;
+        height: parent.height;
         text: root.text;
         color: #101014;
         font-size: 12px;
         font-weight: 700;
-        horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if root.busy: Spinner {
+        x: parent.width - 5px - self.width;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
+        tint: #101014;
     }
 }
 
@@ -4783,12 +4795,19 @@ component Overlay inherits Rectangle {
     in property <string> title;
     // A line or more under the title, saying what it is about.
     in property <string> about;
-    // A tag at the title's end, fading in and out. Empty for none.
+    // A tag at the title's end, fading in and out, and out before it says
+    // something else. Empty for none.
     in property <string> tag;
-    property <string> last-tag;
+    in property <bool> tag-busy;
+    property <string> drawn-tag;
+    property <bool> drawn-busy;
+    function draw-tag() {
+        root.drawn-tag = root.tag;
+        root.drawn-busy = root.tag != "" && root.tag-busy;
+    }
     changed tag => {
-        if self.tag != "" {
-            self.last-tag = self.tag;
+        if title-tag.opacity == 0 {
+            root.draw-tag();
         }
     }
     in property <bool> through;
@@ -4809,7 +4828,10 @@ component Overlay inherits Rectangle {
         root.from-width = Opener.width;
         root.from-height = Opener.height;
     }
-    init => { root.take-opener(); }
+    init => {
+        root.take-opener();
+        root.draw-tag();
+    }
     changed open => {
         if self.open {
             root.take-opener();
@@ -4928,13 +4950,19 @@ component Overlay inherits Rectangle {
                 font-weight: 700;
                 wrap: word-wrap;
             }
-            Tag {
+            title-tag := Tag {
                 x: parent.width - Edge.overlay-text - self.width;
                 y: title-text.y + (title-text.height - self.height) / 2;
-                text: root.tag != "" ? root.tag : root.last-tag;
+                text: root.drawn-tag;
+                busy: root.drawn-busy;
                 fill: Theme.text;
-                opacity: root.tag != "" ? 1 : 0;
+                opacity: root.tag != "" && root.tag == root.drawn-tag ? 1 : 0;
                 animate opacity { duration: 300ms; easing: ease-out; }
+                changed opacity => {
+                    if self.opacity == 0 {
+                        root.draw-tag();
+                    }
+                }
             }
             about-text := Text {
                 x: Edge.overlay-text;
@@ -12596,6 +12624,7 @@ export component AppWindow inherits Window {
     // Why it can't be turned down for this song. Empty when it can.
     in property <string> singing-trouble;
     in property <string> singing-badge;
+    in property <bool> singing-enhanced;
     callback singing-moved(float);
     // Off, or back to where it was.
     callback singing-toggled();
@@ -20763,7 +20792,7 @@ export component AppWindow inherits Window {
                 y: 10px - self.height / 2;
                 text: Icons.sparkle;
                 box: 28px;
-                fill: root.singing-badge != "";
+                fill: root.singing-enhanced;
                 tone: parent.shown-tone;
             }
         }
@@ -22361,6 +22390,7 @@ export component AppWindow inherits Window {
         height: root.height;
         title: "Singing volume";
         tag: root.singing-badge;
+        tag-busy: !root.singing-enhanced;
         about: root.singing-trouble;
         anchored: true;
         through: true;

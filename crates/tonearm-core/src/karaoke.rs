@@ -77,12 +77,26 @@ fn heard(song: Option<&str>) -> Option<u8> {
     HEARD.lock().unwrap_or_else(|e| e.into_inner()).get(song?).copied()
 }
 
-/// What both apps' badge under the slider says while `song` plays, filling
-/// its sparkle too: that its map is the better model's, or nothing. Not known
-/// until the singing is first turned down.
+/// The song this computer is making the better map of.
+static MAKING: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) fn set_making(song: Option<&str>) {
+    *MAKING.lock().unwrap_or_else(|e| e.into_inner()) = song.map(str::to_string);
+}
+
+/// Whether `song` plays with the better model's map, which fills the sparkle
+/// of both apps' button. Not known until the singing is first turned down.
+pub fn enhanced(song: Option<&str>) -> bool {
+    !too_slow() && heard(song).is_some_and(|version| version >= map::BEST)
+}
+
+/// What both apps' badge by the slider says while `song` plays: that its map
+/// is the better model's, or being made here, or nothing.
 pub fn badge(song: Option<&str>) -> &'static str {
-    if !too_slow() && heard(song).is_some_and(|version| version >= map::BEST) {
+    if enhanced(song) {
         "Enhanced"
+    } else if !too_slow() && heard(song).is_some() && MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == song {
+        "Enhancing"
     } else {
         ""
     }
@@ -771,6 +785,15 @@ mod tests {
             set_heard("badge-song", version);
             assert_eq!(badge(Some("badge-song")), says);
         }
+        set_making(Some("badge-song"));
+        for (version, says) in [(map::QUICK, "Enhancing"), (map::BEST, "Enhanced")] {
+            set_heard("badge-song", version);
+            assert_eq!(badge(Some("badge-song")), says);
+        }
+        assert_eq!((badge(None), badge(Some("badge-new"))), ("", ""));
+        set_making(None);
+        set_heard("badge-song", map::QUICK);
+        assert_eq!(badge(Some("badge-song")), "");
     }
 
     #[test]

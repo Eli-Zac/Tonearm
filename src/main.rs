@@ -8132,6 +8132,7 @@ impl App {
                 let song = self.playing_id();
                 ui.set_singing_trouble(tonearm_core::karaoke::trouble(song.as_deref()).into());
                 ui.set_singing_badge(tonearm_core::karaoke::badge(song.as_deref()).into());
+                ui.set_singing_enhanced(tonearm_core::karaoke::enhanced(song.as_deref()));
                 ui.set_singing(tonearm_core::karaoke::level());
             }
             self.track_listening(generation, playing, duration);

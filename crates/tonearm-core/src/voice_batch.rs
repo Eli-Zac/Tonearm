@@ -177,6 +177,23 @@ pub fn run(
     done: impl Fn(usize, Result<(), String>),
 ) -> Result<(), String> {
     let _at_work = at_work();
+    let told = |now| {
+        karaoke::set_making(if let Doing::Song(at, _) = now { Some(&songs[at]) } else { None });
+        doing(now);
+    };
+    let ended = make(songs, resolver, stop, busy, told, done);
+    karaoke::set_making(None);
+    ended
+}
+
+fn make(
+    songs: &[String],
+    resolver: &dyn Resolver,
+    stop: &Arc<AtomicBool>,
+    busy: impl Fn() -> Option<Wait>,
+    doing: impl Fn(Doing),
+    done: impl Fn(usize, Result<(), String>),
+) -> Result<(), String> {
     let card = Card::best()?;
     let stopped = || stop.load(Ordering::SeqCst);
     let Some(file) = model(stop, &doing)? else { return Ok(()) };
