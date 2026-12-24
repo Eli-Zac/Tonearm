@@ -1667,10 +1667,16 @@ impl Client {
     /// Every playlist Add to playlist offers for `item`: for a YouTube
     /// song, Liked Music and the user's playlists with ticks where it is
     /// already ([`Self::save_targets`]); for anything else (a Spotify
-    /// song), the playlists without ticks. Spotify's Liked Songs and their
-    /// own playlists there follow either way.
+    /// song), the playlists without ticks. Spotify's Liked Songs, ticked
+    /// when it has the song, and their own playlists there follow either way.
     pub fn save_choices(&self, item: &Item) -> Result<Vec<SaveTarget>, String> {
+        /// How long the list waits for Liked Songs' tick once the rest is
+        /// in; a later one comes from [`Client::playlists_holding`].
+        const TICK_WAIT: Duration = Duration::from_millis(1500);
         let spotify = std::thread::spawn(crate::spotify::own_playlist_details);
+        let (tell, liked) = std::sync::mpsc::channel();
+        let asked = item.clone();
+        std::thread::spawn(move || tell.send(crate::spotify::is_liked(&asked)));
         let plain = |(title, id): (String, String), line: &str| SaveTarget {
             id,
             title,
@@ -1687,6 +1693,7 @@ impl Client {
                 id: crate::spotify::LIKED.to_string(),
                 title: "Liked Songs".to_string(),
                 art: crate::spotify::LIKED_COVER.to_string(),
+                contains: matches!(liked.recv_timeout(TICK_WAIT), Ok(Ok(true))),
                 ..SaveTarget::default()
             });
             list.extend(more.into_iter().map(|l| SaveTarget {

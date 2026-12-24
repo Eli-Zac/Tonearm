@@ -204,10 +204,17 @@ fn query(http: &ureq::Agent, token: &str, (name, hash): (&str, &str), variables:
     Ok(root)
 }
 
-/// Pages through a query, `limit` at a time. `list` points at the paged
-/// object in a response, which has `items` and `totalCount`. `first` gets
-/// the first whole response, even when it has no items, and `each` gets
-/// the whole response and one item.
+/// Where the pages after the first start, when it held `len` of `total`.
+/// Guards against a list that never ends: 100 pages at most.
+fn later_pages(len: usize, total: u64) -> Vec<u64> {
+    (len as u64..total).step_by(len.max(1)).take(if len == 0 { 0 } else { 99 }).collect()
+}
+
+/// Pages through a query, `limit` at a time, the pages after the first a
+/// few at once. `list` points at the paged object in a response, which has
+/// `items` and `totalCount`. `first` gets the first whole response, even
+/// when it has no items, and `each` gets the whole response and one item,
+/// in the list's order.
 #[allow(clippy::too_many_arguments)]
 fn paged(
     http: &ureq::Agent,
@@ -219,27 +226,33 @@ fn paged(
     mut first: impl FnMut(&Value),
     mut each: impl FnMut(&Value, &Value),
 ) -> Result<(), String> {
-    let mut offset = 0;
-    // A guard against a list that never ends: 10,000 songs at 100 a page.
-    for page in 0..100 {
+    let read = |offset: u64| {
         let mut v = vars.clone();
         v["offset"] = json!(offset);
         v["limit"] = json!(limit);
-        let root = query(http, token, op, v)?;
-        if page == 0 {
-            first(&root);
-        }
+        query(http, token, op, v)
+    };
+    let mut give = |root: &Value| -> Result<(usize, u64), String> {
         let paged = root
             .pointer(list)
             .ok_or_else(|| format!("Spotify's {} sent nothing", op.0))?;
-        let items = paged.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-        for item in &items {
-            each(&root, item);
+        let items = paged.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        for item in items {
+            each(root, item);
         }
-        offset += items.len() as u64;
-        let total = paged.get("totalCount").and_then(Value::as_u64).unwrap_or(0);
-        if items.is_empty() || offset >= total {
-            break;
+        Ok((items.len(), paged.get("totalCount").and_then(Value::as_u64).unwrap_or(0)))
+    };
+    let root = read(0)?;
+    first(&root);
+    let (len, total) = give(&root)?;
+    for offsets in later_pages(len, total).chunks(4) {
+        let pages: Vec<Result<Value, String>> = std::thread::scope(|scope| {
+            let read = &read;
+            let reading: Vec<_> = offsets.iter().map(|&at| scope.spawn(move || read(at))).collect();
+            reading.into_iter().map(|r| r.join().unwrap_or_else(|_| Err("Reading Spotify failed".into()))).collect()
+        });
+        for page in pages {
+            give(&page?)?;
         }
     }
     Ok(())
@@ -471,6 +484,19 @@ fn copies_of<'a>(tracks: &'a [Track], item: &Item, spotify_id: Option<&str>) -> 
     same_song_in(tracks, item).map(|n| &tracks[n]).into_iter().collect()
 }
 
+/// Whether the song is in Liked Songs. Blocks while they are read, the
+/// first time for a while.
+pub fn is_liked(item: &Item) -> Result<bool, String> {
+    let (http, cookie) = session()?;
+    let tracks = songs_cached(&http, &cookie, LIKED)?;
+    if same_song_in(&tracks, item).is_some() {
+        return Ok(true);
+    }
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item)?;
+    Ok(track.is_some_and(|track| tracks.iter().any(|t| t.id == track.id)))
+}
+
 /// Calls `found` with Liked Songs and each of the user's own playlists (as
 /// `playlist_key`) that has the song, as they are read, a few at a time.
 pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), String> {
@@ -484,7 +510,13 @@ pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), 
         for _ in 0..3 {
             scope.spawn(|| {
                 while let Some((key, id)) = lists.get(next.fetch_add(1, Ordering::SeqCst)) {
-                    let Ok(tracks) = songs_cached(&http, &cookie, id) else { continue };
+                    let tracks = match songs_cached(&http, &cookie, id) {
+                        Ok(tracks) => tracks,
+                        Err(e) => {
+                            eprintln!("Add to playlist couldn't check {key}: {e}");
+                            continue;
+                        }
+                    };
                     if !copies_of(&tracks, item, track.as_ref().map(|t| t.id.as_str())).is_empty() {
                         found(key.clone());
                     }
@@ -2209,6 +2241,17 @@ pub fn forget_copy(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pages_after_the_first_cover_the_rest_of_the_list_once() {
+        assert_eq!(later_pages(100, 820), [100, 200, 300, 400, 500, 600, 700, 800]);
+        assert_eq!(later_pages(100, 200), [100]);
+        // Fewer to a page than asked for: the next starts where it ended.
+        assert_eq!(later_pages(50, 120), [50, 100]);
+        assert!(later_pages(40, 40).is_empty());
+        assert!(later_pages(0, 40).is_empty());
+        assert_eq!(later_pages(100, 1_000_000).len(), 99);
+    }
 
     #[test]
     fn an_artist_page_has_their_songs_and_releases_and_none_is_an_error() {
