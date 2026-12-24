@@ -5922,10 +5922,12 @@ component LinkLine inherits Rectangle {
 
 // The name of a song that can be dragged: underlined while the mouse is on
 // it. It asks where the mouse is rather than taking it from its row, and only
-// while the row has the mouse (`live`).
+// while the row has the mouse (`live`). A row that isn't a click all over gives
+// the hand where `over` says, so the two always go together.
 component SongName inherits Text {
     in property <bool> live;
-    if root.live && Pointer.over(root.absolute-position.x, root.absolute-position.y, min(root.width, root.preferred-width), root.height): LinkLine {
+    out property <bool> over: root.live && Pointer.over(root.absolute-position.x, root.absolute-position.y, min(root.width, root.preferred-width), root.height);
+    if root.over: LinkLine {
         x: 0;
         width: min(root.width, root.preferred-width);
         line-height: root.height;
@@ -6526,6 +6528,7 @@ component ArtRow inherits Rectangle {
     in property <int> song-source: -1;
     // The mouse on its name underlines it.
     in property <bool> name-live: root.hovered && root.song-source >= 0 && root.item.song;
+    out property <bool> name-over: name.over;
     out property <bool> dragged: drag.dragging;
     out property <length> art-w: root.item.wide ? root.art-size * 16 / 9 : root.art-size;
     // The art's play button is under the mouse.
@@ -6607,7 +6610,7 @@ component ArtRow inherits Rectangle {
                 }
             }
         }
-        SongName {
+        name := SongName {
             live: root.name-live;
             x: root.words-x;
             y: root.top;
@@ -6826,9 +6829,10 @@ component LabRow inherits ArtRow {
     hovered: touch.has-hover && root.pickable && !Scroll.active;
     name-live: touch.has-hover && !Scroll.active && root.item.song;
     touch := TouchArea {
-        enabled: root.pickable;
-        mouse-cursor: root.pickable && !Scroll.active ? pointer : default;
-        clicked => { root.clicked(); }
+        mouse-cursor: (root.pickable || root.name-over) && !Scroll.active ? pointer : default;
+        clicked => {
+            if root.pickable { root.clicked(); }
+        }
     }
     if root.song.stage != LabStage.done: Tick {
         opacity: root.enabled ? 1 : 0.35;
@@ -7330,7 +7334,7 @@ component SongRow inherits SongSource {
                 property <bool> badge: item.explicit && (item.subtitle == "" || root.dense);
                 height: title.preferred-height;
                 title := SongName {
-                    live: root.hovered && root.song;
+                    live: root.hovered && root.song && !root.item.pending;
                     x: 0;
                     width: min(self.preferred-width, parent.width - (parent.badge ? 16px + 6px : 0px));
                     text: item.title;
@@ -8505,7 +8509,7 @@ component QueueRow inherits ArtRow {
     background: root.dragged ? Lift.held : root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     touch := TouchArea {
-        mouse-cursor: root.still || Scroll.active ? default : pointer;
+        mouse-cursor: (root.still && !root.name-over) || Scroll.active ? default : pointer;
         clicked => { root.activated(); }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
@@ -21561,6 +21565,11 @@ export component AppWindow inherits Window {
                 width: side;
                 height: parent.height;
                 enabled: root.has-track;
+                // The title opens Now playing, as the cover does.
+                mouse-cursor: song-title.over ? pointer : default;
+                clicked => {
+                    if song-title.over { root.show-panel(3); }
+                }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                         root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
