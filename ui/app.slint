@@ -6588,26 +6588,27 @@ component Tick inherits Rectangle {
     }
 }
 
-// A song on Voice maps: a tick, a shared ArtRow, and at its end how often it
-// was played or how its map goes.
+// A song on Voice maps: a tick until it is done, a shared ArtRow, and at its
+// end how often it was played or how its map goes.
 component VoiceRow inherits ArtRow {
     in property <VoiceSong> song;
     // Off while a batch runs: its songs stay as they are.
     in property <bool> enabled;
     callback clicked;
+    property <bool> pickable: root.enabled && root.song.stage != VoiceStage.done;
     property <length> column: 108px;
     item: root.song.item;
     art-x: Edge.row + 36px;
     end: Edge.row + root.column + 12px;
     links: false;
     line: root.song.problem != "" ? root.song.problem : root.song.item.subtitle;
-    hovered: touch.has-hover && root.enabled && !Scroll.active;
+    hovered: touch.has-hover && root.pickable && !Scroll.active;
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled && !Scroll.active ? pointer : default;
+        enabled: root.pickable;
+        mouse-cursor: root.pickable && !Scroll.active ? pointer : default;
         clicked => { root.clicked(); }
     }
-    Tick {
+    if root.song.stage != VoiceStage.done: Tick {
         x: Edge.row;
         y: (root.height - self.height) / 2;
         on: root.song.on;

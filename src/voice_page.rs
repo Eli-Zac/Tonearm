@@ -187,7 +187,7 @@ impl App {
 
     pub(crate) fn voice_tick(&self, place: usize) {
         if self.voice.borrow().batch.is_none() {
-            self.voice_row(place, |song| song.on = !song.on);
+            self.voice_row(place, |song| song.on = !song.on && song.stage != VoiceStage::Done);
             self.voice_note("", "");
             self.voice_count();
         }
