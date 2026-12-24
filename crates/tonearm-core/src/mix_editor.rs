@@ -1003,10 +1003,10 @@ pub struct SaveMenu {
 
 /// The Save menu for an editor where the mix `kept` (anything but Auto) is
 /// `changed` from the one kept here, `has_own` meaning one is kept at all,
-/// and `verified` says how the library's compares. `from_report` is an
-/// editor opened on a reported mix, where verifying the fix is the usual
-/// way to finish.
-pub fn save_menu(kept: bool, changed: bool, has_own: bool, verified: Verified, from_report: bool) -> SaveMenu {
+/// and `verified` says how the library's compares. `to_verify` is an
+/// editor opened on a reported mix or from the Mix studio, where verifying is
+/// the usual way to finish.
+pub fn save_menu(kept: bool, changed: bool, has_own: bool, verified: Verified, to_verify: bool) -> SaveMenu {
     let update = verified == Verified::Differs;
     let mut choices = vec![SaveChoice {
         act: SaveAct::Save,
@@ -1051,8 +1051,7 @@ pub fn save_menu(kept: bool, changed: bool, has_own: bool, verified: Verified, f
             danger: true,
         });
     }
-    // A reported mix is finished by verifying it.
-    if from_report {
+    if to_verify {
         if let Some(i) = choices.iter().position(|c| c.act == SaveAct::SaveVerify && c.enabled) {
             let first = choices.remove(i);
             choices.insert(0, first);

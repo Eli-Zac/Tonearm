@@ -268,7 +268,7 @@ impl App {
     pub(crate) fn fix_edit(self: &Rc<Self>, i: i32) {
         let Some(r) = self.fix_row(i) else { return };
         if let (Some(from), Some(to)) = (r.from.item(), r.to.item()) {
-            self.edit_from_report.set(true);
+            self.edit_to_verify.set(true);
             self.open_editor(usize::MAX, &from, usize::MAX, &to);
         }
     }

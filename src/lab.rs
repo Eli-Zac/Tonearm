@@ -91,6 +91,7 @@ impl App {
     pub(crate) fn lab_open(self: &Rc<Self>) {
         self.ui.set_mix_full(false);
         self.ui.set_nav(NAV);
+        self.studio_show();
         if self.lab.borrow().batch.is_none() {
             self.lab_load(|_| ());
         }

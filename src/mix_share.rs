@@ -33,7 +33,11 @@ impl App {
             let done = mix_library::share(&from, &to, verify);
             on_ui(move |app| {
                 match done {
-                    Ok(()) => app.toast(if verify { "Verified" } else { "Removed from the verified mixes" }),
+                    Ok(()) if verify => {
+                        app.studio_verified(&from, &to);
+                        app.toast("Verified");
+                    }
+                    Ok(()) => app.toast("Removed from the verified mixes"),
                     Err(e) => app.toast_problem(format!("Couldn't update the verified mix: {e}")),
                 }
                 app.show_mix_rows();

@@ -1,8 +1,16 @@
 # Tonearm Lab
 
-Work on songs that a developer's computer does for everyone, on one page
-(Windows, `src/lab.rs`, in the sidebar under Developer). The engine is
-`lab` in the core, which knows nothing of the page.
+What developers do to songs for everyone, on one page (Windows, `src/lab.rs`, in
+the sidebar under Developer): mixes put right by ear, and work the computer does
+by itself. The engine for that is `lab` in the core, which knows nothing of the
+page.
+
+## Mix studio
+
+Two places for songs (`src/studio.rs`). A click on one picks its song, from the
+most played or a search, and with both there Edit transition opens on them with
+Save & Verify as its main button. Once the mix is verified the places empty for
+the next pair.
 
 ## The kinds of work
 

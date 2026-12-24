@@ -62,8 +62,9 @@ pub struct Editing {
     saved: Settings,
     /// The editor's undo and redo.
     history: History<Settings>,
-    /// Opened on a reported mix, where verifying the fix is the usual end.
-    from_report: bool,
+    /// Opened on a reported mix or from the Mix studio, where verifying is
+    /// the usual end.
+    to_verify: bool,
     /// The verified mix for the pair and whether one is kept here, read
     /// once, as the editor redraws with every drag.
     verified: Option<Settings>,
@@ -420,7 +421,7 @@ impl App {
     /// The editor on the transition from `from` into `to`; the ids are
     /// their places on the page, for their covers.
     pub(crate) fn open_editor(self: &Rc<Self>, from_id: usize, from: &Item, to_id: usize, to: &Item) {
-        let from_report = self.edit_from_report.take();
+        let to_verify = self.edit_to_verify.take();
         let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return;
         };
@@ -439,7 +440,7 @@ impl App {
             settings: saved,
             saved,
             history: History::default(),
-            from_report,
+            to_verify,
             verified: library::library_mix(a, b),
             has_own: library::transition(a, b).is_some(),
         });
@@ -1164,7 +1165,7 @@ impl App {
             return;
         }
         let verified = Verified::of(e.verified.as_ref(), &e.settings);
-        let menu = save_menu(e.settings.preset != Preset::Auto, e.settings != e.saved, e.has_own, verified, e.from_report);
+        let menu = save_menu(e.settings.preset != Preset::Auto, e.settings != e.saved, e.has_own, verified, e.to_verify);
         ui.set_mix_save_label(menu.label.into());
         ui.set_mix_save_act(menu.primary.number());
         ui.set_mix_save_menu_live(menu.choices.iter().any(|c| c.enabled));

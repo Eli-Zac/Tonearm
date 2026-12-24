@@ -46,6 +46,7 @@ mod mix_share;
 #[cfg(windows)]
 mod shell;
 mod stealth;
+mod studio;
 #[cfg(windows)]
 mod sign_in;
 #[cfg(windows)]
@@ -377,6 +378,10 @@ enum Target {
     Listening { generation: u64, id: usize },
     /// A song's cover in Tonearm Lab, by its place among all its lists.
     LabCover { generation: u64, id: usize },
+    /// A song in the Mix studio, 0 the one going out.
+    StudioSong { side: usize },
+    /// A song offered for the Mix studio.
+    StudioFound { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
     Profile { generation: u64, index: usize },
     /// An entry in Quick access, in the side menu.
@@ -885,6 +890,7 @@ struct App {
     profile: RefCell<Profile>,
     listening: RefCell<listening_page::ListeningPage>,
     lab: RefCell<lab::LabPage>,
+    studio: RefCell<studio::Studio>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
     /// One thread, so history saves land in the order they were made.
@@ -1009,8 +1015,9 @@ struct App {
     mixed_playlists: RefCell<HashSet<String>>,
     /// The transition open in the editor.
     editing: RefCell<Option<mixing::Editing>>,
-    /// The next editor opened is on a reported mix (Mixes to fix).
-    edit_from_report: Cell<bool>,
+    /// The next editor opened is on a mix to verify (Mixes to fix, the Mix
+    /// studio).
+    edit_to_verify: Cell<bool>,
     /// Late Spotify matches' playlist-sized work (queue, chips) is waiting
     /// for its turn, done once for every match that came meanwhile.
     spotify_flush_due: Cell<bool>,
@@ -1122,6 +1129,7 @@ struct App {
     friends: RefCell<friends::Friends>,
     friends_timer: Timer,
     lab_timer: Timer,
+    studio_timer: Timer,
     /// What the toast's button does, while it shows one.
     toast_action: RefCell<Option<Box<dyn Fn(&Rc<App>)>>>,
     release: RefCell<Option<update::Release>>,
@@ -1661,6 +1669,8 @@ impl App {
             }
             Target::Listening { generation, id } => self.listening_art(generation, id, image),
             Target::LabCover { generation, id } => self.lab_cover(generation, id, image),
+            Target::StudioSong { side } => self.studio_song_cover(side, image),
+            Target::StudioFound { generation, id } => self.studio_found_cover(generation, id, image),
             Target::ProfilePhoto => {
                 if self.ui.get_signed_in() {
                     self.ui.set_profile_art(image);
@@ -10739,6 +10749,7 @@ fn main() -> Result<(), slint::PlatformError> {
         profile: RefCell::default(),
         listening: RefCell::default(),
         lab: RefCell::default(),
+        studio: RefCell::default(),
         account_photo: RefCell::default(),
         disk: pool::Pool::new("disk", 1),
         session_saved: Cell::new(Instant::now()),
@@ -10795,7 +10806,7 @@ fn main() -> Result<(), slint::PlatformError> {
         planned: RefCell::new(next_song::PlanCache::default()),
         mixed_playlists: RefCell::new(tonearm_core::dj::mixed_playlists()),
         editing: RefCell::new(None),
-        edit_from_report: Cell::new(false),
+        edit_to_verify: Cell::new(false),
         spotify_flush_due: Cell::new(false),
         spotify_rows_dirty: RefCell::new(HashSet::new()),
         spotify_to_queue: RefCell::default(),
@@ -10842,6 +10853,7 @@ translate: Cell::new(load_translate()),
         friends: RefCell::default(),
         friends_timer: Timer::default(),
         lab_timer: Timer::default(),
+        studio_timer: Timer::default(),
         toast_action: RefCell::default(),
         release: RefCell::new(None),
         suggest: RefCell::default(),
@@ -11055,6 +11067,10 @@ translate: Cell::new(load_translate()),
     on!(on_lab_automatic_changed, |app, on| app.lab_set_automatic(on));
     on!(on_lab_tick, |app, place| app.lab_tick(place as usize));
     on!(on_lab_tick_list, |app, list, on| app.lab_tick_list(list as usize, on));
+    on!(on_studio_pick, |app, side| app.studio_pick(side as usize));
+    on!(on_studio_search, |app, text| app.studio_search(&text));
+    on!(on_studio_choose, |app, id| app.studio_choose(id as usize));
+    on!(on_studio_edit, |app| app.studio_edit());
     on!(on_share_picker, |app| app.open_share_picker());
     on!(on_share_toggle, |app, i, on| app.share_toggle(i as usize, on));
     on!(on_share_all, |app| app.share_all());

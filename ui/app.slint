@@ -6652,7 +6652,47 @@ component LabRow inherits ArtRow {
     }
 }
 
-// One kind of work in Tonearm Lab: what it is for, over its lists.
+// A song's place in the Mix studio: a plus and whose place it is until one is
+// picked. A click picks one, or another.
+component StudioSlot inherits ArtRow {
+    in property <bool> filled;
+    callback clicked;
+    height: 72px;
+    border-radius: 12px;
+    background: self.hovered ? #ffffff12 : #ffffff0a;
+    animate background { duration: Fade.hover; }
+    art-x: 12px;
+    end: 12px;
+    links: false;
+    plain: !root.filled;
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    if !root.filled: Icon {
+        x: root.art-x;
+        y: 0;
+        width: root.art-w;
+        height: root.height;
+        text: Icons.plus;
+    }
+}
+
+// A song offered in an overlay, lined up with the overlay's search.
+component SongPickRow inherits ArtRow {
+    callback clicked;
+    art-x: 12px;
+    end: 12px;
+    links: false;
+    hovered: touch.has-hover && !Scroll.active;
+    touch := TouchArea {
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A part of Tonearm Lab: what it is for, over what it holds.
 component LabSection inherits VerticalLayout {
     in property <string> title;
     in property <string> about;
@@ -12525,6 +12565,26 @@ export component AppWindow inherits Window {
     // Ticks a list's songs, 0 to 2 as the lists above, or clears them.
     callback lab-tick-list(int, bool);
 
+    // The Mix studio on it (src/studio.rs): the two songs, or whose place each
+    // is, how many mixes were verified there, and the overlay a song is picked
+    // in, for the place `studio-side` names.
+    in property <ItemData> studio-from;
+    in property <ItemData> studio-to;
+    in property <bool> studio-has-from;
+    in property <bool> studio-has-to;
+    in property <int> studio-verified;
+    in-out property <bool> studio-open;
+    in property <string> studio-side;
+    in-out property <string> studio-query;
+    in property <bool> studio-loading;
+    in property <[ItemData]> studio-found;
+    // What to say with none found.
+    in property <string> studio-note;
+    callback studio-pick(int);
+    callback studio-search(string);
+    callback studio-choose(int);
+    callback studio-edit();
+
     // Mixes to fix (docs/mix-reports.md): a sidebar page for developers,
     // who fix reported mixes. Rust fetches the list as it opens.
     in property <bool> developer;
@@ -13160,7 +13220,7 @@ export component AppWindow inherits Window {
         || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
-        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.singing-open || root.context-open || root.button-menu-open;
+        || root.onboarding-step >= 0 || root.video-menu-open || root.dj-open || root.studio-open || root.singing-open || root.context-open || root.button-menu-open;
     property <bool> on-opener: Opener.over();
     changed on-opener => { Opener.lit = self.on-opener; }
     // The fullscreen video's settings menu. It closes with the fullscreen.
@@ -16189,8 +16249,40 @@ export component AppWindow inherits Window {
                     alignment: start;
                     PageTitle {
                         title: "Tonearm Lab";
-                        about: "This computer works on songs so they sound and mix better for everyone. Tick some and press Start. It pauses while anything is full screen.";
+                        about: "Make songs sound and mix better for everyone.";
                     }
+                    LabSection {
+                        title: "Mix studio";
+                        about: root.studio-verified == 0 ? "Pick two songs, put their mix right by ear and verify it, then on to the next two."
+                            : root.studio-verified == 1 ? "1 mix verified. Pick the next two songs."
+                            : root.studio-verified + " mixes verified. Pick the next two songs.";
+                        action: "Edit mix";
+                        action-enabled: root.studio-has-from && root.studio-has-to;
+                        acted => { root.studio-edit(); }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            StudioSlot {
+                                horizontal-stretch: 1;
+                                item: root.studio-from;
+                                filled: root.studio-has-from;
+                                clicked => { root.studio-pick(0); }
+                            }
+                            Icon {
+                                width: 18px;
+                                text: Icons.right;
+                                role: IconRole.small;
+                                tone: IconTone.idle;
+                                accessible-label: "into";
+                            }
+                            StudioSlot {
+                                horizontal-stretch: 1;
+                                item: root.studio-to;
+                                filled: root.studio-has-to;
+                                clicked => { root.studio-pick(1); }
+                            }
+                        }
+                    }
+                    PageHeading { title: "Work on songs"; }
                     Rectangle {
                         max-width: 880px;
                         SettingCard {
@@ -16205,7 +16297,7 @@ export component AppWindow inherits Window {
                                     spacing: 2px;
                                     Text {
                                         text: root.lab-title != "" ? root.lab-title
-                                            : root.lab-ticked == 0 ? "No songs ticked"
+                                            : root.lab-ticked == 0 ? "Tick songs below to start"
                                             : root.lab-ticked == 1 ? "1 song ticked" : root.lab-ticked + " songs ticked";
                                         color: Theme.text;
                                         font-size: 16px;
@@ -22413,6 +22505,47 @@ export component AppWindow inherits Window {
             has-art: row.has-art;
             on: row.on;
             clicked => { root.save-toggle(row.id); }
+        }
+    }
+
+    // A song for the Mix studio (src/studio.rs).
+    if root.studio-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: root.studio-side;
+        card-width: 440px;
+        body-height: 360px;
+        lines: true;
+        search-placeholder: "Find a song";
+        search <=> root.studio-query;
+        search-edited(text) => { root.studio-search(text); }
+        secondary-text: "Cancel";
+        secondary => { root.studio-open = false; }
+        closed => { root.studio-open = false; }
+        // A gap under the line, as over the footer's.
+        Rectangle { height: 6px; }
+        if root.studio-loading: VerticalLayout {
+            for i in 6: Rectangle {
+                height: 60px;
+                RowBones {
+                    x: 12px - Edge.row;
+                    width: parent.width - self.x;
+                    title-width: 180px - mod(i * 7, 5) * 14px;
+                    line-width: 230px - mod(i * 3, 4) * 22px;
+                }
+            }
+        }
+        if !root.studio-loading && root.studio-found.length == 0: OverlayWords {
+            Text {
+                text: root.studio-note;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+        for song in root.studio-found: SongPickRow {
+            item: song;
+            clicked => { root.studio-choose(song.id); }
         }
     }
 
