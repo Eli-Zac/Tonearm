@@ -2,8 +2,8 @@ name: Mac build
 
 # Builds Tonearm for a Mac with Apple silicon: Tonearm.app in a ZIP, and the
 # same in a DMG. A version tag's go on the release the desktop workflow
-# (release.yml) creates for it. A push to the mac branch, or a run by hand from
-# the Actions tab, keeps them as the run's artifacts alone.
+# (release.yml) creates for it. A run by hand from the Actions tab keeps them
+# as the run's artifacts alone.
 #
 # The app is signed ad hoc, not by a developer account, so the first time it
 # opens macOS asks for it to be allowed in System Settings, Privacy &
@@ -11,7 +11,6 @@ name: Mac build
 on:
   workflow_dispatch:
   push:
-    branches: [mac]
     tags: ["v*"]
 
 permissions:

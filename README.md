@@ -121,7 +121,8 @@ and choose "Advanced: paste a cookie instead", which has the steps.
 
 On Windows, Tonearm encrypts the YouTube Music sign in with DPAPI, so only
 your Windows account can read it. On a Mac it is locked with a key kept in the
-Keychain. On Android it is in the app's private storage. It is never sent to Tonearm's server.
+Keychain. On Android it is in the app's private storage. It is never sent to
+Tonearm's server.
 
 ## How playback works
 
