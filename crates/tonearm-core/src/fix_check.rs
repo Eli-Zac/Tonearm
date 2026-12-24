@@ -6,6 +6,9 @@
 use crate::analysis::Analysis;
 use crate::transition::{Fixed, Settings};
 
+/// How far apart beats that meet may be, in beats: a sixteenth of one.
+const BEAT_OFF: f64 = 0.0625;
+
 /// How a pair's beat lines sit against one fix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Agreement {
@@ -24,7 +27,7 @@ impl Agreement {
     /// Beats within a sixteenth of each other and most bar lines meeting:
     /// what a fix by ear sounds like on good beat lines.
     pub fn holds(&self) -> bool {
-        self.beat_off <= 0.0625 && self.bars_met >= 0.75
+        self.beat_off <= BEAT_OFF && self.bars_met >= 0.75
     }
 }
 
@@ -200,12 +203,14 @@ mod tests {
                     Some(a.steady_bars().unwrap_or(a))
                 }
                 name => {
-                    let (beats, downbeats) = heard(id, name)?;
-                    Some(Analysis { beats, downbeats, ..a.clone() })
+                    let finder = name.strip_suffix(" steady");
+                    let (beats, downbeats) = heard(id, finder.unwrap_or(name))?;
+                    let a = Analysis { beats, downbeats, ..a.clone() };
+                    Some(finder.and_then(|_| a.straightened().unwrap_or_else(|| a.clone()).steady_bars()).unwrap_or(a))
                 }
             }
         };
-        let ways: Vec<String> = ["as analysed".to_string(), "straightened".to_string(), "steady".to_string()].into_iter().chain(names.iter().cloned()).collect();
+        let ways: Vec<String> = ["as analysed".to_string(), "straightened".to_string(), "steady".to_string()].into_iter().chain(names.iter().flat_map(|n| [n.clone(), format!("{n} steady")])).collect();
         for name in &ways {
             let name = name.as_str();
             let (mut held, mut counted, mut offs) = (0, 0, Vec::new());
@@ -225,7 +230,8 @@ mod tests {
             }
             offs.sort_by(f64::total_cmp);
             let mid = offs.get(offs.len() / 2).copied().unwrap_or(0.0);
-            println!("{name}: {held} of {counted} hold, middle beat off {mid:.3}");
+            let met = offs.iter().filter(|&&o| o <= BEAT_OFF).count();
+            println!("{name}: {held} of {counted} hold, the beats alone in {met}, middle beat off {mid:.3}");
         }
     }
 
