@@ -1095,10 +1095,12 @@ struct App {
     /// Whether the window is closed to the tray.
     hidden: Cell<bool>,
     /// Whether the taskbar buttons and tray are hooked up.
+    #[cfg(windows)]
     attached: Cell<bool>,
     /// Whether the window was minimised, or behind others, at the last tick.
     out_of_sight: Cell<bool>,
     /// When other windows over this one were last looked for.
+    #[cfg(windows)]
     cover_checked: Cell<Instant>,
     lyrics_clock: lyrics_clock::LyricsClock,
     /// The tempo and key shown for songs seen in the queue, by video id.
@@ -7340,17 +7342,18 @@ impl App {
         self.ui.window().with_winit_window(|w| w.set_cursor_visible(!hidden));
     }
 
-    /// Puts the music video over the whole screen, or back in the cover's
-    /// place: the window goes fullscreen with it, and the video starts
-    /// again at the size it is now shown, where it was.
     /// After `after`, places the pointer again where it already is. Windows
     /// sends nothing when what is under a pointer that has not moved changes
     /// (a window resizing, a view closing), so the buttons that show on hover
     /// would stay hidden till it moves.
+    #[cfg(windows)]
     fn replay_pointer(&self, after: Duration) {
         replay_pointer_of(self.ui.as_weak(), after);
     }
 
+    /// Puts the music video over the whole screen, or back in the cover's
+    /// place: the window goes fullscreen with it, and the video starts
+    /// again at the size it is now shown, where it was.
     fn set_video_full(self: &Rc<Self>, full: bool) {
         if full == self.ui.get_video_full() {
             return;
@@ -8069,17 +8072,15 @@ impl App {
     /// full repaint by nudging the window background.
     fn repaint_after_restore(&self) {
         let window = self.ui.window();
-        let mut away = window.is_minimized() || window.size().width == 0;
+        let away = window.is_minimized() || window.size().width == 0;
+        // Coming back into view shows at the next look, so a covered
+        // window looks on every tick, which is slow then.
         #[cfg(windows)]
-        if !away {
-            // Coming back into view shows at the next look, so a covered
-            // window looks on every tick, which is slow then.
-            let was = self.out_of_sight.get();
-            if was || self.cover_checked.get().elapsed() >= SLOW_TICK {
+        let away = away
+            || (self.out_of_sight.get() || self.cover_checked.get().elapsed() >= SLOW_TICK) && {
                 self.cover_checked.set(Instant::now());
-                away = covered::is(window);
-            }
-        }
+                covered::is(window)
+            };
         if self.out_of_sight.replace(away) && !away {
             self.ui.set_repaint(!self.ui.get_repaint());
             window.request_redraw();
@@ -10857,8 +10858,10 @@ translate: Cell::new(load_translate()),
         close_to_tray: Cell::new(load_close_to_tray()),
         assistants: RefCell::default(),
         hidden: Cell::new(false),
+        #[cfg(windows)]
         attached: Cell::new(false),
         out_of_sight: Cell::new(false),
+        #[cfg(windows)]
         cover_checked: Cell::new(Instant::now()),
         lyrics_clock: lyrics_clock::LyricsClock::default(),
         queue_tempos: RefCell::default(),

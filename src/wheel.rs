@@ -303,6 +303,7 @@ pub fn install<C: ComponentHandle + 'static>(
     let pacer = Rc::new(RefCell::new(Pacer::default()));
     // When the touchpad last moved the page: fingers resting still on it
     // for a while no longer hold a pull.
+    #[cfg(windows)]
     let touched: Cell<Option<Instant>> = Cell::new(None);
     // Where the mouse is, in logical pixels: the scrolling goes there.
     let cursor = Rc::new(Cell::new(LogicalPosition::default()));

@@ -51,6 +51,7 @@ pub(crate) fn window_id(_window: &slint::Window) -> isize {
 
 /// What a Save dialog asks for: its title, and the one kind of file it
 /// offers (shown as `kind`, matching `spec`, ending `ext`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Asking {
     pub title: &'static str,
     pub kind: &'static str,
