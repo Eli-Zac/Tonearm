@@ -27,8 +27,11 @@ open in a web view.
   the queue runs out
 * Automix, which lines up the tempo, key and bars of two songs, and a mix
   editor for making a transition yourself and sharing it as a link
-* Crossfade, volume levelling and a sleep timer
-* Tonearm DJ: mood mixes made for you each day
+* Crossfade, volume levelling, an equaliser and a sleep timer
+* Vocals: turn a song's singing down, or off, as it plays
+* Tonearm DJ, which picks and mixes songs as it goes, and Tonearm Mixes, made
+  for you each day
+* Listening stats: your top songs, artists and albums, over a week or all time
 * Party: friends join with a code or QR and add songs to one queue, from
   Tonearm or a browser
 * Tonearm Connect: see what your other devices play, control them, and move
@@ -100,7 +103,9 @@ Setup asks for two sign ins the first time Tonearm opens, on the computer
 and the phone alike:
 
 1. **Your Tonearm account.** Enter your email address and the code sent to
-   it, or pair with a device that is already signed in.
+   it, or pair with a device that is already signed in. You can continue
+   without one: Tonearm DJ, Tonearm Connect, friends and starting a Party
+   need it, and you can sign in later in Settings.
 2. **YouTube Music.** Google's own sign in page opens in a window, which
    closes by itself once you are signed in.
 
@@ -226,15 +231,17 @@ files. For your account it keeps:
 * what each device is playing, for Tonearm Connect, and your latest song,
   which friends see unless you turn that off, start a private session or
   use stealth mode
-* the day's Tonearm DJ mixes
+* the day's Tonearm Mixes
+* the plays behind your listening stats, so every device shows the same ones
 * your profile and friends, if you use them, and your Last.fm username
 * your Discord link, if you make one, with its tokens encrypted
 * the assistants you connect
 * transitions you share, for 30 days, and mixes you report or rate
 
 The computer also sends the tempo, key, beats and waveform it works out for
-a song, so nobody else's has to. The server notes which account sent it, to
-remove bad data, and never shows that.
+a song, and any device where the singing is in a song you turned the vocals
+down on, so nobody else's has to. No sound can be got out of either. The
+server notes which account sent it, to remove bad data, and never shows that.
 
 On your own devices:
 
@@ -242,7 +249,8 @@ On your own devices:
   Windows, all encrypted with DPAPI.
 * Offline songs, the song cache and Canvas clips are in
   `%LOCALAPPDATA%\tonearm`.
-* The full listening history stays on the device. Settings can clear it.
+* Without a Tonearm account, your listening history stays on the device.
+  Settings can clear it, on the device and the account.
 * On Android, all of it is in the app's private storage.
 
 Tonearm also talks to YouTube Music, the lyric services above, Apple Music
