@@ -8,7 +8,7 @@
 use crate::dj::live;
 use crate::innertube::model::{Item, Kind, Page};
 use crate::innertube::Client;
-use crate::{offline, spotify};
+use crate::{karaoke, offline, spotify};
 
 /// What the app knows that the lines depend on.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,6 +29,8 @@ pub struct Context {
     /// A mix Tonearm made was heard (`mix_report::last`): the song playing's
     /// menu offers Report last mix.
     pub last_mix: bool,
+    /// A computer can enhance songs' vocals for this device (developers).
+    pub enhances: bool,
 }
 
 /// A line's icon, which each app draws from its own set.
@@ -50,6 +52,8 @@ pub enum Icon {
     Report,
     /// Sharing a link.
     Link,
+    /// A song's vocals: each app's lyrics microphone.
+    Vocals,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -73,6 +77,8 @@ pub enum Action {
     ToggleDownload,
     /// Saves the song as an audio file where the user picks.
     SaveToFile,
+    /// Has the song's Enhanced vocals made next (docs/tonearm-lab.md).
+    Enhance,
     /// Likes a song that isn't the one playing.
     Like,
     /// Likes or unlikes the song playing, as its heart does.
@@ -175,6 +181,9 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
                 line("Download", Icon::Download, Action::ToggleDownload);
             }
             line("Save to file…", Icon::Download, Action::SaveToFile);
+        }
+        if context.enhances && karaoke::kept_better(video_id).is_none() {
+            line("Enhance vocals", Icon::Vocals, Action::Enhance);
         }
         if context.signed_in {
             if context.playing {

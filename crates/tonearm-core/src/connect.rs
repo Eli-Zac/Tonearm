@@ -8,6 +8,7 @@
 //! device is active (see [`active`]) and the others are remotes for it.
 
 use crate::account;
+use crate::innertube::model::Item;
 use crate::live::{Incoming, Options, Socket};
 use crate::session::Session;
 use serde_json::{json, Value};
@@ -26,6 +27,8 @@ pub struct Device {
     pub version: String,
     /// False for a device that is only ever a remote.
     pub can_play: bool,
+    /// It makes Enhanced vocals (docs/tonearm-lab.md).
+    pub enhances: bool,
     /// A computer's lossless library on the home network: its address
     /// there, the key it asks for, and how many songs it has.
     pub library: Option<(String, String, u64)>,
@@ -107,6 +110,13 @@ pub enum Event {
     /// for a device that said it runs them. Answered with
     /// [`Connect::assistant_reply`] and the same `id`.
     AssistantCall { id: String, tool: String, arguments: Value },
+    /// The account wants Enhanced vocals of this song, made by this computer.
+    /// Answered with [`Connect::send_enhanced`]. Sent again on reconnecting
+    /// until then.
+    Enhance(Item),
+    /// What came of a song this device wanted with Enhanced vocals: an empty
+    /// `problem` once it has them.
+    Enhanced { id: String, title: String, problem: String },
     /// The connection dropped; it is being made again.
     Reconnecting,
     /// This device is signed out or was removed. The connection stops.
@@ -180,6 +190,7 @@ fn devices(v: &Value) -> Vec<Device> {
                     model: text(d, "model"),
                     version: text(d, "version"),
                     can_play: d["can_play"].as_bool().unwrap_or(true),
+                    enhances: d["enhances"].as_bool().unwrap_or(false),
                     library: d["library"]["url"].as_str().filter(|u| !u.is_empty()).map(|u| (u.to_string(), text(&d["library"], "key"), d["library"]["count"].as_u64().unwrap_or(0))),
                 })
                 .filter(|d| !d.id.is_empty())
@@ -233,6 +244,8 @@ fn event(v: &Value) -> Option<Event> {
         "carry_on" => Event::CarryOn,
         "error" => Event::Refused(text(v, "error")),
         "removed" => Event::SignedOut,
+        "enhance" => Event::Enhance(crate::party::song_from(&v["song"])?),
+        "enhanced" => Event::Enhanced { id: text(v, "id"), title: text(v, "title"), problem: text(v, "problem") },
         "assistant_call" => Event::AssistantCall { id: text(v, "id"), tool: text(v, "tool"), arguments: v["arguments"].clone() },
         _ => Event::Friends(crate::friends::update_from(v)?),
     })
@@ -293,7 +306,7 @@ impl Connect {
             token,
             name: "connect",
             hello: Some(hello),
-            resend: &["state", "library"],
+            resend: &["state", "library", "enhances"],
             ends: &["removed"],
         });
         Connect { socket }
@@ -325,6 +338,22 @@ impl Connect {
     /// devices (null: none). Sent again on reconnecting.
     pub fn send_library(&self, library: Value) {
         self.socket.send(json!({ "type": "library", "library": library }));
+    }
+
+    /// Whether this computer makes Enhanced vocals for the account. Sent again
+    /// on reconnecting.
+    pub fn send_enhances(&self, on: bool) {
+        self.socket.send(json!({ "type": "enhances", "on": on }));
+    }
+
+    /// Asks for Enhanced vocals of `song`, made by a computer of the account.
+    pub fn enhance(&self, song: &Item) {
+        self.socket.send(json!({ "type": "enhance", "song": crate::party::song_json(song) }));
+    }
+
+    /// The answer to [`Event::Enhance`]: made, or why it can't be.
+    pub fn send_enhanced(&self, id: &str, problem: &str) {
+        self.socket.send(json!({ "type": "enhanced", "id": id, "problem": problem }));
     }
 
     /// The answer to [`Event::AssistantCall`]: `Ok` with the text the
@@ -439,6 +468,9 @@ mod tests {
         assert!(matches!(event(&json!({"type": "carry_on"})), Some(Event::CarryOn)));
         assert!(matches!(event(&json!({"type": "removed"})), Some(Event::SignedOut)));
         assert!(event(&json!({"type": "something new"})).is_none());
+        let enhance = json!({"type": "enhance", "song": {"video_id": "a", "title": "Song"}});
+        assert!(matches!(event(&enhance), Some(Event::Enhance(song)) if song.video_id.as_deref() == Some("a")));
+        assert!(event(&json!({"type": "enhance", "song": {}})).is_none());
     }
 
     #[test]

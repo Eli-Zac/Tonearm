@@ -68,6 +68,12 @@ pub enum Todo {
     SyncSettings,
     /// Another device began making Tonearm Mixes: Home shows the card.
     DjMaking,
+    /// The account wants Enhanced vocals of this song, from this computer. It
+    /// may come more than once before [`Link::enhanced`] answers it.
+    Enhance(Item),
+    /// A song this device wanted with Enhanced vocals has them, or can't, with
+    /// what to tell the user.
+    Enhanced(String),
     /// An AI assistant's tool call through the cloud, for the desktop to
     /// carry out and answer with [`Link::assistant_reply`].
     AssistantCall { id: String, tool: String, arguments: Value },
@@ -509,6 +515,15 @@ pub fn playing_line(state: Option<&Value>) -> String {
     }
 }
 
+/// What both apps say once a song's vocals are enhanced, or `problem` when
+/// they can't be.
+pub fn enhanced_line(title: &str, problem: &str) -> String {
+    match problem {
+        "" => format!("{title} has Enhanced vocals"),
+        why => format!("Couldn't enhance {title}: {why}"),
+    }
+}
+
 /// The live link and what it knows. See the module's notes.
 pub struct Link {
     live: Connect,
@@ -544,6 +559,8 @@ pub struct Link {
     /// set while the hub couldn't hear (sent once welcomed, as the Party).
     stealth: bool,
     stealth_unsent: bool,
+    /// The hub was told this computer makes Enhanced vocals.
+    enhances: bool,
     /// This device's making of Tonearm Mixes as last sent, and when.
     dj_sent: Option<(u8, u32, u32)>,
     dj_sent_at: std::time::Instant,
@@ -587,6 +604,7 @@ impl Link {
             party_unsent: false,
             stealth: false,
             stealth_unsent: false,
+            enhances: false,
             dj_sent: None,
             dj_sent_at: std::time::Instant::now(),
             shown_skip: None,
@@ -811,6 +829,13 @@ impl Link {
                 Event::Reconnecting => self.live_now = false,
                 Event::SignedOut => todo.push(Todo::SignedOut),
                 Event::Friends(update) => todo.push(Todo::Friends(update)),
+                Event::Enhance(song) => todo.push(Todo::Enhance(song)),
+                Event::Enhanced { id, title, problem } => {
+                    if problem.is_empty() {
+                        crate::karaoke::ask_soon(&id);
+                    }
+                    todo.push(Todo::Enhanced(enhanced_line(&title, &problem)));
+                }
                 Event::AssistantCall { id, tool, arguments } => todo.push(Todo::AssistantCall { id, tool, arguments }),
             }
         }
@@ -1132,6 +1157,31 @@ impl Link {
         })
     }
 
+    /// Whether this computer makes Enhanced vocals for the account.
+    pub fn set_enhances(&mut self, on: bool) {
+        if std::mem::replace(&mut self.enhances, on) != on {
+            self.live.send_enhances(on);
+        }
+    }
+
+    /// Asks the account's computers for Enhanced vocals of `song`: what to
+    /// tell the user.
+    pub fn enhance(&self, song: &Item) -> String {
+        if !self.live_now {
+            return "Tonearm Connect isn't connected".into();
+        }
+        self.live.enhance(song);
+        match self.devices.iter().find(|d| d.enhances) {
+            Some(computer) => format!("Enhancing {} on {}", song.title, computer.name),
+            None => format!("{} is enhanced once your computer has Tonearm open", song.title),
+        }
+    }
+
+    /// The answer to [`Todo::Enhance`]: made, or why it can't be.
+    pub fn enhanced(&self, id: &str, problem: &str) {
+        self.live.send_enhanced(id, problem);
+    }
+
     /// The Devices panel's lines: this device first while a remote, then
     /// the other online devices but the active one.
     pub fn rows(&self) -> Vec<Row> {
@@ -1365,6 +1415,7 @@ mod tests {
             model: String::new(),
             version: String::new(),
             can_play,
+            enhances: false,
             library: None,
         };
         let online = [device("b", true), device("c", true), device("a", false)];

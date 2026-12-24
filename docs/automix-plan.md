@@ -119,6 +119,22 @@ no beat tracker has. So fixes grade grids:
 - Better grids mean better beat lines in Edit transition for anyone making a
   mix by hand, not only better Auto.
 
+Tried on the fixes with both songs at hand, by how many the finder's lines hold
+(`probe_fix_check`):
+
+| Finder | Hears | Beats and bars | Beats alone |
+|---|---|---|---|
+| Tonearm's, as the app has it | the song | 11 of 12 | 11 |
+| Tonearm's | the song without its vocals | 9 of 12 | 12 |
+| Beat This! | the song without its vocals | 9 of 12 | 10 |
+| madmom | the song without its vocals | 6 of 12 | 11 |
+
+Whole songs had gone the same way before (17 fixes: Tonearm's 10, madmom 9, Beat
+This! 7). So the app keeps its own finder. What the vocals hide is beats, not
+bars: beats from the song without them, with the bars of the whole song, is the
+one mix of the two left to try, once there are more fixes than twelve to tell a
+gain of one from chance.
+
 ## 5. Learned scorer
 
 - Auto lists a pair's possible mixes (each phrase line, length and entry

@@ -1035,6 +1035,7 @@ impl Tonearm {
             downloads: true,
             mix: playing && self.share_pair().is_some(),
             last_mix: playing && tonearm_core::mix_report::last().is_some(),
+            enhances: tonearm_core::mix_lessons::is_developer(),
         };
         let mut lines = menu::lines(&item, &context);
         // Pin, move or unpin, as the desktop's menu offers: the app turns
