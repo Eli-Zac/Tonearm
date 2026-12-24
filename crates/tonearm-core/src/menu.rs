@@ -5,6 +5,7 @@
 //! Also the fetching a line leads to that isn't one call: an album's or
 //! playlist's songs, and an artist's shuffle or radio.
 
+use crate::dj::live;
 use crate::innertube::model::{Item, Kind, Page};
 use crate::innertube::Client;
 use crate::{offline, spotify};
@@ -47,6 +48,8 @@ pub enum Icon {
     Library,
     /// Reporting a mix: each app's warning circle.
     Report,
+    /// Sharing a link.
+    Link,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -89,6 +92,8 @@ pub enum Action {
     ShareTransition,
     /// Reports the last mix heard as sounding off (docs/mix-reports.md).
     ReportMix,
+    /// Shares this link to the playlist, on YouTube Music or Spotify.
+    Share(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,9 +107,10 @@ pub struct Line {
 /// Music. A Spotify playlist cannot: its songs are matched as its page
 /// opens, so its menu offers Open instead.
 pub fn is_collection(item: &Item) -> bool {
-    let spotify = item.browse_id.as_deref().is_some_and(|id| id.starts_with(spotify::PREFIX));
+    // Tonearm DJ has no list either.
+    let no_songs = item.browse_id.as_deref().is_some_and(|id| id.starts_with(spotify::PREFIX) || id == live::ID);
     item.video_id.is_none()
-        && !spotify
+        && !no_songs
         && (matches!(item.kind, Kind::Album | Kind::Playlist)
             || item.browse_id.as_deref().is_some_and(|id| {
                 id.starts_with("MPREb_") || id.starts_with("VL") || id.starts_with("OLAK")
@@ -227,7 +233,55 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
     } else if let Some(id) = &item.browse_id {
         line("Open", Icon::Open, Action::Browse(id.clone()));
     }
+    if let Some(link) = share_link(item) {
+        line("Share", Icon::Link, Action::Share(link));
+    }
     out
+}
+
+/// The link anyone can open to a playlist with this page id: Spotify's for
+/// a Spotify playlist, YouTube Music's for one of its own ("VL…"). None
+/// for Liked Music and the like, which only their owner can open.
+pub fn playlist_link(browse_id: &str) -> Option<String> {
+    if let Some(id) = spotify::playlist_id_of(browse_id) {
+        return Some(format!("https://open.spotify.com/playlist/{id}"));
+    }
+    let list = browse_id.strip_prefix("VL")?;
+    if matches!(list, "LM" | "SE") || list.is_empty() {
+        return None;
+    }
+    Some(format!("https://music.youtube.com/playlist?list={list}"))
+}
+
+/// A playlist's link to share, for its menu. Not a song's or an album's.
+fn share_link(item: &Item) -> Option<String> {
+    if item.video_id.is_some() {
+        return None;
+    }
+    let by_page = item.browse_id.as_deref().and_then(playlist_link);
+    by_page.or_else(|| {
+        let list = item.playlist_id.as_deref().filter(|_| item.kind == Kind::Playlist)?;
+        playlist_link(&format!("VL{list}"))
+    })
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn playlists_share_their_own_service_link() {
+        assert_eq!(
+            playlist_link("VLPLabc").as_deref(),
+            Some("https://music.youtube.com/playlist?list=PLabc")
+        );
+        assert_eq!(
+            playlist_link("spotify:playlist:37i9").as_deref(),
+            Some("https://open.spotify.com/playlist/37i9")
+        );
+        assert_eq!(playlist_link("VLLM"), None);
+        assert_eq!(playlist_link("MPREb_album"), None);
+    }
 }
 
 /// What a page lists down it, not in its carousels: an album's tracks, a
@@ -398,6 +452,7 @@ mod tests {
             artists: vec![("Someone".into(), Some("UCa".into()))],
             ..Item::default()
         };
-        assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle"]);
+        assert_eq!(labels(&playlist, &Context::default()), ["Play", "Shuffle", "Share"]);
+        assert_eq!(labels(&live::card(), &Context::default()), ["Open"]);
     }
 }

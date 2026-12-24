@@ -75,9 +75,92 @@ pub fn is_mixed(title: &str) -> bool {
 /// Songs come first, then the other groups in the order their best result
 /// came, so what YouTube Music ranks higher stays higher.
 pub fn group(page: &mut Page, query: &str) {
+    let (top, rest) = top_and_rest(std::mem::take(&mut page.shelves), query);
+    let mut groups: Vec<(Group, Vec<Item>)> = Vec::new();
+    for item in rest {
+        // The same thing listed twice, as the top result and in the list.
+        if top.as_ref().is_some_and(|t| same(t, &item)) {
+            continue;
+        }
+        let group = Group::of(&item);
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, items)) => items.push(item),
+            None => groups.push((group, vec![item])),
+        }
+    }
+    // Songs first; the rest keep the order of their first result, and
+    // what fits nowhere goes last.
+    // Your own playlists that match lead their group, right after Songs.
+    for (_, items) in &mut groups {
+        items.sort_by_key(|i| !crate::library_search::is_yours(i));
+    }
+    groups.sort_by_key(|(g, items)| match g {
+        Group::Songs => 0,
+        _ if items.first().is_some_and(crate::library_search::is_yours) => 1,
+        Group::Other => 3,
+        _ => 2,
+    });
+    if let Some(mut top) = top {
+        // A song on top reads as the rest do, after what it is:
+        // "Song • Queen • 2.7B plays".
+        if kind_label(&top) == "Song" {
+            uniform_line(&mut top);
+            top.subtitle = format!("Song • {}", top.subtitle);
+        }
+        page.shelves.push(Shelf { title: TOP.into(), items: vec![top], ..Default::default() });
+    }
+    for (group, mut items) in groups {
+        if matches!(group, Group::Songs | Group::Videos) {
+            tidy_list(&mut items, query);
+            // Listed once: the best known version, which tidy_list put first.
+            let mut kept: Vec<Item> = Vec::new();
+            for item in items.drain(..) {
+                if kept.iter().any(|k| same(k, &item)) {
+                    continue;
+                }
+                match kept.iter().position(|k| bare_copy(k, &item, query)) {
+                    Some(n) if popularity(&item) > popularity(&kept[n]) => kept[n] = item,
+                    Some(_) => {}
+                    None => kept.push(item),
+                }
+            }
+            items = kept;
+            // What matches more of the search first, then hits before uploads
+            // hardly anyone played, in YouTube Music's order within the same
+            // size of following; remakes still last.
+            items.sort_by_key(|i| (is_variant(&i.title, query), std::cmp::Reverse(matched(query, i)), std::cmp::Reverse(reach(i))));
+            items.truncate(if group == Group::Songs { SONGS_SHOWN } else { VIDEOS_SHOWN });
+        }
+        // The heading says what they are, so "Video • " need not. Albums
+        // keep "Single" and "EP", which the heading does not say.
+        if group != Group::Other {
+            for item in &mut items {
+                if let Some((first, rest)) = item.subtitle.split_once(" • ") {
+                    if first == kind_label(item) && first != "Single" && first != "EP" {
+                        item.subtitle = rest.to_string();
+                    }
+                }
+            }
+        }
+        if matches!(group, Group::Songs | Group::Videos) {
+            items.iter_mut().for_each(uniform_line);
+        }
+        page.shelves.push(Shelf {
+            title: group.title().into(),
+            carousel: group.cards(),
+            layout: Layout::Cards,
+            items,
+            more: None,
+        });
+    }
+}
+
+/// The top result of a page of All results, and everything else in the
+/// page's order.
+pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item>) {
     let mut top = None;
     let mut rest = Vec::new();
-    for shelf in std::mem::take(&mut page.shelves) {
+    for shelf in shelves {
         let mut items = shelf.items.into_iter();
         if shelf.title == TOP && top.is_none() {
             top = items.next();
@@ -105,52 +188,69 @@ pub fn group(page: &mut Page, query: &str) {
             None => pick,
         });
     }
-    let mut groups: Vec<(Group, Vec<Item>)> = Vec::new();
-    for item in rest {
-        // The same thing listed twice, as the top result and in the list.
-        if top.as_ref().is_some_and(|t| same(t, &item)) {
-            continue;
-        }
-        let group = Group::of(&item);
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, items)) => items.push(item),
-            None => groups.push((group, vec![item])),
-        }
-    }
-    // Songs first; the rest keep the order of their first result, and
-    // what fits nowhere goes last.
-    groups.sort_by_key(|(g, _)| match g {
-        Group::Songs => 0,
-        Group::Other => 2,
-        _ => 1,
-    });
-    if let Some(top) = top {
-        page.shelves.push(Shelf { title: TOP.into(), items: vec![top], ..Default::default() });
-    }
-    for (group, mut items) in groups {
-        if matches!(group, Group::Songs | Group::Videos) {
-            tidy_list(&mut items, query);
-            items.truncate(if group == Group::Songs { SONGS_SHOWN } else { VIDEOS_SHOWN });
-        }
-        // The heading says what they are, so "Video • " need not. Albums
-        // keep "Single" and "EP", which the heading does not say.
-        if group != Group::Other {
-            for item in &mut items {
-                if let Some((first, rest)) = item.subtitle.split_once(" • ") {
-                    if first == kind_label(item) && first != "Single" && first != "EP" {
-                        item.subtitle = rest.to_string();
-                    }
-                }
+    // A video on top makes way for the song it is of: "Good Days
+    // (Official Video)" for SZA's Good Days, "Macky Gee - Tour" for Tour.
+    if let Some(pick) = top.take() {
+        let song = (kind_label(&pick) == "Video")
+            .then(|| rest.iter().position(|i| kind_label(i) == "Song" && song_of_video(i, &pick) && !is_variant(&i.title, query)))
+            .flatten();
+        top = Some(match song {
+            Some(n) => {
+                let song = rest.remove(n);
+                rest.insert(0, pick);
+                song
             }
-        }
-        page.shelves.push(Shelf {
-            title: group.title().into(),
-            carousel: group.cards(),
-            layout: Layout::Cards,
-            items,
-            more: None,
+            None => pick,
         });
     }
+    // An artist whose name is not what was typed makes way for a song
+    // everyone knows that starts with it: "bohemian" is Bohemian
+    // Rhapsody, not the artist Bohemia.
+    if let Some(pick) = top.take() {
+        let typed = query.trim().to_lowercase();
+        let song = (kind_label(&pick) == "Artist" && pick.title.trim().to_lowercase() != typed)
+            .then(|| {
+                rest.iter().position(|i| {
+                    kind_label(i) == "Song" && i.title.to_lowercase().starts_with(&typed) && popularity(i) >= WELL_KNOWN
+                })
+            })
+            .flatten();
+        top = Some(match song {
+            Some(n) => {
+                let song = rest.remove(n);
+                rest.insert(0, pick);
+                song
+            }
+            None => pick,
+        });
+    }
+    // A song or video on top that leaves some of what was typed out makes
+    // way for the most played song, about as known, that has it all: signed
+    // in, YouTube Music can top "industry baby" with the same artist's
+    // MONTERO. An artist on top stays, as the steps above leave it.
+    if let Some(pick) = top.take() {
+        let typed = plain_words(query).len();
+        let played = matches!(kind_label(&pick), "Song" | "Video");
+        let song = (typed > 0 && played && matched(query, &pick) < typed)
+            .then(|| {
+                rest.iter()
+                    .enumerate()
+                    .filter(|(_, i)| kind_label(i) == "Song" && matched(query, i) == typed && !is_variant(&i.title, query))
+                    .filter(|(_, i)| popularity(i) > 0 && reach(i) + 1 >= reach(&pick))
+                    .max_by_key(|(_, i)| popularity(i))
+                    .map(|(n, _)| n)
+            })
+            .flatten();
+        top = Some(match song {
+            Some(n) => {
+                let song = rest.remove(n);
+                rest.insert(0, pick);
+                song
+            }
+            None => pick,
+        });
+    }
+    (top, rest)
 }
 
 /// A tab of results other than All (Songs, Videos and the rest): the main
@@ -227,6 +327,100 @@ pub fn popularity(item: &Item) -> u64 {
         .unwrap_or(0)
 }
 
+/// Writes a song's or video's line one way, whichever part of the results
+/// it came from: "Artist • 251M plays", or the album where the plays are
+/// not given, and no length. YouTube Music's own rows say the plays,
+/// the songs found through YouTube say the album and length, and some
+/// rows left the artist out.
+fn uniform_line(item: &mut Item) {
+    let parts: Vec<&str> = item.subtitle.split(" • ").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let count = |p: &str| p.ends_with(" plays") || p.ends_with(" views");
+    let length = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == ':') && p.contains(':');
+    let plays = parts.iter().find(|p| count(p)).map(|p| p.to_string());
+    let names: Vec<&str> = item.artists.iter().map(|(n, _)| n.trim()).filter(|n| !n.is_empty()).collect();
+    // The artists as the line wrote them (so their links still find
+    // them), else as listed.
+    let artist = parts
+        .iter()
+        .find(|p| names.first().is_some_and(|n| p.contains(n)))
+        .map(|p| p.to_string())
+        .or_else(|| (!names.is_empty()).then(|| names.join(", ")))
+        .or_else(|| parts.iter().find(|p| !count(p) && !length(p) && **p != "Song" && **p != "Video").map(|p| p.to_string()));
+    let album = item
+        .album
+        .as_ref()
+        .map(|(name, _)| name.clone())
+        .or_else(|| {
+            parts
+                .iter()
+                .find(|p| !count(p) && !length(p) && **p != "Song" && **p != "Video" && Some(p.to_string()) != artist)
+                .map(|p| p.to_string())
+        });
+    let second = plays.or(album);
+    item.subtitle = [artist, second].into_iter().flatten().collect::<Vec<_>>().join(" • ");
+    item.duration.clear();
+}
+
+/// Plays above which a song counts as one everyone knows.
+const WELL_KNOWN: u64 = 100_000_000;
+
+/// How widely a song or video is known, as the number of digits in its
+/// plays or views. One that does not say counts as about a million, so a
+/// song from your history, which carries no count, is not sunk.
+fn reach(item: &Item) -> u32 {
+    match popularity(item) {
+        0 => 7,
+        n => n.ilog10() + 1,
+    }
+}
+
+/// How many of the searched words start a word of the title or artist:
+/// "levitat" matches Levitating, not Unstoppable.
+fn matched(query: &str, item: &Item) -> usize {
+    let mut words = plain_words(&item.title);
+    for (name, _) in &item.artists {
+        words.extend(plain_words(name));
+    }
+    plain_words(query).iter().filter(|q| words.iter().any(|w| w.starts_with(q.as_str()))).count()
+}
+
+/// The words of a title, lowercased, without what is in brackets.
+fn plain_words(s: &str) -> Vec<String> {
+    let mut depth = 0i32;
+    let bare: String = s
+        .chars()
+        .filter(|&c| match c {
+            '(' | '[' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' => {
+                depth = (depth - 1).max(0);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    bare.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Whether `video` is a video of `song`: the song's title is in the
+/// video's, and so is its artist unless the two share the artist.
+fn song_of_video(song: &Item, video: &Item) -> bool {
+    let title = plain_words(&song.title);
+    let in_video = plain_words(&video.title);
+    let has = |words: &[String]| !words.is_empty() && in_video.windows(words.len()).any(|w| w == words);
+    if !has(&title) {
+        return false;
+    }
+    let artist = first_artist(song).unwrap_or_default();
+    first_artist(video).is_some_and(|a| a == artist) || has(&plain_words(&artist))
+}
+
 /// Whether two results are the same thing: the same id, or for songs, the
 /// same title by the same artist, as YouTube Music lists a song twice
 /// under two ids (the top result's and the Songs list's).
@@ -243,6 +437,25 @@ fn same(a: &Item, b: &Item) -> bool {
         (None, None) => a.browse_id.is_some() && a.browse_id == b.browse_id,
         _ => false,
     }
+}
+
+/// Whether two songs are one song listed twice, once without its plays:
+/// "VOGUE" beside "VOGUE (feat. Tame Impala & FKA Twigs)" with 10M plays.
+pub fn bare_copy(a: &Item, b: &Item, query: &str) -> bool {
+    let artist = |i: &Item| {
+        first_artist(i).or_else(|| {
+            i.subtitle.split(" • ").map(str::trim).find(|p| !matches!(*p, "" | "Song" | "Video")).map(str::to_lowercase)
+        })
+    };
+    Group::of(a) == Group::Songs
+        && Group::of(b) == Group::Songs
+        && (popularity(a) == 0) != (popularity(b) == 0)
+        && !is_variant(&a.title, query)
+        && !is_variant(&b.title, query)
+        && !plain_words(&a.title).is_empty()
+        && plain_words(&a.title) == plain_words(&b.title)
+        && artist(a).is_some()
+        && artist(a) == artist(b)
 }
 
 fn first_artist(item: &Item) -> Option<String> {
@@ -307,9 +520,9 @@ mod tests {
         assert_eq!(page.shelves[0].items.len(), 1);
         // The top result is not listed again.
         assert_eq!(page.shelves[1].items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Tranz"]);
-        // The slowed upload goes after the others.
+        // The more watched first; the slowed upload after the others.
         let videos: Vec<&str> = page.shelves[2].items.iter().map(|i| i.video_id.as_deref().unwrap()).collect();
-        assert_eq!(videos, ["b", "d", "c"]);
+        assert_eq!(videos, ["d", "b", "c"]);
         assert!(page.shelves[3].carousel && !page.shelves[1].carousel);
     }
 
@@ -379,5 +592,115 @@ mod tests {
     fn a_remake_stays_put_when_it_was_searched_for() {
         assert!(is_variant("collar (slowed + reverb)", "she's my collar"));
         assert!(!is_variant("collar (slowed + reverb)", "she's my collar slowed"));
+    }
+
+    /// Live: the All tab as the app shows it, signed out, for each search in
+    /// `TONEARM_QUERIES` (separated by `|`): the top result and the songs.
+    /// Run with --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn live_all_tab() {
+        let client = crate::innertube::Client::new();
+        let queries = std::env::var("TONEARM_QUERIES").unwrap_or_else(|_| "blinding|espresso|not like us".into());
+        for query in queries.split('|') {
+            let mut page = match crate::youtube_songs::search_in(&client, query, std::env::var("TONEARM_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0)) {
+                Ok(page) => page,
+                Err(e) => {
+                    println!("{query:?}: error {e}");
+                    continue;
+                }
+            };
+            if std::env::var_os("TONEARM_RAW").is_some() {
+                for shelf in &page.shelves {
+                    for item in shelf.items.iter().take(8) {
+                        println!("  raw [{}] {} | {} | artists {:?} | album {:?} | {}", shelf.title, item.title, item.subtitle, item.artists, item.album, item.thumb);
+                    }
+                }
+            }
+            // With `TONEARM_HISTORY`, tailored to the profile's history first,
+            // as the app does.
+            if std::env::var_os("TONEARM_HISTORY").is_some() {
+                crate::history::tailor_results(&crate::history::History::load(), query, &mut page, true);
+                for shelf in &page.shelves {
+                    for item in shelf.items.iter().take(8) {
+                        println!("  tailored [{}] {} | {}", shelf.title, item.title, item.subtitle);
+                    }
+                }
+            }
+            group(&mut page, query);
+            println!("== {query:?}");
+            for shelf in page.shelves.iter().filter(|s| s.title == TOP || s.title == "Songs") {
+                for item in shelf.items.iter().take(8) {
+                    println!("  {:<10} {} | {} | artists {:?} | dur {:?} | album {:?}", shelf.title, item.title, item.subtitle, item.artists.iter().map(|a| &a.0).collect::<Vec<_>>(), item.duration, item.album.as_ref().map(|a| &a.0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_top_result_not_typed_makes_way_for_the_song_that_was() {
+        let by = |title: &str, line: &str, id: &str, artist: &str| {
+            let mut i = item(Kind::Song, title, line, id);
+            i.artists = vec![(artist.into(), None)];
+            i
+        };
+        let montero = by("MONTERO: Call Me By Your Name (SATAN'S EXTENDED VERSION)", "Song • Lil Nas X • 1.6B plays", "m", "Lil Nas X");
+        let baby = by("INDUSTRY BABY", "Song • Lil Nas X & Jack Harlow • 1.8B plays", "i", "Lil Nas X");
+        let cover = by("Industry Baby", "Song • Bombs Away & Dixie • 11K plays", "c", "Bombs Away");
+        let mut page = Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![montero.clone()], ..Default::default() },
+                Shelf { items: vec![cover.clone(), baby.clone()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        group(&mut page, "industry baby");
+        assert_eq!(page.shelves[0].items[0].title, "INDUSTRY BABY");
+        // What was typed in full stays on top: "montero" is MONTERO.
+        let mut page = Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![montero], ..Default::default() },
+                Shelf { items: vec![baby], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        group(&mut page, "montero");
+        assert!(page.shelves[0].items[0].title.starts_with("MONTERO"));
+    }
+
+    #[test]
+    fn every_song_line_reads_the_same() {
+        let mut found = item(Kind::Song, "VOGUE", "Don Toliver • OCTANE • 3:08", "v");
+        found.artists = vec![("Don Toliver".into(), None)];
+        found.duration = "3:08".into();
+        uniform_line(&mut found);
+        assert_eq!(found.subtitle, "Don Toliver • OCTANE");
+        assert!(found.duration.is_empty());
+        let mut bare = item(Kind::Song, "Company Pt. 4", "1.5M plays", "c");
+        bare.artists = vec![("Don Toliver".into(), None)];
+        uniform_line(&mut bare);
+        assert_eq!(bare.subtitle, "Don Toliver • 1.5M plays");
+        let mut listed = item(Kind::Song, "No Pole", "Don Toliver • 251M plays", "n");
+        listed.artists = vec![("Don Toliver".into(), None)];
+        uniform_line(&mut listed);
+        assert_eq!(listed.subtitle, "Don Toliver • 251M plays");
+    }
+
+    #[test]
+    fn a_bare_copy_gives_way_to_the_one_with_plays() {
+        let mut bare = item(Kind::Song, "VOGUE", "Don Toliver", "v1");
+        bare.artists = vec![("Don Toliver".into(), None)];
+        let mut full = item(Kind::Song, "VOGUE (feat. Tame Impala & FKA Twigs)", "Song • Don Toliver • 10M plays", "v2");
+        full.artists = vec![("Don Toliver".into(), None)];
+        let mut other = item(Kind::Song, "Call Back", "Song • Don Toliver • 23M plays", "c");
+        other.artists = vec![("Don Toliver".into(), None)];
+        let mut page = Page {
+            shelves: vec![Shelf { items: vec![other, bare, full], ..Default::default() }],
+            ..Default::default()
+        };
+        group(&mut page, "vogue don");
+        let titles: Vec<&str> = page.shelves.iter().flat_map(|s| &s.items).map(|i| i.title.as_str()).collect();
+        assert!(titles.contains(&"VOGUE (feat. Tame Impala & FKA Twigs)"), "{titles:?}");
+        assert!(!titles.contains(&"VOGUE"), "{titles:?}");
     }
 }

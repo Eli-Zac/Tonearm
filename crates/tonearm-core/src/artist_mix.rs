@@ -87,7 +87,7 @@ fn keep(all: &HashMap<String, MixArtist>) {
         .values()
         .map(|a| format!("{}\t{}\t{}\t{}", a.code, a.name, a.channel_id.as_deref().unwrap_or(""), a.thumb))
         .collect();
-    let _ = crate::store::save(KEPT, &text.join("\n"));
+    crate::store::save_soon(KEPT, &text.join("\n"));
 }
 
 /// The artists in the Mix page's answer, in its order: each artist's code

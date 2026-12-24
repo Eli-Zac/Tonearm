@@ -6,15 +6,47 @@
 //! or downloaded tracks play straight from their file.
 
 use crate::cast::Pipe;
+use crate::karaoke::VoiceDown;
+use crate::play_status;
 use crate::mix::{self, Transition};
-use rodio::{OutputStream, OutputStreamHandle, Sink};
+use rodio::dynamic_mixer::DynamicMixerController;
+use rodio::Sink;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-const CHUNK: u64 = 512 * 1024;
+pub(crate) const CHUNK: u64 = 512 * 1024;
+/// How many fresh links one download may ask for after refusals.
+const RELINKS: u32 = 3;
+/// Answers in a row that come short of the song with no error before the
+/// download gives up on the link.
+const SHORT_TRIES: u32 = 5;
+/// How far short of its length a song may stop and still have ended.
+const EARLY_MS: u64 = 10_000;
+
+/// Whether a song that ended at `position_ms` of `duration_ms` ran out of
+/// sound early: its stream stopped short, so it isn't over. A few seconds
+/// of leeway, as a file's length and where its sound stops differ a little.
+pub fn ended_early(position_ms: u64, duration_ms: u64) -> bool {
+    duration_ms > 0 && position_ms + EARLY_MS < duration_ms
+}
+
+/// Where the downloads' notes go: stderr, or the phone's log once it hands
+/// one over.
+static NOTE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+pub fn set_note(write: fn(&str)) {
+    let _ = NOTE.set(write);
+}
+
+pub fn note(text: &str) {
+    match NOTE.get() {
+        Some(write) => write(text),
+        None => eprintln!("{text}"),
+    }
+}
 
 /// How every download error starts, so the player can tell them from
 /// broken files and try a fresh link.
@@ -92,6 +124,9 @@ pub struct Status {
     /// Which `prepare` call has its song open and ready to fade in. Zero
     /// when none is.
     pub prepared: AtomicU64,
+    /// Length of the prepared song as its file states it, in milliseconds.
+    /// Set before `prepared`.
+    pub prepared_duration_ms: AtomicU64,
     /// The `follow` token of a song that just started gaplessly. The app
     /// takes it, moves the queue on, and reports the song's generation.
     pub followed: AtomicU64,
@@ -104,7 +139,27 @@ pub struct Status {
     /// once the old song reaches the mix, and stands still while paused.
     pub mix_length_ms: AtomicU64,
     pub mix_elapsed_ms: AtomicU64,
+    /// When all the mix changes has settled (`mix::Monitor`), in ms of it.
+    pub mix_settled_ms: AtomicU64,
+    /// How the mix under way changes its songs, as `mix::Heard::pack`
+    /// writes it. Zero when none is.
+    pub mix_heard: [AtomicU64; 2],
     pub error: Mutex<String>,
+}
+
+impl Status {
+    /// Past the mix's length, but the new song is still easing back to its
+    /// own tempo: its tempo still moves, so it still shows as mixing.
+    pub fn mix_settling(&self) -> bool {
+        let elapsed = self.mix_elapsed_ms.load(Ordering::SeqCst);
+        let length = self.mix_length_ms.load(Ordering::SeqCst);
+        length > 0 && elapsed >= length && elapsed < self.mix_settled_ms.load(Ordering::SeqCst)
+    }
+
+    /// How the mix under way changes its songs, while one is.
+    pub fn mix_heard(&self) -> Option<crate::mix::Heard> {
+        crate::mix::Heard::unpack([0, 1].map(|i| self.mix_heard[i].load(Ordering::SeqCst)))
+    }
 }
 
 impl Status {
@@ -141,6 +196,9 @@ impl Status {
 #[derive(Default)]
 pub struct SeekHold {
     held: Mutex<Option<Held>>,
+    /// Where the song being found starts once it opens. The engine has
+    /// nothing to seek till then.
+    opening: Mutex<Option<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +222,32 @@ impl SeekHold {
 
     pub fn clear(&self) {
         *self.held.lock().unwrap() = None;
+        *self.opening.lock().unwrap() = None;
+    }
+
+    /// A song is being found, to start `ms` in.
+    pub fn open_at(&self, ms: u64) {
+        if ms > 0 {
+            self.set_start(ms);
+        }
+        *self.opening.lock().unwrap() = Some(ms);
+    }
+
+    /// A seek to `ms` while a song is being found: it starts there instead.
+    /// False when none is, and the engine takes the seek.
+    pub fn move_start(&self, ms: u64) -> bool {
+        let mut opening = self.opening.lock().unwrap();
+        if opening.is_none() {
+            return false;
+        }
+        *opening = Some(ms);
+        self.set_start(ms);
+        true
+    }
+
+    /// The song is found: where it starts, any seek meanwhile included.
+    pub fn take_start(&self) -> Option<u64> {
+        self.opening.lock().unwrap().take().filter(|ms| *ms > 0)
     }
 
     /// The position to show, from the engine's `reported` one: the place
@@ -317,7 +401,7 @@ enum Out {
 
 /// Where to move the mixer to.
 enum Target<'a> {
-    Device(&'a OutputStreamHandle),
+    Device(&'a Arc<DynamicMixerController<f32>>),
     Cast(&'a Arc<Pipe>),
 }
 
@@ -329,8 +413,9 @@ impl Out {
             Handoff::new(mixer.clone(), id, rate)
         };
         match to {
-            Target::Device(handle) => {
-                let sink = Sink::try_new(handle).map_err(|e| format!("No audio output: {e}"))?;
+            Target::Device(device) => {
+                let (sink, queue) = Sink::new_idle();
+                device.add(queue);
                 sink.set_volume(volume);
                 if paused {
                     sink.pause();
@@ -404,7 +489,7 @@ impl Out {
     /// How long what is heard trails what the mixer has made.
     fn lag(&self) -> Duration {
         match self {
-            Out::Device(_) => Duration::ZERO,
+            Out::Device(_) => OUTPUT_BUFFER,
             Out::Cast { pipe, .. } => pipe.lead(),
         }
     }
@@ -461,6 +546,76 @@ struct Mixer {
     /// A sink is inside a pull right now, which can wait on the network
     /// while a stream buffers: alive, however long it takes.
     pulling: AtomicBool,
+    /// Pause, play, a skip and a seek fade, so none of them clicks. Kept
+    /// here so a move to another output carries on from it.
+    fader: Fader,
+    /// Only the handoff that pulls ever takes the lock.
+    equaliser: Mutex<crate::equaliser::Equaliser>,
+}
+
+/// Whether the sound is faded in (heard) or out (silent), how long the
+/// fade between takes, and how far in it is now (an f32's bits).
+struct Fader {
+    on: AtomicBool,
+    ms: AtomicU32,
+    level: AtomicU32,
+}
+
+/// How long pause and play take to fade out and in.
+const PAUSE_FADE_MS: u32 = 150;
+/// How long a skip or a seek takes to fade the old sound out and the new in.
+const CUT_FADE_MS: u32 = 50;
+
+impl Fader {
+    fn new(level: f32) -> Fader {
+        Fader { on: AtomicBool::new(true), ms: AtomicU32::new(CUT_FADE_MS), level: AtomicU32::new(level.to_bits()) }
+    }
+
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    /// Fades the sound in or out over `ms`. Fading out, waits until it is
+    /// silent, so what is stopped or cut next makes no click. Nothing pulls
+    /// a paused output, so there it goes silent at once.
+    fn fade(&self, on: bool, ms: u32, paused: bool) {
+        self.ms.store(ms, Ordering::Relaxed);
+        self.on.store(on, Ordering::Relaxed);
+        if on {
+            return;
+        }
+        if paused {
+            self.level.store(0f32.to_bits(), Ordering::Relaxed);
+            return;
+        }
+        // A dead output never gets there: never waited on for long.
+        let until = Instant::now() + Duration::from_millis(ms as u64 + 100);
+        while self.level() > 0.0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Scales a chunk just taken from the mix by the fade, a step a frame.
+    fn shape(&self, chunk: &mut [f32], rate: u32) {
+        let target = if self.on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
+        let mut level = self.level();
+        if level == target {
+            if target == 0.0 {
+                chunk.fill(0.0);
+            }
+            return;
+        }
+        let step = 1000.0 / (rate as f32 * self.ms.load(Ordering::Relaxed).max(1) as f32);
+        for frame in chunk.chunks_mut(2) {
+            level = if target > level { (level + step).min(target) } else { (level - step).max(target) };
+            // Eased, so the ends of the fade are soft too.
+            let gain = level * level * (3.0 - 2.0 * level);
+            for sample in frame {
+                *sample *= gain;
+            }
+        }
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// Milliseconds since the engine first asked, for `Mixer::pulled_ms` and
@@ -483,6 +638,10 @@ struct Handoff {
     chunk: Vec<f32>,
     at: usize,
     ended: bool,
+    /// For `timing`: when the last chunk was taken, and the last minute's
+    /// worst wait, fill and gap.
+    pulled: Option<Instant>,
+    worst: timing::Worst,
 }
 
 impl Handoff {
@@ -494,6 +653,8 @@ impl Handoff {
             chunk: Vec::with_capacity(HANDOFF),
             at: 0,
             ended: false,
+            pulled: None,
+            worst: timing::Worst::default(),
         }
     }
 
@@ -513,7 +674,20 @@ impl Iterator for Handoff {
             self.mixer.pulling.store(true, Ordering::Relaxed);
             let mut chunk = std::mem::take(&mut self.chunk);
             chunk.clear();
-            chunk.extend((&mut *self.lock()).take(HANDOFF));
+            let asked = timing::on().then(Instant::now);
+            {
+                let mut mix = self.lock();
+                let got = asked.map(|_| Instant::now());
+                chunk.extend((&mut *mix).take(HANDOFF));
+                drop(mix);
+                if let (Some(asked), Some(got)) = (asked, got) {
+                    let done = Instant::now();
+                    self.worst.note(self.pulled, asked, got, done);
+                    self.pulled = Some(done);
+                }
+            }
+            self.mixer.equaliser.lock().unwrap_or_else(|e| e.into_inner()).shape(&mut chunk, self.rate);
+            self.mixer.fader.shape(&mut chunk, self.rate);
             self.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
             self.mixer.pulling.store(false, Ordering::Relaxed);
             self.ended = chunk.len() < HANDOFF;
@@ -601,6 +775,11 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Command::Load { input, generation }) => {
+                // A song cut off as it plays fades out, and the next in.
+                let cut = playing.as_ref().is_some_and(|p| !p.out.is_paused() && !p.out.empty());
+                if let Some(p) = playing.as_ref().filter(|_| cut) {
+                    p.mixer.fader.fade(false, CUT_FADE_MS, false);
+                }
                 playing = None;
                 next = None;
                 wanted = 0;
@@ -618,12 +797,12 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 }
                 let (target, rate) = match (&cast, &output) {
                     (Some(pipe), _) => (Target::Cast(pipe), pipe.rate()),
-                    (None, Some(o)) => (Target::Device(&o.handle), o.rate),
+                    (None, Some(o)) => (Target::Device(&o.mixer), o.rate),
                     (None, None) => unreachable!("opened above"),
                 };
                 let opened = open_track(input, rate).and_then(|track| {
                     status.duration_ms.store(length_ms(&track), Ordering::SeqCst);
-                    start(target, rate, track, volume, done_tx.clone())
+                    start(target, rate, track, volume, done_tx.clone(), cut)
                 });
                 match opened {
                     Ok(started) => {
@@ -687,7 +866,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     match open_output() {
                         Ok(opened) => {
                             if let Some(p) = &mut playing {
-                                if let Err(e) = p.move_to(Target::Device(&opened.handle), volume) {
+                                if let Err(e) = p.move_to(Target::Device(&opened.mixer), volume) {
                                     eprintln!("audio output: {e}");
                                 }
                             }
@@ -703,14 +882,16 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 if let Some(p) = &playing {
                     // Paused, nothing pulled; that wasn't a dead output.
                     p.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
+                    p.mixer.fader.fade(true, PAUSE_FADE_MS, false);
                     p.out.play();
                     status.state.store(PLAYING, Ordering::SeqCst);
                 }
             }
             Ok(Command::Pause) => {
                 if let Some(p) = &playing {
-                    p.out.pause();
                     status.state.store(PAUSED, Ordering::SeqCst);
+                    p.mixer.fader.fade(false, PAUSE_FADE_MS, p.out.is_paused());
+                    p.out.pause();
                     // On a phone the output closes while paused. A paused
                     // song still kept its stream running, in silence, and
                     // Bluetooth earbuds go by the stream: they took it as
@@ -739,7 +920,13 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                         let mut mix = p.mixer.mix.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = rodio::Source::try_seek(&mut *mix, to);
                     } else {
+                        let paused = p.out.is_paused();
+                        p.mixer.fader.fade(false, CUT_FADE_MS, paused);
                         p.out.seek(to);
+                        // Paused, it fades in on play.
+                        if !paused {
+                            p.mixer.fader.fade(true, CUT_FADE_MS, false);
+                        }
                     }
                 }
             }
@@ -768,7 +955,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     }
                     if let Some(p) = &mut playing {
                         let moved = match &output {
-                            Some(o) => p.move_to(Target::Device(&o.handle), volume),
+                            Some(o) => p.move_to(Target::Device(&o.mixer), volume),
                             None => Err("no output device".into()),
                         };
                         if let Err(e) = moved {
@@ -809,7 +996,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             Ok(Command::Reopen) if output.is_some() && cast.is_none() => match open_output() {
                 Ok(moved) => {
                     if let Some(p) = &mut playing {
-                        if let Err(e) = p.move_to(Target::Device(&moved.handle), volume) {
+                        if let Err(e) = p.move_to(Target::Device(&moved.mixer), volume) {
                             eprintln!("audio output: {e}");
                         }
                     }
@@ -836,6 +1023,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             }
             match opened {
                 Ok(track) => {
+                    status.prepared_duration_ms.store(length_ms(&track), Ordering::SeqCst);
                     next = Some((token, track));
                     status.prepared.store(token, Ordering::SeqCst);
                 }
@@ -854,7 +1042,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 match open_output() {
                     Ok(moved) => {
                         if let Some(p) = &mut playing {
-                            if let Err(e) = p.move_to(Target::Device(&moved.handle), volume) {
+                            if let Err(e) = p.move_to(Target::Device(&moved.mixer), volume) {
                                 eprintln!("audio output: {e}");
                             }
                         }
@@ -882,7 +1070,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
             revived = Instant::now();
             match open_output() {
                 Ok(moved) => {
-                    match p.move_to(Target::Device(&moved.handle), volume) {
+                    match p.move_to(Target::Device(&moved.mixer), volume) {
                         Ok(()) => eprintln!("audio output: stalled, opened again on {}", moved.name),
                         Err(e) => eprintln!("audio output: {e}"),
                     }
@@ -923,6 +1111,12 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
         status
             .mix_elapsed_ms
             .store(p.monitor.mix_elapsed_ms.load(Ordering::Relaxed), Ordering::SeqCst);
+        status
+            .mix_settled_ms
+            .store(p.monitor.mix_settled_ms.load(Ordering::Relaxed), Ordering::SeqCst);
+        for (shown, made) in status.mix_heard.iter().zip(&p.monitor.mix_heard) {
+            shown.store(made.load(Ordering::Relaxed), Ordering::SeqCst);
+        }
         if p.out.empty() && status.state.load(Ordering::SeqCst) == PLAYING {
             status.state.store(ENDED, Ordering::SeqCst);
         }
@@ -931,24 +1125,39 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
 
 /// Opens a track for the decoder. Blocks until its first bytes arrive.
 fn open_track(input: Input, rate: u32) -> Result<crate::decode::Track, String> {
+    open_track_with(input, rate, RESCUES)
+}
+
+/// `open_track`, going over to another file of the song at most `rescues`
+/// times.
+fn open_track_with(input: Input, rate: u32, rescues: u32) -> Result<crate::decode::Track, String> {
     match input {
         Input::Http {
             url,
             headers,
             cache_as,
         } => {
-            let source = HttpSource::open(url, headers, cache_as);
+            let source = HttpSource::open(url, headers, cache_as.clone());
+            let song = cache_as.clone();
             let shared = source.shared.clone();
+            let stand_in = Arc::new(crate::decode::StandIn::default());
+            if rescues > 0 {
+                *shared.rescue.lock().unwrap() = Some(Rescue {
+                    stand_in: stand_in.clone(),
+                    rate,
+                    cache_as,
+                    reader: source.cancel.as_ref().map(Arc::downgrade).unwrap_or_default(),
+                    after: rescues - 1,
+                });
+            }
             let spare = source.reader();
-            // Opening reads only the head of the file, so playback
-            // starts after the first few kilobytes arrive.
-            shared.opening.store(true, Ordering::SeqCst);
-            let first = crate::decode::Track::open(Box::new(source), rate);
-            shared.opening.store(false, Ordering::SeqCst);
-            // A file with its index at the end cannot open from the
-            // head. Try again the slow way, reading the whole file.
-            first
-                .or_else(|_| crate::decode::Track::open(Box::new(spare), rate))
+            let (listener, spare_listener) = (source.listener(), source.listener());
+            open_streamed(source, spare, rate)
+                .map(|mut track| {
+                    track.stand_by(stand_in);
+                    track.sing_along(VoiceDown::new(song, Box::new(move || open_streamed(listener, spare_listener, 0))));
+                    track
+                })
                 .map_err(|e| {
                     // A failed download looks like a broken file
                     // to the decoder. Report the download error.
@@ -956,14 +1165,103 @@ fn open_track(input: Input, rate: u32) -> Result<crate::decode::Track, String> {
                 })
         }
         Input::File(path) => {
-            let opened = std::fs::File::open(&path)
-                .map_err(|e| format!("Cannot open the saved song: {e}"))
-                .and_then(|file| crate::decode::Track::open(Box::new(file), rate));
+            let opened = open_saved(&path, rate).map(|mut track| {
+                let again = path.clone();
+                track.sing_along(VoiceDown::new(crate::offline::song_of(&path), Box::new(move || open_saved(&again, 0))));
+                track
+            });
             if opened.is_err() {
                 crate::offline::discard_broken(&path);
             }
             opened
         }
+    }
+}
+
+fn open_saved(path: &std::path::Path, rate: u32) -> Result<crate::decode::Track, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Cannot open the saved song: {e}"))?;
+    crate::decode::Track::open(Box::new(file), rate)
+}
+
+/// Opens a song still downloading. A file with its index at the end cannot
+/// open from the head: `spare` tries again the slow way, reading it all.
+fn open_streamed(source: HttpSource, spare: HttpSource, rate: u32) -> Result<crate::decode::Track, String> {
+    open_from_head(source, rate).or_else(|_| crate::decode::Track::open(Box::new(spare), rate))
+}
+
+/// Opens a track from only the head of its file, so playback starts after the
+/// first few kilobytes arrive.
+fn open_from_head(source: HttpSource, rate: u32) -> Result<crate::decode::Track, String> {
+    let opening = source.opening.clone();
+    opening.store(true, Ordering::SeqCst);
+    let track = crate::decode::Track::open(Box::new(source), rate);
+    opening.store(false, Ordering::SeqCst);
+    track
+}
+
+/// What finds a playing song another file, once YouTube has stopped serving
+/// its own partway and no client has that one.
+struct Rescue {
+    stand_in: Arc<crate::decode::StandIn>,
+    rate: u32,
+    cache_as: Option<String>,
+    /// Lets the bytes in hand be read once more, for as long as the song
+    /// plays.
+    reader: std::sync::Weak<Cancel>,
+    /// How many more times the file it finds may itself be replaced.
+    after: u32,
+}
+
+/// Files a song may go over to in one play, so one YouTube won't serve to
+/// anyone ends rather than being opened again and again.
+const RESCUES: u32 = 2;
+
+/// How long before the bytes in hand run out the song goes over, in seconds:
+/// a guess at where that is may be off by a second or two.
+const HAND_OVER_BEFORE: f64 = 5.0;
+
+impl Rescue {
+    /// Opens the song's other file where `shared`'s will be left, lined up
+    /// with it. Blocks: minutes of the song are usually still to play.
+    fn find(&self, shared: &Arc<Shared>) -> Option<crate::decode::Ready> {
+        use rodio::Source;
+        let (stale, _) = shared.link()?;
+        play_status::switching(&stale, Some(25));
+        let fresh = crate::resolver::afresh(&stale)?;
+        play_status::switching(&stale, Some(50));
+        let links = (stale, fresh.url.clone());
+        let input = Input::Http { url: fresh.url, headers: fresh.headers, cache_as: self.cache_as.clone() };
+        let mut new = open_track_with(input, self.rate, self.after).ok()?;
+        play_status::switching(&links.0, Some(75));
+        let cancel = self.reader.upgrade()?;
+        let mut old = open_from_head(HttpSource::over(shared.clone(), cancel), self.rate).ok()?;
+        if !old.same_shape(&new) {
+            return None;
+        }
+        let (have, total) = {
+            let buffer = shared.buffer.lock().unwrap();
+            (buffer.data.len() as f64, buffer.total? as f64)
+        };
+        let length = Some(fresh.duration as f64).filter(|d| *d > 0.0).or(old.total_duration().map(|d| d.as_secs_f64()))?;
+        let runs_out = length * have / total;
+        let from = (runs_out - HAND_OVER_BEFORE).max(runs_out / 2.0);
+        // Two encodings of a song can start a few milliseconds apart, enough
+        // to hear as a click: a fifth of a second of the old one is looked for
+        // in the new, up to `SLIP` either way.
+        const SLIP: f64 = 0.06;
+        let channels = old.channels() as usize;
+        let mono = |track: &mut crate::decode::Track, at: f64, seconds: f64| {
+            track.try_seek(Duration::from_secs_f64(at)).ok()?;
+            let samples: Vec<f32> = track.by_ref().take((seconds * self.rate as f64) as usize * channels).collect();
+            Some(samples.chunks(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect::<Vec<f32>>())
+        };
+        let from = from.max(SLIP);
+        let this = mono(&mut old, from, 0.2)?;
+        let later = mono(&mut new, from - SLIP, 0.2 + 2.0 * SLIP)?;
+        let shift = crate::decode::lines_up(&this, &later).map_or(0.0, |at| at as f64 / self.rate as f64 - SLIP);
+        new.try_seek(Duration::from_secs_f64(from + shift)).ok()?;
+        note(&format!("audio: another file of the song is ready to take over at {from:.1} s, {:.1} ms apart", shift * 1000.0));
+        Some(crate::decode::Ready { track: new, from, shift, links })
     }
 }
 
@@ -975,6 +1273,7 @@ fn start(
     track: crate::decode::Track,
     volume: f32,
     done: Sender<mix::Deck>,
+    fade_in: bool,
 ) -> Result<Playing, String> {
     let (tx, rx) = mpsc::channel();
     let monitor = Arc::new(mix::Monitor::default());
@@ -986,6 +1285,8 @@ fn start(
         // for a dead one.
         pulled_ms: AtomicU64::new(clock_ms()),
         pulling: AtomicBool::new(false),
+        fader: Fader::new(if fade_in { 0.0 } else { 1.0 }),
+        equaliser: Mutex::default(),
     });
     let out = Out::attach(&mixer, rate, target, volume, false)?;
     Ok(Playing {
@@ -998,24 +1299,162 @@ fn start(
     })
 }
 
-// Opens the default output device at its own rate and remembers that
-/// rate, so the decoder can resample to it and rodio never has to.
+/// How much sound the sound card holds ahead on Windows. Asked for
+/// nothing, Windows gives about 10 ms, and any longer hold-up on the thread
+/// that fills it is heard as a stutter: a game loading moves memory around
+/// for tens of milliseconds at a time (43 ms seen as Fortnite opened).
+/// What is heard trails the mixer by this much (`Out::lag`), so lyrics and
+/// a Party allow for it.
+pub const OUTPUT_BUFFER: Duration = Duration::from_millis(if cfg!(windows) { 120 } else { 0 });
+
+/// How long after the mixer's place its sound is heard, in ms, as the
+/// Android output stream measures it: Android's buffers and the output's
+/// own delay (Bluetooth's included, as far as the device reports it). 0
+/// until measured, and on other systems.
+static HEARD_DELAY_MS: AtomicU32 = AtomicU32::new(0);
+
+pub fn heard_delay_ms() -> u32 {
+    HEARD_DELAY_MS.load(Ordering::Relaxed)
+}
+
+/// How often the Android output stream measures its delay.
+#[cfg(target_os = "android")]
+const MEASURE_EVERY: Duration = Duration::from_millis(500);
+
+/// The Android output: Oboe's stream, opened as cpal opens it, filled from
+/// the mixer. Opened here rather than through cpal so it can say how late
+/// its sound is heard (`HEARD_DELAY_MS`): Oboe works that out from the
+/// frame it last played and when, against the frames written since.
+#[cfg(target_os = "android")]
+struct Fill {
+    source: Arc<Mutex<rodio::dynamic_mixer::DynamicMixer<f32>>>,
+    measured: Option<Instant>,
+}
+
+#[cfg(target_os = "android")]
+impl oboe::AudioOutputCallback for Fill {
+    type FrameType = (f32, oboe::Stereo);
+
+    fn on_audio_ready(
+        &mut self,
+        stream: &mut dyn oboe::AudioOutputStreamSafe,
+        frames: &mut [(f32, f32)],
+    ) -> oboe::DataCallbackResult {
+        let mut source = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        for frame in frames.iter_mut() {
+            *frame = (source.next().unwrap_or(0.0), source.next().unwrap_or(0.0));
+        }
+        drop(source);
+        if self.measured.map_or(true, |at| at.elapsed() >= MEASURE_EVERY) {
+            self.measured = Some(Instant::now());
+            if let Ok(ms) = stream.calculate_latency_millis().map(|ms| ms.round()) {
+                if ms > 0.0 {
+                    HEARD_DELAY_MS.store(ms as u32, Ordering::Relaxed);
+                }
+            }
+        }
+        oboe::DataCallbackResult::Continue
+    }
+}
+
+#[cfg(target_os = "android")]
+type Stream = oboe::AudioStreamAsync<oboe::Output, Fill>;
+#[cfg(not(target_os = "android"))]
+type Stream = rodio::cpal::Stream;
+
+#[cfg(target_os = "android")]
 fn open_output() -> Result<Output, String> {
+    use oboe::AudioStream;
     use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let device = rodio::cpal::default_host().default_output_device().ok_or("no output device")?;
+    let name = device.name().unwrap_or_default();
+    let rate = device.default_output_config().map_err(|e| e.to_string())?.sample_rate().0;
+    let (mixer, source) = rodio::dynamic_mixer::mixer::<f32>(2, rate);
+    let mut stream = oboe::AudioStreamBuilder::default()
+        .set_output()
+        .set_f32()
+        .set_stereo()
+        .set_sample_rate(rate as i32)
+        .set_callback(Fill { source: Arc::new(Mutex::new(source)), measured: None })
+        .open_stream()
+        .map_err(|e| e.to_string())?;
+    stream.start().map_err(|e| e.to_string())?;
+    Ok(Output { _stream: stream, mixer, rate, name })
+}
+
+/// Opens the default output device at its own rate and remembers that
+/// rate, so the decoder can resample to it and rodio never has to. The
+/// stream is opened here rather than by rodio, which always asks for the
+/// smallest buffer, so it can hold `OUTPUT_BUFFER`.
+#[cfg(not(target_os = "android"))]
+fn open_output() -> Result<Output, String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use rodio::cpal::{BufferSize, SampleFormat};
     let device = rodio::cpal::default_host()
         .default_output_device()
         .ok_or("no output device")?;
     let name = device.name().unwrap_or_default();
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
-    let rate = config.sample_rate().0;
-    let (stream, handle) =
-        OutputStream::try_from_device_config(&device, config).map_err(|e| e.to_string())?;
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let rate = supported.sample_rate().0;
+    let format = supported.sample_format();
+    let mut config = supported.config();
+    let (mixer, source) = rodio::dynamic_mixer::mixer::<f32>(config.channels, rate);
+    // The mixer's output, handed to whichever stream opens.
+    let source = Arc::new(Mutex::new(source));
+    let open = |config: &rodio::cpal::StreamConfig| -> Result<rodio::cpal::Stream, String> {
+        let stream = match format {
+            SampleFormat::F32 => play_into::<f32>(&device, config, source.clone()),
+            SampleFormat::I16 => play_into::<i16>(&device, config, source.clone()),
+            SampleFormat::I32 => play_into::<i32>(&device, config, source.clone()),
+            SampleFormat::U16 => play_into::<u16>(&device, config, source.clone()),
+            other => return Err(format!("sample format {other} not supported")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(stream)
+    };
+    let stream = if OUTPUT_BUFFER.is_zero() {
+        open(&config)?
+    } else {
+        config.buffer_size = BufferSize::Fixed((rate as u64 * OUTPUT_BUFFER.as_millis() as u64 / 1000) as u32);
+        // A device that won't hold that much plays with what it offers.
+        open(&config).or_else(|_| {
+            config.buffer_size = BufferSize::Default;
+            open(&config)
+        })?
+    };
     Ok(Output {
         _stream: stream,
-        handle,
+        mixer,
         rate,
         name,
     })
+}
+
+/// A stream on `device` filled from the mixer, in the device's sample type.
+#[cfg(not(target_os = "android"))]
+fn play_into<T>(
+    device: &rodio::cpal::Device,
+    config: &rodio::cpal::StreamConfig,
+    source: Arc<Mutex<rodio::dynamic_mixer::DynamicMixer<f32>>>,
+) -> Result<rodio::cpal::Stream, String>
+where
+    T: rodio::cpal::SizedSample + rodio::cpal::FromSample<f32>,
+{
+    use rodio::cpal::traits::DeviceTrait;
+    // Only this stream's callback ever takes the lock.
+    device
+        .build_output_stream::<T, _, _>(
+            config,
+            move |data: &mut [T], _| {
+                let mut source = source.lock().unwrap_or_else(|e| e.into_inner());
+                for d in data.iter_mut() {
+                    *d = T::from_sample(source.next().unwrap_or(0.0));
+                }
+            },
+            |e| eprintln!("audio output: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())
 }
 
 /// Whether the output device closes while paused (see `Command::Pause`):
@@ -1024,8 +1463,8 @@ const CLOSE_WHEN_PAUSED: bool = cfg!(target_os = "android");
 
 /// An open output device.
 struct Output {
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    _stream: Stream,
+    mixer: Arc<DynamicMixerController<f32>>,
     /// The device's own sample rate.
     rate: u32,
     /// Its name, to notice when the system default changes.
@@ -1046,23 +1485,78 @@ struct Buffer {
     total: Option<u64>,
     done: bool,
     error: Option<String>,
+    /// A stretch fetched from the middle of the file for a seek past what
+    /// the download in order has reached, so the song carries on from there
+    /// at once instead of after everything before it has come.
+    ahead: Option<Ahead>,
 }
+
+/// Bytes downloaded from `start` on, for a seek ahead of the download.
+struct Ahead {
+    start: u64,
+    data: Vec<u8>,
+    /// Which seek asked for it: the thread fetching it stops when another
+    /// has, or when the download in order has joined it.
+    id: u64,
+    /// It has reached the end of the file.
+    done: bool,
+}
+
+/// A seek this far past the bytes in hand starts a stretch of its own.
+const AHEAD_GAP: u64 = 256 * 1024;
 
 #[derive(Default)]
 struct Shared {
     buffer: Mutex<Buffer>,
     ready: Condvar,
     cancelled: AtomicBool,
-    /// Set while the decoder opens the track. The source then says it
-    /// cannot seek, so symphonia's MP4 reader stops at the first fragment.
-    /// Otherwise it walks every fragment header in the file before it
-    /// returns, and that waits for the whole download.
-    opening: AtomicBool,
+    /// YouTube stopped serving the file partway and nothing else has it.
+    cut_off: AtomicBool,
+    rescue: Mutex<Option<Rescue>>,
     /// Told the bytes so far and the whole size as the download goes.
     progress: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
     /// A song playing: a dropped connection is waited out and the download
     /// carries on from where it stopped, rather than the song failing.
     patient: bool,
+    /// Set from outside to stop the download, as for a song fetched ahead
+    /// that is no longer next.
+    stop: Option<Arc<AtomicBool>>,
+    /// The link the file comes from, and its headers: the download in
+    /// order and a stretch fetched on a seek both use it, so a fresh link
+    /// either one gets serves the other too.
+    link: Mutex<Option<Link>>,
+    /// Where the reader is in the file, so the download in order waits
+    /// while the song plays from a stretch past it.
+    reading: std::sync::atomic::AtomicU64,
+    /// The last seek that asked for a stretch of its own.
+    ahead_ids: std::sync::atomic::AtomicU64,
+}
+
+type Link = (String, Vec<(String, String)>);
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
+    }
+
+    fn link(&self) -> Option<Link> {
+        self.link.lock().unwrap().clone()
+    }
+
+    /// A link in place of `stale`, which YouTube stopped serving partway.
+    /// Held locked while it is found, so when both fetches are refused only
+    /// one asks; the other is handed what it found.
+    fn relink(&self, stale: &str) -> Option<Link> {
+        let mut link = self.link.lock().unwrap();
+        if link.as_ref().is_some_and(|(url, _)| url != stale) {
+            return link.clone();
+        }
+        play_status::switching(stale, Some(10));
+        let fresh = crate::resolver::relink(stale)?;
+        play_status::switched(stale, &fresh.url);
+        *link = Some((fresh.url, fresh.headers));
+        link.clone()
+    }
 }
 
 /// Stops the download when the last reader of it goes away.
@@ -1079,17 +1573,20 @@ pub fn fetch_all(url: &str, headers: &[(String, String)]) -> Result<Vec<u8>, Str
     fetch_all_with(url, headers, None)
 }
 
-/// `fetch_all`, telling `progress` the bytes so far and the whole size.
-pub fn fetch_all_with(
-    url: &str,
-    headers: &[(String, String)],
-    progress: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
-) -> Result<Vec<u8>, String> {
-    let shared = Shared {
-        progress,
-        ..Shared::default()
-    };
-    download(url, headers, &shared)?;
+/// `fetch_all`, given up (an error) once `stop` is set.
+pub fn fetch_all_until(url: &str, headers: &[(String, String)], stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
+    fetch_whole(url, headers, Shared { stop: Some(stop), ..Shared::default() })
+}
+
+/// Downloads into `shared` to the end. Cut off where no client has the same
+/// file, it starts over with another: half of each would not play.
+fn fetch_whole(url: &str, headers: &[(String, String)], mut shared: Shared) -> Result<Vec<u8>, String> {
+    if let Err(e) = download(url, headers, &shared) {
+        let stale = shared.link().filter(|_| shared.cut_off.load(Ordering::SeqCst));
+        let fresh = stale.and_then(|(stale, _)| crate::resolver::afresh(&stale)).ok_or(e)?;
+        shared = Shared { stop: shared.stop, progress: shared.progress, ..Shared::default() };
+        download(&fresh.url, &fresh.headers, &shared)?;
+    }
     let buffer = shared.buffer.into_inner().unwrap();
     if buffer.data.is_empty() || buffer.total.is_some_and(|t| t != buffer.data.len() as u64) {
         return Err("The download stopped early".into());
@@ -1097,12 +1594,27 @@ pub fn fetch_all_with(
     Ok(buffer.data)
 }
 
+/// `fetch_all`, telling `progress` the bytes so far and the whole size.
+pub fn fetch_all_with(
+    url: &str,
+    headers: &[(String, String)],
+    progress: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
+) -> Result<Vec<u8>, String> {
+    fetch_whole(url, headers, Shared { progress, ..Shared::default() })
+}
+
 /// A `Read + Seek` view over a download that is still running. Reads block
 /// until the bytes they need arrive.
 pub struct HttpSource {
     shared: Arc<Shared>,
     position: u64,
-    _cancel: Arc<Cancel>,
+    /// Set while the decoder opens the track. The source then says it
+    /// cannot seek, so symphonia's MP4 reader stops at the first fragment.
+    /// Otherwise it walks every fragment header in the file before it
+    /// returns, and that waits for the whole download.
+    opening: Arc<AtomicBool>,
+    /// None for a listener, which the download neither waits nor goes on for.
+    cancel: Option<Arc<Cancel>>,
 }
 
 impl HttpSource {
@@ -1112,13 +1624,29 @@ impl HttpSource {
             // gone from the home network (out the door mid song), it fails,
             // and plays on from where it got to as streamed.
             patient: !crate::library_share::is_home(&url),
+            link: Mutex::new(Some((url.clone(), headers.clone()))),
             ..Shared::default()
         });
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("download".into())
             .spawn(move || {
+                // Held until the whole song has gone to the analyzer below.
+                let _streaming = cache_as.as_deref().map(crate::offline::streaming);
                 let result = download(&url, &headers, &worker);
+                let rescue = worker.rescue.lock().unwrap().take();
+                let link = worker.link().map(|(url, _)| url).unwrap_or_default();
+                if let Some(rescue) = rescue.filter(|_| worker.cut_off.load(Ordering::SeqCst) && !worker.cancelled.load(Ordering::SeqCst)) {
+                    rescue.stand_in.coming(link.clone());
+                    let cut_off = worker.clone();
+                    let _ = std::thread::Builder::new().name("stand-in".into()).spawn(move || {
+                        let found = rescue.find(&cut_off);
+                        play_status::switching(&link, None);
+                        rescue.stand_in.arrive(found);
+                    });
+                } else {
+                    play_status::switching(&link, None);
+                }
                 let mut buffer = worker.buffer.lock().unwrap();
                 buffer.done = true;
                 buffer.error = result.err();
@@ -1135,55 +1663,143 @@ impl HttpSource {
                 }
             })
             .expect("cannot start the download thread");
-        HttpSource {
-            _cancel: Arc::new(Cancel(shared.clone())),
-            shared,
-            position: 0,
-        }
+        let cancel = Arc::new(Cancel(shared.clone()));
+        Self::over(shared, cancel)
+    }
+
+    /// A reader over a download, from the start.
+    fn over(shared: Arc<Shared>, cancel: Arc<Cancel>) -> Self {
+        HttpSource { shared, position: 0, opening: Arc::default(), cancel: Some(cancel) }
+    }
+
+    /// A seek to `target`. Past what has come and what a stretch already has
+    /// by more than a little, the file is fetched from there too, so the
+    /// song plays from the seek as soon as that first piece lands, on a slow
+    /// connection too, and not once everything before it has come.
+    fn fetch_from(&self, target: u64) {
+        let id = {
+            let mut buffer = self.shared.buffer.lock().unwrap();
+            let Some(total) = buffer.total else { return };
+            let have = buffer.data.len() as u64;
+            if target >= total || target <= have + AHEAD_GAP {
+                return;
+            }
+            // Covered by the stretch already coming, or about to be.
+            if buffer.ahead.as_ref().is_some_and(|a| target >= a.start && target <= a.start + a.data.len() as u64 + AHEAD_GAP) {
+                return;
+            }
+            let id = self.shared.ahead_ids.fetch_add(1, Ordering::SeqCst) + 1;
+            buffer.ahead = Some(Ahead { start: target, data: Vec::new(), id, done: false });
+            id
+        };
+        self.shared.ready.notify_all();
+        let shared = self.shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("download-ahead".into())
+            .spawn(move || download_ahead(&shared, id, target));
     }
 
     /// A second reader over the same download, from the start.
     fn reader(&self) -> Self {
-        HttpSource {
-            shared: self.shared.clone(),
-            position: 0,
-            _cancel: self._cancel.clone(),
-        }
+        HttpSource { shared: self.shared.clone(), position: 0, opening: Arc::default(), cancel: self.cancel.clone() }
     }
+
+    /// A reader that only follows the download: it fetches nothing itself,
+    /// and what it reads ends once the song has no reader of its own.
+    fn listener(&self) -> Self {
+        HttpSource { cancel: None, ..self.reader() }
+    }
+}
+
+/// A request for `range` of the file at `url`, with its headers.
+fn ranged(http: &ureq::Agent, url: &str, headers: &[(String, String)], range: &str) -> ureq::Request {
+    let mut request = http.get(url).set("Range", range);
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("User-Agent")) {
+        request = request.set("User-Agent", crate::innertube::USER_AGENT);
+    }
+    for (key, value) in headers {
+        request = request.set(key, value);
+    }
+    request
 }
 
 /// Fetches in ranged chunks. YouTube throttles one long request hard but
 /// serves short ranges at full speed.
 fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<(), String> {
     let http = crate::innertube::agent(Duration::from_secs(20));
+    let mut short = 0;
+    shared.link.lock().unwrap().get_or_insert_with(|| (url.to_string(), headers.to_vec()));
+    // A link YouTube stops serving partway (often at its first megabyte) is
+    // swapped for a fresh one, from another client, and the song carries on
+    // from the same byte. A few times at most, so a song YouTube won't play
+    // at all still fails.
+    let mut relinks = 0;
     loop {
-        if shared.cancelled.load(Ordering::SeqCst) {
+        if shared.stopped() {
             return Ok(());
+        }
+        // While the song plays from a stretch fetched for a seek, that
+        // stretch has the connection to itself.
+        {
+            let mut buffer = shared.buffer.lock().unwrap();
+            while buffer
+                .ahead
+                .as_ref()
+                .is_some_and(|a| !a.done && shared.reading.load(Ordering::SeqCst) >= a.start)
+                && !shared.stopped()
+            {
+                buffer = shared.ready.wait_timeout(buffer, Duration::from_millis(250)).unwrap().0;
+            }
         }
         // The bytes are kept in order from the start, so what is there says
         // where to carry on, after a dropped connection too.
         let offset = shared.buffer.lock().unwrap().data.len() as u64;
         let range = format!("bytes={offset}-{}", offset + CHUNK - 1);
-        let mut request = http.get(url).set("Range", &range);
-        if !headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("User-Agent"))
-        {
-            request = request.set("User-Agent", crate::innertube::USER_AGENT);
-        }
-        for (key, value) in headers {
-            request = request.set(key, value);
-        }
-        let response = match request.call() {
+        let Some((url, headers)) = shared.link() else { return Ok(()) };
+        let response = match ranged(&http, &url, &headers, &range).call() {
             Ok(r) => r,
-            Err(ureq::Error::Status(416, _)) => return Ok(()),
+            // Past the end only when what is held reaches the song's length;
+            // short of it the server is wrong, and ending here would end the
+            // song partway through, so it is asked again like an empty answer.
+            Err(ureq::Error::Status(416, _)) => match shared.buffer.lock().unwrap().total {
+                Some(t) if offset < t => {
+                    short += 1;
+                    note(&format!("audio download: an answer was refused as past the end at {offset} of {t} bytes (http 416)"));
+                    if !shared.patient || short > SHORT_TRIES {
+                        return Err(format!("{STREAM_FAILED}: the download stopped at {offset} of {t} bytes"));
+                    }
+                    wait_to_retry(shared);
+                    continue;
+                }
+                _ => return Ok(()),
+            },
             // No connection: a song playing waits for it to come back.
             Err(ureq::Error::Transport(_)) if shared.patient => {
                 wait_to_retry(shared);
                 continue;
             }
-            Err(e) => return Err(stream_error(e)),
+            Err(e) => {
+                let refused = matches!(e, ureq::Error::Status(403, _));
+                let what = match &e {
+                    ureq::Error::Status(403, _) => "refused".to_string(),
+                    ureq::Error::Status(code, _) => format!("answered {code}"),
+                    ureq::Error::Transport(_) => "couldn't be reached".to_string(),
+                };
+                play_status::trouble(&url, &format!("{what} at {}", play_status::megabytes(offset)));
+                let e = stream_error(e);
+                note(&format!("audio download: {e} at {offset} bytes"));
+                if refused && offset > 0 && relinks < RELINKS && !shared.stopped() {
+                    relinks += 1;
+                    if shared.relink(&url).is_some() {
+                        note(&format!("audio download: carrying on from {offset} bytes with a fresh link"));
+                        continue;
+                    }
+                }
+                shared.cut_off.store(refused && offset > 0, Ordering::SeqCst);
+                return Err(e);
+            }
         };
+        let status = response.status();
         let total = response
             .header("Content-Range")
             .and_then(|h| h.rsplit('/').next())
@@ -1198,6 +1814,8 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
         let mut chunk = [0u8; 16 * 1024];
         let mut received = 0u64;
         let mut dropped = false;
+        // The stretch from a seek has been joined: carry on past it.
+        let mut joined = false;
         loop {
             let n = match reader.read(&mut chunk) {
                 Ok(n) => n,
@@ -1209,7 +1827,7 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
                 }
                 Err(e) => return Err(format!("{STREAM_FAILED}: the connection dropped ({})", e.kind())),
             };
-            if n == 0 || shared.cancelled.load(Ordering::SeqCst) {
+            if n == 0 || shared.stopped() {
                 break;
             }
             let mut buffer = shared.buffer.lock().unwrap();
@@ -1221,20 +1839,142 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
             }
             buffer.data.extend_from_slice(&chunk[..n]);
             received += n as u64;
+            // Up to a stretch fetched for a seek: it joins on, and this
+            // answer, which would only repeat it, is dropped.
+            let len = buffer.data.len() as u64;
+            if buffer.ahead.as_ref().is_some_and(|a| len >= a.start) {
+                if let Some(a) = buffer.ahead.take() {
+                    let end = a.start + a.data.len() as u64;
+                    if end > len {
+                        buffer.data.extend_from_slice(&a.data[(len - a.start) as usize..]);
+                    }
+                }
+                joined = true;
+            }
             let (so_far, whole) = (buffer.data.len() as u64, buffer.total);
             drop(buffer);
+            if let Some(whole) = whole {
+                play_status::loaded(&url, so_far, whole);
+            }
             shared.ready.notify_all();
             if let (Some(report), Some(whole)) = (&shared.progress, whole) {
                 report(so_far, whole);
             }
+            if joined {
+                break;
+            }
+        }
+        if joined {
+            continue;
         }
         if dropped {
+            note(&format!("audio download: the connection dropped at {} bytes, asking again", offset + received));
+            play_status::trouble(&url, &format!("dropped at {}", play_status::megabytes(offset + received)));
             wait_to_retry(shared);
             continue;
         }
         let offset = offset + received;
-        if whole_file || received == 0 || total.is_some_and(|t| offset >= t) {
-            return Ok(());
+        match total.or(shared.buffer.lock().unwrap().total) {
+            Some(t) if offset >= t => return Ok(()),
+            // Short of the song with no error: an empty answer, or one cut
+            // off cleanly. Ending here would end the song partway through,
+            // so the rest is asked for again, a few times.
+            Some(t) if received == 0 || whole_file => {
+                short += 1;
+                let how = if received == 0 { "came empty" } else { "ended early" };
+                note(&format!("audio download: an answer {how} at {offset} of {t} bytes (http {status})"));
+                play_status::trouble(&url, &format!("{how} at {}", play_status::megabytes(offset)));
+                if !shared.patient || short > SHORT_TRIES {
+                    return Err(format!("{STREAM_FAILED}: the download stopped at {offset} of {t} bytes"));
+                }
+                wait_to_retry(shared);
+            }
+            Some(_) => short = 0,
+            None if whole_file || received == 0 => return Ok(()),
+            None => {}
+        }
+    }
+}
+
+/// Fetches from `start` on, in ranged pieces, for a seek past the download in
+/// order (see `HttpSource::fetch_from`), until the end of the file, until
+/// another seek has asked for a stretch of its own, or until the download in
+/// order has met it and taken it over.
+fn download_ahead(shared: &Shared, id: u64, start: u64) {
+    let http = crate::innertube::agent(Duration::from_secs(20));
+    // Gives the stretch up: the seek then waits for the download in order,
+    // as it did before.
+    let give_up = || {
+        let mut buffer = shared.buffer.lock().unwrap();
+        if buffer.ahead.as_ref().is_some_and(|a| a.id == id) {
+            buffer.ahead = None;
+        }
+        drop(buffer);
+        shared.ready.notify_all();
+    };
+    let mut at = start;
+    let mut failures = 0;
+    let mut relinks = 0;
+    loop {
+        if shared.stopped() {
+            return;
+        }
+        {
+            let mut buffer = shared.buffer.lock().unwrap();
+            let total = buffer.total.unwrap_or(u64::MAX);
+            let Some(a) = buffer.ahead.as_mut().filter(|a| a.id == id) else { return };
+            if at >= total {
+                a.done = true;
+                drop(buffer);
+                shared.ready.notify_all();
+                return;
+            }
+        }
+        let range = format!("bytes={at}-{}", at + CHUNK - 1);
+        let Some((url, headers)) = shared.link() else { return give_up() };
+        let response = match ranged(&http, &url, &headers, &range).call() {
+            // Only a ranged answer is from where it was asked for.
+            Ok(r) if r.status() == 206 => r,
+            Ok(_) => return give_up(),
+            Err(ureq::Error::Status(403, _)) if relinks < RELINKS && shared.relink(&url).is_some() => {
+                relinks += 1;
+                continue;
+            }
+            Err(_) if failures < 3 => {
+                failures += 1;
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            Err(_) => return give_up(),
+        };
+        let mut reader = response.into_reader();
+        let mut chunk = [0u8; 16 * 1024];
+        let mut got = 0u64;
+        loop {
+            let n = match reader.read(&mut chunk) {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            if n == 0 || shared.stopped() {
+                break;
+            }
+            let mut buffer = shared.buffer.lock().unwrap();
+            // Another seek's, or taken over by the download in order.
+            let Some(a) = buffer.ahead.as_mut().filter(|a| a.id == id) else { return };
+            a.data.extend_from_slice(&chunk[..n]);
+            drop(buffer);
+            got += n as u64;
+            at += n as u64;
+            shared.ready.notify_all();
+        }
+        if got == 0 {
+            failures += 1;
+            if failures > 3 {
+                return give_up();
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        } else {
+            failures = 0;
         }
     }
 }
@@ -1243,7 +1983,7 @@ fn download(url: &str, headers: &[(String, String)], shared: &Shared) -> Result<
 /// short when the song is let go of.
 fn wait_to_retry(shared: &Shared) {
     for _ in 0..8 {
-        if shared.cancelled.load(Ordering::SeqCst) {
+        if shared.stopped() {
             return;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -1252,9 +1992,30 @@ fn wait_to_retry(shared: &Shared) {
 
 impl Read for HttpSource {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let asked = timing::on().then(Instant::now);
         let mut buffer = self.shared.buffer.lock().unwrap();
+        if let Some(asked) = asked {
+            let wait = asked.elapsed();
+            if wait > Duration::from_millis(2) {
+                timing::note(format!("stream lock waited {:.1} ms", wait.as_secs_f64() * 1000.0));
+            }
+        }
+        let started = asked;
+        let mut waited = false;
         loop {
+            // Woken by the download: how long the sound waited for it.
+            if waited {
+                if let Some(started) = started {
+                    timing::note(format!(
+                        "stream ran dry, waited {:.1} ms for the download",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ));
+                }
+            }
             let available = buffer.data.len() as u64;
+            if self.cancel.is_some() {
+                self.shared.reading.store(self.position, Ordering::SeqCst);
+            }
             if self.position < available {
                 let start = self.position as usize;
                 let n = out.len().min(buffer.data.len() - start);
@@ -1262,13 +2023,106 @@ impl Read for HttpSource {
                 self.position += n as u64;
                 return Ok(n);
             }
+            // Past the download in order, in a stretch fetched for a seek.
+            if let Some(a) = buffer.ahead.as_ref().filter(|a| self.position >= a.start && self.position < a.start + a.data.len() as u64) {
+                let start = (self.position - a.start) as usize;
+                let n = out.len().min(a.data.len() - start);
+                out[..n].copy_from_slice(&a.data[start..start + n]);
+                self.position += n as u64;
+                return Ok(n);
+            }
             if let Some(e) = &buffer.error {
                 return Err(io::Error::other(e.clone()));
             }
-            if buffer.done {
+            if buffer.done || buffer.total.is_some_and(|t| self.position >= t) {
                 return Ok(0);
             }
             buffer = self.shared.ready.wait(buffer).unwrap();
+            waited = true;
+        }
+    }
+}
+
+/// A log of how the sound card's thread keeps up, to track down stutter:
+/// every slow or late chunk as it happens, and once a minute the worst
+/// seen. Off, and nearly free, unless TONEARM_AUDIO_LOG names a file.
+mod timing {
+    use std::io::Write;
+    use std::sync::mpsc::{self, Sender};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    static LOG: OnceLock<Option<Sender<String>>> = OnceLock::new();
+
+    fn log() -> Option<&'static Sender<String>> {
+        LOG.get_or_init(|| {
+            let path = std::env::var_os("TONEARM_AUDIO_LOG")?;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+            let (tx, rx) = mpsc::channel::<String>();
+            // Written on a thread of its own: the sound card's never waits on a disk.
+            std::thread::Builder::new()
+                .name("audio-log".into())
+                .spawn(move || {
+                    for line in rx {
+                        let _ = writeln!(file, "{line}");
+                        let _ = file.flush();
+                    }
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+    }
+
+    pub fn on() -> bool {
+        log().is_some()
+    }
+
+    pub fn note(line: String) {
+        if let Some(tx) = log() {
+            let _ = tx.send(format!("{} {line}", chrono::Local::now().format("%H:%M:%S%.3f")));
+        }
+    }
+
+    fn ms(d: Duration) -> f64 {
+        d.as_secs_f64() * 1000.0
+    }
+
+    /// The worst of the last minute, for the minute's summary line.
+    #[derive(Default)]
+    pub struct Worst {
+        since: Option<Instant>,
+        chunks: u32,
+        wait: Duration,
+        fill: Duration,
+        gap: Duration,
+    }
+
+    impl Worst {
+        /// One chunk: asked for after the last ended at `last`, the mixer's
+        /// lock got at `got`, filled by `done`. A wait is the lock held
+        /// elsewhere; a fill is decoding and mixing; a gap is the sound
+        /// card asking late (a chunk is about 5 ms of sound).
+        pub fn note(&mut self, last: Option<Instant>, asked: Instant, got: Instant, done: Instant) {
+            let wait = got - asked;
+            let fill = done - got;
+            // Longer than a second is a pause, not a stall.
+            let gap = last.map(|l| asked - l).filter(|g| *g < Duration::from_secs(1)).unwrap_or_default();
+            if wait > Duration::from_millis(2) || fill > Duration::from_millis(4) || gap > Duration::from_millis(30) {
+                note(format!("slow chunk: lock {:.1} ms, fill {:.1} ms, asked {:.1} ms after the last", ms(wait), ms(fill), ms(gap)));
+            }
+            self.chunks += 1;
+            self.wait = self.wait.max(wait);
+            self.fill = self.fill.max(fill);
+            self.gap = self.gap.max(gap);
+            let since = *self.since.get_or_insert(done);
+            if done - since >= Duration::from_secs(60) {
+                note(format!(
+                    "minute: {} chunks, worst lock {:.1} ms, fill {:.1} ms, gap {:.1} ms",
+                    self.chunks, ms(self.wait), ms(self.fill), ms(self.gap)
+                ));
+                *self = Worst { since: Some(done), ..Worst::default() };
+            }
         }
     }
 }
@@ -1293,13 +2147,16 @@ impl Seek for HttpSource {
             ));
         }
         self.position = target as u64;
+        if self.cancel.is_some() {
+            self.fetch_from(self.position);
+        }
         Ok(self.position)
     }
 }
 
 impl symphonia::core::io::MediaSource for HttpSource {
     fn is_seekable(&self) -> bool {
-        !self.shared.opening.load(Ordering::SeqCst)
+        !self.opening.load(Ordering::SeqCst)
     }
 
     /// Waits for the first response, which carries the full length.
@@ -1390,7 +2247,7 @@ fn engine_casts_and_comes_back() {
     std::thread::sleep(Duration::from_millis(200));
     let back = pos();
     wait("plays here again", &|| pos() > back + 300);
-    assert_eq!(s.lag_ms.load(Ordering::SeqCst), 0);
+    assert_eq!(s.lag_ms.load(Ordering::SeqCst), OUTPUT_BUFFER.as_millis() as u64);
     assert_eq!(s.state.load(Ordering::SeqCst), PLAYING);
     pipe.close();
     audio.stop();
@@ -1466,6 +2323,241 @@ fn engine_plays_seeks_mixes_and_follows() {
     audio.stop();
 }
 
+/// A song's download that gets an empty answer partway, with no error,
+/// asks again rather than ending there, and the song gets every byte.
+#[cfg(test)]
+#[test]
+fn an_empty_answer_partway_is_asked_again() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let data: Vec<u8> = (0..1_700_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let served = data.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut range = (0u64, served.len() as u64 - 1);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    let (a, b) = r.trim().split_once('-').unwrap();
+                    range = (a.parse().unwrap(), b.parse::<u64>().unwrap().min(served.len() as u64 - 1));
+                }
+            }
+            // The third answer has nothing in it, as the phone saw 2 MB in.
+            let body: &[u8] = if n == 2 { &[] } else { &served[range.0 as usize..=range.1 as usize] };
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                range.0, range.1, served.len(), body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    let mut source = HttpSource::open(url, Vec::new(), None);
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
+    assert_eq!(got.len(), data.len());
+    assert!(got == data);
+}
+
+/// A "range not satisfiable" answer partway, from a server that is wrong
+/// about it, is asked again rather than taken for the end of the song.
+#[cfg(test)]
+#[test]
+fn a_refused_range_partway_is_asked_again() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let data: Vec<u8> = (0..1_700_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let served = data.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut range = (0u64, served.len() as u64 - 1);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    let (a, b) = r.trim().split_once('-').unwrap();
+                    range = (a.parse().unwrap(), b.parse::<u64>().unwrap().min(served.len() as u64 - 1));
+                }
+            }
+            // The third answer refuses the range, as if the song ended 1 MiB in.
+            if n == 2 {
+                let head = format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", served.len());
+                let _ = stream.write_all(head.as_bytes());
+                continue;
+            }
+            let body = &served[range.0 as usize..=range.1 as usize];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                range.0, range.1, served.len(), body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    let mut source = HttpSource::open(url, Vec::new(), None);
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
+    assert_eq!(got.len(), data.len(), "the song goes on past the refused answer");
+    assert!(got == data);
+}
+
+/// A song YouTube cuts off partway, with only another quality of it to be
+/// had, plays to its end as if nothing happened: whether the other file is
+/// ready in time or the song has to wait for it.
+#[cfg(test)]
+#[test]
+fn a_song_cut_off_goes_over_to_another_quality_unheard() {
+    use crate::resolver::{Resolver, Stream};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    const RATE: u32 = 44_100;
+    static LOW: &[u8] = include_bytes!("fixtures/sweep-48k.m4a");
+    static HIGH: &[u8] = include_bytes!("fixtures/sweep-96k.m4a");
+    const CUT_AT: usize = 40_000;
+
+    struct Two(String, AtomicU32);
+    impl Resolver for Two {
+        fn resolve(&self, _video_id: &str) -> Result<Stream, String> {
+            let file = if self.1.fetch_add(1, Ordering::SeqCst) == 0 { "low" } else { "high" };
+            Ok(Stream { url: format!("{}/{file}", self.0), duration: 12.0, headers: Vec::new() })
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut file, mut from, mut to) = (HIGH, 0, 0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if line.starts_with("GET /low") {
+                    file = LOW;
+                }
+                if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    let (a, b) = r.trim().split_once('-').unwrap();
+                    (from, to) = (a.parse().unwrap(), b.parse::<usize>().unwrap());
+                }
+            }
+            let served = if file.len() == LOW.len() { CUT_AT } else { file.len() };
+            if from >= served {
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let body = &file[from..(to + 1).min(served)];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                from + body.len() - 1, file.len(), body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+
+    let whole: Vec<f32> = crate::decode::Track::open(Box::new(io::Cursor::new(HIGH)), RATE).unwrap().collect();
+    for in_time in [true, false] {
+        let live = crate::resolver::make_live(Box::new(Two(at.clone(), AtomicU32::new(0))));
+        let low = live.resolve("sweep").unwrap();
+        let mut track = open_track(Input::Http { url: low.url, headers: low.headers, cache_as: None }, RATE).unwrap();
+        for _ in 0..600 {
+            if !in_time || track.stand_in_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!in_time || track.stand_in_ready(), "the other file never came");
+        let heard: Vec<f32> = track.by_ref().collect();
+        assert!(heard.len().abs_diff(whole.len()) < RATE as usize / 5, "{} of {} samples", heard.len(), whole.len());
+        // A twentieth of a second at a time: a gap or a jump in the song
+        // shows as one far more off than the lower quality is.
+        for (n, (heard, whole)) in heard.chunks(4410).zip(whole.chunks(4410)).enumerate().take(230) {
+            let power = |x: &mut dyn Iterator<Item = f32>| x.map(|s| s * s).sum::<f32>();
+            let off = power(&mut heard.iter().zip(whole).map(|(a, b)| a - b));
+            let there = power(&mut whole.iter().copied());
+            assert!(off < there * 0.25, "in time {in_time}: {:.2} s in, {off} off of {there}", n as f32 * 0.05);
+        }
+    }
+}
+
+/// A song is listened to for its voice from what has come of it, without
+/// waiting for the rest, and the listening ends when the song is let go of.
+#[cfg(test)]
+#[test]
+fn a_listener_follows_a_download_and_never_holds_it() {
+    use std::io::Write;
+    static SONG: &[u8] = include_bytes!("fixtures/sweep-96k.m4a");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", server.local_addr().unwrap());
+    let (_stalled, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut stream = server.accept().unwrap().0;
+        let _ = stream.read(&mut [0u8; 4096]);
+        let head = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\n\r\n",
+            SONG.len() - 1, SONG.len(), SONG.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&SONG[..SONG.len() / 2]);
+        let _ = wait.recv();
+    });
+    let source = HttpSource::open(url, Vec::new(), None);
+    let (listener, spare) = (source.listener(), source.listener());
+    let shared = source.shared.clone();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut track = open_streamed(listener, spare, 0).unwrap();
+        tell.send(track.by_ref().take(44_100).count()).unwrap();
+        tell.send(track.count()).unwrap();
+    });
+    assert_eq!(told.recv_timeout(Duration::from_secs(10)), Ok(44_100), "it waited for the rest of the song");
+    assert_eq!(shared.reading.load(Ordering::SeqCst), 0, "the player's place isn't moved");
+    drop(source);
+    assert!(shared.stopped(), "a listener doesn't keep the download going");
+}
+
+#[cfg(test)]
+#[test]
+fn a_seek_while_a_song_is_found_moves_its_start() {
+    let hold = SeekHold::default();
+    assert!(!hold.move_start(5_000), "nothing opening: the engine takes it");
+    hold.open_at(90_000);
+    assert!(hold.move_start(60_000));
+    assert_eq!(hold.apply(0, false), 60_000, "shown there while it loads");
+    assert_eq!(hold.take_start(), Some(60_000));
+    assert!(!hold.move_start(5_000), "open now");
+    hold.open_at(90_000);
+    assert!(hold.move_start(0));
+    assert_eq!(hold.take_start(), None, "back to the top");
+    hold.open_at(90_000);
+    hold.clear();
+    assert!(!hold.move_start(5_000), "another song came on instead");
+}
+
+#[cfg(test)]
+#[test]
+fn a_song_stopping_well_short_of_its_length_ended_early() {
+    assert!(ended_early(64_600, 299_400));
+    assert!(!ended_early(296_000, 299_400), "the last few seconds are its end");
+    assert!(!ended_early(64_600, 0), "with no length known, an end is an end");
+}
+
 /// A song's download cut off partway carries on from where it stopped
 /// once the connection answers again, and the song gets every byte.
 #[cfg(test)]
@@ -1508,4 +2600,26 @@ fn a_dropped_stream_carries_on_where_it_stopped() {
     source.read_to_end(&mut got).unwrap();
     assert_eq!(got.len(), data.len());
     assert!(got == data, "the bytes after the drop follow on from those before it");
+}
+
+#[cfg(test)]
+#[test]
+fn a_fade_out_ends_silent_and_a_fade_in_comes_back() {
+    let fader = Fader::new(1.0);
+    fader.on.store(false, Ordering::Relaxed);
+    // 50 ms at 48 kHz is 2,400 frames: three chunks of 1,024 get there.
+    let mut chunk = vec![1.0f32; 2048];
+    for _ in 0..3 {
+        chunk.fill(1.0);
+        fader.shape(&mut chunk, 48_000);
+    }
+    assert_eq!(fader.level(), 0.0);
+    assert!(chunk[0] > 0.0 && chunk[2047] == 0.0, "silent by the end of the fade");
+    chunk.fill(1.0);
+    fader.shape(&mut chunk, 48_000);
+    assert!(chunk.iter().all(|s| *s == 0.0), "stays silent");
+    fader.on.store(true, Ordering::Relaxed);
+    chunk.fill(1.0);
+    fader.shape(&mut chunk, 48_000);
+    assert!(chunk[0] < 0.01 && chunk[2047] > chunk[0], "comes back gradually");
 }

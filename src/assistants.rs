@@ -17,7 +17,7 @@
 use crate::innertube::model::{Item, Kind};
 use crate::innertube::Client;
 use crate::transition::{self, Preset, Settings};
-use crate::{analysis, library, on_ui, store, App, ToastIcon};
+use crate::{analysis, library, on_ui, store, App, PlayingFrom, ToastIcon};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -31,8 +31,6 @@ use tonearm_core::mix_editor;
 
 /// Where the open Tonearm listens, and the key to it.
 const LINK: &str = "mcp-link";
-/// The setting.
-const ON: &str = "mcp-on";
 /// The longest call taken, in bytes.
 const LONGEST: u64 = 1 << 20;
 /// The page a chat app shows a tool's answer on (MCP Apps), and where in
@@ -58,6 +56,8 @@ const COVER_HOSTS: [&str; 8] = [
 /// The MCP versions spoken, newest first. They don't differ in what is
 /// used here.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// What the assistant is told about Tonearm as it connects.
+const INSTRUCTIONS: &str = "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.";
 /// The most songs one call plays or adds.
 const MOST_SONGS: usize = 500;
 /// The most songs one call puts in order.
@@ -66,8 +66,9 @@ const MOST_ORDERED: usize = 100;
 /// call after a minute.
 const ANALYSIS_WAIT: Duration = Duration::from_secs(40);
 
+/// The account's switch signed in, this computer's own signed out.
 pub fn is_on() -> bool {
-    store::load(ON).is_some_and(|text| text.trim() == "1")
+    tonearm_core::settings::assistants_on()
 }
 
 // ------------------------------------------------------------------ tools
@@ -176,13 +177,16 @@ fn tools() -> Value {
             "filter": names(&transition::FILTER_CHOICES, "A filter sweep. In is the new song, out the old one."),
             "effect": names(&transition::EFFECT_CHOICES, "An effect on the old song as it goes."),
             "loop": names(&transition::LOOP_CHOICES, "Loops the old song's last beats through the mix."),
+            "vocals": names(&transition::VOCAL_CHOICES, "Takes the singing out of a song during the mix. Hand over swaps from the old singer to the new one halfway. Only for songs with Enhanced vocals."),
             "beat_match": { "type": "boolean", "description": "Lines the beats up, changing the new song's speed." },
             "key_lock": { "type": "boolean", "description": "Keeps the new song's pitch as its speed changes." },
             "starts_at": { "type": "number", "minimum": 0, "description": "Where in the old song the mix starts. Lands on the nearest beat; a section's start suits best." },
             "new_song_from": { "type": "number", "minimum": 0, "description": "Where in the new song it comes in. Lands on the nearest beat." },
             "replace": { "type": "boolean", "description": "Needed to change a transition the user made by hand. Only with their say so." },
         })), &["from_id", "to_id"]),
-        tool("preview_transition", "Preview a transition", "Plays the transition between two songs, from a few seconds before it. It stops what is playing; the queue goes on after the two songs.", false, pair(json!({})), &["from_id", "to_id"]),
+        tool("preview_transition", "Preview a transition", "Plays the transition between two songs, from a few seconds before it. It stops what is playing; the queue goes on after the two songs.", false, pair(json!({
+            "auto": { "type": "boolean", "description": "Plays the mix Tonearm makes on its own for the two, whatever is saved for them, which stays as it is." },
+        })), &["from_id", "to_id"]),
         tool("card_player", "Player buttons", "Only for the buttons on Tonearm's card in the chat. Assistants use control and seek.", false, json!({
             "action": { "type": "string", "enum": ["toggle", "next", "previous", "seek", "jump"] },
             "seconds": { "type": "number", "minimum": 0 },
@@ -196,6 +200,7 @@ fn tools() -> Value {
 
 /// Speaks MCP over stdin and stdout until the assistant closes them.
 pub fn serve_stdio() {
+    store::always_read_fresh();
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
@@ -237,7 +242,7 @@ fn answer(line: &str, call: impl Fn(&str, &Value) -> Result<Reply, String>) -> O
                 "protocolVersion": VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]),
                 "capabilities": { "tools": {}, "resources": {} },
                 "serverInfo": { "name": "tonearm", "title": "Tonearm", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Controls Tonearm, the user's music player for YouTube Music. Search first to get ids, then play, queue or add them to a playlist. Tonearm measures each song's tempo and key itself, so for those use now_playing or song_info, not the web; songs in lists have them too once analysed. Show music you recommend with show_songs. To make a mix between two songs, use get_transition, set_transition, then preview_transition.",
+                "instructions": INSTRUCTIONS,
             })
         }
         "ping" => json!({}),
@@ -313,7 +318,7 @@ impl Link {
         store::save(LINK, &json!({ "port": port, "key": key }).to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let tools = Arc::new(Tools { client, seen: Mutex::default() });
+        let tools = shared_tools(&client);
         std::thread::Builder::new()
             .name("assistants".into())
             .spawn(move || {
@@ -325,22 +330,82 @@ impl Link {
                     let (tools, key) = (tools.clone(), key.clone());
                     let _ = std::thread::Builder::new()
                         .name("assistant-call".into())
-                        .spawn(move || take_call(stream, &key, |tool, arguments| {
-                            let text = tools.run(tool, arguments)?;
-                            // Claude keeps an answer's _meta from the card,
-                            // which then asks for what it shows.
-                            let shown = &arguments["shown"];
-                            let card = match shown["tool"].as_str().filter(|_| tool == "card_player") {
-                                Some(asked) => tools.card(asked, &shown["arguments"], shown["text"].as_str().unwrap_or_default()),
-                                None => tools.card(tool, arguments, &text),
-                            };
-                            let card = card.unwrap_or_default();
-                            Ok(Reply { text, card })
-                        }));
+                        .spawn(move || take_call(stream, &key, |tool, arguments| run_call(&tools, tool, arguments, false)));
                 }
             })
             .map_err(|e| e.to_string())?;
         Ok(Link { port, stop })
+    }
+}
+
+/// The one set of tools for the local server and calls through the cloud,
+/// so both know what was listed to the assistant.
+fn shared_tools(client: &Arc<Client>) -> Arc<Tools> {
+    static TOOLS: std::sync::OnceLock<Arc<Tools>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| Arc::new(Tools { client: client.clone(), seen: Mutex::default() })).clone()
+}
+
+/// The tools whose card is the player, which polls: calls through the cloud
+/// go without it (docs/assistants-cloud.md, "Cards").
+const PLAYER_CARDS: [&str; 3] = ["now_playing", "play", "card_player"];
+
+/// Carries out one tool call, from the local server or (`cloud`) the cloud,
+/// and makes its card.
+fn run_call(tools: &Tools, tool: &str, arguments: &Value, cloud: bool) -> Result<Reply, String> {
+    let text = tools.run(tool, arguments)?;
+    // Claude keeps an answer's _meta from the card, which then asks for
+    // what it shows.
+    let shown = &arguments["shown"];
+    let (asked, arguments, said) = match shown["tool"].as_str().filter(|_| tool == "card_player") {
+        Some(asked) => (asked, &shown["arguments"], shown["text"].as_str().unwrap_or_default()),
+        None => (tool, arguments, text.as_str()),
+    };
+    let card = match cloud && PLAYER_CARDS.contains(&asked) {
+        true => None,
+        false => tools.card(asked, arguments, said),
+    };
+    Ok(Reply { text, card: card.unwrap_or_default() })
+}
+
+/// What the cloud server answers protocol messages with: the tools (the
+/// player card left out), the instructions, the MCP versions and where the
+/// card may load covers from. Kept in `server/src/assistant-tools.json`,
+/// which a test keeps the same as this.
+#[cfg(test)]
+fn cloud_description() -> Value {
+    let mut tools = tools();
+    for tool in tools.as_array_mut().into_iter().flatten() {
+        if PLAYER_CARDS[..2].iter().any(|name| tool["name"] == *name) {
+            if let Some(tool) = tool.as_object_mut() {
+                tool.remove("_meta");
+            }
+        }
+    }
+    json!({
+        "tools": tools,
+        "instructions": INSTRUCTIONS,
+        "versions": VERSIONS,
+        "cover_hosts": COVER_HOSTS,
+        "card_page": CARD_PAGE,
+        "card_type": CARD_TYPE,
+        "card_key": CARD,
+    })
+}
+
+impl App {
+    /// A tool call from an AI assistant through the cloud, sent down the
+    /// Tonearm Connect link: carried out off the UI thread, as the tools
+    /// wait on it, then answered on the same link.
+    pub(crate) fn assistant_call_from_cloud(self: &Rc<Self>, id: String, tool: String, arguments: Value) {
+        let tools = shared_tools(&self.client);
+        let _ = std::thread::Builder::new().name("assistant-cloud".into()).spawn(move || {
+            let reply = run_call(&tools, &tool, &arguments, true).map(|r| (r.text, r.card));
+            on_ui(move |app| {
+                if let Some(linked) = app.connect.borrow().as_ref() {
+                    linked.link.assistant_reply(&id, reply);
+                }
+            });
+        });
     }
 }
 
@@ -511,6 +576,14 @@ impl Pair {
             let index = index.ok_or_else(|| format!("No {argument} called {name}."))?;
             settings = mix_editor::pick_choice(settings, part, index)?;
         }
+        if let Some(name) = arguments["vocals"].as_str() {
+            let index = place_of(&transition::VOCAL_CHOICES, name).ok_or_else(|| format!("No vocals called {name}."))?;
+            let mapped = transition::Voices::mapped(&self.ids[0], &self.ids[1]);
+            if !mix_editor::can_lose(transition::VOCAL_CHOICES[index].0, &mapped) {
+                return Err("That needs Enhanced vocals, which these songs don't both have.".into());
+            }
+            settings = mix_editor::pick_choice(settings, mix_editor::CHOICE_VOCALS, index)?;
+        }
         let can = self.unmatched(&settings).is_none();
         if arguments["beat_match"].as_bool().is_some_and(|on| on != settings.beatmatch) {
             settings = mix_editor::toggle_beatmatch(settings, can);
@@ -544,6 +617,7 @@ impl Pair {
             "filter": named(&transition::FILTER_CHOICES, settings.filter),
             "effect": named(&transition::EFFECT_CHOICES, settings.effect),
             "loop": named(&transition::LOOP_CHOICES, settings.looping),
+            "vocals": transition::VOCAL_CHOICES[transition::vocal_choice(settings.vocals)].1,
             "beat_matched": settings.beatmatch && unmatched.is_none(),
             "why_not_beat_matched": unmatched,
             "key_lock": settings.key_lock,
@@ -563,7 +637,7 @@ fn tell_sound(out: &mut Map<String, Value>, bpm: f32, key: Option<u8>, sure: f32
     }
     if let Some(key) = key.filter(|_| sure >= 0.4) {
         out.insert("key".into(), json!(analysis::key_name(key)));
-        out.insert("camelot".into(), json!(crate::mixing::camelot_of(key)));
+        out.insert("camelot".into(), json!(tonearm_core::analysis::camelot(key)));
     }
 }
 
@@ -808,6 +882,9 @@ impl Tools {
         while ids.iter().any(|id| tonearm_core::vocals::sung(id).is_none()) && since.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(250));
         }
+        for id in &ids {
+            tonearm_core::karaoke::singing::find(id);
+        }
         let seconds = ask(|app| app.mix_length())?;
         let voices = transition::Voices::of(&ids[0], &ids[1]);
         Ok(Pair { from, to, ids, out, inn, seconds, voices })
@@ -834,8 +911,8 @@ impl Tools {
                     }
                     match action.as_str() {
                         "toggle" => app.toggle_play(),
-                        "next" => app.next(),
-                        "previous" => app.previous(),
+                        "next" => app.change_by("assistant").next(),
+                        "previous" => app.change_by("assistant").previous(),
                         "seek" => app.seek_to(seconds.unwrap_or_default().max(0.0) as f32),
                         "jump" => {
                             // The next time the song comes up, as the card
@@ -982,13 +1059,14 @@ impl Tools {
                 // play button has it.
                 let mix = flag("mix", false);
                 let from = match ids.as_slice() {
-                    [id] if !is_song_id(id) => self.known(id).as_ref().and_then(crate::history::key_of).unwrap_or_else(|| page_id(id)),
-                    _ => String::new(),
+                    [id] if is_song_id(id) => PlayingFrom::item(first),
+                    [id] => self.known(id).as_ref().map(PlayingFrom::item).unwrap_or_else(|| PlayingFrom::keyed(&page_id(id))),
+                    _ => PlayingFrom::default(),
                 };
                 ask(move |app| {
-                    let mixes = app.mixed_playlists.borrow().contains(&from);
-                    let from = if mix && !mixes { crate::tonearm_connect::CONNECT_MIX_KEY.to_string() } else { from };
-                    app.start_queue(songs, 0, from, false, None);
+                    let mixes = app.mixed_playlists.borrow().contains(&from.key);
+                    let from = if mix && !mixes { from.with_key(crate::tonearm_connect::CONNECT_MIX_KEY) } else { from };
+                    app.change_by("assistant").start_queue(songs, 0, from, false, None);
                 })?;
                 Ok(told)
             }
@@ -1003,7 +1081,8 @@ impl Tools {
                     // The queue mixes from here on, the song playing too,
                     // as if it had been played with mix.
                     if mix && !app.mix_mode() {
-                        *app.playing_from.borrow_mut() = crate::tonearm_connect::CONNECT_MIX_KEY.to_string();
+                        let from = app.playing_from.borrow().clone();
+                        app.keep_playing_from(from.with_key(crate::tonearm_connect::CONNECT_MIX_KEY));
                     }
                     if next {
                         // Each goes right after the song playing, so the last
@@ -1057,8 +1136,8 @@ impl Tools {
                         "pause" if playing => app.toggle_play(),
                         "play" => return Ok("Already playing."),
                         "pause" => return Ok("Already paused."),
-                        "next" => app.next(),
-                        "previous" => app.previous(),
+                        "next" => app.change_by("assistant").next(),
+                        "previous" => app.change_by("assistant").previous(),
                         _ => return Err("The action is play, pause, next or previous."),
                     }
                     Ok("Done.")
@@ -1118,6 +1197,7 @@ impl Tools {
                 let told = format!("Made {title} with {} songs. Its id is {id}.", ids.len());
                 ask(move |app| {
                     app.toast_icon(ToastIcon::Playlist, format!("Made {title}"));
+                    crate::forget_library_page();
                     if app.on_library_page() {
                         app.reload_page();
                     }
@@ -1143,6 +1223,7 @@ impl Tools {
                 ask(move |app| {
                     app.toast_icon(ToastIcon::Playlist, if count == 1 { "Added a song to a playlist".to_string() } else { format!("Added {count} songs to a playlist") });
                     app.sync_soon(&list);
+                    crate::page_keep::changed();
                     if app.is_open(&format!("VL{list}")) {
                         app.reload_page();
                     }
@@ -1153,7 +1234,7 @@ impl Tools {
                 let key = page_id(text("playlist_id").ok_or("No playlist given.")?);
                 let on = arguments["on"].as_bool().ok_or("Say whether it goes on or off.")?;
                 if tonearm_core::dj::is_dj(&key) {
-                    return Err("Tonearm DJ's mixes always mix.".into());
+                    return Err("Tonearm Mixes always mix.".into());
                 }
                 if !key.starts_with("VL") {
                     return Err("Only playlists have mix mode.".into());
@@ -1188,7 +1269,7 @@ impl Tools {
             }
             "get_transition" => {
                 let pair = self.pair(arguments)?;
-                let settings = library::transition(&pair.ids[0], &pair.ids[1]).unwrap_or_else(|| pair.auto());
+                let settings = library::played_mix(&pair.ids[0], &pair.ids[1]).unwrap_or_else(|| pair.auto());
                 Ok(json!({
                     "from": sound_of(&pair.from, &pair.ids[0], &pair.out),
                     "to": sound_of(&pair.to, &pair.ids[1], &pair.inn),
@@ -1213,7 +1294,8 @@ impl Tools {
             "preview_transition" => {
                 let pair = self.pair(arguments)?;
                 let told = format!("Playing the transition from {} into {}.", pair.from.title, pair.to.title);
-                ask(move |app| app.hear_mix(pair.from, pair.to))?;
+                let auto = arguments["auto"].as_bool().unwrap_or(false);
+                ask(move |app| app.hear_mix_as(pair.from, pair.to, auto))?;
                 Ok(told)
             }
             _ => Err("This Tonearm doesn't have that tool. Updating it may help.".into()),
@@ -1315,8 +1397,66 @@ impl App {
     }
 
     pub(crate) fn set_assistants(self: &Rc<Self>, on: bool) {
-        // Saved at once: the assistant's copy reads it with every call.
-        let _ = store::save(ON, if on { "1" } else { "0" });
+        // Saved at once: the assistant's copy reads it with every call. The
+        // account's other devices follow at the next sync.
+        tonearm_core::settings::set_assistants_on(on);
+        self.sync_settings_soon();
+        self.assistants_follow();
+    }
+
+    /// The assistants connected to the account through the cloud, for the
+    /// page's list. None signed out.
+    pub(crate) fn assistants_list(self: &Rc<Self>) {
+        if tonearm_core::account::current().is_none() {
+            self.show_assistants(Vec::new());
+            return;
+        }
+        self.api.run(|| {
+            let list = tonearm_core::account::assistants();
+            on_ui(move |app| match list {
+                Ok(list) => app.show_assistants(list),
+                Err(message) => app.toast_problem(message),
+            });
+        });
+    }
+
+    fn show_assistants(&self, list: Vec<tonearm_core::account::ConnectedAssistant>) {
+        use slint::{ModelRc, VecModel};
+        use tonearm_core::words::ago;
+        *self.assistants_connected.borrow_mut() = list.iter().map(|a| a.id.clone()).collect();
+        let rows: Vec<crate::ConnectedAssistant> = list
+            .into_iter()
+            .map(|a| crate::ConnectedAssistant {
+                name: a.name.into(),
+                about: format!("Connected {} • last used {}", ago(a.created), ago(a.last_used)).into(),
+            })
+            .collect();
+        self.ui.set_assistants_connected(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// Disconnect: the assistant at `index` in the list has to sign in again.
+    pub(crate) fn assistants_disconnect(self: &Rc<Self>, index: usize) {
+        let Some(id) = self.assistants_connected.borrow().get(index).cloned() else { return };
+        self.api.run(move || {
+            let result = tonearm_core::account::disconnect_assistant(&id);
+            on_ui(move |app| {
+                match result {
+                    Ok(()) => app.toast("Disconnected"),
+                    Err(message) => app.toast_problem(message),
+                }
+                app.assistants_list();
+            });
+        });
+    }
+
+    /// The switch changed, here or through a sync: the local connection
+    /// opens or closes to match.
+    pub(crate) fn assistants_follow(self: &Rc<Self>) {
+        let on = is_on();
+        self.ui.set_assistants_on(on);
+        if on == self.assistants.borrow().is_some() {
+            return;
+        }
         self.assistants.borrow_mut().take();
         if on {
             self.assistants_open();
@@ -1324,11 +1464,16 @@ impl App {
     }
 
     /// The page's buttons: 0 adds Tonearm to Claude Desktop, 1 copies Claude
-    /// Code's command, 2 copies the setup other apps take.
+    /// Code's command, 2 copies the setup other apps take, 3 copies the
+    /// cloud connector's address.
     pub(crate) fn assistants_set_up(self: &Rc<Self>, which: i32) {
         self.disk.run(move || {
             let result = match which {
                 0 => add_to_claude_desktop().map(|_| (ToastIcon::Done, "Added to Claude Desktop. Quit Claude and open it again to use it.")),
+                3 => match crate::party::copy_text(&format!("{}/mcp", tonearm_core::account::server())) {
+                    true => Ok((ToastIcon::Link, "Address copied. Add it as a custom connector in Claude.")),
+                    false => Err("Could not copy it".into()),
+                },
                 _ => refresh_copy().and_then(|path| {
                     let text = if which == 1 {
                         format!("claude mcp add --scope user tonearm -- \"{}\" --mcp", path.display())
@@ -1427,6 +1572,35 @@ mod tests {
         assert!(with_tonearm("", path).is_ok());
         assert!(with_tonearm("{ broken", path).is_err());
         assert!(with_tonearm("[]", path).is_err());
+    }
+
+    /// The cloud server answers from `server/src/assistant-tools.json`.
+    /// `TONEARM_WRITE_TOOLS=1 cargo test` writes it afresh after a change.
+    #[test]
+    fn cloud_tool_list_is_current() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("server/src/assistant-tools.json");
+        let now = serde_json::to_string_pretty(&cloud_description()).unwrap() + "\n";
+        if std::env::var("TONEARM_WRITE_TOOLS").is_ok() {
+            std::fs::write(&path, &now).unwrap();
+        }
+        let kept = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(kept == now, "server/src/assistant-tools.json is out of date: run with TONEARM_WRITE_TOOLS=1");
+        // The one difference from the local list: no player card.
+        let cloud = cloud_description();
+        let local = tools();
+        let names = |list: &Value| list.as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>();
+        assert_eq!(names(&cloud["tools"]), names(&local));
+        for (cloud, local) in cloud["tools"].as_array().unwrap().iter().zip(local.as_array().unwrap()) {
+            match cloud["name"].as_str().unwrap() {
+                "now_playing" | "play" => {
+                    assert!(cloud["_meta"].is_null());
+                    let mut local = local.clone();
+                    local.as_object_mut().unwrap().remove("_meta");
+                    assert_eq!(cloud, &local);
+                }
+                _ => assert_eq!(cloud, local),
+            }
+        }
     }
 
     #[test]

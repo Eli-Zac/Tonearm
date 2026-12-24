@@ -389,7 +389,7 @@ impl App {
             .map(|f| {
                 let (picture, has_picture, letter) = face(self, &f.profile, generation);
                 let activity = f.activity.as_ref();
-                let (art, has_art) = match activity.and_then(|a| self.thumb(&a.song.art, 40, Target::Friends { generation })) {
+                let (art, has_art) = match activity.and_then(|a| self.thumb(&a.song.thumb, 40, Target::Friends { generation })) {
                     Some(image) => (image, true),
                     None => (Image::default(), false),
                 };
@@ -401,7 +401,7 @@ impl App {
                     picture,
                     has_picture,
                     song: activity.map(|a| a.song.title.clone()).unwrap_or_default().into(),
-                    artist: activity.map(|a| a.song.artists.join(", ")).unwrap_or_default().into(),
+                    artist: activity.map(|a| a.song.subtitle.clone()).unwrap_or_default().into(),
                     art,
                     has_art,
                     when: activity.map(|a| friends::ago(a, now)).unwrap_or_default().into(),
@@ -449,7 +449,19 @@ impl App {
                     standing: if u.you {
                         4
                     } else {
-                        match u.standing {
+                        // The friends list is newer than the search: a
+                        // request accepted since shows as friends.
+                        let id = &u.profile.account_id;
+                        let standing = if list.friends.iter().any(|f| &f.profile.account_id == id) {
+                            Standing::Friends
+                        } else if list.incoming.iter().any(|p| &p.account_id == id) {
+                            Standing::Received
+                        } else if list.outgoing.iter().any(|p| &p.account_id == id) {
+                            Standing::Sent
+                        } else {
+                            u.standing
+                        };
+                        match standing {
                             Standing::None => 0,
                             Standing::Friends => 1,
                             Standing::Sent => 2,
@@ -626,7 +638,7 @@ impl App {
         let Some(friend) = self.friends.borrow().book.friend(&id).cloned() else { return };
         let Some(user) = friend.lastfm.clone() else { return };
         self.ui.set_friend_lastfm_name(friend.profile.display_name.as_str().into());
-        self.ui.set_friend_lastfm_about(format!("@{} · {} on Last.fm", friend.profile.username, user).into());
+        self.ui.set_friend_lastfm_about(format!("@{} • {} on Last.fm", friend.profile.username, user).into());
         self.ui.set_friend_lastfm_view(LastfmView { busy: true, scrobbles: "".into(), since: "".into(), ..Default::default() });
         self.friends.borrow_mut().lastfm_user = user;
         self.ui.set_friend_lastfm_open(true);
@@ -701,10 +713,11 @@ impl App {
 
     /// A friend's song clicked: it plays here (or where this computer is a remote for).
     pub(crate) fn friends_play(self: &Rc<Self>, account_id: &str) {
-        let item = self.friends.borrow().book.friend(account_id).and_then(|f| f.activity.as_ref()).map(|a| a.song.to_item());
+        let item = self.friends.borrow().book.friend(account_id).and_then(|f| f.activity.as_ref()).map(|a| a.song.clone());
         let Some(item) = item else { return };
-        if !self.connect_play_list(std::slice::from_ref(&item), 0, None, false) {
-            self.set_queue(vec![item], 0);
+        if !self.connect_play_list(std::slice::from_ref(&item), 0, "", None, false, false) {
+            let from = crate::PlayingFrom::item(&item);
+            self.set_queue_from(vec![item], 0, from);
         }
     }
 

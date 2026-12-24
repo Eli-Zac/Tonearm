@@ -230,7 +230,7 @@ export async function pushActivity(env: FriendsEnv, accountId: string): Promise<
 
 /**
  * From an account's ConnectHub when what it plays changed: `now` is the song
- * (video_id, title, artists, art, duration_ms) and whether it plays, or null
+ * (`friendSong` in connect.ts) and whether it plays, or null
  * once nothing plays (the last song is kept, as stopped).
  */
 export async function recordActivity(

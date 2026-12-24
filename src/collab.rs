@@ -161,14 +161,18 @@ impl App {
                 if page.generation == generation {
                     if let Some(Place::Row(row) | Place::Extra(row)) = page.places.get(id) {
                         if let Some(mut data) = page.rows.row_data(*row) {
-                            if index < data.item.faces.row_count() {
-                                data.item.faces.set_row_data(index, image.clone());
+                            // A new list of faces, not a change to the old one: a row
+                            // on screen kept drawing grey circles until scrolled away.
+                            let mut faces: Vec<Image> = data.item.faces.iter().collect();
+                            if let Some(face) = faces.get_mut(index) {
+                                *face = image.clone();
                             }
+                            data.item.faces = ModelRc::new(VecModel::from(faces));
                             if index == 0 {
                                 data.item.added_by = image;
                                 data.item.has_added_by = true;
-                                page.rows.set_row_data(*row, data);
                             }
+                            page.rows.set_row_data(*row, data);
                         }
                     }
                 }
@@ -461,6 +465,7 @@ impl App {
         let Some(vote) = vote else { return };
         let shown = vote.pressed(up);
         self.show_vote(id, &shown);
+        self.forget_open_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.vote(&vote, up);
@@ -527,6 +532,7 @@ impl App {
         self.ui.set_ep_title(header.title.as_str().into());
         self.ui.set_ep_description(header.about.as_str().into());
         self.ui.set_ep_privacy(header.privacy.unwrap_or(0) as i32);
+        self.ui.set_ep_spotify(tonearm_core::spotify::playlist_id_of(&playlist_id).is_some());
         // A collaborative playlist shows its members in place of the
         // owner's name. YouTube sends a voting choice for any playlist of
         // the user's, but voting means something only on a collaborative
@@ -558,7 +564,8 @@ impl App {
         let new_title = (title != start.title).then_some(title.clone());
         let new_description = (description != start.description).then_some(description);
         let privacy = privacy.clamp(0, 2) as u8;
-        let new_privacy = (Some(privacy) != start.privacy).then(|| PRIVACY_STATUS[privacy as usize]);
+        let spotify = tonearm_core::spotify::playlist_id_of(&start.playlist_id).is_some();
+        let new_privacy = (!spotify && Some(privacy) != start.privacy).then(|| PRIVACY_STATUS[privacy as usize]);
         let vote = (vote >= 0).then(|| vote as u8 + 1);
         let new_vote = vote.filter(|v| Some(*v) != start.vote);
         if new_title.is_none() && new_description.is_none() && new_privacy.is_none() && new_vote.is_none() {

@@ -36,7 +36,7 @@ internal fun TonearmAccountPage(core: Core, onToast: (String) -> Unit) {
     var account by remember { mutableStateOf<TonearmAccount?>(core.tonearmAccount()) }
     val signedIn = account
     if (signedIn == null) {
-        SignedOut(core, onToast) { account = it }
+        TonearmSignInCards(core, onToast) { account = it }
     } else {
         SignedIn(core, signedIn, onToast) { account = null }
     }
@@ -79,7 +79,7 @@ private suspend fun <T> attempt(onToast: (String) -> Unit, work: () -> T): T? =
     )
 
 @Composable
-private fun SignedOut(core: Core, onToast: (String) -> Unit, onSignedIn: (TonearmAccount) -> Unit) {
+internal fun TonearmSignInCards(core: Core, onToast: (String) -> Unit, onSignedIn: (TonearmAccount) -> Unit) {
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
@@ -267,11 +267,11 @@ private fun SignedIn(core: Core, account: TonearmAccount, onToast: (String) -> U
                 list.forEach { d ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         LogoTile(Color(0x14FFFFFF)) {
-                            Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, size = 20.sp, filled = true)
+                            Icon(if (d.kind == "computer") Icons.desktop else Icons.mobile, role = IconRole.Control, filled = true)
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Title(if (d.current) "${d.name} (this phone)" else d.name, size = 16.sp, lines = 2)
-                            Dim(listOf(d.model, "Last used ${ago(d.lastSeen)}").filter { it.isNotEmpty() }.joinToString(" · "), 14.sp, lines = 2)
+                            Dim(listOf(d.model, "Last used ${ago(d.lastSeen)}").filter { it.isNotEmpty() }.joinToString(" • "), 14.sp, lines = 2)
                         }
                         if (!d.current) {
                             PillButton("Remove", danger = true) {

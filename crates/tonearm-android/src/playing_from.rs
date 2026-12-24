@@ -1,6 +1,5 @@
-//! Where the queue playing came from, for the line at the top of Now
-//! playing, as Spotify's phone app has it: "PLAYING FROM PLAYLIST" over
-//! the playlist's name, "PLAYING FROM SEARCH" over "\u{201c}sh\u{201d} in Search".
+//! The line at the top of Now playing: where the queue came from, worded by
+//! the core (`tonearm_core::playing_from`).
 //!
 //! The app knows where a play starts (the page, the search, the card), so
 //! it says so just before it plays (`playing_from_next`); the queue taking
@@ -9,10 +8,9 @@
 //! elsewhere) leaves no line, and Now playing says "Now playing". Kept
 //! across restarts with the queue.
 
+use crate::pages::{core_item, Item};
 use crate::Tonearm;
-use tonearm_core::store;
-
-const KEY: &str = "playing-from";
+use tonearm_core::playing_from::PlayingFrom as Line;
 
 /// The line: a small caps heading and the name under it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -21,6 +19,55 @@ pub struct PlayingFrom {
     pub label: String,
     /// "Chill mix", say.
     pub name: String,
+    /// The card or page it came from, without "VL". Empty for a search's or
+    /// a song's radio.
+    #[uniffi(default = "")]
+    pub key: String,
+}
+
+/// None for a line with no name.
+fn shown(line: Line) -> Option<PlayingFrom> {
+    let key = line.key.strip_prefix("VL").unwrap_or(&line.key).to_string();
+    (!line.name.is_empty()).then_some(PlayingFrom { label: line.label, name: line.name, key })
+}
+
+fn line(from: PlayingFrom) -> Line {
+    Line { label: from.label, name: from.name, key: from.key }
+}
+
+#[uniffi::export]
+pub fn playing_from_page(id: String, title: String) -> Option<PlayingFrom> {
+    shown(Line::page(&id, &title))
+}
+
+#[uniffi::export]
+pub fn playing_from_item(item: Item) -> Option<PlayingFrom> {
+    shown(Line::item(&core_item(&item)))
+}
+
+#[uniffi::export]
+pub fn playing_from_radio(name: String) -> Option<PlayingFrom> {
+    shown(Line::radio(&name))
+}
+
+#[uniffi::export]
+pub fn playing_from_artist(item: Item, id: String, shuffle: bool) -> Option<PlayingFrom> {
+    shown(Line::artist(&core_item(&item), &id, shuffle))
+}
+
+#[uniffi::export]
+pub fn playing_from_search(words: String) -> Option<PlayingFrom> {
+    shown(Line::search(&words))
+}
+
+#[uniffi::export]
+pub fn playing_from_home() -> Option<PlayingFrom> {
+    shown(Line::home())
+}
+
+#[uniffi::export]
+pub fn playing_from_library() -> Option<PlayingFrom> {
+    shown(Line::library())
 }
 
 #[uniffi::export]
@@ -38,17 +85,10 @@ impl Tonearm {
         if self.remote_view().is_some() {
             return None;
         }
-        let mut from = self.from.lock().unwrap().clone()?;
-        // Past the list's end, on the radio added after it (issue #7):
-        // "BASED ON PLAYLIST" over the list's name.
+        let from = line(self.from.lock().unwrap().clone()?);
         let current = self.queue.lock().unwrap().current().map(|s| s.video_id.clone());
-        if current.is_some_and(|id| self.topped.lock().unwrap().contains(&id)) {
-            from.label = match from.label.strip_prefix("PLAYING FROM") {
-                Some(rest) => format!("BASED ON{rest}"),
-                None => format!("BASED ON {}", from.label),
-            };
-        }
-        Some(from)
+        let past = current.is_some_and(|id| self.topped.lock().unwrap().contains(&id));
+        shown(if past { from.based_on() } else { from })
     }
 }
 
@@ -69,22 +109,15 @@ impl Tonearm {
         }
     }
 
-    fn keep_playing_from(&self, from: Option<PlayingFrom>) {
+    pub(crate) fn keep_playing_from(&self, from: Option<PlayingFrom>) {
         // A new list: nothing of it came from a radio yet.
         self.topped.lock().unwrap().clear();
-        let saved = from.as_ref().map(|f| serde_json::json!({ "label": f.label, "name": f.name }).to_string());
+        from.clone().map(line).unwrap_or_default().save();
         *self.from.lock().unwrap() = from;
-        let _ = match saved {
-            Some(json) => store::save(KEY, &json),
-            None => store::save(KEY, ""),
-        };
     }
+}
 
-    /// The line saved with the queue last time.
-    pub(crate) fn load_playing_from(&self) {
-        let Some(json) = store::load(KEY).filter(|s| !s.is_empty()) else { return };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return };
-        let (Some(label), Some(name)) = (v["label"].as_str(), v["name"].as_str()) else { return };
-        *self.from.lock().unwrap() = Some(PlayingFrom { label: label.into(), name: name.into() });
-    }
+/// The line saved with the queue last time.
+pub(crate) fn saved() -> Option<PlayingFrom> {
+    shown(Line::load())
 }

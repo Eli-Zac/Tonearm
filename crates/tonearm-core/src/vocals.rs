@@ -4,8 +4,9 @@
 //!
 //! Learned from every lyrics fetch (`lyrics::fetch`), and asked for ahead
 //! for the songs of the next mix (`prefetch`), which plans it again once
-//! they come. Kept in memory for the run of the app; a song without synced
-//! lyrics is just not known, and mixes as before.
+//! they come. Kept on disk too, so a pair mixes the same on the next run
+//! before its lyrics are fetched again; a song without synced lyrics is
+//! just not known, and mixes as before.
 
 use crate::innertube::Client;
 use crate::lyrics::{self, Lyrics};
@@ -18,6 +19,8 @@ pub type Sung = Arc<Vec<(f64, f64)>>;
 static SUNG: Mutex<Option<HashMap<String, Sung>>> = Mutex::new(None);
 /// Songs whose lyrics were asked for ahead, so they are asked for once.
 static ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Songs looked for among those kept on disk.
+static LOOKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 /// A line whose end the source doesn't give is taken to last this long, or
 /// until the next line, whichever comes first.
@@ -56,18 +59,33 @@ pub fn spans(lyrics: &Lyrics) -> Option<Vec<(f64, f64)>> {
 /// known makes kept mix plans stale, so they are planned again with it.
 pub fn learn(video_id: &str, lyrics: &Lyrics) {
     let Some(spans) = spans(lyrics) else { return };
-    let new = {
-        let mut sung = SUNG.lock().unwrap();
-        sung.get_or_insert_with(HashMap::new).insert(video_id.to_string(), Arc::new(spans)).is_none()
+    // Kept on disk to the millisecond or so.
+    let same = |known: &[(f64, f64)]| {
+        known.len() == spans.len() && known.iter().zip(&spans).all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01)
     };
-    if new {
-        crate::next_song::replan();
+    let new = sung(video_id).is_none_or(|known| !same(&known));
+    if !new {
+        return;
     }
+    crate::library::save_sung(video_id, &spans);
+    SUNG.lock().unwrap().get_or_insert_with(HashMap::new).insert(video_id.to_string(), Arc::new(spans));
+    crate::next_song::replan();
 }
 
-/// When someone sings in `video_id`, if its synced lyrics are known.
+/// When someone sings in `video_id`, if its synced lyrics are known, now
+/// or on an earlier run: so a pair mixes the same however soon its lyrics
+/// come.
 pub fn sung(video_id: &str) -> Option<Sung> {
-    SUNG.lock().unwrap().as_ref()?.get(video_id).cloned()
+    if let Some(known) = SUNG.lock().unwrap().as_ref().and_then(|s| s.get(video_id).cloned()) {
+        return Some(known);
+    }
+    // Looked for on disk once a run.
+    if !LOOKED.lock().unwrap().get_or_insert_with(HashSet::new).insert(video_id.to_string()) {
+        return None;
+    }
+    let kept = Arc::new(crate::library::sung(video_id)?);
+    SUNG.lock().unwrap().get_or_insert_with(HashMap::new).insert(video_id.to_string(), kept.clone());
+    Some(kept)
 }
 
 /// Seconds of singing from `from` to `to`.

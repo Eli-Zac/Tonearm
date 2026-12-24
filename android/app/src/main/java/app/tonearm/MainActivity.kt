@@ -2,12 +2,9 @@ package app.tonearm
 
 import android.content.ComponentName
 import android.graphics.Color as AndroidColor
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -68,7 +65,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val core = (application as TonearmApp).core
+        val core = tonearmCore
+        // Only a screen the user opened picks up what played elsewhere.
+        if (savedInstanceState == null) core.checkPlayedElsewhere()
         Connection.start(applicationContext)
         // Light status bar icons on the dark background.
         enableEdgeToEdge(
@@ -81,8 +80,23 @@ class MainActivity : ComponentActivity() {
         FriendsAlerts.start(this, core)
         setContent {
             TonearmTheme {
+                // The setup screen stands in for the app while a step is due,
+                // and comes back after signing out (docs/onboarding.md).
+                var ready by remember { mutableStateOf(core.onboardingSteps().isEmpty()) }
+                LaunchedEffect(ready) {
+                    while (ready) {
+                        kotlinx.coroutines.delay(2000)
+                        if (core.onboardingSteps().any { it.toInt() <= 2 }) ready = false
+                    }
+                }
+                if (!ready) {
+                    OnboardingScreen(core) { ready = true }
+                    return@TonearmTheme
+                }
                 androidx.compose.foundation.layout.Box {
-                    App(core, controller)
+                    App(core, controller) {
+                        if (!LocalNetwork.allowed) localNetwork.launch(LocalNetwork.PERMISSION)
+                    }
                     // A music video over the whole screen, above everything.
                     VideoFullscreenLayer(core, controller)
                 }
@@ -100,16 +114,36 @@ class MainActivity : ComponentActivity() {
      *  message): the join sheet asks where to listen, and joins on Join. */
     private fun joinParty(intent: android.content.Intent?) {
         if (intent == null) return
+        voiceAsked(intent)?.let { asked ->
+            intent.action = null
+            val core = tonearmCore
+            lifecycleScope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val pick = core.voicePick(asked)
+                        if (pick.songs.isEmpty()) {
+                            core.resume()
+                        } else {
+                            core.playingFromNext(pick.from)
+                            core.setQueue(pick.songs, 0u)
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.widget.Toast.makeText(this@MainActivity, e.message ?: "Nothing to play", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
         if (intent.getBooleanExtra("preview_update", false)) {
             intent.removeExtra("preview_update")
-            Updater.preview((application as TonearmApp).core, applicationContext)
+            Updater.preview(tonearmCore, applicationContext)
             return
         }
         // For testing the shared analyses on the server: forgets this
         // phone's own (`--ez forget_analyses true`).
         if (intent.getBooleanExtra("forget_analyses", false)) {
             intent.removeExtra("forget_analyses")
-            val gone = (application as TonearmApp).core.forgetAnalyses()
+            val gone = tonearmCore.forgetAnalyses()
             android.widget.Toast.makeText(this, "Forgot $gone song analyses", android.widget.Toast.LENGTH_LONG).show()
             return
         }
@@ -126,7 +160,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val link = intent.data?.toString() ?: return
-        val core = (application as TonearmApp).core
+        val core = tonearmCore
         // A shared transition: plays its two songs, mixed as shared.
         core.transitionIdFrom(link)?.let { id ->
             intent.data = null
@@ -153,23 +187,22 @@ class MainActivity : ComponentActivity() {
     /** Looks for Cast devices while the app is on screen. */
     private var finder: CastFinder? = null
 
-    /** Android 17 apps need the user's say to reach devices on the
-     *  network, which Cast discovery does. The finder starts once it is
-     *  answered, or at once where nothing is asked. */
     private val localNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        finder?.start()
+        LocalNetwork.refresh(this)
+        findDevices()
+    }
+
+    /** Only when allowed: Android 17 answers a search without it with a
+     *  list of devices of its own over the app. */
+    private fun findDevices() {
+        if (LocalNetwork.allowed) finder?.start()
     }
 
     override fun onStart() {
         super.onStart()
         AppVisible.on = true
-        if (Build.VERSION.SDK_INT >= 37 &&
-            ContextCompat.checkSelfPermission(this, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
-        ) {
-            localNetwork.launch(LOCAL_NETWORK)
-        } else {
-            finder?.start()
-        }
+        LocalNetwork.refresh(this)
+        findDevices()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         controllerFuture = future
@@ -194,8 +227,6 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
-private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
 /** What the screen shows of the player, kept up to date from the session. */
 class NowPlaying(
@@ -303,7 +334,12 @@ fun MiniPlayer(
     now: NowPlaying,
     controller: MediaController,
     cast: uniffi.tonearm_android.CastState?,
+    connect: uniffi.tonearm_android.ConnectView?,
     onDevices: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** Add to playlist; [saved] while the song is liked or just saved. */
+    saved: Boolean = false,
+    onSave: () -> Unit = {},
     onOpen: () -> Unit,
 ) {
     val output = rememberOutputDevice()
@@ -342,7 +378,7 @@ fun MiniPlayer(
     // out the songs already played, and a Tonearm Connect remote's queue
     // starts at the song playing, so the one before comes from the core
     // (from the device that plays, for a remote).
-    val core = (LocalContext.current.applicationContext as TonearmApp).core
+    val core = LocalContext.current.tonearmCore
     val before = remember(now.id, now.queueVersion) { runCatching { core.songBefore() }.getOrNull() }
     val previous = if (before != null) now.index - 1 else null
     fun songAt(index: Int?): uniffi.tonearm_android.Song? = when {
@@ -383,8 +419,7 @@ fun MiniPlayer(
 
     val line = miniLine(now, cast, output, car)
     Column(
-        Modifier
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+        modifier
             .fillMaxWidth()
             .clip(Tonearm.tileShape)
             .background(Tonearm.island)
@@ -488,9 +523,18 @@ fun MiniPlayer(
                 contentAlignment = Alignment.Center,
             ) {
                 val away = now.connect || (cast != null && (cast.active >= 0 || cast.connecting))
-                CastMark(if (away) Tonearm.accent else Tonearm.text)
+                // A little larger than the play button beside it, as Spotify's pair.
+                DeviceIcon(DeviceKind.playing(cast, connect, output), if (away) IconTone.On else IconTone.Strong)
             }
-            IconButton(if (now.playing) Icons.pause else Icons.play, size = 26) {
+            // Add to playlist, as tall as the device icon, as Spotify's.
+            Box(
+                Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onSave),
+                contentAlignment = Alignment.Center,
+            ) {
+                SaveCircle(saved)
+            }
+            // As tall as Spotify's play button.
+            IconButton(if (now.playing) Icons.pause else Icons.play) {
                 if (now.playing) controller.pause() else controller.play()
             }
         }
@@ -582,7 +626,7 @@ private fun miniLine(
         casting != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CastMark(Tonearm.accent, Modifier.size(12.dp))
+                    DeviceIcon(DeviceKind.of(casting.kind), IconTone.On, IconRole.Mark, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText((if (cast.connecting) "Connecting to " else "") + casting.name)
                 }
@@ -594,7 +638,7 @@ private fun miniLine(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Image(
                         painterResource(R.drawable.ic_android_auto),
-                        null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
+                        null, Modifier.size(13.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
                     )
                     Spacer(Modifier.width(6.dp))
                     DeviceText(car)
@@ -604,10 +648,7 @@ private fun miniLine(
         output != null -> {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painterResource(if (output.bluetooth) R.drawable.ic_bluetooth else R.drawable.ic_headphones),
-                        null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(Tonearm.accent),
-                    )
+                    DeviceIcon(DeviceKind.HEADPHONES, IconTone.On, IconRole.Mark, weight = 2f)
                     Spacer(Modifier.width(6.dp))
                     DeviceText(output.name)
                 }
@@ -636,11 +677,11 @@ fun PlayerLine(now: NowPlaying) {
 }
 
 @Composable
-fun IconButton(glyph: String, size: Int = 22, onClick: () -> Unit) {
+fun IconButton(glyph: String, role: IconRole = IconRole.Control, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        Modifier.size((size * 1.5f).coerceAtLeast(44f).dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
+        Modifier.size((role.size * 1.5f).coerceAtLeast(44.dp)).clip(Tonearm.iconShape).clickable(enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, size = size.sp, filled = true)
+        Icon(glyph, role = role, tone = if (enabled) IconTone.Strong else IconTone.Off, filled = true)
     }
 }

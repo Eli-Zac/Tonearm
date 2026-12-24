@@ -49,8 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -64,8 +63,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Account
 import uniffi.tonearm_android.Choices
+import uniffi.tonearm_android.ConnectedAssistant
 import uniffi.tonearm_android.Connections
 import uniffi.tonearm_android.Tonearm as Core
+import uniffi.tonearm_android.equaliserView
+import uniffi.tonearm_android.waitingLine
+import uniffi.tonearm_android.waitingPlays
 
 // The desktop's settings pages (settings-page in ui/app.slint): the same
 // sections, wording and cards. Keep the two alike.
@@ -88,6 +91,7 @@ object Prefs {
                 withContext(Dispatchers.Main) {
                     changed()
                     MixSaves.afterSync(keys)
+                    if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
             }
         }
@@ -112,9 +116,15 @@ object SettingsPages {
     const val lastfm = "tonearm:settings/lastfm"
     const val discord = "tonearm:settings/discord"
     const val playback = "tonearm:settings/playback"
+    const val soundSync = "tonearm:settings/sound-sync"
+    const val equaliser = "tonearm:settings/equaliser"
     const val customization = "tonearm:settings/customization"
     const val storage = "tonearm:settings/storage"
+    const val waiting = "tonearm:settings/waiting"
     const val stealth = "tonearm:settings/stealth"
+    const val assistants = "tonearm:settings/assistants"
+    const val developer = "tonearm:settings/developer"
+    const val statusLine = "tonearm:settings/status-line"
     const val signIn = "tonearm:settings/sign-in"
     const val spotifySignIn = "tonearm:settings/spotify-sign-in"
 
@@ -157,9 +167,15 @@ fun SettingsScreen(
                 SettingsPages.lastfm -> "Last.fm"
                 SettingsPages.discord -> "Discord"
                 SettingsPages.playback -> "Playback"
+                SettingsPages.soundSync -> "Sound sync"
+                SettingsPages.equaliser -> "Equaliser"
                 SettingsPages.customization -> "Customization"
                 SettingsPages.storage -> "Storage and history"
+                SettingsPages.waiting -> "Waiting to send"
                 SettingsPages.stealth -> "Stealth mode"
+                SettingsPages.assistants -> "AI assistants"
+                SettingsPages.developer -> "Developer options"
+                SettingsPages.statusLine -> "Status line"
                 else -> "Settings"
             },
             onBack = onBack,
@@ -171,10 +187,16 @@ fun SettingsScreen(
                 SettingsPages.spotify -> ConnectionsPage(core, onOpen, spotify = true)
                 SettingsPages.lastfm -> ConnectionsPage(core, onOpen, spotify = false)
                 SettingsPages.discord -> DiscordPage(core)
-                SettingsPages.playback -> PlaybackPage(core)
+                SettingsPages.playback -> PlaybackPage(core, onOpen)
+                SettingsPages.soundSync -> SoundSyncPage()
+                SettingsPages.equaliser -> EqualiserPage()
                 SettingsPages.customization -> CustomizationPage(core)
-                SettingsPages.storage -> StoragePage(core, onToast)
+                SettingsPages.storage -> StoragePage(core, onOpen, onToast)
+                SettingsPages.waiting -> WaitingPage(core, onToast)
                 SettingsPages.stealth -> StealthPage(core, onToast)
+                SettingsPages.assistants -> AssistantsPage(core, onToast)
+                SettingsPages.developer -> DeveloperPage(onOpen)
+                SettingsPages.statusLine -> StatusLinePage(core)
                 else -> RootPage(core, onOpen)
             }
         }
@@ -244,7 +266,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable
                     Modifier.offset(x = (-8).dp).size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.back, size = 20.sp)
+                    Icon(Icons.back, role = IconRole.Nav)
                 }
                 // One line always: a title too long for it shrinks (to 20sp at
                 // most) rather than wrapping, then ends in an ellipsis.
@@ -274,7 +296,7 @@ fun BackButton(onBack: () -> Unit) {
             .background(Color(0x9908080A)).clickable(onClick = onBack),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.back, size = 20.sp)
+        Icon(Icons.back, role = IconRole.Nav)
     }
 }
 
@@ -322,6 +344,63 @@ private fun AccountsPage(core: Core, onOpen: (String) -> Unit) {
         logo = R.drawable.logo_discord,
         brand = brandDiscord,
     ) { onOpen(SettingsPages.discord) }
+    // The account's switch: only signed in, as the phone has no local server.
+    if (tonearm != null) {
+        SubpageRow(
+            title = "AI assistants",
+            subtitle = if (core.assistantsOn()) "On" else "Off",
+            icon = Icons.sparkle,
+        ) { onOpen(SettingsPages.assistants) }
+    }
+}
+
+/** AI assistants (docs/assistants-cloud.md): the account's one switch. With
+ *  no Windows computer online, an assistant uses this phone's basic controls. */
+@Composable
+private fun AssistantsPage(core: Core, onToast: (String) -> Unit) {
+    var on by remember { mutableStateOf(core.assistantsOn()) }
+    val scope = rememberCoroutineScope()
+    var refresh by remember { mutableIntStateOf(0) }
+    // Run off the main thread; a failure shows as a toast and gives null.
+    suspend fun <T> account(work: () -> T): T? =
+        withContext(Dispatchers.IO) { runCatching(work) }.onFailure { onToast(it.message ?: "Something went wrong") }.getOrNull()
+    val connected by produceState<List<ConnectedAssistant>?>(null, refresh) {
+        value = account { core.connectedAssistants() }
+    }
+    Card {
+        SwitchSetting(
+            "Let AI assistants control Tonearm",
+            on,
+            Modifier.padding(20.dp),
+            subtitle = "Ask Claude, or another assistant that supports MCP, to play music, change your queue, make a playlist or mix two songs together. For all your devices on your Tonearm account. With only this phone online, it can play, pause, skip and queue songs. Set an assistant up from Tonearm on a Windows computer.",
+        ) {
+            on = it
+            core.setAssistantsOn(it)
+            Prefs.syncSoon(core, wait = 0)
+        }
+    }
+    val list = connected
+    if (!list.isNullOrEmpty()) {
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Title("Connected assistants", size = 16.sp)
+                list.forEach { a ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Title(a.name, size = 16.sp, lines = 2)
+                            Dim(a.about, 14.sp, lines = 2)
+                        }
+                        PillButton("Disconnect", danger = true) {
+                            scope.launch {
+                                if (account { core.disconnectAssistant(a.id) } != null) onToast("Disconnected")
+                                refresh++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -341,39 +420,52 @@ private fun RootPage(core: Core, onOpen: (String) -> Unit) {
     SettingsPageRow(title = "Stealth mode", logo = R.drawable.ic_stealth) {
         onOpen(SettingsPages.stealth)
     }
+    SettingsPageRow(title = "Developer options", icon = Icons.code) {
+        onOpen(SettingsPages.developer)
+    }
     val context = LocalContext.current
     val version = remember { Updater.current(context) }
     Card {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Title("Tonearm $version", size = 16.sp)
-            val state = Updater.state
-            val found = Updater.available
-            val busy = state.busy
-            Dim(updateStatus(), 14.sp, lines = 4)
-            // Room for the bar always, so the buttons never move.
-            UpdateBar(Modifier.padding(vertical = 6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                when {
-                    busy -> PillButton(
-                        when (state) {
-                            Updater.State.Checking -> "Checking…"
-                            Updater.State.Installing -> "Installing…"
-                            else -> "Downloading…"
-                        },
-                    ) {}
-                    found != null -> {
-                        PillButton(if (state is Updater.State.Failed) "Try again" else "Update to $found", primary = true) {
-                            Updater.start(core, context)
-                        }
-                        if (Updater.notes.isNotBlank()) {
-                            Spacer(Modifier.width(10.dp))
-                            PillButton("What's new") { Updater.prompt = true }
-                        }
-                    }
-                    else -> PillButton("Check for updates") {
-                        Prefs.scope.launch { Updater.check(core, context, quiet = false) }
-                    }
+            if (BuildConfig.SELF_UPDATES) Updates(core, context)
+            else Dim("Updates come from Google Play.", 14.sp)
+            PillButton("Report a problem", modifier = Modifier.padding(top = 4.dp)) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uniffi.tonearm_android.reportLink(version)))) }
+            }
+        }
+    }
+}
+
+/** The version card's updates: how the last check went, and what to do next. */
+@Composable
+private fun Updates(core: Core, context: android.content.Context) {
+    val state = Updater.state
+    val found = Updater.available
+    val busy = state.busy
+    Dim(updateStatus(), 14.sp, lines = 4)
+    // Room for the bar always, so the buttons never move.
+    UpdateBar(Modifier.padding(vertical = 6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        when {
+            busy -> PillButton(
+                when (state) {
+                    Updater.State.Checking -> "Checking…"
+                    Updater.State.Installing -> "Installing…"
+                    else -> "Downloading…"
+                },
+            ) {}
+            found != null -> {
+                PillButton(if (state is Updater.State.Failed) "Try again" else "Update to $found", primary = true) {
+                    Updater.start(core, context)
                 }
+                if (Updater.notes.isNotBlank()) {
+                    Spacer(Modifier.width(10.dp))
+                    PillButton("What's new") { Updater.prompt = true }
+                }
+            }
+            else -> PillButton("Check for updates") {
+                Prefs.scope.launch { Updater.check(core, context, quiet = false) }
             }
         }
     }
@@ -397,7 +489,7 @@ internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.
         account is AccountState.Loading -> Bone(Modifier.size(size), shape)
         a != null && a.photo.isNotEmpty() -> Art(a.photo, size, shape)
         else -> Box(Modifier.size(size).clip(shape).background(Color(0x14FFFFFF)), contentAlignment = Alignment.Center) {
-            Icon(Icons.artist, size = (size.value * 0.43f).sp, color = Tonearm.dim)
+            ArtGlyph(Icons.artist, box = size, tone = IconTone.Idle)
         }
     }
 }
@@ -475,9 +567,56 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun PlaybackPage(core: Core) {
+private fun DeveloperPage(onOpen: (String) -> Unit) {
+    SubpageRow("Status line", "More about the stream, under the seek bar", icon = Icons.text) {
+        onOpen(SettingsPages.statusLine)
+    }
+}
+
+/** What Developer options adds under the seek bar, listed by the core. */
+@Composable
+private fun StatusLinePage(core: Core) {
+    var switches by remember(Prefs.version) { mutableStateOf(uniffi.tonearm_android.devStatusSwitches()) }
     Card {
-        // Off, Basic or Automix, and how long once it is on.
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            switches.forEachIndexed { index, switch ->
+                SwitchSetting(switch.title, switch.on, subtitle = switch.about) {
+                    uniffi.tonearm_android.setDevStatus(index.toUInt(), it)
+                    switches = uniffi.tonearm_android.devStatusSwitches()
+                    Prefs.syncSoon(core)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackPage(core: Core, onOpen: (String) -> Unit) {
+    CrossfadeCard(core)
+    Card {
+        var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
+        SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
+            on = it
+            core.setCrossfadeManual(it)
+            Prefs.syncSoon(core)
+        }
+    }
+    PlaybackPageRest(core)
+    val equaliser = remember { equaliserView() }
+    SubpageRow("Equaliser", if (equaliser.on) equaliser.presets[equaliser.preset.toInt()] else "Off", icon = Icons.equaliser) {
+        onOpen(SettingsPages.equaliser)
+    }
+    SubpageRow("Sound sync", "Lyrics and visuals in step with what you hear", icon = Icons.speakerHigh) {
+        onOpen(SettingsPages.soundSync)
+    }
+}
+
+/** Off, Basic or Automix, and how long once it is on: on Playback and the
+ *  setup screen. */
+@Composable
+internal fun CrossfadeCard(core: Core) {
+    Card {
+        // Off, Basic or Automix, and how long for Basic (Automix picks its own length).
         val types = remember(Prefs.version) { core.crossfadeTypeChoices() }
         var type by remember(types) { mutableIntStateOf(types.selected.toInt()) }
         var length by remember(Prefs.version, type) { mutableIntStateOf(core.crossfadeChoices().selected.toInt()) }
@@ -491,7 +630,7 @@ private fun PlaybackPage(core: Core) {
                 type = it
                 Prefs.syncSoon(core)
             }
-            AnimatedVisibility(type > 0) {
+            AnimatedVisibility(type == 1) {
                 val lengths = remember { core.crossfadeChoices().names.drop(1) }
                 StepSlider(lengths, (length - 1).coerceAtLeast(0), Modifier.padding(top = 4.dp)) {
                     length = it + 1
@@ -501,14 +640,10 @@ private fun PlaybackPage(core: Core) {
             }
         }
     }
-    Card {
-        var on by remember(Prefs.version) { mutableStateOf(core.crossfadeManual()) }
-        SwitchSetting("Crossfade when you change songs", on, Modifier.padding(20.dp)) {
-            on = it
-            core.setCrossfadeManual(it)
-            Prefs.syncSoon(core)
-        }
-    }
+}
+
+@Composable
+private fun PlaybackPageRest(core: Core) {
     Card {
         ChoiceSetting(
             "Playback quality on Wi-Fi",
@@ -576,6 +711,19 @@ private fun CustomizationPage(core: Core) {
                 Modifier.padding(20.dp),
             ) {
                 core.setMusicVideos(it.toUInt())
+                Prefs.changed()
+                Prefs.syncSoon(core)
+            }
+            SettingsDivider()
+            var coverPulse by remember(Prefs.version) { mutableStateOf(core.coverPulse()) }
+            SwitchSetting(
+                "Pulse with the bass",
+                coverPulse,
+                Modifier.padding(20.dp),
+                subtitle = "The Now playing cover grows a little on each bass hit, in time with the song. Once Tonearm has analysed the song.",
+            ) {
+                coverPulse = it
+                core.setCoverPulse(it)
                 Prefs.changed()
                 Prefs.syncSoon(core)
             }
@@ -680,7 +828,7 @@ internal fun SettingsDivider() {
 }
 
 @Composable
-private fun StoragePage(core: Core, onToast: (String) -> Unit) {
+private fun StoragePage(core: Core, onOpen: (String) -> Unit, onToast: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     // Counting the cache reads the disk, so it comes a moment later; its
     // line keeps its room meanwhile.
@@ -711,10 +859,13 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
             }
         }
     }
+    val signedIn = remember(Prefs.version) { core.connections().tonearmSignedIn }
     Card {
         SettingRow(
             "Listening history",
-            "Tonearm remembers what you play and open on this phone, and your recent searches, and puts what you play first in search. It stays on this phone, in storage only Tonearm can read.",
+            "Tonearm remembers what you play and open on this phone, and your recent searches, and puts what you play first in search. " +
+                if (signedIn) "What you play is also kept with your Tonearm account for your listening stats, and Clear forgets it on every device."
+                else "It stays on this phone, in storage only Tonearm can read.",
             Modifier.padding(20.dp),
         ) {
             PillButton("Clear") {
@@ -722,6 +873,86 @@ private fun StoragePage(core: Core, onToast: (String) -> Unit) {
                     withContext(Dispatchers.IO) { core.clearHistory() }
                     onToast("Listening history cleared")
                 }
+            }
+        }
+    }
+    val waiting = remember { waitingLine() }
+    SubpageRow("Waiting to send", waiting, icon = Icons.clock) { onOpen(SettingsPages.waiting) }
+    // Android's save screen, then the log written where it says.
+    val context = LocalContext.current
+    val saveLog = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("Couldn't open the file")
+                    out.use { it.write(core.logText().toByteArray()) }
+                }
+            }
+            onToast(result.fold({ "Saved the log" }, { "Couldn't save the log: ${it.message}" }))
+        }
+    }
+    Card {
+        SettingRow(
+            "Logs",
+            "What Tonearm writes down as it runs, and why it closed if it did. Save a copy to send when reporting a problem.",
+            Modifier.padding(20.dp),
+        ) {
+            PillButton("Save a copy") { saveLog.launch("tonearm-log.txt") }
+        }
+    }
+}
+
+/** The most plays listed for each service; the rest are counted. */
+private const val WAITING_SHOWN = 100
+
+/**
+ * Plays not yet told to Last.fm or YouTube Music: from offline, or while
+ * either couldn't be reached. They go by themselves once they can; Send now
+ * tries at once.
+ */
+@Composable
+private fun WaitingPage(core: Core, onToast: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var epoch by remember { mutableIntStateOf(0) }
+    val waiting = remember(epoch) { waitingPlays() }
+    var sending by remember { mutableStateOf(false) }
+    Card {
+        SettingRow(
+            remember(epoch) { waitingLine() },
+            "Plays from while the phone was offline, or Last.fm or YouTube Music couldn't be reached, are sent by themselves once they can be, with the time they were played. Last.fm takes plays up to 14 days old.",
+            Modifier.padding(20.dp),
+        ) {
+            PillButton("Send now", enabled = waiting.isNotEmpty() && !sending) {
+                sending = true
+                scope.launch {
+                    withContext(Dispatchers.IO) { core.sendWaiting() }
+                    sending = false
+                    epoch++
+                    onToast(if (waitingPlays().isEmpty()) "Sent" else "Some couldn't be sent yet")
+                }
+            }
+        }
+    }
+    for (lastfm in listOf(true, false)) {
+        val plays = waiting.filter { it.lastfm == lastfm }
+        if (plays.isEmpty()) continue
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (lastfm) {
+                    SectionHeading("Last.fm", R.drawable.logo_lastfm, brandLastfm)
+                } else {
+                    SectionHeading("YouTube Music", R.drawable.logo_youtubemusic, brandYouTube)
+                }
+                plays.take(WAITING_SHOWN).forEach { play ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Title(play.title, size = 16.sp)
+                        Dim(play.line, 14.sp)
+                    }
+                }
+                if (plays.size > WAITING_SHOWN) Dim("And ${plays.size - WAITING_SHOWN} more", 14.sp)
             }
         }
     }
@@ -1058,7 +1289,7 @@ internal fun SubpageRow(
             } else if (logo != null) {
                 LogoImage(logo)
             } else if (icon != null) {
-                Icon(icon, size = 20.sp)
+                Icon(icon, role = IconRole.Control)
             }
         }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
@@ -1073,7 +1304,7 @@ internal fun SubpageRow(
                 if (subtitle == null) TextSkeleton(0.55f, 14.dp) else Dim(subtitle, 14.sp)
             }
         }
-        if (trailing != null) trailing() else Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+        if (trailing != null) trailing() else Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 
@@ -1125,7 +1356,7 @@ private fun Section(
 
 /** A setting: its title and a line under it, its control on the right. */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     subtitle: String?,
     modifier: Modifier = Modifier,
@@ -1161,7 +1392,7 @@ private fun AccountRow(
     onUnlink: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (divider) Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        if (divider) SheetLine()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1213,15 +1444,21 @@ internal fun Field(value: String, onChange: (String) -> Unit, placeholder: Strin
         contentAlignment = Alignment.CenterStart,
     ) {
         if (value.isEmpty()) Dim(placeholder, 14.sp)
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
-            textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp),
-            cursorBrush = SolidColor(Tonearm.accent),
-            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
-        )
+        val state = rememberFieldText(value, onChange)
+        val style = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp)
+        val field = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+        if (secret) {
+            androidx.compose.foundation.text.BasicSecureTextField(
+                state, field, textStyle = style, cursorBrush = SolidColor(Tonearm.accent),
+            )
+        } else {
+            BasicTextField(
+                state, field,
+                textStyle = style,
+                cursorBrush = SolidColor(Tonearm.accent),
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+            )
+        }
     }
 }
 
@@ -1309,7 +1546,7 @@ internal fun ToggleSwitch(on: Boolean, onToggle: (Boolean) -> Unit) {
  * up or down is left to the page, which scrolls.
  */
 @Composable
-private fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+internal fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
     val steps = (labels.size - 1).coerceAtLeast(1)
     var width by remember { mutableIntStateOf(1) }
     val radius = with(LocalDensity.current) { 9.dp.toPx() }
@@ -1395,9 +1632,17 @@ private fun StepSlider(labels: List<String>, value: Int, modifier: Modifier = Mo
 }
 
 /** A pill with the choice and a chevron, for the mix editor; a tap opens
- *  [ChoicePicker]. */
+ *  [ChoicePicker]. Plain, it is just the choice and chevron, filling the row
+ *  it is laid over so a tap anywhere on the row opens it. */
 @Composable
-internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex: Int, onPick: (Int) -> Unit) {
+internal fun ChoiceDropdown(
+    title: String, options: List<String>, selectedIndex: Int, onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier, plain: Boolean = false,
+    /** The button is at least this wide. */
+    least: Dp = 140.dp,
+    /** Opaque, for over a picture: the same lift as the see-through grey, on the surface. */
+    solid: Boolean = false,
+) {
     var selected by remember(title, options) { mutableIntStateOf(selectedIndex) }
     LaunchedEffect(selectedIndex) { selected = selectedIndex }
     var open by remember { mutableStateOf(false) }
@@ -1405,25 +1650,28 @@ internal fun ChoiceDropdown(title: String, options: List<String>, selectedIndex:
     val pressed by press.collectIsPressedAsState()
     var buttonWidth by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    Box {
+    Box(modifier) {
         Row(
-            Modifier.height(34.dp).widthIn(min = 140.dp).clip(Tonearm.fieldShape)
-                .background(if (pressed || open) Color(0x24FFFFFF) else Color(0x14FFFFFF))
+            (if (plain) Modifier.fillMaxSize() else Modifier.height(36.dp).widthIn(min = least).clip(Tonearm.iconShape)
+                .background(
+                    if (solid) (if (pressed || open) Color(0xFF343437) else Color(0xFF262629))
+                    else if (pressed || open) Color(0x24FFFFFF) else Color(0x14FFFFFF),
+                ))
                 .clickable(interactionSource = press, indication = null) { open = true }
                 .onSizeChanged { buttonWidth = it.width }
-                .padding(start = 14.dp, end = 10.dp),
+                .padding(start = 14.dp, end = if (plain) 16.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             // As wide as its label, at least 140: the chevron at the end.
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = if (plain) Arrangement.End else Arrangement.SpaceBetween,
         ) {
             Text(
                 options.getOrElse(selected) { "" },
-                color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                color = if (plain) Tonearm.dim else Tonearm.text, fontFamily = Tonearm.font, fontWeight = if (plain) FontWeight.Normal else FontWeight.SemiBold, fontSize = 14.sp,
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 150.dp),
             )
             Spacer(Modifier.width(10.dp))
-            Icon(Icons.down, size = 14.sp, color = Tonearm.dim)
+            Icon(Icons.down, role = IconRole.Small, tone = IconTone.Idle)
         }
         if (open) {
             ChoicePicker(title, null, options, selected, onDismiss = { open = false }) {
@@ -1451,7 +1699,7 @@ private fun ChoiceSetting(
 ) = ChoiceSetting(title, about, choices.names, choices.selected.toInt(), modifier, onPick)
 
 @Composable
-private fun ChoiceSetting(
+internal fun ChoiceSetting(
     title: String,
     about: String,
     options: List<String>,
@@ -1478,7 +1726,7 @@ private fun ChoiceSetting(
                 color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
             )
         }
-        Icon(Icons.right, size = 16.sp, color = Tonearm.dim)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
     if (open) {
         ChoicePicker(title, about, options, selected, onDismiss = { open = false }) {

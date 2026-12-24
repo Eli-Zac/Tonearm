@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Tonearm logo without its disc: the sound wave's five bars, for the
-     line above a Tonearm DJ mix's title. Tinted where it is drawn. -->
+     line above a Tonearm mix's title. Tinted where it is drawn. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="16dp"
     android:height="16dp"

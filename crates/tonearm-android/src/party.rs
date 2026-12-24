@@ -260,7 +260,7 @@ fn queued_song(song: &Song, adders: &HashMap<String, String>) -> Value {
 
 /// A guest's view of the host's state: its songs, and a clock for its place.
 fn take_state(here: &mut Here, state: Value, stored: bool) {
-    here.playing = playing_line(&state);
+    here.playing = party::playing_line(&state);
     // The host's own switch is its own; an echo of an older state could
     // turn it back. Another of the account's devices playing the Party
     // tells this one.
@@ -1052,7 +1052,7 @@ impl Tonearm {
             [from, to] => Some((from.max(0) as u64, to.max(0) as u64)),
             _ => None,
         };
-        let status = self.play_status();
+        let status = self.status_line(tonearm_core::play_status::Viewer::Party);
         party::HostState {
             song,
             next,
@@ -1290,20 +1290,4 @@ pub(crate) fn party_for_cast() -> Option<(String, String, Vec<tonearm_core::cast
     let mut members: Vec<_> = here.members.iter().filter(|m| m.host).map(member).collect();
     members.extend(here.members.iter().filter(|m| !m.host && m.online).map(member));
     Some((here.ticket.name.clone(), here.ticket.code.clone(), members))
-}
-
-/// A guest's line under the Party's name.
-fn playing_line(state: &Value) -> String {
-    let song = &state["song"];
-    let title = song["title"].as_str().unwrap_or_default();
-    if title.is_empty() {
-        return String::new();
-    }
-    let by = song["subtitle"].as_str().unwrap_or_default();
-    let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
-    if state["playing"].as_bool().unwrap_or(false) {
-        format!("Playing {what}")
-    } else {
-        format!("Paused on {what}")
-    }
 }

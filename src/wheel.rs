@@ -289,6 +289,13 @@ pub fn install<C: ComponentHandle + 'static>(
     navigate: impl Fn(bool) + 'static,
     // Escape pressed, or the window lost focus.
     cancel: impl Fn() + 'static,
+    // Where the mouse is in the window, in logical pixels; None once it leaves.
+    pointer: impl Fn(Option<LogicalPosition>) + 'static,
+    // A mouse button pressed anywhere, which a Slint TouchArea only hears when
+    // it reaches it, once Slint has had the press itself.
+    pressed: impl Fn() + 'static,
+    // A mouse button let go: what it did may have changed what is under the mouse.
+    released: impl Fn() + 'static,
     pull: crate::overscroll::Pull,
 ) {
     // Whether Alt is held, for Alt with an arrow.
@@ -310,138 +317,156 @@ pub fn install<C: ComponentHandle + 'static>(
     // mouse leave at once, as the real cursor is elsewhere, which would
     // drop hover (and tooltips) straight away.
     let keep_hover = std::env::var_os("TONEARM_TEST_HOVER").is_some();
-    ui.window().on_winit_window_event(move |window, event| match event {
-        WinitEvent::CursorLeft { .. } if keep_hover => EventResult::PreventDefault,
-        WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back, .. } => {
-            navigate(false);
-            EventResult::PreventDefault
-        }
-        WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Forward, .. } => {
-            navigate(true);
-            EventResult::PreventDefault
-        }
-        // Their release, so nothing under the cursor hears half a click.
-        WinitEvent::MouseInput { button: MouseButton::Back | MouseButton::Forward, .. } => EventResult::PreventDefault,
-        WinitEvent::ModifiersChanged(modifiers) => {
-            alt.set(modifiers.state().alt_key());
-            EventResult::Propagate
-        }
-        WinitEvent::Focused(false) => {
-            cancel();
-            EventResult::Propagate
-        }
-        WinitEvent::KeyboardInput { event, .. }
-            if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) =>
-        {
-            cancel();
-            EventResult::Propagate
-        }
-        WinitEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-            let way = match &event.logical_key {
-                Key::Named(NamedKey::BrowserBack) => Some(false),
-                Key::Named(NamedKey::BrowserForward) => Some(true),
-                Key::Named(NamedKey::ArrowLeft) if alt.get() => Some(false),
-                Key::Named(NamedKey::ArrowRight) if alt.get() => Some(true),
-                _ => None,
-            };
-            match way {
-                Some(forward) => {
-                    navigate(forward);
-                    EventResult::PreventDefault
+    let pressed = Rc::new(pressed);
+    ui.window().on_winit_window_event(move |window, event| {
+        crate::ui_timing::event(event);
+        match event {
+            WinitEvent::CursorLeft { .. } if keep_hover => EventResult::PreventDefault,
+            WinitEvent::CursorLeft { .. } => {
+                pointer(None);
+                EventResult::Propagate
+            }
+            WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back, .. } => {
+                navigate(false);
+                EventResult::PreventDefault
+            }
+            WinitEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Forward, .. } => {
+                navigate(true);
+                EventResult::PreventDefault
+            }
+            // Their release, so nothing under the cursor hears half a click.
+            WinitEvent::MouseInput { button: MouseButton::Back | MouseButton::Forward, .. } => EventResult::PreventDefault,
+            WinitEvent::MouseInput { state: ElementState::Pressed, .. } => {
+                let pressed = pressed.clone();
+                Timer::single_shot(Duration::ZERO, move || pressed());
+                EventResult::Propagate
+            }
+            WinitEvent::MouseInput { state: ElementState::Released, .. } => {
+                released();
+                EventResult::Propagate
+            }
+            WinitEvent::ModifiersChanged(modifiers) => {
+                alt.set(modifiers.state().alt_key());
+                EventResult::Propagate
+            }
+            WinitEvent::Focused(false) => {
+                cancel();
+                EventResult::Propagate
+            }
+            WinitEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) =>
+            {
+                cancel();
+                EventResult::Propagate
+            }
+            WinitEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let way = match &event.logical_key {
+                    Key::Named(NamedKey::BrowserBack) => Some(false),
+                    Key::Named(NamedKey::BrowserForward) => Some(true),
+                    Key::Named(NamedKey::ArrowLeft) if alt.get() => Some(false),
+                    Key::Named(NamedKey::ArrowRight) if alt.get() => Some(true),
+                    _ => None,
+                };
+                match way {
+                    Some(forward) => {
+                        navigate(forward);
+                        EventResult::PreventDefault
+                    }
+                    None => EventResult::Propagate,
                 }
-                None => EventResult::Propagate,
             }
-        }
-        WinitEvent::CursorMoved { position, .. } => {
-            let scale = window.scale_factor();
-            let at = LogicalPosition::new(position.x as f32 / scale, position.y as f32 / scale);
-            let before = cursor.replace(at);
-            // The hand is back on the mouse: hover at once. Windows also
-            // sends moves that go nowhere, which do not count.
-            let moved = (at.x - before.x).abs() + (at.y - before.y).abs() > 1.0;
-            if moved && pacer.borrow().idle() {
-                settle.end();
-            }
-            EventResult::Propagate
-        }
-        WinitEvent::MouseWheel {
-            delta: MouseScrollDelta::LineDelta(x, y),
-            ..
-        } => {
-            settle.busy();
-            let now = Instant::now();
-            if pacer.borrow().idle() {
-                last.set(now);
-            }
-            log(format_args!("wheel lines {x} {y}"));
-            pacer.borrow_mut().push(now, [x * LINE, y * LINE]);
-            window.with_winit_window(|w| w.request_redraw());
-            EventResult::PreventDefault
-        }
-        // A frame is about to be drawn: the list moves first, and asks for
-        // the next one until it is at rest. Asked of the window itself, as
-        // Slint's own asking goes by a timer, not by the screen.
-        WinitEvent::RedrawRequested => {
-            // A precision touchpad, through DirectManipulation: the system
-            // follows the finger and coasts; the list takes each frame's
-            // change in where it has got to.
-            #[cfg(windows)]
-            if let Some(([x, y], goes_on)) = crate::touchpad::frame() {
+            WinitEvent::CursorMoved { position, .. } => {
                 let scale = window.scale_factor();
-                if x != 0.0 || y != 0.0 {
-                    settle.busy();
-                    let coasting = crate::touchpad::coasting();
-                    touched.set(Some(Instant::now()));
-                    let dy = pull.route(y / scale, cursor.get(), coasting, 1.0, Instant::now());
-                    if x != 0.0 || dy != 0.0 {
+                let at = LogicalPosition::new(position.x as f32 / scale, position.y as f32 / scale);
+                let before = cursor.replace(at);
+                pointer(Some(at));
+                // The hand is back on the mouse: hover at once. Windows also
+                // sends moves that go nowhere, which do not count.
+                let moved = (at.x - before.x).abs() + (at.y - before.y).abs() > 1.0;
+                if moved && pacer.borrow().idle() {
+                    settle.end();
+                }
+                EventResult::Propagate
+            }
+            WinitEvent::MouseWheel {
+                delta: MouseScrollDelta::LineDelta(x, y),
+                ..
+            } => {
+                settle.busy();
+                let now = Instant::now();
+                if pacer.borrow().idle() {
+                    last.set(now);
+                }
+                log(format_args!("wheel lines {x} {y}"));
+                pacer.borrow_mut().push(now, [x * LINE, y * LINE]);
+                window.with_winit_window(|w| w.request_redraw());
+                EventResult::PreventDefault
+            }
+            // A frame is about to be drawn: the list moves first, and asks for
+            // the next one until it is at rest. Asked of the window itself, as
+            // Slint's own asking goes by a timer, not by the screen.
+            WinitEvent::RedrawRequested => {
+                // A precision touchpad, through DirectManipulation: the system
+                // follows the finger and coasts; the list takes each frame's
+                // change in where it has got to.
+                #[cfg(windows)]
+                if let Some(([x, y], goes_on)) = crate::touchpad::frame() {
+                    let scale = window.scale_factor();
+                    if x != 0.0 || y != 0.0 {
+                        settle.busy();
+                        let coasting = crate::touchpad::coasting();
+                        touched.set(Some(Instant::now()));
+                        let dy = pull.route(y / scale, cursor.get(), coasting, 1.0, Instant::now());
+                        if x != 0.0 || dy != 0.0 {
+                            window.dispatch_event(WindowEvent::PointerScrolled {
+                                position: cursor.get(),
+                                delta_x: x / scale,
+                                delta_y: dy,
+                            });
+                        }
+                    }
+                    if goes_on {
+                        window.with_winit_window(|w| w.request_redraw());
+                    }
+                }
+                if !pacer.borrow().idle() {
+                    let now = Instant::now();
+                    let since = now - last.replace(now);
+                    let [dx, dy] = pacer.borrow_mut().take(now, since);
+                    log(format_args!("frame gap {:.1} move {dy:.1}", since.as_secs_f64() * 1000.0));
+                    if dx != 0.0 || dy != 0.0 {
+                        settle.busy();
+                    }
+                    // A wheel's notches come in big steps: they stretch the page half as far.
+                    let dy = pull.route(dy, cursor.get(), false, 0.5, now);
+                    if dx != 0.0 || dy != 0.0 {
                         window.dispatch_event(WindowEvent::PointerScrolled {
                             position: cursor.get(),
-                            delta_x: x / scale,
+                            delta_x: dx,
                             delta_y: dy,
                         });
                     }
-                }
-                if goes_on {
                     window.with_winit_window(|w| w.request_redraw());
                 }
-            }
-            if !pacer.borrow().idle() {
-                let now = Instant::now();
-                let since = now - last.replace(now);
-                let [dx, dy] = pacer.borrow_mut().take(now, since);
-                log(format_args!("frame gap {:.1} move {dy:.1}", since.as_secs_f64() * 1000.0));
-                if dx != 0.0 || dy != 0.0 {
-                    settle.busy();
+                #[cfg(windows)]
+                let held = crate::touchpad::held()
+                    && touched.get().is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+                #[cfg(not(windows))]
+                let held = false;
+                if pull.frame(held, Instant::now()) {
+                    window.with_winit_window(|w| w.request_redraw());
                 }
-                // A wheel's notches come in big steps: they stretch the page half as far.
-                let dy = pull.route(dy, cursor.get(), false, 0.5, now);
-                if dx != 0.0 || dy != 0.0 {
-                    window.dispatch_event(WindowEvent::PointerScrolled {
-                        position: cursor.get(),
-                        delta_x: dx,
-                        delta_y: dy,
-                    });
-                }
-                window.with_winit_window(|w| w.request_redraw());
+                EventResult::Propagate
             }
-            #[cfg(windows)]
-            let held = crate::touchpad::held()
-                && touched.get().is_some_and(|at| at.elapsed() < Duration::from_millis(250));
-            #[cfg(not(windows))]
-            let held = false;
-            if pull.frame(held, Instant::now()) {
-                window.with_winit_window(|w| w.request_redraw());
+            // A touchpad that reports pixels scrolls the way Slint does it,
+            // gliding a little after each step, which HOLD outlasts.
+            WinitEvent::MouseWheel { delta, .. } => {
+                log(format_args!("wheel pixels {delta:?}"));
+                settle.busy();
+                EventResult::Propagate
             }
-            EventResult::Propagate
+            _ => EventResult::Propagate,
         }
-        // A touchpad that reports pixels scrolls the way Slint does it,
-        // gliding a little after each step, which HOLD outlasts.
-        WinitEvent::MouseWheel { delta, .. } => {
-            log(format_args!("wheel pixels {delta:?}"));
-            settle.busy();
-            EventResult::Propagate
-        }
-        _ => EventResult::Propagate,
     });
 }
 

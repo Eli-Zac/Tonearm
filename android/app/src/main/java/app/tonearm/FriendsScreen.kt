@@ -332,7 +332,7 @@ private fun PartyCard(onClose: () -> Unit, onStart: () -> Unit) {
             Dim("Invite friends to a Party, and listen together from anywhere.", 14.sp, lines = 3)
             PillButton("Start a Party", primary = true, onClick = onStart)
         }
-        CloseButton(onClose, Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-10).dp), color = Tonearm.dim)
+        CloseButton(onClose, Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-10).dp), tone = IconTone.Idle)
     }
 }
 
@@ -344,26 +344,18 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
     var stats by remember { mutableStateOf(false) }
     if (stats) FriendLastfmDialog(core, friend) { stats = false }
     val song = friend.song
-    Row(
-        Modifier.fillMaxWidth().clip(Tonearm.rowShape)
+    ArtRow(
+        friend.person.name,
+        when {
+            friend.title.isEmpty() -> "Nothing played lately"
+            friend.artist.isEmpty() -> friend.title
+            else -> "${friend.title} • ${friend.artist}"
+        },
+        art = { Face(friend.person, 50.dp) },
+        modifier = Modifier.clip(Tonearm.rowShape)
             .clickable(enabled = song != null) { song?.let(actions::playItem) }
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Face(friend.person, 44.dp)
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Title(friend.person.name, size = 15.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (friend.playing) Bars(Tonearm.accent) else Dim(friend.ago, 12.sp)
-            }
-            Dim(
-                when {
-                    friend.title.isEmpty() -> "Nothing played lately"
-                    friend.artist.isEmpty() -> friend.title
-                    else -> "${friend.title} • ${friend.artist}"
-                },
-                13.sp,
-            )
+            .padding(vertical = 8.dp),
+        under = {
             val party = friend.party.isNotEmpty()
             if (party || hosting) {
                 Spacer(Modifier.height(6.dp))
@@ -376,10 +368,15 @@ private fun FriendRow(friend: FriendLine, hosting: Boolean, scope: CoroutineScop
                     }
                 }
             }
+        },
+    ) {
+        // Listening now: bars; otherwise how long ago.
+        Box(Modifier.padding(start = 8.dp)) {
+            if (friend.playing) Bars(Tonearm.accent) else Dim(friend.ago, 12.sp)
         }
         Box {
             Box(Modifier.size(36.dp).clip(Tonearm.iconShape).clickable { menu = true }, contentAlignment = Alignment.Center) { // round: the dots menu
-                Icon(Icons.dots, size = 18.sp, color = Tonearm.dim, filled = true)
+                Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true)
             }
             androidx.compose.material3.DropdownMenu(
                 expanded = menu,
@@ -427,7 +424,7 @@ private fun FriendLastfmDialog(core: Core, friend: FriendLine, onDismiss: () -> 
                 Face(friend.person, 48.dp)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Title(friend.person.name, size = 18.sp, weight = FontWeight.Bold)
-                    Dim("@${friend.person.username} · ${friend.lastfm} on Last.fm", 13.sp)
+                    Dim("@${friend.person.username} • ${friend.lastfm} on Last.fm", 13.sp)
                 }
             }
             LastfmSection(core, friend.lastfm, mine = false)
@@ -584,7 +581,7 @@ private fun PopupCard(popup: FriendPopup, onDismiss: () -> Unit, onAnswer: (Bool
                 }
             }
         }
-        CloseButton(onDismiss, Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-12).dp), color = Tonearm.dim)
+        CloseButton(onDismiss, Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-12).dp), tone = IconTone.Idle)
     }
 }
 
@@ -771,7 +768,7 @@ class FriendsActionReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra("id") ?: return
         val yes = intent.getBooleanExtra("yes", false)
         NotificationManagerCompat.from(context).cancel(intent.getIntExtra("notification", 0))
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         val pending = goAsync()
         Thread {
             try {

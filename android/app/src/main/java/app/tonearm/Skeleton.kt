@@ -135,7 +135,7 @@ fun Bone(modifier: Modifier, shape: Shape = Tonearm.textBone, appearAfterMs: Int
 enum class PageSkeleton {
     /** Home: a row of chips over shelves of cards. */
     Chips,
-    /** Home under its chips and Quick access: Tonearm DJ's shelf with its
+    /** Home under its chips and Quick access: Tonearm Mixes' shelf with its
      *  strip, then shelves of cards. */
     Home,
     /** Shelves of cards: Library and the other tabs. */
@@ -164,7 +164,7 @@ fun PageSkeletonView(kind: PageSkeleton, modifier: Modifier = Modifier, long: Bo
         when (kind) {
             PageSkeleton.Chips -> {
                 ChipsSkeleton()
-                // Quick access, then Tonearm DJ's shelf with its strip.
+                // Quick access, then Tonearm Mixes' shelf with its strip.
                 ShelfSkeleton(0)
                 DjShelfSkeleton()
                 repeat(shelves - 1) { ShelfSkeleton(it * 3 + 3) }
@@ -269,7 +269,7 @@ private fun ShelfSkeleton(seed: Int) {
     }
 }
 
-/** Tonearm DJ's shelf: its title, the strip counting down to the next
+/** Tonearm Mixes' shelf: its title, the strip counting down to the next
  *  mixes (the card shrunk), then its cards. */
 @Composable
 private fun DjShelfSkeleton() {
@@ -305,10 +305,25 @@ internal fun CardSkeleton(seed: Int) {
 fun RowSkeleton(seed: Int) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Bone(Modifier.size(50.dp), Tonearm.artShape(50.dp))
-        Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(12.dp))
-            Bone(Modifier.fillMaxWidth(0.4f - (seed * 3 % 4) * 0.04f).height(10.dp))
-        }
+        TextBones(Modifier.weight(1f).padding(start = 14.dp), seed)
+    }
+}
+
+/** A row's bones on a card, its art 48 dp and shaped as [shape]. */
+@Composable
+fun ArtRowBones(modifier: Modifier, shape: Shape = Tonearm.artShape(48.dp)) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Bone(Modifier.size(48.dp), shape)
+        TextBones(Modifier.weight(1f).padding(start = 14.dp))
+    }
+}
+
+/** A title over a line. */
+@Composable
+fun TextBones(modifier: Modifier = Modifier, seed: Int = 0) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Bone(Modifier.fillMaxWidth(0.62f - (seed * 7 % 5) * 0.055f).height(12.dp))
+        Bone(Modifier.fillMaxWidth(0.4f - (seed * 3 % 4) * 0.04f).height(10.dp))
     }
 }
 

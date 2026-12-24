@@ -3,7 +3,8 @@
 // /u/<username>, which show public/user.html, and shared transitions,
 // /t/<id>, which show public/transition.html; each page reads the code or
 // name from the address. Phones with Tonearm open these links in the app
-// instead (public/.well-known/assetlinks.json).
+// instead (public/.well-known/assetlinks.json). It also serves the landing
+// page's recordings, /media/.
 //
 // A shared transition's page is filled in here, before it is sent: a link
 // preview (Discord, a chat app) reads only the HTML, so the titles, the
@@ -36,6 +37,29 @@ async function download(id: string): Promise<Response> {
   const length = clip.headers.get("content-length");
   if (length) headers.set("content-length", length);
   return new Response(clip.body, { headers });
+}
+
+/** The landing page's recordings. Static assets ignore Range, and Safari
+ *  plays no video without it, so the part asked for is cut out here. */
+async function media(req: Request, env: Env): Promise<Response> {
+  const whole = await env.ASSETS.fetch(new Request(req.url, { headers: req.headers }));
+  const headers = new Headers(whole.headers);
+  if (whole.ok) {
+    headers.set("accept-ranges", "bytes");
+    headers.set("cache-control", "public, max-age=86400");
+  }
+  const range = req.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
+  if (whole.status !== 200 || !range || (!range[1] && !range[2])) {
+    return new Response(req.method === "HEAD" ? null : whole.body, { status: whole.status, headers });
+  }
+  const file = await whole.arrayBuffer();
+  // "bytes=-500" is the last 500.
+  const start = range[1] ? Number(range[1]) : Math.max(0, file.byteLength - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), file.byteLength - 1) : file.byteLength - 1;
+  if (start > end) return new Response(null, { status: 416, headers: { "content-range": `bytes */${file.byteLength}` } });
+  headers.set("content-range", `bytes ${start}-${end}/${file.byteLength}`);
+  headers.set("content-length", String(end - start + 1));
+  return new Response(req.method === "HEAD" ? null : file.slice(start, end + 1), { status: 206, headers });
 }
 
 async function transition(req: Request, env: Env, url: URL): Promise<Response> {
@@ -94,6 +118,7 @@ export default {
     if (url.pathname.startsWith("/u/")) {
       return env.ASSETS.fetch(new Request(new URL("/user", url), req));
     }
+    if (url.pathname.startsWith("/media/")) return media(req, env);
     const clip = url.pathname.match(/^\/t\/([A-Za-z0-9]{6,20})\.mp3$/);
     if (clip) return download(clip[1]);
     if (url.pathname.startsWith("/t/")) return transition(req, env, url);

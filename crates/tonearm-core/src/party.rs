@@ -80,6 +80,15 @@ pub struct Member {
     pub online: bool,
 }
 
+/// The song's cover as another device can fetch it: a web link. A download's
+/// cover is a file on this device, so its web link is sent in its place.
+fn shared_art(item: &crate::innertube::model::Item) -> String {
+    if item.thumb.starts_with("http") {
+        return item.thumb.clone();
+    }
+    item.video_id.as_deref().and_then(crate::offline::web_thumb).unwrap_or_default()
+}
+
 /// A song as it travels in a Party: a guest's add, the host's queue.
 pub fn song_json(item: &crate::innertube::model::Item) -> Value {
     json!({
@@ -91,7 +100,7 @@ pub fn song_json(item: &crate::innertube::model::Item) -> Value {
         // so the artists and album link on the other device too.
         "artist_ids": item.artists.iter().map(|(_, id)| id.clone().unwrap_or_default()).collect::<Vec<_>>(),
         "album": item.album.as_ref().map(|(name, id)| json!({ "name": name, "id": id })),
-        "art": item.thumb,
+        "art": shared_art(item),
         "duration": item.duration,
         "explicit": item.explicit,
     })
@@ -126,7 +135,9 @@ pub fn song_from(v: &Value) -> Option<crate::innertube::model::Item> {
         kind: crate::innertube::model::Kind::Song,
         title: text(v, "title"),
         subtitle,
-        thumb: text(v, "art"),
+        // A path on the sending device (older builds sent a download's) is
+        // no cover here.
+        thumb: Some(text(v, "art")).filter(|art| art.starts_with("http")).unwrap_or_default(),
         duration: text(v, "duration"),
         video_id: Some(video_id),
         artists,
@@ -134,6 +145,23 @@ pub fn song_from(v: &Value) -> Option<crate::innertube::model::Item> {
         explicit: v["explicit"].as_bool().unwrap_or(false),
         ..Default::default()
     })
+}
+
+/// What another device plays, in a line about it: "Guide Light • Wisp".
+/// None while nothing is.
+pub fn playing_song(state: &Value) -> Option<String> {
+    let song = song_from(&state["song"]).filter(|song| !song.title.is_empty())?;
+    let by = if song.artists.is_empty() { crate::history::artist_of(&song) } else { song.artist_line() };
+    Some(if by.is_empty() { song.title } else { format!("{} • {by}", song.title) })
+}
+
+/// A guest's line under the Party's name: what the host plays.
+pub fn playing_line(state: &Value) -> String {
+    match playing_song(state) {
+        None => String::new(),
+        Some(song) if state["playing"].as_bool().unwrap_or(false) => format!("Playing {song}"),
+        Some(song) => format!("Paused on {song}"),
+    }
 }
 
 /// Milliseconds since 1970, as a host stamps when it measured its place in
@@ -183,7 +211,7 @@ pub struct HostState {
     /// Where that mix starts and ends in the playing song, in milliseconds,
     /// for a guest's seek bar. None without a mix.
     pub mix_span_ms: Option<(u64, u64)>,
-    /// The host's line under the seek bar: "Normal quality · AAC 128 kbps",
+    /// The host's line under the seek bar: "Quality: Normal AAC 128 kbps",
     /// "Mixing", "Buffering". Empty when it shows none.
     pub status: String,
 }
@@ -338,7 +366,7 @@ impl HostState {
             "mix": self.mix.map(|m| m.to_json()),
             // As a Tonearm Connect device sends them: where the mix into the
             // next song starts and ends, for the seek bar's shine, and the
-            // line under it (Normal quality, Mixing, Buffering).
+            // line under it (its quality, Mixing, Buffering).
             "mix_ms": self.mix_span_ms.map(|(from, _)| from),
             "mix_end_ms": self.mix_span_ms.map(|(_, to)| to),
             "status": self.status,
@@ -376,36 +404,51 @@ pub fn move_places(args: &Value, index: usize, len: usize, is_at: impl Fn(usize,
 /// missed a message catches up.
 pub const STATE_EVERY: Duration = Duration::from_secs(15);
 
+/// The least time between two states: a state changing every moment goes
+/// at most four times a second, under the server's 50 messages in 10 s.
+const STATE_GAP: Duration = Duration::from_millis(250);
+
+/// More states than this in 10 s is more than playing ever makes: the log
+/// then says what keeps changing.
+const BUSY: usize = 20;
+
 /// Decides when a host sends its state: when anything other than the place
 /// in the song changed, when the place jumped (a seek), and every
-/// [`STATE_EVERY`] anyway. The place moving on as the song plays is no
-/// change: guests run their own clock between states.
+/// [`STATE_EVERY`] anyway, never sooner than [`STATE_GAP`] after the last.
+/// The place moving on as the song plays is no change: guests run their
+/// own clock between states.
 #[derive(Default)]
 pub struct Pacer {
     key: String,
     position: u64,
     playing: bool,
     sent_at: Option<Instant>,
+    last: Value,
+    recent: std::collections::VecDeque<Instant>,
 }
 
 impl Pacer {
     /// Whether `state` should go now. When it says so, it counts as sent.
     pub fn due(&mut self, state: &Value) -> bool {
         let mut rest = state.clone();
+        // What runs on with the clock: the place, and how far into a mix.
         if let Some(map) = rest.as_object_mut() {
             map.remove("position_ms");
             map.remove("at");
+            map.remove("mix_in_elapsed_ms");
         }
         let key = rest.to_string();
         let position = state["position_ms"].as_u64().unwrap_or(0);
         let due = match self.sent_at {
             None => true,
+            Some(at) if at.elapsed() < STATE_GAP => false,
             Some(at) => {
                 let expected = if self.playing { self.position + at.elapsed().as_millis() as u64 } else { self.position };
                 key != self.key || at.elapsed() >= STATE_EVERY || position.abs_diff(expected) > 2000
             }
         };
         if due {
+            self.note_busy(state);
             self.key = key;
             self.position = position;
             self.playing = state["playing"].as_bool().unwrap_or(false);
@@ -417,6 +460,22 @@ impl Pacer {
     /// Sends the next state whatever it is, as after reconnecting.
     pub fn reset(&mut self) {
         self.sent_at = None;
+    }
+
+    /// Counts the states sent, and past [`BUSY`] in 10 s logs which of
+    /// their fields changed since the last.
+    fn note_busy(&mut self, state: &Value) {
+        let now = Instant::now();
+        self.recent.retain(|at| now.duration_since(*at) < Duration::from_secs(10));
+        self.recent.push_back(now);
+        if self.recent.len() > BUSY {
+            let changed: Vec<&str> = match (state.as_object(), self.last.as_object()) {
+                (Some(new), Some(old)) => new.keys().filter(|k| new.get(*k) != old.get(*k)).map(String::as_str).collect(),
+                _ => vec!["all"],
+            };
+            crate::audio::note(&format!("state sent {} times in 10 s, changed: {}", self.recent.len(), changed.join(", ")));
+        }
+        self.last = state.clone();
     }
 }
 
@@ -807,6 +866,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cover_file_on_one_device_is_not_sent_as_a_cover() {
+        let song = |thumb: &str| crate::innertube::model::Item {
+            video_id: Some("v".into()),
+            thumb: thumb.into(),
+            ..Default::default()
+        };
+        assert_eq!(song_json(&song("https://lh3.googleusercontent.com/a"))["art"], "https://lh3.googleusercontent.com/a");
+        assert_eq!(song_json(&song("file:C:\\Tonearm\\covers\\v.jpg"))["art"], "");
+        assert_eq!(song_json(&song("/data/user/0/app.tonearm/files/v.jpg"))["art"], "");
+        let path = json!({ "video_id": "v", "art": "file:C:\\Tonearm\\covers\\v.jpg" });
+        assert_eq!(song_from(&path).unwrap().thumb, "");
+    }
+
+    #[test]
     fn a_song_keeps_its_artist_and_album_links_between_devices() {
         let item = crate::innertube::model::Item {
             video_id: Some("v".into()),
@@ -821,6 +894,17 @@ mod tests {
         // From a device too old to send the links: names alone.
         let old = json!({ "video_id": "v", "title": "Bambi", "artists": ["Clairo"] });
         assert_eq!(song_from(&old).unwrap().artists, vec![("Clairo".to_string(), None)]);
+    }
+
+    #[test]
+    fn a_line_names_the_song_and_its_artists_alone() {
+        let subtitle = "Calvin Harris & Ellie Goulding • 1.3B plays • Motion";
+        let mut state = json!({ "song": { "video_id": "v", "title": "Outside", "subtitle": subtitle }, "playing": true });
+        assert_eq!(playing_line(&state), "Playing Outside • Calvin Harris & Ellie Goulding");
+        state["song"]["artists"] = json!(["Calvin Harris", "Ellie Goulding"]);
+        state["playing"] = json!(false);
+        assert_eq!(playing_line(&state), "Paused on Outside • Calvin Harris & Ellie Goulding");
+        assert_eq!(playing_line(&json!({})), "");
     }
 
     #[test]
@@ -977,13 +1061,28 @@ mod tests {
     fn the_host_sends_changes_and_seeks_not_the_song_playing_on() {
         let mut pacer = Pacer::default();
         let state = |title: &str, position: u64| json!({"song": {"title": title}, "playing": true, "position_ms": position, "at": 1});
+        let later = |pacer: &mut Pacer| pacer.sent_at = pacer.sent_at.map(|at| at - STATE_GAP);
         assert!(pacer.due(&state("A", 1000)));
+        later(&mut pacer);
         // Played on a little: no news.
         assert!(!pacer.due(&state("A", 1100)));
         // Seeked well ahead.
         assert!(pacer.due(&state("A", 60_000)));
-        // Another song.
+        later(&mut pacer);
+        // A mix into the song running on, as the place does: no news.
+        let mut mixing = state("A", 60_100);
+        mixing["mix_in_ms"] = 8000.into();
+        mixing["mix_in_elapsed_ms"] = 100.into();
+        assert!(pacer.due(&mixing));
+        later(&mut pacer);
+        mixing["position_ms"] = 60_400.into();
+        mixing["mix_in_elapsed_ms"] = 400.into();
+        assert!(!pacer.due(&mixing));
+        // Another song goes; one more at once waits out the gap, then goes.
         assert!(pacer.due(&state("B", 0)));
+        assert!(!pacer.due(&state("C", 0)));
+        later(&mut pacer);
+        assert!(pacer.due(&state("C", 0)));
         pacer.reset();
         assert!(pacer.due(&state("B", 0)));
     }

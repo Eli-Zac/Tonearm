@@ -129,7 +129,7 @@ fn song_json(item: &Item, length: f64) -> Value {
 /// A song's whole audio: its download or cached copy, or fetched (and
 /// kept in the cache). Blocks on the network.
 fn song_bytes(resolver: &dyn crate::resolver::Resolver, video_id: &str) -> Result<Vec<u8>, String> {
-    if let Some(bytes) = crate::offline::local_file(video_id).and_then(|p| std::fs::read(p).ok()) {
+    if let Some(bytes) = crate::offline::file_here(video_id).and_then(|p| std::fs::read(p).ok()) {
         return Ok(bytes);
     }
     let stream = resolver.resolve(video_id)?;
@@ -138,8 +138,13 @@ fn song_bytes(resolver: &dyn crate::resolver::Resolver, video_id: &str) -> Resul
     Ok(bytes)
 }
 
-fn open_track(bytes: Vec<u8>) -> Result<Box<dyn Stream>, String> {
-    Ok(Box::new(crate::decode::Track::open(Box::new(std::io::Cursor::new(bytes)), RATE)?))
+/// `song`'s audio to render, ready to lose its singing where the mix says so.
+fn open_track(bytes: Vec<u8>, song: &str, loses_singing: bool) -> Result<Box<dyn Stream>, String> {
+    let mut track = crate::decode::Track::open(Box::new(std::io::Cursor::new(bytes)), RATE)?;
+    if loses_singing {
+        track.sing_along(crate::karaoke::VoiceDown::rendered(song)?);
+    }
+    Ok(Box::new(track))
 }
 
 /// The plan of the mix from `out` into `inn` by `settings`, as the player
@@ -171,7 +176,7 @@ pub fn share(
     );
     let out_bytes = song_bytes(resolver, a)?;
     let in_bytes = song_bytes(resolver, b)?;
-    let first = open_track(out_bytes.clone())?;
+    let first = open_track(out_bytes.clone(), a, settings.vocals.out_until.is_some())?;
     let out_length = crate::library::analysis(a)
         .map(|x| x.length as f64)
         .filter(|&l| l > 0.0)
@@ -179,7 +184,7 @@ pub fn share(
         .ok_or("Couldn't read the first song")?;
     let in_length = crate::library::analysis(b).map_or(0.0, |x| x.length as f64);
     let plan = plan_for(a, b, settings, out_length, seconds);
-    let clip = render(first, open_track(in_bytes)?, &plan)?;
+    let clip = render(first, open_track(in_bytes, b, settings.vocals.in_from.is_some())?, &plan)?;
     let mp3 = mp3(&clip.samples)?;
     let recipe = json!({
         "out": song_json(out, out_length),

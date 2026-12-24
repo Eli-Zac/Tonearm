@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -77,12 +78,19 @@ fun CoverCarousel(
     video: uniffi.tonearm_android.VideoStream? = null,
     onVideoFailed: () -> Unit = {},
     onVideoShown: () -> Unit = {},
+    /** Told when a mix's pair animation starts and ends. */
+    onMixing: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val gap = with(LocalDensity.current) { 32.dp.toPx() }
+    val (gap, margin) = with(LocalDensity.current) { 32.dp.toPx() to 8.dp.toPx() }
     var width by remember { mutableIntStateOf(0) }
-    // How far one cover sits from the next: off the screen's edge.
-    val span = width + gap
+    // How far one cover sits from the next: off the screen's edge. A short
+    // screen shrinks the cover narrower than the room, and a span of the
+    // cover's own width then left the neighbours showing at the sides, so it
+    // is measured from the screen, the cover centred on it. Not from where
+    // the box is drawn, which the bass pulse moves every frame.
+    val screen = LocalWindowInfo.current.containerSize.width
+    val span = maxOf(width + gap, (screen + width) / 2f + margin)
     // Where the current cover is, sideways. The others sit a span away.
     // A plain value the finger writes straight into, so the cover keeps up
     // with it frame for frame; slides animate it through `glide`.
@@ -115,12 +123,20 @@ fun CoverCarousel(
     var mixFrom by remember { mutableStateOf<CoverSong?>(null) }
     var mixLength by remember { mutableFloatStateOf(0f) }
     var mixElapsed by remember { mutableFloatStateOf(0f) }
+    val mixing = mixFrom != null
+    LaunchedEffect(mixing) { onMixing(mixing) }
 
     // A new song: the old cover goes, the new one comes in a span beyond
     // it, from wherever the old one was.
     LaunchedEffect(song?.id) {
         val old = current
         if (song?.id == old?.id) return@LaunchedEffect
+        // A song that arrives with no cover yet takes the one its place beside
+        // the current song has already loaded, so the mix or slide never
+        // brings in a blank square.
+        val arrived = if (song != null && song.cover.isNullOrEmpty()) {
+            listOfNotNull(after, before).firstOrNull { it.id == song.id }?.let { song.copy(cover = it.cover) } ?: song
+        } else song
         // Where the song is in the queue, read from the core now: the index
         // passed in can lag the song by a moment.
         val now = placeOf(core, song?.id)
@@ -142,7 +158,7 @@ fun CoverCarousel(
             VersionSwap.at = 0
             slide?.cancel()
             x = 0f
-            current = song
+            current = arrived
             currentIndex = now
             before = null
             after = null
@@ -156,10 +172,13 @@ fun CoverCarousel(
         if (mix != null && old != null) {
             slide?.cancel()
             x = 0f
-            current = song
+            current = arrived
             currentIndex = now
             before = null
             after = null
+            // Before the pair shows, so its first frame isn't drawn where
+            // the last mix ended.
+            mixElapsed = mix.elapsedMs.toFloat()
             mixFrom = old
             mixLength = mix.lengthMs.toFloat()
             try {
@@ -176,7 +195,7 @@ fun CoverCarousel(
         }
         leaving = old
         leavingDir = dir
-        current = song
+        current = arrived
         currentIndex = now
         before = null
         after = null
@@ -202,7 +221,7 @@ fun CoverCarousel(
     // The same song's cover can arrive a moment after the song does. Kept in
     // `current` as well, so the cover that slides away on the next skip is
     // the one on show, not the one the song first came with.
-    val live = if (song != null && song.id == current?.id) song else current
+    val live = if (song != null && song.id == current?.id && !(song.cover.isNullOrEmpty() && !current?.cover.isNullOrEmpty())) song else current
     SideEffect { if (live !== current) current = live }
 
     // The songs either side, looked up off the main thread once each song
@@ -366,7 +385,8 @@ private class Frame(t: Float, length: Float, w: Float, h: Float) {
     val il = spring01((t - leaveAt - lag) / step)
     val hold = min(oe, ie).coerceIn(0f, 1f) * (1f - max(ol, il).coerceIn(0f, 1f))
     val m = min(w, h)
-    val c = m * 0.45f
+    // Room beside the pair for the light's glow, cut off at the edge.
+    val c = m * 0.43f
     val g = m * 0.05f
     val cy = (h - c) / 2
     val lx = w / 2 - c - g / 2
@@ -553,6 +573,26 @@ private fun placeOf(core: Core, id: String?, queue: List<uniffi.tonearm_android.
     return if (songs.getOrNull(at)?.videoId == id) at else songs.indexOfFirst { it.videoId == id }
 }
 
+/** A cover image that keeps showing the last one it loaded while a new
+ *  address for it loads: the same song's cover can come first from the
+ *  media session and then from the queue, mid-animation, and a blank frame
+ *  between them flickers. */
+@Composable
+private fun SteadyImage(model: String?) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var shown by remember { mutableStateOf<coil3.memory.MemoryCache.Key?>(null) }
+    val request = remember(model) {
+        coil3.request.ImageRequest.Builder(context).data(model).placeholderMemoryCacheKey(shown).build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+        onSuccess = { shown = it.result.memoryCacheKey },
+    )
+}
+
 /** One cover: the still image, with the album's moving cover over it once
  *  found, for the song playing and the one sliding away. */
 @Composable
@@ -572,20 +612,8 @@ private fun CoverFace(
         // already, under the big one while it comes, so a song that has
         // just arrived (from a remote's device, most often) is never blank.
         val small = song.cover?.let(::smallCover)
-        if (small != null && small != song.cover) {
-            AsyncImage(
-                model = small,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        AsyncImage(
-            model = song.cover,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (small != null && small != song.cover) SteadyImage(small)
+        SteadyImage(song.cover)
         // Settings > Customization can keep the still cover.
         if (moving) {
             val clip by produceState<String?>(null, song.id, Prefs.version) {

@@ -17,7 +17,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +59,16 @@ object VideoScreen {
 
     /** Over the whole screen. */
     var full by mutableStateOf(false)
+
+    /** The next song's music video is on its way: the logo shows while it is
+     *  found, rather than its cover. */
+    var pending by mutableStateOf(false)
+
+    /** Now playing is on screen: fullscreen ends when it goes. */
+    var open by mutableStateOf(false)
+
+    /** The playing song's cover, shown when it has no video. */
+    var cover by mutableStateOf<String?>(null)
 
     /** Turned sideways by the button, so the screen is held there until the
      *  phone itself has been turned sideways and back upright. */
@@ -162,59 +171,100 @@ private fun Modifier.overPicture() = clip(Tonearm.iconShape).background(Color(0x
 
 /** A button over a picture, in the shape of every button. */
 @Composable
-private fun OverButton(size: Dp = 40.dp, onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun OverButton(size: Dp = 40.dp, enabled: Boolean = true, onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
-        Modifier.size(size).overPicture().clickable(onClick = onClick),
+        Modifier.size(size).overPicture().clickable(enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
 
-/** Song | Video, as YouTube Music's app switches a song for its music video
- *  and back: the lit half is the one playing; a tap plays the other from
- *  the same moment. As tall as the fullscreen button beside it and the
- *  same grey, with the lit half a chip set inside it. */
+/** Switch to video, or to audio while the music video plays, with the
+ *  other version's mark: a tap plays the other from the same moment. */
 @Composable
 private fun VersionSwitch(isVideo: Boolean, onSwitch: () -> Unit) {
-    val lit = androidx.compose.animation.core.animateDpAsState(if (isVideo) 68.dp else 0.dp, label = "switch").value
-    Box(
-        Modifier.size(width = 142.dp, height = 40.dp).overPicture()
-            .clickable(onClick = onSwitch).padding(3.dp),
-    ) {
-        Box(Modifier.padding(start = lit).size(width = 68.dp, height = 34.dp).clip(Tonearm.chipShape).background(Tonearm.text))
-        androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
-            for ((label, on) in listOf("Song" to !isVideo, "Video" to isVideo)) {
-                Box(Modifier.size(width = 68.dp, height = 34.dp), contentAlignment = Alignment.Center) {
-                    Text(label, color = if (on) Tonearm.bg else Tonearm.text, fontFamily = Tonearm.font,
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+    PillButton(
+        if (isVideo) "Switch to audio" else "Switch to video",
+        small = true,
+        overPicture = true,
+        icon = { VersionMark(audio = isVideo) },
+        onClick = onSwitch,
+    )
+}
+
+/** The switch's mark, outlined: a note for the song, a screen with a play
+ *  mark for the video. */
+@Composable
+private fun VersionMark(audio: Boolean) {
+    androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+        val w = size.width
+        val line = 1.6.dp.toPx()
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(line, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+        val ink = Tonearm.text
+        if (audio) {
+            // A quaver: a head, its stem and the flag.
+            drawCircle(ink, w * 0.17f, androidx.compose.ui.geometry.Offset(w * 0.3f, w * 0.78f), style = stroke)
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.47f, w * 0.78f)
+                lineTo(w * 0.47f, w * 0.1f)
+                lineTo(w * 0.85f, w * 0.24f)
+                lineTo(w * 0.85f, w * 0.4f)
+                lineTo(w * 0.47f, w * 0.27f)
             }
+            drawPath(path, ink, style = stroke)
+        } else {
+            drawRoundRect(
+                ink, androidx.compose.ui.geometry.Offset(line / 2, w * 0.15f),
+                androidx.compose.ui.geometry.Size(w - line, w * 0.7f),
+                androidx.compose.ui.geometry.CornerRadius(w * 0.12f), style = stroke,
+            )
+            val play = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.42f, w * 0.34f)
+                lineTo(w * 0.66f, w * 0.5f)
+                lineTo(w * 0.42f, w * 0.66f)
+                close()
+            }
+            drawPath(play, ink)
         }
     }
 }
 
 /**
- * Over the playing song's cover: a tap shows, in the bottom right for 3 s,
- * Song | Video when the song has its other version and a music video's
- * fullscreen button, side by side.
+ * Over the playing song's cover, for 3 s after a tap: Switch to video (or
+ * audio) in the bottom left when the song has its other version, and a
+ * music video's fullscreen button in the bottom right.
  */
 @Composable
 fun CoverTapControls(video: Boolean, other: Boolean, isVideo: Boolean, onFull: () -> Unit, onSwitch: () -> Unit) {
     if (!video && !other) return
     val shown = rememberTapShown()
     Box(Modifier.fillMaxSize().watchTaps(shown)) {
-        AnimatedVisibility(
-            shown.visible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomEnd),
-        ) {
-            androidx.compose.foundation.layout.Row(
-                Modifier.padding(10.dp),
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        // The cover darkens from its foot while the buttons show, so they
+        // stand out on any picture.
+        AnimatedVisibility(shown.visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(0f to Color(0x33000000), 0.55f to Color(0x59000000), 1f to Color(0xA6000000)),
+                ),
+            )
+        }
+        if (other) {
+            AnimatedVisibility(
+                shown.visible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
             ) {
-                if (other) VersionSwitch(isVideo) { shown.poke(); onSwitch() }
-                if (video) OverButton(onClick = onFull) { FullscreenGlyph(exit = false) }
+                VersionSwitch(isVideo) { shown.poke(); onSwitch() }
+            }
+        }
+        if (video) {
+            AnimatedVisibility(
+                shown.visible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+            ) {
+                OverButton(onClick = onFull) { FullscreenGlyph(exit = false) }
             }
         }
     }
@@ -238,9 +288,11 @@ private fun FullscreenControls(
     LaunchedEffect(Unit) { shown.poke() }
     // Where the song is, read while the controls show.
     var playback by remember { mutableStateOf<uniffi.tonearm_android.Playback?>(null) }
+    var picking by remember { mutableStateOf(false) }
     LaunchedEffect(shown.visible) {
         while (shown.visible) {
             playback = runCatching { core.playback() }.getOrNull()
+            picking = core.djState() == uniffi.tonearm_android.DjState.PICKING
             delay(250)
         }
     }
@@ -266,32 +318,26 @@ private fun FullscreenControls(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OverButton(onClick = { shown.poke(); controller?.seekToPrevious() }) {
-                    Icon(Icons.prev, size = 20.sp, color = Color.White, filled = true)
+                    Icon(Icons.prev, role = IconRole.Control, tone = IconTone.Art, filled = true)
                 }
                 OverButton(size = 48.dp, onClick = {
                     shown.poke()
                     if (playing) controller?.pause() else controller?.play()
                 }) {
-                    Icon(if (playing) Icons.pause else Icons.play, size = 24.sp, color = Color.White, filled = true)
+                    Icon(if (playing) Icons.pause else Icons.play, role = IconRole.Nav, tone = IconTone.Art, filled = true)
                 }
-                OverButton(onClick = { shown.poke(); controller?.seekToNext() }) {
-                    Icon(Icons.next, size = 20.sp, color = Color.White, filled = true)
+                OverButton(enabled = !picking, onClick = { shown.poke(); controller?.seekToNext() }) {
+                    Icon(Icons.next, role = IconRole.Control, tone = if (picking) IconTone.Off else IconTone.Art, filled = true)
                 }
                 val at = dragging?.let { (it * duration).toLong() } ?: position
                 Text(clock(at), color = Color.White, fontSize = 13.sp)
-                androidx.compose.material3.Slider(
-                    value = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
-                    onValueChange = { shown.poke(); dragging = it },
-                    onValueChangeFinished = {
-                        dragging?.let { controller?.seekTo((it * duration).toLong()) }
-                        dragging = null
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = androidx.compose.material3.SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Tonearm.accent,
-                        inactiveTrackColor = Color(0x55FFFFFF),
-                    ),
+                SeekTrack(
+                    dragging ?: if (duration > 0) position.toFloat() / duration else 0f,
+                    Modifier.weight(1f),
+                    // Stronger, to read over a light picture.
+                    rest = Color(0x55FFFFFF),
+                    onDrag = { shown.poke(); dragging = it },
+                    onSeek = { shown.poke(); controller?.seekTo((it * duration).toLong()) },
                 )
                 Text(clock(duration), color = Color.White, fontSize = 13.sp)
                 // The sung line over the video, on or off; greyed when no
@@ -299,11 +345,11 @@ private fun FullscreenControls(
                 OverButton(onClick = { shown.poke(); if (lyricsTimed) onLyrics() }) {
                     Icon(
                         Icons.lyrics,
-                        size = 20.sp,
-                        color = when {
-                            !lyricsTimed -> Color(0x40FFFFFF)
-                            lyricsOn -> Tonearm.accent
-                            else -> Color.White
+                        role = IconRole.Control,
+                        tone = when {
+                            !lyricsTimed -> IconTone.Off
+                            lyricsOn -> IconTone.On
+                            else -> IconTone.Art
                         },
                     )
                 }
@@ -339,9 +385,12 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
             VideoScreen.exit(activity, upright = true)
         }
     }
-    // No video any more (the song ended, Now playing closed): back.
-    LaunchedEffect(stream == null) {
-        if (stream == null && VideoScreen.full) VideoScreen.exit(activity, upright = !landscape)
+    // Fullscreen stays through songs with no video, showing their cover, as
+    // on the computer; only Now playing going away ends it.
+    val pending = VideoScreen.pending
+    val open = VideoScreen.open
+    LaunchedEffect(open) {
+        if (!open && VideoScreen.full) VideoScreen.exit(activity, upright = !landscape)
     }
 
     // The phone's own turning, while the screen is held one way: once a
@@ -387,18 +436,44 @@ fun VideoFullscreenLayer(core: uniffi.tonearm_android.Tonearm, controller: andro
         }
     }
 
-    if (!full || stream == null) return
+    if (!full) return
     BackHandler { VideoScreen.exit(activity, upright = !landscape) }
     val shown = rememberTapShown()
     var lyricsOn by remember(Prefs.version) { mutableStateOf(core.videoLyrics()) }
-    val lyrics = VideoScreen.lyrics?.takeIf { it.synced && it.videoTimed }
+    val lyrics = VideoScreen.lyrics?.takeIf { it.synced }
     val time = VideoScreen.time
+    // The picture up to 1080 lines, laid over the cover's 720 and fading
+    // in once drawn.
+    val sharper by androidx.compose.runtime.produceState<uniffi.tonearm_android.VideoStream?>(null, stream) {
+        value = if (stream == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { core.musicVideoFull() }.getOrNull()?.takeIf { it.url != stream.url }
+        }
+    }
+    // Once the sharper one shows, the cover's stops, so the two don't share
+    // the connection and the decoder.
+    var sharperShown by remember(sharper) { mutableStateOf(false) }
+    var coverShown by remember(stream) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        VideoCover(
-            stream,
-            core,
-            Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = landscape),
-        )
+        // Whole on the black, in the video's own shape.
+        val picture = Modifier.fillMaxSize()
+        if (stream != null) {
+            // The logo's wave until a picture is drawn over it.
+            if (!coverShown && !sharperShown) LogoLoader()
+            if (!sharperShown) VideoCover(stream, core, picture, onShown = { coverShown = true }, fit = true)
+            sharper?.let { VideoCover(it, core, picture, onShown = { sharperShown = true }, fit = true) }
+        } else if (pending) {
+            LogoLoader()
+        } else {
+            // A song with no video: its cover over the flowing background,
+            // as on Now playing.
+            FlowingBackdrop(VideoScreen.cover, Modifier.fillMaxSize())
+            coil3.compose.AsyncImage(
+                model = VideoScreen.cover,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = picture,
+            )
+        }
         // The line being sung, centred along the foot, as on the desktop:
         // no box, the foot of the picture darkens behind it instead. It
         // rises over the controls while they show.

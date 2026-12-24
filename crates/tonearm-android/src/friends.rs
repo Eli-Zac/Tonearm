@@ -375,9 +375,9 @@ impl Tonearm {
                         let activity = f.activity.as_ref();
                         FriendLine {
                             person: person(&f.profile),
-                            song: activity.map(|a| crate::pages::item(&a.song.to_item())),
+                            song: activity.map(|a| crate::pages::item(&a.song)),
                             title: activity.map(|a| a.song.title.clone()).unwrap_or_default(),
-                            artist: activity.map(|a| a.song.artists.join(", ")).unwrap_or_default(),
+                            artist: activity.map(|a| a.song.subtitle.clone()).unwrap_or_default(),
                             ago: activity.map(|a| friends::ago(a, now)).unwrap_or_default(),
                             playing: activity.is_some_and(|a| a.playing),
                             party: f.party.as_ref().map(|p| p.name.clone()).unwrap_or_default(),

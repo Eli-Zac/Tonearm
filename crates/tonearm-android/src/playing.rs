@@ -3,14 +3,14 @@
 //! the next song (or starting it gaplessly with crossfade off), and telling
 //! Last.fm and the listening history what was played.
 
-use crate::{song_item, Tonearm};
+use crate::{song_item, Song, Tonearm};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tonearm_core::listen::Moment;
 use tonearm_core::{audio, history, next_song, offline, services};
 
 /// Now, in Unix seconds, as Discord's timer counts.
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -24,9 +24,11 @@ extern "C" {
     fn __android_log_write(priority: i32, tag: *const u8, text: *const u8) -> i32;
 }
 
-/// A line in logcat under the tag `Tonearm`, for what a skip did. Nothing
-/// off Android, where the bindings are generated.
+/// A line in logcat under the tag `Tonearm`, for what a skip did, and in the
+/// log file Settings saves a copy of. Nothing in logcat off Android, where
+/// the bindings are generated.
 pub(crate) fn log(line: &str) {
+    crate::app_log::write(line);
     #[cfg(target_os = "android")]
     {
         let mut text: Vec<u8> = line.bytes().filter(|b| *b != 0).collect();
@@ -59,6 +61,26 @@ pub(crate) struct FadeNext {
     video_id: String,
     /// Handed to the engine to start gaplessly when this song ends.
     armed: bool,
+}
+
+/// A song as Last.fm and Discord are told of it. `seconds` is its length as
+/// the player knows it, 0 for as listed.
+pub(crate) fn service_track(song: &Song, seconds: f32, position: f32) -> services::Track {
+    let artists = song_item(song).artists;
+    services::Track {
+        title: song.title.clone(),
+        lead_artist: tonearm_core::listen::lead_artist(&artists, &song.artist),
+        // Every artist, as Spotify lists them on Discord.
+        artist: if artists.len() > 1 {
+            artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+        } else {
+            song.artist.clone()
+        },
+        album: song.album.clone(),
+        seconds: if seconds > 0.0 { seconds } else { crate::lyrics::seconds_of(&song.duration) },
+        art: song.cover.clone(),
+        position,
+    }
 }
 
 impl Tonearm {
@@ -182,12 +204,16 @@ impl Tonearm {
     /// as a song chosen by hand does. The queue has already moved to it.
     /// Waits for it to open, but gives way to a newer request.
     pub(crate) fn fade_into(&self, input: audio::Input, seconds: f32, request: u64) -> Faded {
-        // A song armed to follow would start in this one's place.
-        if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
-            self.audio.unfollow();
-        }
-        let token = self.fade_token.fetch_add(1, Ordering::SeqCst) + 1;
-        self.audio.prepare(input.clone(), token);
+        let token = {
+            let Some(_turn) = self.turn_for(request) else { return Faded::Superseded };
+            // A song armed to follow would start in this one's place.
+            if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
+                self.audio.unfollow();
+            }
+            let token = self.fade_token.fetch_add(1, Ordering::SeqCst) + 1;
+            self.audio.prepare(input.clone(), token);
+            token
+        };
         let status = &self.audio.status;
         let waited = std::time::Instant::now();
         while status.prepared.load(Ordering::SeqCst) != token {
@@ -227,6 +253,7 @@ impl Tonearm {
             None
         };
         let plan = quick.unwrap_or_else(|| next_song::hand_plan(duration, seconds));
+        let Some(_turn) = self.turn_for(request) else { return Faded::Superseded };
         let index = self.queue.lock().unwrap().index();
         let to = self.current_song().map(|s| s.video_id).unwrap_or_default();
         *self.mix_in.lock().unwrap() = m.is_mix().then(|| (to, next_song::mix_in_span(&plan)));
@@ -248,7 +275,6 @@ impl Tonearm {
             target.as_ref().and_then(|(i, _)| queue.items().get(*i)).is_some_and(|s| s.is_video)
         };
         let m = self.mixing();
-        let mixed_playlist = self.mix_mode.load(Ordering::SeqCst);
         let mut planned = None;
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
@@ -278,12 +304,7 @@ impl Tonearm {
             planned = self.plans.lock().unwrap().plan_at(&playing, video_id, m, Some((position, duration)), || {
                 let out = tonearm_core::library::analysis(&playing);
                 let inn = tonearm_core::library::analysis(video_id);
-                // Mixes edited by hand play in a playlist with mix mode on.
-                let saved = if preview.is_none() && mixed_playlist {
-                    tonearm_core::library::transition(&playing, video_id)
-                } else {
-                    None
-                };
+                let saved = next_song::saved_for(m, &playing, video_id, preview.is_some());
                 // A mix keeps two voices apart once the songs' synced lyrics
                 // are in; asked for now, they plan the mix again as they come.
                 if m.is_mix() {
@@ -298,7 +319,7 @@ impl Tonearm {
                 let voices = tonearm_core::transition::Voices::of(&playing, video_id);
                 let pair =
                     next_song::Pair { out: out.as_ref(), inn: inn.as_ref(), saved, preview, voices: Some(&voices) };
-                next_song::plan_next(m, &pair, duration)
+                next_song::plan_next_at(m, &pair, duration, position)
             });
         }
         // The mix a Party host plays, for guests listening along to play too.
@@ -367,6 +388,11 @@ impl Tonearm {
                 }
             }
             next_song::Action::Prepare => {
+                // A song lined up to follow gaplessly that isn't next any
+                // more (taken out, moved) must not still start.
+                if self.fade.lock().unwrap().take().is_some_and(|n| n.armed) {
+                    self.audio.unfollow();
+                }
                 if let Some((index, video_id)) = target {
                     self.prepare_next(generation, index, video_id);
                 }
@@ -381,6 +407,11 @@ impl Tonearm {
             }
             next_song::Action::Start { plan, show_mix } => {
                 if let (Some((index, video_id)), Some((token, _))) = (target, opened) {
+                    // Planning took a while: a song skipped to meanwhile wins.
+                    let _turn = self.turn.lock().unwrap();
+                    if self.loading.load(Ordering::SeqCst) || self.queue.lock().unwrap().follows() != Some(index) {
+                        return;
+                    }
                     self.fade.lock().unwrap().take();
                     self.note_mix(m, &video_id, &plan);
                     *self.mix_in.lock().unwrap() =
@@ -460,6 +491,7 @@ impl Tonearm {
 
     /// The engine started the armed next song gaplessly.
     fn followed(self: &Arc<Self>, token: u64) {
+        let _turn = self.turn.lock().unwrap();
         let next = self.fade.lock().unwrap().take();
         let Some(next) = next.filter(|n| n.token == token) else { return };
         let generation = self.move_on(next.index);
@@ -490,6 +522,13 @@ impl Tonearm {
     }
 
     fn mix_into(&self, token: u64, index: usize, plan: tonearm_core::mix::Transition, show_mix: bool) {
+        let ids = {
+            let queue = self.queue.lock().unwrap();
+            let id = |song: Option<&crate::Song>| song.map(|s| s.video_id.clone()).unwrap_or_default();
+            [id(queue.current()), id(queue.items().get(index))]
+        };
+        let found = tonearm_core::library::summaries(&ids);
+        let songs = (found.get(&ids[0]).copied(), found.get(&ids[1]).copied());
         let generation = self.move_on(index);
         let length_ms = (plan.length * 1000.0).max(0.0) as u64;
         *self.mixing.lock().unwrap() =
@@ -498,6 +537,7 @@ impl Tonearm {
                 started: std::time::Instant::now(),
                 length_ms,
                 animate: show_mix,
+                songs,
             });
         self.audio.crossfade(token, generation, plan);
     }
@@ -505,6 +545,13 @@ impl Tonearm {
     /// Moves the queue on to `index`, which the engine is starting, under a
     /// new generation.
     fn move_on(&self, index: usize) -> u64 {
+        let status = &self.audio.status;
+        log(&format!(
+            "song change: mixed or followed on at {:.1} of {:.1} s",
+            status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0,
+            status.duration_ms.load(Ordering::SeqCst) as f32 / 1000.0
+        ));
+        self.dj_over(1.0, 1.0);
         {
             let mut queue = self.queue.lock().unwrap();
             queue.go(index);
@@ -529,30 +576,18 @@ impl Tonearm {
     /// Tells Last.fm what is going on, and keeps the listening history, as
     /// the desktop's `track_listening`.
     fn track_listening(self: &Arc<Self>, generation: u64, playing: bool, duration: f32) {
-        let moments = self.listen.lock().unwrap().tick(generation, playing, duration);
+        let video_id = self.current_song().map(|song| song.video_id).unwrap_or_default();
+        let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        let moments = self.listen.lock().unwrap().tick(generation, &video_id, playing, duration, position);
         for moment in moments {
             match moment {
                 Moment::Started => {
                     let Some(song) = self.current_song() else { continue };
                     self.remember(&song, 0.25);
                     self.played_here(&song.video_id);
-                    let seconds = if duration > 0.0 { duration } else { crate::lyrics::seconds_of(&song.duration) };
                     let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
                     let item = song_item(&song);
-                    self.services.send(services::Event::Started(services::Track {
-                        title: song.title.clone(),
-                        lead_artist: tonearm_core::listen::lead_artist(&item.artists, &song.artist),
-                        // Every artist, as Spotify lists them on Discord.
-                        artist: if item.artists.len() > 1 {
-                            item.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-                        } else {
-                            song.artist.clone()
-                        },
-                        album: song.album.clone(),
-                        seconds,
-                        art: song.cover.clone(),
-                        position,
-                    }));
+                    self.services.send(services::Event::Started(service_track(&song, duration, position)));
                     // A song from a search row or a card, or a music video,
                     // comes without its album: Discord and Last.fm get it
                     // once found (`song_version::album_of`).
@@ -577,20 +612,32 @@ impl Tonearm {
                     *self.presence.lock().unwrap() = (Some(unix_now().saturating_sub(position.round() as u64)), long_ago);
                 }
                 Moment::Scrobble => self.services.send(services::Event::Scrobble),
-                Moment::Counted => {
-                    let Some(song) = self.current_song() else { continue };
-                    self.remember(&song, 0.75);
-                    // And in the account's YouTube Music history, as a play
-                    // in YouTube Music's own player would be.
-                    if self.client.signed_in() {
-                        let worker = self.clone();
-                        std::thread::spawn(move || {
-                            match worker.client.add_to_history(&song.video_id) {
-                                Ok(()) => worker.history_top_is(&song.video_id),
-                                Err(message) => eprintln!("tonearm: history: {message}"),
-                            }
-                        });
+                Moment::Counted(play) => {
+                    let song = self.current_song();
+                    if let Some(song) = &song {
+                        self.remember(song, 0.75);
+                        let (play, item) = (play.clone(), song_item(song));
+                        std::thread::spawn(move || tonearm_core::listening::counted(&play, &item));
                     }
+                    // And in YouTube Music, as a play in its own player
+                    // would be.
+                    if self.client.signed_in() && !play.video_id.is_empty() {
+                        let (title, artist) = song.map(|s| (s.title, s.artist)).unwrap_or_default();
+                        std::thread::spawn(move || tonearm_core::outbox::keep_play(play, title, artist));
+                    }
+                }
+                Moment::Heard(play) => {
+                    std::thread::spawn(move || tonearm_core::listening::heard(&play));
+                }
+                Moment::Ended(play) => {
+                    let worker = self.clone();
+                    std::thread::spawn(move || {
+                        tonearm_core::listening::heard(&play);
+                        tonearm_core::outbox::play_ended(play);
+                        if let Some(last) = tonearm_core::outbox::send_plays(&worker.client).last() {
+                            worker.history_top_is(last);
+                        }
+                    });
                 }
                 Moment::Paused => {
                     self.services.send(services::Event::Paused);

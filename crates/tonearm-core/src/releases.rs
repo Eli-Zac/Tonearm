@@ -5,6 +5,17 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+/// Tonearm's own repository.
+pub const REPO: &str = "Eli-Zac/tonearm";
+
+/// The form for reporting a problem, with this build and its `version`
+/// filled in. The fields are named by the ids in
+/// `.github/ISSUE_TEMPLATE/bug.yml`.
+pub fn report_link(version: &str) -> String {
+    let build = if cfg!(target_os = "android") { "Android" } else { "Windows" };
+    format!("https://github.com/{REPO}/issues/new?template=bug.yml&where={build}+build&version={version}")
+}
+
 #[derive(Clone)]
 pub struct Release {
     pub version: String,
@@ -115,32 +126,51 @@ pub fn download_with_progress(
     release: &Release,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Vec<u8>, String> {
+    let going = |got, of| {
+        progress(got, of);
+        true
+    };
+    fetch_checked(http, &release.url, release.size, release.sha256.as_deref(), going)
+}
+
+/// Downloads a file, `size` bytes long when that is known (0 when not), and
+/// checks it against its digest. `going` is told how much is here, and stops
+/// it by saying false.
+pub(crate) fn fetch_checked(
+    http: &ureq::Agent,
+    url: &str,
+    size: u64,
+    sha256: Option<&str>,
+    mut going: impl FnMut(u64, u64) -> bool,
+) -> Result<Vec<u8>, String> {
     let response = http
-        .get(&release.url)
+        .get(url)
         .set("User-Agent", "tonearm-updater")
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
-    let mut bytes = Vec::with_capacity(release.size as usize);
-    let mut reader = response.into_reader().take(256 * 1024 * 1024);
+    let mut bytes = Vec::with_capacity(size as usize);
+    let mut reader = response.into_reader().take(size.max(256 * 1024 * 1024) + 1);
     let mut chunk = vec![0u8; 64 * 1024];
-    progress(0, release.size);
+    going(0, size);
     loop {
         let read = reader.read(&mut chunk).map_err(|e| format!("Download failed: {e}"))?;
         if read == 0 {
             break;
         }
         bytes.extend_from_slice(&chunk[..read]);
-        progress(bytes.len() as u64, release.size);
+        if !going(bytes.len() as u64, size) {
+            return Err("The download was stopped".into());
+        }
     }
-    if release.size > 0 && bytes.len() as u64 != release.size {
+    if size > 0 && bytes.len() as u64 != size {
         return Err("The download was cut short. Try again.".into());
     }
-    if let Some(expected) = &release.sha256 {
+    if let Some(expected) = sha256 {
         let actual: String = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        if &actual != expected {
+        if actual != expected {
             return Err("The download does not match the release. Nothing was changed.".into());
         }
     }
@@ -149,7 +179,21 @@ pub fn download_with_progress(
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{newer, report_link};
+
+    #[test]
+    fn the_report_link_fills_in_fields_the_form_has() {
+        let form = include_str!("../../../.github/ISSUE_TEMPLATE/bug.yml");
+        let has = |line: &str| form.lines().any(|l| l.trim() == line);
+        let link = report_link("1.2.3");
+        let fields = link.split_once('?').unwrap().1.split('&').map(|f| f.split_once('=').unwrap());
+        for (id, value) in fields.filter(|(id, _)| *id != "template") {
+            assert!(has(&format!("id: {id}")), "no field {id}");
+            if id == "where" {
+                assert!(has(&format!("- {}", value.replace('+', " "))), "no choice {value}");
+            }
+        }
+    }
 
     #[test]
     fn compares_versions() {

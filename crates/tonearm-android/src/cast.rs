@@ -229,6 +229,7 @@ fn cast_event(me: &Weak<Tonearm>, generation: u64, event: cast::Event) {
         cast::Event::Paused(true) => tonearm.pause(),
         cast::Event::Paused(false) => tonearm.clone().resume(),
         cast::Event::Next => {
+            crate::playing::log("song change: Next from the Cast device");
             let _ = tonearm.next();
         }
         cast::Event::Previous => {
@@ -310,7 +311,7 @@ impl Tonearm {
         // The app finds lyrics only while its screen is open. With the
         // phone locked or the app in the background the cast asks for
         // them itself, once a song, so the device still shows them.
-        let known = self.lyrics.lock().unwrap().contains_key(&song.video_id);
+        let known = tonearm_core::lyrics::cached(&song.video_id).is_some();
         let ask = !known
             && with(|c| {
                 let new = c.lyrics_asked.as_deref() != Some(song.video_id.as_str());
@@ -329,37 +330,27 @@ impl Tonearm {
         let status = &self.audio.status;
         let position = status.position_ms.load(Ordering::SeqCst).saturating_sub(status.lag_ms.load(Ordering::SeqCst));
         let playing = status.state.load(Ordering::SeqCst) == tonearm_core::audio::PLAYING;
-        let found = self.lyrics.lock().unwrap().get(&song.video_id).filter(|l| l.synced).cloned();
+        let found = tonearm_core::lyrics::cached(&song.video_id).filter(|l| l.synced);
         let lines: Option<(String, Vec<cast::LyricLine>)> = found.map(|mut found| {
             // Translated into the language picked in Settings now, so the
             // device follows the setting while casting.
             let target = crate::translate_target();
             let missing = tonearm_core::lyrics::official_translations(&mut found.lines, target);
-            if !missing.is_empty() {
-                let cached = self.translated.lock().unwrap().get(&(song.video_id.clone(), target.to_string())).cloned();
-                match cached {
-                    Some(done) => {
-                        for (line, done) in found.lines.iter_mut().zip(&done.lines) {
-                            line.translation = done.translation.clone();
-                        }
+            if !missing.is_empty() && !tonearm_core::lyrics::translate_known(&mut found.lines, &missing, target) {
+                let wanted = format!("{}/{target}", song.video_id);
+                let ask = with(|c| {
+                    let new = c.translation_asked.as_deref() != Some(wanted.as_str());
+                    if new {
+                        c.translation_asked = Some(wanted);
                     }
-                    None => {
-                        let wanted = format!("{}/{target}", song.video_id);
-                        let ask = with(|c| {
-                            let new = c.translation_asked.as_deref() != Some(wanted.as_str());
-                            if new {
-                                c.translation_asked = Some(wanted);
-                            }
-                            new
-                        });
-                        if ask {
-                            let me = self.clone();
-                            let id = song.video_id.clone();
-                            std::thread::spawn(move || {
-                                me.translated_lyrics(id);
-                            });
-                        }
-                    }
+                    new
+                });
+                if ask {
+                    let me = self.clone();
+                    let id = song.video_id.clone();
+                    std::thread::spawn(move || {
+                        me.translated_lyrics(id);
+                    });
                 }
             }
             (

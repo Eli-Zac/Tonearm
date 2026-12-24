@@ -8,10 +8,9 @@
 //! joining an account takes its settings instead of overwriting them.
 
 use crate::account;
-use crate::innertube::model::Item;
 use crate::library;
 use crate::transition::Settings;
-use crate::quick_access::{self, QuickAccess};
+use crate::quick_access::QuickAccess;
 use crate::store;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -19,7 +18,11 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 20] = [
+    // Which setup pages are done (`onboarding`).
+    crate::onboarding::KEY,
+    // Whether AI assistants may control the account's devices.
+    crate::settings::ASSISTANTS,
     "crossfade",
     "crossfade-manual",
     "crossfade-mode",
@@ -28,12 +31,17 @@ const KEYS: [&str; 13] = [
     "cover-choices",
     "music-videos",
     "video-lyrics",
+    "cover-pulse",
     "cast-lyrics",
     "cast-cover",
     "cast-titles",
     "cast-queue",
     // What stealth mode hides and when it turns off (`stealth::config`).
     "stealth",
+    crate::settings::DEV_STATUS[0].0,
+    crate::settings::DEV_STATUS[1].0,
+    crate::settings::DEV_STATUS[2].0,
+    crate::settings::DEV_STATUS[3].0,
 ];
 /// Settings kept inside the services settings (with keys and sign-ins that
 /// never sync): the account key, and the field it is.
@@ -54,11 +62,18 @@ fn service_field<'a>(settings: &'a mut crate::services::Settings, field: &str) -
 
 /// A pin is the key `pin/<page id>` holding the item as JSON.
 const PIN: &str = "pin/";
+/// Quick access's order and folders (`QuickAccess::layout`), one key of
+/// their own: versions before folders rewrite pins without them, and never
+/// touch a key they don't know.
+const LAYOUT: &str = "quick-access-layout";
 /// A transition chosen by hand is `transition/<from video id>/<to video id>`
 /// holding its settings as JSON. Back to Auto deletes it.
 const TRANSITION: &str = "transition/";
 /// A playlist with mix mode on is `mix/<playlist id>` (without "VL").
 const MIX: &str = "mix/";
+/// When a playlist, album or artist was last played is `played/<page id>`
+/// (without "VL"), in unix seconds.
+const PLAYED: &str = "played/";
 const STATE: &str = "sync-state";
 /// The most changes the server takes in one request.
 const CHANGES_PER_CALL: usize = 100;
@@ -85,7 +100,7 @@ fn load_state() -> Option<State> {
 }
 
 fn save_state(state: &State) {
-    let _ = store::save(STATE, &json!({ "since": state.since, "base": state.base }).to_string());
+    store::save_soon(STATE, &json!({ "since": state.since, "base": state.base }).to_string());
 }
 
 /// Forgets what was agreed, as signing out does.
@@ -113,16 +128,21 @@ fn read_local() -> BTreeMap<String, String> {
             all.insert(key.to_string(), value.clone());
         }
     }
-    for item in QuickAccess::load().items() {
+    let pins = QuickAccess::load();
+    for item in pins.items() {
         if let Some(id) = &item.browse_id {
-            all.insert(format!("{PIN}{id}"), item.to_json().to_string());
+            all.insert(format!("{PIN}{id}"), pins.pin_json(item).to_string());
         }
     }
+    all.insert(LAYOUT.to_string(), pins.layout().to_string());
     for (from, to, settings) in library::transitions() {
         all.insert(format!("{TRANSITION}{from}/{to}"), settings);
     }
     for id in library::mixed_playlists() {
         all.insert(format!("{MIX}{}", id.strip_prefix("VL").unwrap_or(&id)), "on".into());
+    }
+    for (id, at) in library::pages_played() {
+        all.insert(format!("{PLAYED}{id}"), at.to_string());
     }
     all
 }
@@ -132,15 +152,17 @@ fn write_local(key: &str, value: Option<&str>) {
     if let Some(id) = key.strip_prefix(PIN) {
         let mut list = QuickAccess::load();
         match value.and_then(|v| serde_json::from_str::<Value>(v).ok()) {
-            Some(json) => {
-                let item = Item::from_json(&json);
-                if quick_access::can_pin(&item) {
-                    list.put(item);
-                }
-            }
+            // Its folder comes with the layout.
+            Some(json) => list.put_synced(&json),
             None => list.remove(id),
         }
         QuickAccess::save(list.serialize());
+    } else if key == LAYOUT {
+        if let Some(layout) = value.and_then(|v| serde_json::from_str::<Value>(v).ok()) {
+            let mut list = QuickAccess::load();
+            list.apply_layout(&layout);
+            QuickAccess::save(list.serialize());
+        }
     } else if let Some((from, to)) = key.strip_prefix(TRANSITION).and_then(|pair| pair.split_once('/')) {
         // Settings this version can't read (from a newer one) are left alone.
         match value.map(Settings::from_json) {
@@ -160,6 +182,15 @@ fn write_local(key: &str, value: Option<&str>) {
             }
             None => library::set_playlist_mix(id, false),
         }
+    } else if let Some(id) = key.strip_prefix(PLAYED) {
+        match value {
+            Some(at) => {
+                if let Ok(at) = at.parse() {
+                    library::set_page_played(id, Some(at));
+                }
+            }
+            None => library::forget_page_played(id),
+        }
     } else if let Some((_, field)) = SERVICE_KEYS.iter().find(|(k, _)| *k == key) {
         let mut services = crate::services::Settings::load();
         if let Some(slot) = service_field(&mut services, field) {
@@ -174,13 +205,14 @@ fn write_local(key: &str, value: Option<&str>) {
         }
         match value {
             Some(v) => {
-                let _ = store::save(key, v);
+                store::save_soon(key, v);
             }
             None => store::clear(key),
         }
         if crossfade {
             crate::settings::keep_crossfade();
         }
+        crate::settings::reread(key);
     }
 }
 
@@ -212,6 +244,27 @@ fn remotes(answer: &Value) -> Vec<Remote> {
 /// that changed here, so the app can reload what it shows ("pin/..." for pins).
 /// Safe to call from any thread; calls run one after another.
 pub fn sync() -> Result<Vec<String>, String> {
+    let had_layout = load_state().is_some_and(|s| s.base.contains_key(LAYOUT));
+    let mut changed = sync_once()?;
+    if !had_layout {
+        changed.extend(sync_once()?);
+    }
+    // Only once the account's switch is known to be missing, so another
+    // device turning it off isn't overruled. Sent at once.
+    if crate::settings::adopt_assistants_switch() {
+        changed.push(crate::settings::ASSISTANTS.to_string());
+        changed.extend(sync_once()?);
+        changed.sort();
+        changed.dedup();
+    }
+    // A mix dragged on an older version comes without its exact times.
+    if changed.iter().any(|k| k.starts_with(TRANSITION)) {
+        library::freeze_saved_mixes();
+    }
+    Ok(changed)
+}
+
+fn sync_once() -> Result<Vec<String>, String> {
     let token = account::token().ok_or("Not signed in")?;
     account::follow_move();
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -221,8 +274,10 @@ pub fn sync() -> Result<Vec<String>, String> {
     let mut state = first.unwrap_or_default();
     let first = state.since == 0 && state.base.is_empty();
 
-    // Apply server entries here, remembering each as agreed.
-    let mut apply = |state: &mut State, entries: Vec<Remote>| {
+    // Apply server entries here, remembering each as agreed. The layout
+    // last, so it finds the pins it orders.
+    let mut apply = |state: &mut State, mut entries: Vec<Remote>| {
+        entries.sort_by_key(|r| r.key == LAYOUT);
         for remote in entries {
             if state.base.get(&remote.key) == remote.value.as_ref() && !first {
                 continue;
@@ -250,17 +305,24 @@ pub fn sync() -> Result<Vec<String>, String> {
         }
     };
 
-    if first {
-        let answer = account::call("GET", "/v1/settings?since=0", Some(&token), None)?;
-        apply(&mut state, remotes(&answer));
-        state.since = answer["now"].as_i64().unwrap_or(0);
-    }
+    // Pull what changed elsewhere first: a device that was away never sends
+    // its old copy of a key over a newer one it hasn't seen, as a laptop's
+    // Quick access without folders once did over folders made elsewhere.
+    // A key changed both here and elsewhere takes the other device's.
+    let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
+    apply(&mut state, remotes(&answer));
+    state.since = answer["now"].as_i64().unwrap_or(state.since);
 
     // Push what changed here.
     let local = read_local();
     let now = now_ms();
     let mut sent: BTreeMap<String, Option<String>> = BTreeMap::new();
     for key in local.keys().chain(state.base.keys()) {
+        // Never agreed: the account's layout is pulled first, so a device
+        // new to it can't overwrite another's folders with none.
+        if key == LAYOUT && !state.base.contains_key(LAYOUT) {
+            continue;
+        }
         let here = local.get(key);
         if here != state.base.get(key) {
             sent.insert(key.clone(), here.cloned());
@@ -269,16 +331,13 @@ pub fn sync() -> Result<Vec<String>, String> {
     // In batches the server takes; each one's answer is settled as it comes.
     let batches: Vec<Vec<(&String, &Option<String>)>> =
         sent.iter().collect::<Vec<_>>().chunks(CHANGES_PER_CALL).map(<[_]>::to_vec).collect();
-    // Changes made here that haven't reached the server: the pull leaves
-    // them be, and the next sync sends them.
-    let mut unsent: std::collections::BTreeSet<String> = sent.keys().cloned().collect();
     for batch in batches {
         let changes: Vec<Value> = batch
             .iter()
             .map(|(key, value)| json!({ "key": key, "value": value, "updated": now }))
             .collect();
-        // One refused (the account full, say) stops the pushing, not the
-        // pulling: what wasn't sent goes again next time.
+        // One refused (the account full, say) stops the pushing: what
+        // wasn't sent goes again next time.
         let answer = match account::call("PUT", "/v1/settings", Some(&token), Some(json!({ "changes": changes }))) {
             Ok(answer) => answer,
             Err(e) => {
@@ -286,9 +345,6 @@ pub fn sync() -> Result<Vec<String>, String> {
                 break;
             }
         };
-        for (key, _) in &batch {
-            unsent.remove(*key);
-        }
         for remote in remotes(&answer) {
             let ours = sent.get(&remote.key);
             if ours == Some(&remote.value) && remote.updated >= now {
@@ -305,10 +361,8 @@ pub fn sync() -> Result<Vec<String>, String> {
         }
     }
 
-    // Pull what changed elsewhere.
-    let answer = account::call("GET", &format!("/v1/settings?since={}", state.since), Some(&token), None)?;
-    apply(&mut state, remotes(&answer).into_iter().filter(|r| !unsent.contains(&r.key)).collect());
-    state.since = answer["now"].as_i64().unwrap_or(state.since);
+    // The account had no layout: this device's goes up next time.
+    state.base.entry(LAYOUT.to_string()).or_default();
 
     save_state(&state);
     changed.sort();

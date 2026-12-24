@@ -64,11 +64,13 @@ pub enum Event {
     /// the account is in (null for none; see [`Event::Party`]), and
     /// whether stealth mode is on for the account.
     /// whether stealth mode is on for the account, and how another device
-    /// making Tonearm DJ's mixes is getting on.
+    /// making Tonearm Mixes is getting on.
     Welcome { you: String, devices: Vec<Device>, states: Vec<(String, Value)>, party: Value, stealth: bool, dj: Option<(u8, u32, u32)> },
     /// Another device turned stealth mode on or off for the account.
     Stealth(bool),
-    /// Another device making Tonearm DJ's mixes: the part it's on, how many
+    /// A device of the account changed synced settings (`from`, its id).
+    Settings { from: String },
+    /// Another device making Tonearm Mixes: the part it's on, how many
     /// done of how many; None once it's done.
     Dj(Option<(u8, u32, u32)>),
     /// Another device changed the Party the account is in: its seat, as
@@ -84,6 +86,8 @@ pub enum Event {
     /// 1), "shuffle" (`on`), "repeat" (`mode`), "play_item" (`item`) or
     /// "add" (`item`, `next`).
     Command { from: String, from_name: String, command: String, args: Value },
+    /// Playback is about to move here: this song will be wanted.
+    GetReady { video_id: String },
     /// Playback is moving to another device: pause, and answer with
     /// [`Connect::hand_off`].
     GiveUp { to: String, to_name: String },
@@ -99,11 +103,21 @@ pub enum Event {
     Refused(String),
     /// Friends: a friend's song, a request, an invite or ask (docs/friends.md).
     Friends(crate::friends::Update),
+    /// An AI assistant's tool call, through the cloud (docs/assistants-cloud.md),
+    /// for a device that said it runs them. Answered with
+    /// [`Connect::assistant_reply`] and the same `id`.
+    AssistantCall { id: String, tool: String, arguments: Value },
     /// The connection dropped; it is being made again.
     Reconnecting,
     /// This device is signed out or was removed. The connection stops.
     SignedOut,
 }
+
+/// A device that runs every AI assistant tool (the desktop).
+pub const ASSISTANT_FULL: &str = "full";
+/// A device that takes the basic controls an assistant sends as commands
+/// (the phone).
+pub const ASSISTANT_BASIC: &str = "basic";
 
 /// How long a device keeps playback after it stops playing (paused, or the
 /// app quit): long enough for a call or a cup of tea, after which nothing
@@ -174,7 +188,7 @@ fn devices(v: &Value) -> Vec<Device> {
         .unwrap_or_default()
 }
 
-/// Tonearm DJ's making as the hub sends it: part, done, of. None for null.
+/// Tonearm Mixes' making as the hub sends it: part, done, of. None for null.
 fn making(v: &Value) -> Option<(u8, u32, u32)> {
     Some((v["part"].as_u64()? as u8, v["done"].as_u64()? as u32, v["of"].as_u64()? as u32))
 }
@@ -193,6 +207,7 @@ fn event(v: &Value) -> Option<Event> {
         "dj" => Event::Dj(making(&v["making"])),
         "party" => Event::Party(v["party"].clone()),
         "stealth" => Event::Stealth(v["on"].as_bool()?),
+        "settings" => Event::Settings { from: text(v, "from") },
         "devices" => Event::Devices(devices(&v["devices"])),
         "state" => Event::State { from: text(v, "from"), state: v["state"].clone() },
         "command" => Event::Command {
@@ -201,6 +216,7 @@ fn event(v: &Value) -> Option<Event> {
             command: text(v, "command"),
             args: v["args"].clone(),
         },
+        "get_ready" => Event::GetReady { video_id: v["video_id"].as_str()?.to_string() },
         "give_up" => Event::GiveUp { to: text(v, "to"), to_name: text(v, "to_name") },
         "take_over" => Event::TakeOver(HandOff {
             from: text(v, "from"),
@@ -217,6 +233,7 @@ fn event(v: &Value) -> Option<Event> {
         "carry_on" => Event::CarryOn,
         "error" => Event::Refused(text(v, "error")),
         "removed" => Event::SignedOut,
+        "assistant_call" => Event::AssistantCall { id: text(v, "id"), tool: text(v, "tool"), arguments: v["arguments"].clone() },
         _ => Event::Friends(crate::friends::update_from(v)?),
     })
 }
@@ -258,18 +275,24 @@ pub struct Connect {
 impl Connect {
     /// Connects as this device. None when it isn't signed in.
     /// `version` is the app's; `can_play` false for a remote-only device.
-    pub fn start(version: &str, can_play: bool) -> Option<Connect> {
+    /// `assistant` is the AI assistant calls it runs through the cloud:
+    /// [`ASSISTANT_FULL`], [`ASSISTANT_BASIC`] or "" for none.
+    pub fn start(version: &str, can_play: bool, assistant: &str) -> Option<Connect> {
         let token = account::token()?;
-        Some(Connect::with_token(token, version, can_play))
+        Some(Connect::with_token(token, version, can_play, assistant))
     }
 
     /// As [`Connect::start`], with a device token given.
-    pub fn with_token(token: String, version: &str, can_play: bool) -> Connect {
+    pub fn with_token(token: String, version: &str, can_play: bool, assistant: &str) -> Connect {
+        let mut hello = json!({ "type": "hello", "version": version, "can_play": can_play });
+        if !assistant.is_empty() {
+            hello["assistant"] = json!(assistant);
+        }
         let socket = Socket::open(Options {
             path: "/v1/connect".into(),
             token,
             name: "connect",
-            hello: Some(json!({ "type": "hello", "version": version, "can_play": can_play })),
+            hello: Some(hello),
             resend: &["state", "library"],
             ends: &["removed"],
         });
@@ -304,6 +327,17 @@ impl Connect {
         self.socket.send(json!({ "type": "library", "library": library }));
     }
 
+    /// The answer to [`Event::AssistantCall`]: `Ok` with the text the
+    /// assistant reads and the card (null for none), or `Err` with why not.
+    pub fn assistant_reply(&self, id: &str, reply: Result<(String, Value), String>) {
+        let message = match reply {
+            Ok((text, card)) if card.is_null() => json!({ "type": "assistant_reply", "id": id, "ok": text }),
+            Ok((text, card)) => json!({ "type": "assistant_reply", "id": id, "ok": text, "card": card }),
+            Err(error) => json!({ "type": "assistant_reply", "id": id, "error": error }),
+        };
+        self.socket.send(message);
+    }
+
     /// Asks device `to` to do something: see [`Event::Command`] for the
     /// commands and their `args`.
     pub fn command(&self, to: &str, command: &str, args: Value) {
@@ -322,7 +356,7 @@ impl Connect {
         self.socket.send(json!({ "type": "stealth", "on": on }));
     }
 
-    /// How this device's making of Tonearm DJ's mixes is getting on, for
+    /// How this device's making of Tonearm Mixes is getting on, for
     /// the others to show; None once done.
     pub fn send_dj(&self, making: Option<(u8, u32, u32)>) {
         let making = making.map(|(part, done, of)| json!({ "part": part, "done": done, "of": of }));
@@ -345,6 +379,11 @@ impl Connect {
             message["at_srv"] = json!(now);
         }
         self.socket.send(message);
+    }
+
+    /// See [`Socket::on_incoming`].
+    pub fn on_event(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.socket.on_incoming(wake);
     }
 
     /// Events since the last call.

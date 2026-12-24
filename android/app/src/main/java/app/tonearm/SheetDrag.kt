@@ -1,5 +1,8 @@
 package app.tonearm
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -46,28 +49,39 @@ import kotlinx.coroutines.launch
  * tap closed the sheet when the finger lifted, up or down.
  */
 /** A sheet over the whole app, as every one of App's sheets is: the
- *  screen dimmed behind (a tap there closes it), the sheet rising from the
- *  bottom, and dragged down to close (`DragToClose`). */
+ *  screen dimmed behind (a tap there, or Back, closes it), the sheet rising
+ *  from the bottom, and dragged down to close (`DragToClose`). Not `dim`, the
+ *  screen stays as it is, for a sheet that changes what is on it. */
 @Composable
-fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
-    androidx.compose.animation.AnimatedVisibility(
-        open,
-        enter = androidx.compose.animation.fadeIn(),
-        exit = androidx.compose.animation.fadeOut(),
-    ) {
-        Box(
-            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)).clickable(
+fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: () -> Unit, dim: Boolean = true, content: @Composable () -> Unit) {
+    // How far off the bottom it is, 1 all the way. Read only while drawing,
+    // it moves by parts of a pixel: slid in layout, it went in whole pixels
+    // and juddered as it slowed to a stop.
+    val off = remember { Animatable(if (open) 0f else 1f) }
+    LaunchedEffect(open) {
+        if (open) {
+            off.animateTo(0f, tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+        } else {
+            off.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
+    }
+    val showing by remember { derivedStateOf { off.value < 1f } }
+    if (!open && !showing) return
+    // Composed as it opens, so it comes before the pages' and sheets' under it.
+    if (open) BackHandler(onBack = onClose)
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { alpha = 1f - off.value }
+            .background(if (dim) androidx.compose.ui.graphics.Color(0x99000000) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null,
                 onClick = onClose,
             ),
-        )
-    }
-    androidx.compose.animation.AnimatedVisibility(
-        open,
-        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
-        enter = androidx.compose.animation.slideInVertically { it },
-        exit = androidx.compose.animation.slideOutVertically { it },
+    )
+    Box(
+        Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+            .graphicsLayer { translationY = off.value * size.height },
     ) {
         DragToClose(open, onClose, content)
     }
@@ -81,10 +95,15 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
     var height by remember { mutableIntStateOf(0) }
     var settling by remember { mutableStateOf<Job?>(null) }
     val flick = with(LocalDensity.current) { 1000.dp.toPx() }
+    // Once it is going, so is what catches its touches: it stays the size of
+    // the sheet while that slides off, and would take the taps meant for
+    // what is under it.
+    var closing by remember { mutableStateOf(false) }
 
     LaunchedEffect(open) {
         if (open) {
             settling?.cancel()
+            closing = false
             y = 0f
         }
     }
@@ -98,6 +117,7 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
         settling?.cancel()
         settling = scope.launch {
             if (y > 0f && (y > height / 4f || speed > flick)) {
+                closing = true
                 animate(y, height.toFloat(), speed, tween(180, easing = FastOutSlowInEasing)) { v, _ -> y = v }
                 onClose()
             } else if (y > 0f) {
@@ -146,10 +166,11 @@ fun DragToClose(open: Boolean, onClose: () -> Unit, content: @Composable () -> U
             .draggable(
                 rememberDraggableState { pull(it) },
                 Orientation.Vertical,
+                enabled = !closing,
                 onDragStopped = { speed -> settle(speed) },
             )
             // Taps on the sheet itself stay on it.
-            .pointerInput(Unit) { detectTapGestures { } },
+            .then(if (closing) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { } }),
     ) {
         content()
     }

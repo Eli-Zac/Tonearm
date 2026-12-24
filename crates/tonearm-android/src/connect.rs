@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tonearm_core::connect::HandOff;
 use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
+use tonearm_core::innertube::model::Item;
 use tonearm_core::queue::Added;
-use tonearm_core::{account, settings};
+use tonearm_core::{account, offline, settings};
 
 /// One of the account's other devices in the Devices sheet, or this phone
 /// ("Move playback here") while another device plays.
@@ -43,6 +44,9 @@ pub struct ConnectView {
     pub remote: String,
     pub remote_kind: String,
     pub devices: Vec<ConnectLine>,
+    /// One of the account's computers shares its songs over the home
+    /// network, which Android 17 asks the user about.
+    pub library: bool,
 }
 
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
@@ -69,6 +73,29 @@ static HEARD_MS: AtomicU64 = AtomicU64::new(0);
 /// The core, for starting the link from where only `&self` is at hand.
 static ME: OnceLock<Weak<Tonearm>> = OnceLock::new();
 
+/// Songs an AI assistant queued by id alone, for `look_up_and_add`'s worker.
+static LOOK_UPS: Mutex<Option<std::sync::mpsc::Sender<(Item, bool)>>> = Mutex::new(None);
+
+/// Looks up the title, artist and cover of a song sent by its id alone, then
+/// queues it. One worker keeps the songs in the order they came.
+fn look_up_and_add(item: Item, next: bool) {
+    let mut sender = LOOK_UPS.lock().unwrap();
+    let send = sender.get_or_insert_with(|| {
+        let (send, receive) = std::sync::mpsc::channel::<(Item, bool)>();
+        std::thread::spawn(move || {
+            for (item, next) in receive {
+                let Some(me) = ME.get().and_then(Weak::upgrade) else { continue };
+                let Some(id) = item.video_id.clone() else { continue };
+                let found = me.client.song(&id);
+                // Not found: queued as it came, its title filled in as it plays.
+                me.add_item(found.unwrap_or(item), next);
+            }
+        });
+        send
+    });
+    let _ = send.send((item, next));
+}
+
 fn bump() {
     VERSION.fetch_add(1, Ordering::SeqCst);
 }
@@ -83,7 +110,7 @@ pub(crate) fn begin() {
     if LINK.lock().unwrap().is_some() || !settings::connect_on() || account::current().is_none() {
         return;
     }
-    let Some(mut link) = Link::start(env!("CARGO_PKG_VERSION")) else { return };
+    let Some(mut link) = Link::start(env!("CARGO_PKG_VERSION"), tonearm_core::connect::ASSISTANT_BASIC) else { return };
     // A Party joined before connecting becomes the account's.
     if let Some(ticket) = crate::party::ticket() {
         link.set_party(Some(&ticket));
@@ -95,8 +122,12 @@ pub(crate) fn begin() {
     std::thread::Builder::new()
         .name("connect-phone".into())
         .spawn(move || {
+            let beat = std::thread::current();
+            if let Some(link) = LINK.lock().unwrap().as_ref() {
+                link.on_event(move || beat.unpark());
+            }
             while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::park_timeout(Duration::from_millis(250));
                 let Some(tonearm) = me.upgrade() else { return };
                 tonearm.connect_beat();
             }
@@ -162,6 +193,7 @@ impl Tonearm {
                     here: row.id.is_none(),
                 })
                 .collect(),
+            library: tonearm_core::library_share::offered(),
         }
     }
 
@@ -227,7 +259,7 @@ impl Tonearm {
         let position = playback.position_ms + if playing { self.audio.status.position_age_ms() } else { 0 };
         let next = items.get(1..).unwrap_or_default();
         let heard = HEARD_MS.load(Ordering::Relaxed);
-        let status = if items.is_empty() { String::new() } else { self.play_status() };
+        let status = if items.is_empty() { String::new() } else { self.status_line(tonearm_core::play_status::Viewer::Connect) };
         let mut state = connect_link::state(
             items.first(),
             before.as_ref(),
@@ -307,6 +339,14 @@ impl Tonearm {
     fn connect_todo(self: &Arc<Self>, todo: Todo) {
         match todo {
             Todo::Command(command) => self.carry_out_command(command),
+            Todo::GetReady(video_id) => {
+                let resolver = self.resolver.clone();
+                std::thread::spawn(move || {
+                    if !offline::has_local(&video_id) {
+                        resolver.prefetch(&video_id);
+                    }
+                });
+            }
             Todo::GiveUp { to_name } => {
                 let state = self.audio.status.state.load(Ordering::SeqCst);
                 let playing = matches!(self.playback().state, PlayState::Playing);
@@ -336,8 +376,11 @@ impl Tonearm {
             Todo::Friends(update) => crate::friends::update(update),
             Todo::Party(ticket) => self.clone().party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
+            Todo::SyncSettings => crate::account::SYNC_WANTED.store(true, std::sync::atomic::Ordering::SeqCst),
             // Home looks for it itself (App.kt).
             Todo::DjMaking => {}
+            // The hub sends the phone basic controls as commands, never calls.
+            Todo::AssistantCall { .. } => {}
         }
     }
 
@@ -346,6 +389,8 @@ impl Tonearm {
     fn connect_take_over(self: &Arc<Self>, hand: HandOff) {
         let server_now = LINK.lock().unwrap().as_ref().map(Link::server_now);
         let start_ms = hand.start_ms(server_now);
+        let first = hand.session.queue.get(hand.session.index).map_or("", |i| i.title.as_str());
+        tonearm_core::queue_log::note(&format!("moved here from {}", hand.from_name), hand.session.queue.len(), first);
         self.audio.stop();
         let mut session = hand.session;
         session.position = start_ms as f32 / 1000.0;
@@ -363,6 +408,21 @@ impl Tonearm {
         }
     }
 
+    /// Queues a song another device sent, after the one playing or at the end.
+    fn add_item(&self, item: Item, next: bool) {
+        let Some(song) = song(&item) else { return };
+        let id = song.video_id.clone();
+        let added = {
+            let mut queue = self.queue.lock().unwrap();
+            if next {
+                queue.play_next(song, |s| s.video_id == id)
+            } else {
+                queue.add(song, |s| s.video_id == id)
+            }
+        };
+        let _ = self.after_adding(added, String::new(), String::new());
+    }
+
     /// A command from another device (or a Party guest), carried out with
     /// the functions this phone's own buttons call.
     pub(crate) fn carry_out_command(&self, command: Command) {
@@ -376,6 +436,7 @@ impl Tonearm {
             Command::Pause if playing => self.pause_here(),
             Command::Play | Command::Pause => {}
             Command::Next => {
+                crate::playing::log("song change: Next from another device");
                 let _ = self.next();
             }
             Command::Previous => {
@@ -389,22 +450,24 @@ impl Tonearm {
             Command::Volume(_) => {}
             Command::Shuffle(on) => self.set_shuffle(on),
             Command::Repeat(mode) => {
-                self.queue.lock().unwrap().repeat = mode;
+                self.queue.lock().unwrap().set_repeat(mode);
                 self.changed();
             }
-            Command::Add { item, next } => {
-                let Some(song) = song(&item) else { return };
-                let id = song.video_id.clone();
-                let added = {
-                    let mut queue = self.queue.lock().unwrap();
-                    if next {
-                        queue.play_next(song, |s| s.video_id == id)
-                    } else {
-                        queue.add(song, |s| s.video_id == id)
+            // Off this thread: finding the other version may ask the network.
+            Command::SwitchVersion => {
+                std::thread::spawn(|| {
+                    let Some(me) = ME.get().and_then(Weak::upgrade) else { return };
+                    if me.has_other_version() {
+                        let _ = me.switch_version();
                     }
-                };
-                let _ = self.after_adding(added, String::new(), String::new());
+                });
             }
+            // An AI assistant sends a song by its id alone: look it up first,
+            // in order, off this thread.
+            // The editor that sent a preview closed.
+            Command::EndPreview => self.end_mix_preview(),
+            Command::Add { item, next } if item.title.is_empty() && item.video_id.is_some() => look_up_and_add(item, next),
+            Command::Add { item, next } => self.add_item(item, next),
             // Remove from queue on a remote: still that song at that place.
             Command::Remove { item, index } => {
                 let removed = {
@@ -417,7 +480,24 @@ impl Tonearm {
                     self.changed();
                 }
             }
-            Command::PlayList { items, index, start_ms, mix, transition } => {
+            // A drag on a remote: still that song at that place.
+            Command::Move { item, from, to } => {
+                let moved = {
+                    let mut queue = self.queue.lock().unwrap();
+                    let (at, to) = (queue.index() + 1 + from, queue.index() + 1 + to);
+                    let same = queue.items().get(at).is_some_and(|s| item.video_id.as_deref() == Some(s.video_id.as_str()));
+                    let fits = to < queue.items().len();
+                    if same && fits {
+                        queue.move_item(at, to);
+                    }
+                    same && fits
+                };
+                if moved {
+                    self.changed();
+                }
+            }
+            Command::PlayList { items, index, start_ms, mix, transition, preview } => {
+                tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
                 let at = songs.iter().position(|s| Some(&s.video_id) == picked.as_ref()).unwrap_or(0);
@@ -426,6 +506,7 @@ impl Tonearm {
                     *self.resume_at.lock().unwrap() = Some((id, ms));
                 }
                 let pair = (songs.get(at).cloned(), songs.get(at + 1).cloned());
+                self.preview_start.store(preview, Ordering::SeqCst);
                 let _ = self.start_list(songs, at as u32, None, start_ms.is_some(), mix || transition.is_some());
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair while either plays. The player lets it go
@@ -472,6 +553,7 @@ impl Tonearm {
                             _ => {}
                         }
                         self.changed();
+                        crate::playing::log("song change: a song picked on another device");
                         let _ = self.next();
                     }
                 }
@@ -502,12 +584,29 @@ impl Tonearm {
         }
     }
 
+    /// A drag in the queue while a remote: places in the remote's view.
+    pub(crate) fn connect_remote_move(&self, from: usize, to: usize) {
+        if let Some(link) = LINK.lock().unwrap().as_mut() {
+            link.remote_move(from, to);
+        }
+    }
+
     /// The active device's line for under the seek bar (Buffering, its
     /// quality), from its state.
     pub(crate) fn connect_remote_status(&self) -> String {
         let link = LINK.lock().unwrap();
         let Some(remote) = link.as_ref().and_then(Link::remote) else { return String::new() };
+        if remote.mixing() {
+            return "Mixing".into();
+        }
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
+    }
+
+    /// Whether the active device shows a video for its song, as the song's
+    /// own entry may not say (a song played as its video in full screen).
+    pub(crate) fn connect_remote_video(&self) -> bool {
+        let link = LINK.lock().unwrap();
+        link.as_ref().and_then(Link::remote).is_some_and(|remote| remote.state["video"].as_bool().unwrap_or(false))
     }
 
     /// The user's Last.fm play count for the active device's song, from its
@@ -595,9 +694,22 @@ impl Tonearm {
         start_ms: Option<u64>,
         mix: bool,
         transition: Option<&tonearm_core::transition::Settings>,
+        preview: bool,
     ) -> bool {
         let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
-        self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition))
+        let sent = self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition, preview));
+        if sent && preview {
+            self.preview_on_remote.store(true, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    /// The editor closed while its preview plays on the device this one
+    /// controls: that device puts its queue back.
+    pub(crate) fn connect_end_preview(&self) {
+        if self.preview_on_remote.swap(false, Ordering::SeqCst) {
+            self.with_remote(|link| link.remote_end_preview());
+        }
     }
 
     /// Play next or Add to queue while a remote: what to tell the user.

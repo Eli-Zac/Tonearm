@@ -11,7 +11,7 @@
 //! another device, a TV), so that song takes the player instead, from its
 //! start, with its radio after it.
 
-use crate::{song, Song, Tonearm};
+use crate::{playing_from, song, Song, Tonearm};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -50,9 +50,10 @@ impl Tonearm {
     /// Puts back the queue saved last time, paused at its place.
     pub(crate) fn restore(&self) {
         let Some(saved) = Session::load() else { return };
+        // Read first, as `apply_session` clears the saved line too.
+        let from = playing_from::saved();
         self.apply_session(saved);
-        // The line saved with it, which `apply_session` clears.
-        self.load_playing_from();
+        self.keep_playing_from(from);
     }
 
     /// Puts a session in the queue, paused at its place, in place of what
@@ -70,7 +71,11 @@ impl Tonearm {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(songs, start, saved.shuffle);
             queue.repeat = saved.repeat;
+            if saved.from == tonearm_core::dj::live::ID {
+                queue.resume_dj();
+            }
         }
+        self.desk.lock().unwrap().start();
         *self.resume_at.lock().unwrap() = Some((current.video_id, ms));
         // Still a mix if it was one, after a restart or a move from another
         // device: mixing as the playlist says now, else as saved.
@@ -118,6 +123,11 @@ impl Tonearm {
     /// The queue, the song and the place in it now, as saved or handed to
     /// another device. `state` is the engine's. None with nothing queued.
     pub(crate) fn session_now(&self, state: u32) -> Option<Session> {
+        // While an editor preview plays its pair alone, the queue set aside
+        // is the one to save or hand over, not the pair.
+        if let Some(held) = self.held.lock().unwrap().as_ref() {
+            return Some(held.session.clone());
+        }
         let position_ms = match self.waiting() {
             Some((_, ms)) => ms,
             None if !self.loading.load(Ordering::SeqCst)
@@ -140,7 +150,7 @@ impl Tonearm {
             if queue.items().is_empty() {
                 return None;
             }
-            let mut items: Vec<Item> = queue.items().iter().map(to_saved).collect();
+            let mut items: Vec<Item> = queue.kept().iter().map(to_saved).collect();
             if let (Some(length), Some(current)) = (measured, items.get_mut(queue.index())) {
                 if current.duration.is_empty() {
                     current.duration = length;
@@ -186,12 +196,12 @@ impl Tonearm {
             .collect();
         ids.push(video_id.to_string());
         let skip = ids.len().saturating_sub(PLAYED_HERE_KEPT);
-        let _ = store::save(PLAYED_HERE, &ids[skip..].join("\n"));
+        store::save_soon(PLAYED_HERE, &ids[skip..].join("\n"));
     }
 
     /// This phone's play reached the account's history, at its top.
     pub(crate) fn history_top_is(&self, video_id: &str) {
-        let _ = store::save(HISTORY_TOP, video_id);
+        store::save_soon(HISTORY_TOP, video_id);
     }
 
     /// Reads the top of the account's history and, when something new was
@@ -231,6 +241,7 @@ impl Tonearm {
             return;
         }
         let id = top.video_id.clone();
+        tonearm_core::queue_log::note("played elsewhere (account history)", 1, &top.title);
         self.stop_spotify_filling();
         self.drop_playing_from(false);
         {
@@ -244,14 +255,25 @@ impl Tonearm {
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| s.video_id != id).collect();
         let mut queue = self.queue.lock().unwrap();
         if queue.items().len() == 1 && queue.current().is_some_and(|s| s.video_id == id) {
-            queue.extend(more);
+            queue.extend_autoplay(more);
             drop(queue);
             self.changed();
         }
     }
 }
 
-/// Looks at the account's history once the app has started.
+#[uniffi::export]
+impl Tonearm {
+    /// The user opened the app's screen: what played elsewhere may take
+    /// the player's place. Never at the process's own start, which a
+    /// headset's Play or the system's resumption also causes: that swapped
+    /// the queue for another song right as the Play started it.
+    pub fn check_played_elsewhere(self: Arc<Self>) {
+        check_elsewhere(Arc::downgrade(&self));
+    }
+}
+
+/// Looks at the account's history, on a thread of its own.
 pub(crate) fn check_elsewhere(tonearm: Weak<Tonearm>) {
     std::thread::Builder::new()
         .name("last played".into())

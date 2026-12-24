@@ -66,7 +66,7 @@ fun NewSheet(signedIn: Boolean, onMix: () -> Unit = {}, onPlaylist: (Boolean) ->
             if (signedIn) "Pick artists and get a mix" else "Sign in to YouTube Music first",
             ready = signedIn,
             onPick = onMix,
-        ) { Icon(Icons.radio, size = 26.sp) },
+        ) { Icon(Icons.radio, role = IconRole.Control) },
     )
     Column(
         Modifier
@@ -205,7 +205,7 @@ internal fun PickerField(label: String, value: String, wrong: Boolean = false, o
             Dim(label, 12.sp)
             Title(value, size = 16.sp, weight = FontWeight.Normal)
         }
-        Icon(Icons.down, size = 20.sp)
+        Icon(Icons.down, role = IconRole.Small)
     }
 }
 
@@ -235,10 +235,8 @@ internal fun TextBox(
     var visited by remember { mutableStateOf(false) }
     val wrong = required && visited && !focused && value.isBlank()
     BasicTextField(
-        value = value,
-        onValueChange = onChange,
-        singleLine = singleLine,
-        maxLines = if (singleLine) 1 else 4,
+        rememberFieldText(value, onChange),
+        lineLimits = if (singleLine) androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine else androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(1, 4),
         textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 16.sp),
         cursorBrush = SolidColor(Tonearm.text),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -246,7 +244,7 @@ internal fun TextBox(
             if (it.isFocused) visited = true
             focused = it.isFocused
         },
-        decorationBox = { field ->
+        decorator = androidx.compose.foundation.text.input.TextFieldDecorator { field ->
             Column(
                 Modifier.fillMaxWidth().heightIn(min = 60.dp)
                     .border(
@@ -288,7 +286,7 @@ internal fun VisibilitySheet(picked: Visibility, onDismiss: () -> Unit, onPick: 
         },
     ) {
         Title("Set visibility", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+        SheetLine()
         Column(Modifier.padding(vertical = 8.dp)) {
             VISIBILITIES.forEach { choice ->
                 Row(

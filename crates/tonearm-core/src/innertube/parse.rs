@@ -391,6 +391,38 @@ fn panel_item(r: &Value) -> Item {
     item
 }
 
+/// An episode on a podcast's page: its title, "Episode" and the date or
+/// views as search names one, and its length from the progress line.
+fn episode_item(r: &Value) -> Item {
+    let line = clean(r.get("subtitle").map(text).unwrap_or_default());
+    let mut item = Item {
+        title: r.get("title").map(text).unwrap_or_default(),
+        subtitle: ["Episode", line.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" • "),
+        thumb: r.get("thumbnail").map(thumb).unwrap_or_default(),
+        duration: r
+            .pointer("/playbackProgress/musicPlaybackProgressRenderer/durationText")
+            .map(|t| clean(text(t)))
+            .unwrap_or_default(),
+        episode: true,
+        // Only its start is ever shown, so only that is kept.
+        about: r
+            .get("description")
+            .map(text)
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(300)
+            .collect(),
+        ..Item::default()
+    };
+    if let Some(ep) = r.get("onTap") {
+        apply_endpoint(ep, &mut item);
+    }
+    item
+}
+
 fn card_item(r: &Value) -> Item {
     let mut item = Item {
         title: r.get("title").map(text).unwrap_or_default(),
@@ -719,6 +751,7 @@ impl Walker {
                                 });
                             }
                         }
+                        "musicMultiRowListItemRenderer" => self.push(episode_item(child)),
                         "playlistPanelVideoRenderer" => self.push(panel_item(child)),
                         "playlistPanelVideoWrapperRenderer" => {
                             if let Some(chosen) = song_of_wrapper(child) {
@@ -1228,6 +1261,27 @@ mod tests {
             page.shelves[0].more,
             Some(("VLOLAK2".to_string(), Some("p".to_string())))
         );
+    }
+
+    #[test]
+    fn reads_a_podcasts_episodes() {
+        let v = json!({"musicShelfRenderer": {"contents": [{"musicMultiRowListItemRenderer": {
+            "title": {"runs": [{"text": "Our D23 Expo Reactions"}]},
+            "subtitle": {"runs": [{"text": "1.9K views"}, {"text": " • "}]},
+            "description": {"runs": [{"text": "Roger and Mat\n\ndiscuss  the news."}]},
+            "playbackProgress": {"musicPlaybackProgressRenderer": {
+                "durationText": {"runs": [{"text": " • "}, {"text": "44 min"}]}}},
+            "onTap": {"watchEndpoint": {"videoId": "e1", "params": "8gEDmAEI"}}
+        }}]}});
+        let episode = &page(&v).shelves[0].items[0];
+        assert_eq!(episode.title, "Our D23 Expo Reactions");
+        assert_eq!(episode.subtitle, "Episode • 1.9K views");
+        assert_eq!(episode.duration, "44 min");
+        assert_eq!(episode.video_id.as_deref(), Some("e1"));
+        assert_eq!(episode.kind, Kind::Song);
+        assert!(episode.episode);
+        assert_eq!(episode.about, "Roger and Mat discuss the news.");
+        assert_eq!(episode.episode_line(), "1.9K views • 44 min");
     }
 
     #[test]

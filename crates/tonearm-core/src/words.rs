@@ -13,6 +13,14 @@ pub fn clock_seconds(seconds: f32) -> String {
     clock((seconds.max(0.0) * 1000.0) as i64)
 }
 
+/// A song's listed length, "3:12" or "1:02:03", in whole seconds: the
+/// other way from [`clock`]. None when it isn't a length.
+pub fn clock_parse(text: &str) -> Option<u32> {
+    text.trim()
+        .split(':')
+        .try_fold(0u32, |total, part| part.trim().parse::<u32>().ok().map(|n| total * 60 + n))
+}
+
 /// "just now", "5 minutes ago", "1 hour ago", "3 days ago", from a time in
 /// milliseconds since 1970.
 pub fn ago(millis: i64) -> String {
@@ -45,6 +53,15 @@ mod tests {
         assert_eq!(clock(3_660_000), "61:00");
         assert_eq!(clock_seconds(321.7), "5:21");
         assert_eq!(clock_seconds(-1.0), "0:00");
+    }
+
+    #[test]
+    fn clocks_read_back() {
+        assert_eq!(clock_parse("3:12"), Some(192));
+        assert_eq!(clock_parse(" 1:02:03 "), Some(3723));
+        assert_eq!(clock_parse("45"), Some(45));
+        assert_eq!(clock_parse(""), None);
+        assert_eq!(clock_parse("Live"), None);
     }
 
     #[test]

@@ -3,10 +3,16 @@ package app.tonearm
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -25,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -51,7 +58,10 @@ import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.MixEditorChoice
 import uniffi.tonearm_android.MixEditorData
+import uniffi.tonearm_android.MixHistory
 import uniffi.tonearm_android.MixSettings
+import uniffi.tonearm_android.mixHistoryChanged
+import uniffi.tonearm_android.mixHistoryStep
 import uniffi.tonearm_android.Tonearm as Core
 
 /**
@@ -79,6 +89,8 @@ private class HeadClock {
     fun sample(raw: Float?, now: Long) {
         if (raw == null) return
         heardAt = now
+        // The song coming in has not started: the clock runs on alone.
+        if (raw.isNaN()) return
         if (at < 0f) {
             at = raw
             stamp = now
@@ -144,6 +156,12 @@ fun MixSheet(
     var previewAt by remember(from.videoId, to.videoId) { mutableFloatStateOf(-1f) }
     // Asked to preview, the songs still opening.
     var starting by remember(from.videoId, to.videoId) { mutableStateOf(false) }
+    // Developers: Save has a menu that verifies the mix for everyone.
+    var developer by remember { mutableStateOf(core.mixDeveloperKnown()) }
+    // Beatmatching held down: the picture shows the songs' beats.
+    var beatsShown by remember { mutableStateOf(false) }
+    // A song being dragged: the play button gives way to the beat lines.
+    var dragging by remember { mutableStateOf(false) }
 
     LaunchedEffect(from.videoId, to.videoId) {
         try {
@@ -153,6 +171,14 @@ fun MixSheet(
         } catch (e: Exception) {
             onError(e.message ?: "Couldn't open the transition")
         }
+    }
+
+    // What the Vocals row offers and where the songs sing.
+    LaunchedEffect(data != null) {
+        if (data == null || !withContext(Dispatchers.IO) { core.mixEditorFindVocals(from, to) }) return@LaunchedEffect
+        val current = settings ?: return@LaunchedEffect
+        runCatching { withContext(Dispatchers.IO) { core.mixEditorView(from, to, current) } }
+            .onSuccess { if (settings == current) data = it }
     }
 
     // Until both songs are analysed the editor looks again, so the skeleton
@@ -209,10 +235,14 @@ fun MixSheet(
         previewAt = -1f
     }
 
-    // Leaving the editor ends its preview, as on the desktop.
-    val stillPreviewing by rememberUpdatedState(previewing || starting)
+    // Leaving the editor ends a preview it played, as on the desktop, and
+    // puts the queue back as it was. One already playing when it opened
+    // (from a list's play button) plays on.
+    var playedHere by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
-        onDispose { if (stillPreviewing) Prefs.scope.launch { runCatching { core.pause() } } }
+        onDispose {
+            if (playedHere) Prefs.scope.launch(Dispatchers.IO) { runCatching { core.endMixPreview() } }
+        }
     }
 
     // Leaving with changes not saved asks first, as the desktop does: by the
@@ -237,16 +267,16 @@ fun MixSheet(
         )
     }
 
-    // Undo and redo, as the desktop's: earlier settings, newest last. A drag
-    // goes in once, when it is let go, so it is one step.
-    val undo = remember(from.videoId, to.videoId) { mutableStateListOf<MixSettings>() }
-    val redo = remember(from.videoId, to.videoId) { mutableStateListOf<MixSettings>() }
+    // Undo and redo, the core's as the desktop's. A drag goes in once, when
+    // it is let go, so it is one step.
+    var history by remember(from.videoId, to.videoId) { mutableStateOf(MixHistory(emptyList(), emptyList())) }
 
     suspend fun show(next: MixSettings) {
         settings = next
         data = withContext(Dispatchers.IO) { core.mixEditorView(from, to, next) }
         if (previewing) {
-            withContext(Dispatchers.IO) { core.previewTransition(from, to, next) }
+            playedHere = true
+            withContext(Dispatchers.IO) { core.previewTransition(from, to, next, emptyList()) }
         }
     }
 
@@ -256,10 +286,7 @@ fun MixSheet(
                 val old = settings ?: return@withLock
                 try {
                     val next = withContext(Dispatchers.IO) { change(old) }
-                    if (next != old) {
-                        undo.add(old)
-                        redo.clear()
-                    }
+                    if (next != old) history = mixHistoryChanged(history, old)
                     show(next)
                 } catch (e: Exception) {
                     onError(e.message ?: "Couldn't update the transition")
@@ -273,12 +300,10 @@ fun MixSheet(
         scope.launch {
             mutex.withLock {
                 val current = settings ?: return@withLock
-                val source = if (back) undo else redo
-                val onto = if (back) redo else undo
-                val target = source.removeLastOrNull() ?: return@withLock
-                onto.add(current)
+                val step = mixHistoryStep(history, current, back) ?: return@withLock
+                history = step.history
                 try {
-                    show(target)
+                    show(step.settings)
                 } catch (e: Exception) {
                     onError(e.message ?: "Couldn't update the transition")
                 }
@@ -317,43 +342,52 @@ fun MixSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Greyed when there is nothing to go back or forward to.
-                Box(
-                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = undo.isNotEmpty()) { step(back = true) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PathMark(UNDO_SHAPE, if (undo.isNotEmpty()) Tonearm.dim else Tonearm.dim.copy(alpha = 0.35f))
-                }
-                Box(
-                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = redo.isNotEmpty()) { step(back = false) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PathMark(REDO_SHAPE, if (redo.isNotEmpty()) Tonearm.dim else Tonearm.dim.copy(alpha = 0.35f))
-                }
-                Spacer(Modifier.weight(1f))
+                UndoRedo(history.past.isNotEmpty(), history.undone.isNotEmpty(), ::step)
                 // A link to the transition as it is on screen, to send.
                 val shareContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
                 var sharing by remember { mutableStateOf(false) }
-                PillButton(if (sharing) "Sharing…" else "Share") {
-                    val current = settings ?: return@PillButton
-                    if (sharing) return@PillButton
-                    sharing = true
-                    scope.launch {
-                        try {
-                            val link = withContext(Dispatchers.IO) { core.shareEditedTransition(from, to, current) }
-                            TransitionShare.send(shareContext, link)
-                        } catch (e: Exception) {
-                            onError(e.message ?: "Couldn't share the transition")
-                        } finally {
-                            sharing = false
+                Box(
+                    Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = !sharing) {
+                        val current = settings ?: return@clickable
+                        sharing = true
+                        scope.launch {
+                            try {
+                                val link = withContext(Dispatchers.IO) { core.shareEditedTransition(from, to, current) }
+                                TransitionShare.send(shareContext, link)
+                            } catch (e: Exception) {
+                                onError(e.message ?: "Couldn't share the transition")
+                            } finally {
+                                sharing = false
+                            }
                         }
-                    }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.shareNetwork, role = IconRole.Control, tone = IconTone.Idle, modifier = Modifier.alpha(if (sharing) 0.35f else 1f))
                 }
-                PillButton("Save", primary = data?.changed == true) {
-                    val current = settings ?: return@PillButton
+                Spacer(Modifier.weight(1f))
+                // A choice of the Save menu (`SaveAct`: 0 Save, 1 Save and
+                // verify, 2 Verify, 3 Remove the verified mix). Save keeps the
+                // mix and leaves; Verify and Remove change the library only, so
+                // the editor stays open.
+                fun save(act: Int) {
+                    val current = settings ?: return
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { core.setTransition(from, to, current) }
+                            if (act == 2 || act == 3) {
+                                withContext(Dispatchers.IO) { core.verifyMix(from, to, act == 2) }
+                                MixSaves.count++
+                                show(current)
+                                return@launch
+                            }
+                            withContext(Dispatchers.IO) { core.setTransition(from, to, current, act == 1) }
+                            if (act == 1) {
+                                try {
+                                    withContext(Dispatchers.IO) { core.verifyMix(from, to, true) }
+                                } catch (e: Exception) {
+                                    onError(e.message ?: "Couldn't update the verified mix")
+                                }
+                            }
                             // The playlist's chips read again, so the saved
                             // transition's name shows on its row.
                             MixSaves.count++
@@ -363,6 +397,29 @@ fun MixSheet(
                         } catch (e: Exception) {
                             onError(e.message ?: "Couldn't save the transition")
                         }
+                    }
+                }
+                val menu = data?.saveMenu?.takeIf { developer && it.choices.isNotEmpty() }
+                // White when there is something to save or verify, and only
+                // then does the menu beside it open, as Save does.
+                val lit = data?.changed == true || (menu != null && menu.primary != 0)
+                PillButton(menu?.label ?: "Save", primary = lit, enabled = lit) {
+                    save(menu?.primary ?: 0)
+                }
+                if (menu != null) {
+                    // The menu opens whenever it has a choice to pick, with
+                    // nothing to save too (to remove a verified mix).
+                    val usable = menu.choices.any { it.enabled }
+                    Box(
+                        Modifier.size(48.dp, 36.dp).clip(Tonearm.iconShape)
+                            .background(if (lit) Color(0xFFF0F0F3) else if (usable) Color(0x14FFFFFF) else Color(0x0AFFFFFF))
+                            .clickable(enabled = usable) {
+                                val offered = menu.choices.filter { it.enabled }
+                                Choices.open = ChoiceRequest("Save", offered.map { it.title }, -1) { picked -> save(offered[picked].act) }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.down, role = IconRole.Control, tone = if (lit) IconTone.Dark else IconTone.Idle, modifier = Modifier.alpha(if (usable) 1f else 0.35f))
                     }
                 }
             }
@@ -381,42 +438,54 @@ fun MixSheet(
                     MixPictureView(
                         picture = picture,
                         playhead = previewAt,
+                        showBeats = beatsShown,
+                        onDragging = { dragging = it },
                         outLoading = data?.from?.analysed != true,
                         inLoading = data?.to?.analysed != true,
                         onDrag = { side, delta, exact ->
                             update { current -> core.mixEditorDrag(from, to, current, side.toUInt(), delta, exact) }
                         },
+                        onMoveVocals = { side, at -> update { current -> core.mixEditorMoveVocals(current, side.toUInt(), at) } },
                     )
                     // Preview, in the middle of the picture as on the desktop:
                     // play, or stop while it plays, with an outline running
-                    // round it while the songs open.
-                    PreviewButton(
-                        previewing, starting,
-                        loading = data?.from?.analysed != true || data?.to?.analysed != true,
-                    ) {
-                        val current = settings ?: return@PreviewButton
-                        scope.launch {
-                            try {
-                                if (previewing || starting) {
+                    // round it while the songs open. It gives way to the beat
+                    // lines while a song is dragged or Beatmatching is held.
+                    val buttonShown by animateFloatAsState(if (dragging || beatsShown) 0f else 1f, tween(150), label = "preview button")
+                    if (buttonShown > 0f) Box(Modifier.graphicsLayer { alpha = buttonShown }) {
+                        PreviewButton(
+                            previewing, starting,
+                            loading = data?.from?.analysed != true || data?.to?.analysed != true,
+                        ) {
+                            val current = settings ?: return@PreviewButton
+                            scope.launch {
+                                try {
+                                    if (previewing || starting) {
+                                        starting = false
+                                        withContext(Dispatchers.IO) { core.pause() }
+                                        previewing = false
+                                    } else {
+                                        starting = true
+                                        playedHere = true
+                                        withContext(Dispatchers.IO) { core.previewTransition(from, to, current, emptyList()) }
+                                        previewing = true
+                                    }
+                                } catch (e: Exception) {
                                     starting = false
-                                    withContext(Dispatchers.IO) { core.pause() }
-                                    previewing = false
-                                } else {
-                                    starting = true
-                                    withContext(Dispatchers.IO) { core.previewTransition(from, to, current) }
-                                    previewing = true
+                                    onError(e.message ?: "Couldn't preview the transition")
                                 }
-                            } catch (e: Exception) {
-                                starting = false
-                                onError(e.message ?: "Couldn't preview the transition")
                             }
                         }
                     }
                     // How many bars, on the card's bottom edge as Spotify's.
                     data?.choices?.firstOrNull()?.let { length ->
-                        LengthPill(length, Modifier.align(Alignment.BottomCenter).offset(y = 15.dp)) { picked ->
-                            update { current -> core.mixEditorChoice(current, 0u, picked.toUInt()) }
-                        }
+                        ChoiceDropdown(
+                            length.title, length.options, length.selected.toInt(),
+                            { picked -> update { current -> core.mixEditorChoice(from, to, current, 0u, picked.toUInt()) } },
+                            Modifier.align(Alignment.BottomCenter).offset(y = 16.dp),
+                            least = 0.dp,
+                            solid = true,
+                        )
                     }
                 }
             }
@@ -456,7 +525,7 @@ fun MixSheet(
                         ) {
                             // Auto carries the sparkle, as on the desktop.
                             if (index == 0) {
-                                Icon(Icons.sparkle, size = 14.sp, color = if (selected) Color(0xFF08080A) else Tonearm.accent)
+                                Icon(Icons.sparkle, role = IconRole.Mark, tone = if (selected) IconTone.Dark else IconTone.On)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Title(
@@ -469,18 +538,18 @@ fun MixSheet(
             }
             Spacer(Modifier.height(12.dp))
             if (data == null) {
-                repeat(8) { Bone(Modifier.fillMaxWidth().height(52.dp), Tonearm.panelShape); Spacer(Modifier.height(8.dp)) }
+                repeat(9) { Bone(Modifier.fillMaxWidth().height(52.dp), Tonearm.panelShape); Spacer(Modifier.height(8.dp)) }
                 Spacer(Modifier.height(6.dp))
             } else {
                 data!!.choices.forEachIndexed { index, choice ->
                     // Length is the pill on the picture.
                     if (index == 0) return@forEachIndexed
                     ChoiceRow(choice) { picked ->
-                        update { current -> core.mixEditorChoice(current, index.toUInt(), picked.toUInt()) }
+                        update { current -> core.mixEditorChoice(from, to, current, index.toUInt(), picked.toUInt()) }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                ToggleRow("Beatmatching", data!!.beatmatch, data!!.canBeatmatch) {
+                ToggleRow("Beatmatching", data!!.beatmatch, data!!.canBeatmatch, onHeld = { beatsShown = it }) {
                     update { current -> core.mixEditorBeatmatch(current, data!!.canBeatmatch) }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -526,7 +595,7 @@ private fun PreviewButton(previewing: Boolean, starting: Boolean, loading: Boole
             contentAlignment = Alignment.Center,
         ) {
             if (previewing) Box(Modifier.size(11.dp).clip(Tonearm.tagShape).background(Color.White))
-            else Icon(Icons.play, size = 16.sp, filled = true, color = Color.White)
+            else Icon(Icons.play, role = IconRole.Small, filled = true, tone = IconTone.Strong)
         }
     }
 }
@@ -559,55 +628,41 @@ private fun SongLine(
         if (camelot.isNullOrEmpty()) {
             if (analyzing) Bone(Modifier.width(24.dp).height(14.dp)) else Spacer(Modifier.width(24.dp))
         } else {
-            Box(
-                Modifier.clip(Tonearm.tagShape)
-                    .background(Color((keyColor ?: 0xFF777777u).toInt()))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
-            ) {
-                Title(camelot, size = 12.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
-            }
+            KeyChip(camelot, keyColor ?: 0xFF777777u)
         }
     }
 }
 
 @Composable
 private fun ChoiceRow(choice: MixEditorChoice, onPick: (Int) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(Tonearm.panelShape)
-            .background(Color(0x0AFFFFFF)).padding(start = 14.dp, end = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.width(3.dp).height(16.dp).clip(Tonearm.barShape).background(Color(choice.accent.toInt())))
-        Title(choice.title, size = 15.sp, modifier = Modifier.weight(1f).padding(start = 9.dp))
-        ChoiceDropdown(choice.title, choice.options, choice.selected.toInt(), onPick)
-    }
-}
-
-/** How many bars the mix lasts, as Spotify's pill on the picture: opens the
- *  lengths to pick from. */
-@Composable
-private fun LengthPill(choice: MixEditorChoice, modifier: Modifier, onPick: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box(
-        modifier.height(30.dp).clip(Tonearm.iconShape).background(Color(0xFF3A3A3F))
-            .clickable { open = true }.padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Title(choice.options.getOrElse(choice.selected.toInt()) { "" }, size = 13.sp, weight = FontWeight.SemiBold)
-    }
-    if (open) {
-        ChoicePicker(choice.title, null, choice.options, choice.selected.toInt(), onDismiss = { open = false }) {
-            open = false
-            onPick(it)
+    Box(Modifier.fillMaxWidth().height(52.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))) {
+        Row(Modifier.fillMaxSize().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(3.dp).height(16.dp).clip(Tonearm.barShape).background(Color(choice.accent.toInt())))
+            val live = choice.options.size > 1
+            Title(choice.title, size = 15.sp, color = if (live) Tonearm.text else Tonearm.dim, modifier = Modifier.padding(start = 9.dp))
+            // Nothing to choose: its one option says why.
+            if (!live) {
+                Spacer(Modifier.weight(1f))
+                Dim(choice.options.first(), 14.sp, modifier = Modifier.padding(end = 16.dp), lines = 1)
+            }
         }
+        if (choice.options.size <= 1) return@Box
+        // Over the whole row, so a tap anywhere on it opens the choices.
+        ChoiceDropdown(choice.title, choice.options, choice.selected.toInt(), onPick, Modifier.fillMaxSize(), plain = true)
     }
 }
 
 @Composable
-private fun ToggleRow(title: String, on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+private fun ToggleRow(title: String, on: Boolean, enabled: Boolean, onHeld: (Boolean) -> Unit = {}, onToggle: () -> Unit) {
+    // Held down, the picture shows what the row is about, as hovering does
+    // on the desktop.
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val held by press.collectIsPressedAsState()
+    LaunchedEffect(held) { onHeld(held) }
     Row(
         Modifier.fillMaxWidth().height(52.dp).clip(Tonearm.panelShape)
-            .background(Color(0x0AFFFFFF)).clickable(enabled = enabled, onClick = onToggle)
+            .background(Color(0x0AFFFFFF))
+            .clickable(interactionSource = press, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = onToggle)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -649,11 +704,42 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.skeletonWaveform(to
     }
 }
 
+/** As wide as a finger needs, its grip narrower. */
+private val VOCALS_HANDLE = 44.dp
+
+/**
+ * Where a song's singing stops or starts in the picture: a line down its half
+ * with a grip on it, at the bottom for the song coming in.
+ */
+@Composable
+private fun VocalsHandle(incoming: Boolean, tint: Color, modifier: Modifier) {
+    Box(modifier, contentAlignment = if (incoming) Alignment.BottomCenter else Alignment.TopCenter) {
+        Box(Modifier.width(3.dp).fillMaxHeight().clip(Tonearm.barShape).background(tint))
+        Box(Modifier.size(30.dp, 24.dp).clip(Tonearm.iconShape).background(tint), contentAlignment = Alignment.Center) {
+            Icon(Icons.lyrics, role = IconRole.Small, tone = IconTone.Dark)
+        }
+    }
+}
+
+/** How far a held arrow moves its song each step, in seconds of the mix. */
+private const val FINE_NUDGE_SECONDS = 0.01f
+
+/** How long an arrow is held before it moves 10 ms at a time, then how often. */
+private const val FINE_HOLD_MS = 400L
+private const val FINE_REPEAT_MS = 90L
+
 @Composable
 private fun MixPictureView(
     picture: uniffi.tonearm_android.MixPicture,
     playhead: Float,
     onDrag: (Int, Double, Boolean) -> Unit,
+    // Where a song's singing stops or starts, let go somewhere new: its side
+    // and 0 to 1 through the mix.
+    onMoveVocals: (Int, Double) -> Unit,
+    // Shown without a drag too, while the Beatmatching row is held.
+    showBeats: Boolean = false,
+    // Told when a song starts or stops being dragged.
+    onDragging: (Boolean) -> Unit = {},
     // A song with no analysis has no waveform yet: a skeleton of one shows
     // in its half of the picture, shimmering, until the analysis is done.
     outLoading: Boolean = false,
@@ -670,6 +756,7 @@ private fun MixPictureView(
     var dragSide by remember { mutableIntStateOf(-1) }
     // How far the finger has gone, in the picture's 340 units.
     var dragUnits by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(dragSide >= 0) { onDragging(dragSide >= 0) }
     val scaleFactor = size.width.coerceAtLeast(1).toFloat() / 340f
     // A beat across the picture, in its units: a dragged song snaps to the
     // beat lines, as Spotify's, easing there so the eye can follow.
@@ -691,6 +778,7 @@ private fun MixPictureView(
     val snapStep = step * minOf(every, 4)
     fun snapped(units: Float) = if (snapStep > 0f) kotlin.math.round(units / snapStep) * snapStep else units
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     // Let go, a song stays where it was shown until the picture is drawn
     // again with it there, rather than jumping back first. New offsets come
     // with the new picture, in the same frame: reset a frame later, the new
@@ -704,6 +792,24 @@ private fun MixPictureView(
         offsets.list = listOf(Animatable(0f), Animatable(0f))
     }
     val shown = offsets.list
+    // A new length redraws the songs at their new scale: they start at the
+    // old one and ease to it about the centre line, the card staying put and
+    // its grid fading in.
+    val zoom = remember { object { var span = picture.span; var k = 1f; var fresh = false } }
+    val settle = remember { Animatable(1f) }
+    if (zoom.span != picture.span) {
+        val last = zoom.span
+        zoom.span = picture.span
+        zoom.k = if (last > 0f && picture.span > 0f && dragSide < 0 && kotlin.math.abs(picture.span / last - 1f) > 0.01f) picture.span / last else 1f
+        zoom.fresh = zoom.k != 1f
+    }
+    LaunchedEffect(picture.span) {
+        if (zoom.fresh) {
+            settle.snapTo(0f)
+            zoom.fresh = false
+            settle.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+        }
+    }
     fun glide(side: Int, to: Float) {
         val target = offsets.list[side]
         scope.launch { target.animateTo(to, tween(160, easing = FastOutSlowInEasing)) }
@@ -729,17 +835,41 @@ private fun MixPictureView(
             if (units != 0f) onDrag(side, (-units / 340f * picture.span).toDouble(), false)
         }
     }
+    // An arrow held moves its song 10 ms at a time instead, for a mix a
+    // hair off the beat: added up and sent the same way, as exact moves.
+    var fine by remember { mutableStateOf(listOf(0f, 0f)) }
+    LaunchedEffect(fine) {
+        if (fine.all { it == 0f }) return@LaunchedEffect
+        delay(280)
+        val moves = fine
+        fine = listOf(0f, 0f)
+        moves.forEachIndexed { side, units ->
+            if (units != 0f) onDrag(side, (-units / 340f * picture.span).toDouble(), true)
+        }
+    }
     fun nudge(side: Int, beats: Int) {
         arrowsAt = System.nanoTime()
         nudged = nudged.toMutableList().also { it[side] += beats * step }
-        glide(side, nudged[side])
+        glide(side, nudged[side] + fine[side])
+    }
+    fun nudgeFine(side: Int, right: Boolean) {
+        arrowsAt = System.nanoTime()
+        val units = FINE_NUDGE_SECONDS / picture.span * 340f
+        fine = fine.toMutableList().also { it[side] += if (right) units else -units }
+        glide(side, nudged[side] + fine[side])
     }
     val paths = remember(picture) {
         listOf(
             picture.bars, picture.beats, picture.outWave, picture.outLow, picture.inWave, picture.inLow,
-            picture.effect, picture.filter, picture.bass, picture.volume,
+            picture.effect, picture.filter, picture.bass, picture.volume, picture.centre,
+            picture.loopFirst, picture.loopRest, picture.outSung, picture.inSung,
         ).map { command -> PathParser().parsePathString(command).toPath() }
     }
+    // Where each song's singing is taken out, across the picture; dragged,
+    // it is under the finger, on the nearest line a song would snap to.
+    var vocalsDragged by remember(picture) { mutableStateOf<Pair<Int, Float>?>(null) }
+    fun vocalsAt(side: Int): Float? =
+        (if (side == 0) picture.outSungUntil else picture.inSungFrom)?.let { at -> vocalsDragged?.takeIf { it.first == side }?.second ?: at }
     Box {
     Canvas(
         Modifier.fillMaxWidth().aspectRatio(340f / 230f).onSizeChanged { size = it }
@@ -776,13 +906,22 @@ private fun MixPictureView(
                         val before = snapped(dragUnits)
                         dragUnits += amount / scaleFactor
                         val now = snapped(dragUnits)
-                        if (now != before && dragSide >= 0) glide(dragSide, now)
+                        if (now != before && dragSide >= 0) {
+                            // A tick for each beat line the song lands on.
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                            glide(dragSide, now)
+                        }
                     },
                 )
             },
     ) {
         if (size.width <= 0) return@Canvas
         val color = picture.palette
+        // Always read, so the canvas draws again as the animation runs, even
+        // on the first frame of a new length when it isn't needed yet.
+        val progress = settle.value
+        val left = if (zoom.fresh) 1f else 1f - progress
+        val zoomed = 1f + (zoom.k - 1f) * left
         scale(scaleFactor, scaleFactor, pivot = Offset.Zero) {
             // The card, with the beat grid on it as Spotify's: a thin line
             // down it each beat, brighter each bar.
@@ -797,16 +936,18 @@ private fun MixPictureView(
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f),
             )
             clipPath(Path().apply { addRoundRect(card) }) {
-                drawPath(paths[1], Color(0x12FFFFFF), style = Stroke(1f))
-                drawPath(paths[0], Color(0x30FFFFFF), style = Stroke(1f))
+                drawPath(paths[1], Color(0x12FFFFFF), alpha = 1f - left, style = Stroke(1f))
+                drawPath(paths[0], Color(0x30FFFFFF), alpha = 1f - left, style = Stroke(1f))
             }
             clipRect(0f, 0f, 340f, 115f) {
                 if (outLoading) {
                     skeletonWaveform(0f, 115f, shimmer)
                 } else {
-                    translate(left = -340f + shown[0].value) {
-                        drawPath(paths[2], Color(color.outWave.toInt()))
-                        drawPath(paths[3], Color(color.low.toInt()))
+                    scale(zoomed, 1f, pivot = Offset(170f, 0f)) {
+                        translate(left = -340f + shown[0].value) {
+                            drawPath(paths[2], Color(color.outWave.toInt()))
+                            drawPath(paths[3], Color(color.low.toInt()))
+                        }
                     }
                 }
             }
@@ -814,9 +955,11 @@ private fun MixPictureView(
                 if (inLoading) {
                     skeletonWaveform(115f, 230f, shimmer)
                 } else {
-                    translate(left = -340f + shown[1].value) {
-                        drawPath(paths[4], Color(color.inWave.toInt()))
-                        drawPath(paths[5], Color(color.low.toInt()))
+                    scale(zoomed, 1f, pivot = Offset(170f, 0f)) {
+                        translate(left = -340f + shown[1].value) {
+                            drawPath(paths[4], Color(color.inWave.toInt()))
+                            drawPath(paths[5], Color(color.low.toInt()))
+                        }
                     }
                 }
             }
@@ -826,7 +969,7 @@ private fun MixPictureView(
             // song, so they line up again where it snaps.
             // The marks are the song's own beats (Rust's `marks`), so they
             // stay on it wherever it is dragged.
-            if (dragSide >= 0 && step > 0f) {
+            if ((dragSide >= 0 || showBeats) && step > 0f) {
                 for (side in 0..1) {
                     val marks = if (side == 0) picture.outMarks else picture.inMarks
                     val y = if (side == 0) 108f else 122f
@@ -841,18 +984,76 @@ private fun MixPictureView(
                     }
                 }
             }
+            // When each song sings, bright where it is heard and faint where
+            // the mix takes it out.
+            for (side in 0..1) {
+                val at = (vocalsAt(side) ?: if (side == 0) 1f else 0f).coerceIn(0f, 1f) * 340f
+                val pink = Color(color.vocals.toInt())
+                val (before, after) = if (side == 0) pink to pink.copy(alpha = 0.25f) else pink.copy(alpha = 0.25f) to pink
+                for ((from, to, tint) in listOf(Triple(0f, at, before), Triple(at, 340f, after))) {
+                    clipRect(from, 0f, to, 230f) {
+                        scale(zoomed, 1f, pivot = Offset(170f, 0f)) {
+                            translate(left = -340f + shown[side].value) { drawPath(paths[13 + side], tint) }
+                        }
+                    }
+                }
+            }
+            // The loop: its box over the song going out, and the faint copies
+            // of it through the rest of the mix.
+            val loop = Color(color.looping.toInt())
+            drawPath(paths[12], Color(0x994A361C))
+            drawPath(paths[11], Color(0x66B8741A))
+            drawPath(paths[11], loop, style = Stroke(2f, join = StrokeJoin.Round))
             drawPath(paths[6], Color(color.effect.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(paths[7], Color(color.filter.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(paths[8], Color(color.bass.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(paths[9], Color(color.volume.toInt()), style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            // The middle of the mix, where its effects turn: a lighter line
+            // than the grid's, ending at the top of the length button.
+            clipRect(0f, 0f, 340f, 230f - 20.dp.toPx() / scaleFactor) {
+                drawPath(paths[10], Color(0xB0FFFFFF), style = Stroke(1f))
+            }
             if (playhead in 0f..1f) {
                 val x = playhead * 340f
                 drawLine(Color(0xFF1ED760), Offset(x, 0f), Offset(x, 230f), 2f)
             }
         }
     }
-    // The arrows at the ends of the song tapped.
     val density = LocalDensity.current
+    for (side in 0..1) {
+        val at = vocalsAt(side) ?: continue
+        VocalsHandle(
+            incoming = side == 1,
+            tint = Color(picture.palette.vocals.toInt()),
+            modifier = Modifier
+                .align(if (side == 0) Alignment.TopStart else Alignment.BottomStart)
+                // Clear of the length button at the bottom.
+                .offset(
+                    x = with(density) { (size.width * at).toDp() } - VOCALS_HANDLE / 2,
+                    y = if (side == 0) 0.dp else (-20).dp,
+                )
+                .size(VOCALS_HANDLE, with(density) { (size.height / 2).toDp() } - if (side == 0) 20.dp else 40.dp)
+                .pointerInput(side, picture) {
+                    var finger = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { finger = (vocalsAt(side) ?: 0f) * 340f },
+                        onDragEnd = {
+                            val card = picture.cardTo - picture.cardFrom
+                            vocalsDragged?.let { (_, x) -> onMoveVocals(side, ((x - picture.cardFrom) / card).toDouble()) }
+                        },
+                        onDragCancel = { vocalsDragged = null },
+                    ) { change, amount ->
+                        change.consume()
+                        finger += amount / scaleFactor
+                        val left = picture.cardFrom * 340f
+                        val next = (left + snapped(finger - left)).coerceIn(left, picture.cardTo * 340f) / 340f
+                        if (next != vocalsAt(side)) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                        vocalsDragged = side to next
+                    }
+                },
+        )
+    }
+    // The arrows at the ends of the song tapped.
     for (side in 0..1) {
         val on by animateFloatAsState(if (arrowsFor == side) 1f else 0f, tween(150), label = "arrows")
         if (on <= 0f) continue
@@ -867,7 +1068,22 @@ private fun MixPictureView(
                     .size(28.dp, 32.dp)
                     .clip(Tonearm.iconShape)
                     .background(Color(0xFF48484D))
-                    .clickable { nudge(side, if (right) 1 else -1) },
+                    // A tap moves a beat; held, 10 ms at a time until let go.
+                    .pointerInput(side, right, picture.span, step) {
+                        awaitEachGesture {
+                            awaitFirstDown()
+                            var ended = false
+                            val up = withTimeoutOrNull(FINE_HOLD_MS) { waitForUpOrCancellation().also { ended = true } }
+                            if (ended) {
+                                if (up != null) nudge(side, if (right) 1 else -1)
+                                return@awaitEachGesture
+                            }
+                            while (!ended) {
+                                nudgeFine(side, right)
+                                withTimeoutOrNull(FINE_REPEAT_MS) { waitForUpOrCancellation(); ended = true }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.size(12.dp)) {

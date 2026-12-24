@@ -93,6 +93,7 @@ From the hub to a device:
 | `devices` | the online devices. Sent on every change |
 | `state` | what a device plays (`from`), passed on to everyone else; `null` once it plays nothing or goes offline |
 | `command` | a command for this device to carry out, with `from` and `from_name` |
+| `get_ready` | playback is about to move here: `video_id` is the song it will play, to get its stream meanwhile |
 | `give_up` | this device is asked to hand off playback (a transfer away from it, `to` and `to_name`) |
 | `take_over` | this device is to play the `hand_off` that came with it |
 | `take_over_cancelled` | a move to this device fell through before it started playing |
@@ -122,7 +123,8 @@ timestamp, so nothing is sent every second.
 ### Moving playback
 
 1. A remote (or either device) sends `transfer {from: A, to: B}`.
-2. The hub sends `give_up` to A.
+2. The hub sends `get_ready` to B, which starts getting the song's stream,
+   and `give_up` to A.
 3. A pauses, and answers `hand_off` with its `Session`, whether it was
    playing, and the position with its timestamp.
 4. The hub sends `take_over` to B.

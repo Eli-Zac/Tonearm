@@ -1,4 +1,4 @@
-//! Tonearm DJ's scenes (docs/tonearm-dj.md): the artists you play, grouped
+//! Tonearm Mixes' scenes (docs/tonearm-dj.md): the artists you play, grouped
 //! into sounds that listeners treat as one, by YouTube Music's related
 //! artists ("Fans might also like") and Last.fm's tags, each named after
 //! its tags. What is known of an artist is kept on the device for a month.
@@ -17,7 +17,7 @@ const FRESH_DAYS: u64 = 30;
 /// Two groups of artists this alike, on average, become one scene.
 const ALIKE: f32 = 0.3;
 
-/// What Tonearm DJ knows of an artist.
+/// What Tonearm Mixes knows of an artist.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Artist {
     /// As written.
@@ -85,7 +85,7 @@ fn remember(found: Vec<(String, Artist)>) {
     let mut all = known();
     all.extend(found);
     let text = Value::Object(all.iter().map(|(k, a)| (k.clone(), artist_json(a))).collect()).to_string();
-    let _ = crate::store::save(FILE, &text);
+    crate::store::save_soon(FILE, &text);
     *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 
@@ -164,7 +164,7 @@ fn remember_faces(seen: Vec<(String, String)>) {
     }
     let mut all = faces();
     all.extend(seen.into_iter().filter(|(_, url)| !url.is_empty()));
-    let _ = crate::store::save(FACES_FILE, &json!(all).to_string());
+    crate::store::save_soon(FACES_FILE, &json!(all).to_string());
     *FACES.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 

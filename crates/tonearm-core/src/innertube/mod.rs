@@ -44,9 +44,37 @@ pub fn sized(url: &str, px: u32) -> String {
     }
     let resizable = url.contains("googleusercontent.com") || url.contains("ggpht.com");
     match url.rfind('=') {
-        Some(i) if resizable => format!("{}=w{px}-h{px}-l90-rj", &url[..i]),
+        Some(i) if resizable => {
+            let px = ready_size(px);
+            format!("{}=w{px}-h{px}-l90-rj", &url[..i])
+        }
         _ => url.to_string(),
     }
+}
+
+/// The rows of black to cut from the top, and again from the bottom, of a
+/// picture loaded from `url`: YouTube's 4:3 frames (hqdefault, sddefault)
+/// are the 16:9 picture between bars, which a square crop would keep.
+pub fn frame_bars(url: &str, width: u32, height: u32) -> u32 {
+    // 4:3, give or take the rounding of a picture already scaled down.
+    if !url.contains("ytimg.com/vi") || (width * 3).abs_diff(height * 4) > 4 {
+        return 0;
+    }
+    height.saturating_sub(width * 9 / 16) / 2
+}
+
+/// The size to ask Google's image server for, for a picture `px` across.
+/// It makes each size the first time it is asked for, and a large one it
+/// hasn't made (1125, a 900 cover at 125%) can take 20 seconds or fail,
+/// leaving the player without its cover. The large sizes YouTube's own apps
+/// use are always made, so a large picture asks for the next one up and is
+/// scaled down here; anything bigger gets the largest, 1200, stretched.
+fn ready_size(px: u32) -> u32 {
+    const READY: [u32; 2] = [720, 1200];
+    if px <= 544 {
+        return px;
+    }
+    READY.into_iter().find(|&ready| ready >= px).unwrap_or(1200)
 }
 
 /// A mix's art, as the Discover Mix's: `music.youtube.com/image/mixart?r=…`,
@@ -107,6 +135,17 @@ mod sized_tests {
         // 600 is how YouTube Music asks for its larger one.
         assert_eq!(sized(small, 600), big);
         assert_eq!(sized(big, 200), small);
+    }
+
+    #[test]
+    fn large_covers_ask_for_a_size_that_is_made() {
+        let cover = "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj";
+        assert_eq!(sized(cover, 120), "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj");
+        assert_eq!(sized(cover, 544), cover);
+        assert_eq!(sized(cover, 600), "https://yt3.googleusercontent.com/abc=w720-h720-l90-rj");
+        assert_eq!(sized(cover, 1125), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
+        assert_eq!(sized(cover, 1500), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
+        assert_eq!(sized(cover, 1600), "https://yt3.googleusercontent.com/abc=w1200-h1200-l90-rj");
     }
 }
 
@@ -320,6 +359,11 @@ impl Session {
     }
 }
 
+/// Whether a request's error says YouTube couldn't be reached at all.
+pub fn unreachable(message: &str) -> bool {
+    message.starts_with("Network error")
+}
+
 /// Why a request failed, so a refused sign in can be told apart.
 enum Refused {
     SignIn(String),
@@ -391,7 +435,7 @@ fn sapisid_hash_for(sapisid: &str, origin: &str) -> String {
 
 /// A client playback nonce: 16 characters the player makes up for each
 /// play, from the 64 that are safe in a URL.
-fn playback_nonce(video_id: &str) -> String {
+pub(crate) fn playback_nonce(video_id: &str) -> String {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     let mut seed = now ^ video_id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -412,20 +456,55 @@ pub(crate) fn sapisid(cookie: &str) -> Option<&str> {
 }
 
 /// A music video rather than a song: search labels it, and its subtitle
-/// counts views where a song names its album or plays.
+/// counts views where a song names its album or plays; or its picture is a
+/// YouTube video frame, as a video in a playlist whose line names only the
+/// artist. A song's cover comes from googleusercontent instead, except a
+/// song YouTube's own search found: its frame holds the cover in the middle,
+/// and its line counts plays as only a song's does, so it is no video.
 pub fn is_video(item: &Item) -> bool {
-    item.video_id.is_some()
-        && item
-            .subtitle
-            .split(" • ")
-            .any(|p| p == "Video" || p.ends_with(" views"))
+    if item.video_id.is_none() {
+        return false;
+    }
+    let mut parts = item.subtitle.split(" • ");
+    if parts.clone().any(|p| p == "Video" || p.ends_with(" views")) {
+        return true;
+    }
+    item.thumb.contains("i.ytimg.com/vi") && !parts.any(|p| p.ends_with(" plays"))
 }
 
-/// A video for drawing: `is_video`, or its picture is a YouTube video frame,
-/// as a video in a playlist whose line names only the artist. A song's
-/// cover comes from googleusercontent instead.
+/// A video for drawing: the same as `is_video`, so the list, the player and
+/// the Song | Video switch agree on what is one.
 pub fn wide_art(item: &Item) -> bool {
-    is_video(item) || (item.video_id.is_some() && item.thumb.contains("i.ytimg.com/vi"))
+    is_video(item)
+}
+
+/// An artist page's latest release: the newest of its albums, singles and
+/// EPs by the year their line gives ("Single • 2025"), and of one year the
+/// first listed, as each shelf lists its newest first. None when no release
+/// on the page gives its year.
+pub fn latest_release(shelves: &[Shelf]) -> Option<(&Item, i32)> {
+    let year = |item: &Item| {
+        item.subtitle
+            .split(" • ")
+            .filter_map(|part| part.trim().parse::<i32>().ok())
+            .find(|year| (1900..=2200).contains(year))
+    };
+    shelves
+        .iter()
+        .flat_map(|shelf| &shelf.items)
+        .filter(|item| item.browse_id.as_deref().is_some_and(|id| id.starts_with("MPREb_")))
+        .filter_map(|item| Some((item, year(item)?)))
+        // The first of the newest, where `max_by_key` would keep the last.
+        .fold(None, |best: Option<(&Item, i32)>, (item, year)| match best {
+            Some((_, newest)) if newest >= year => best,
+            _ => Some((item, year)),
+        })
+}
+
+/// Whether a release of this year is out this year, here: new.
+pub fn out_this_year(year: i32) -> bool {
+    use chrono::Datelike;
+    chrono::Local::now().year() == year
 }
 
 /// The kinds YouTube Music names at the start of a subtitle.
@@ -599,7 +678,7 @@ impl Client {
         let result = match self.post_once(endpoint, body.clone()) {
             // The network may have changed under a kept connection: once more
             // on a fresh one before giving up.
-            Err(Refused::Other(e)) if e.starts_with("Network error") => {
+            Err(Refused::Other(e)) if unreachable(&e) => {
                 self.reset_http();
                 self.post_once(endpoint, body)
             }
@@ -646,6 +725,8 @@ impl Client {
             Err(ureq::Error::Status(401 | 403, _)) if auth.is_some() => Err(Refused::SignIn(
                 "YouTube Music rejected the sign in. Sign in again in Settings.".into(),
             )),
+            // No sign in left to send, as after one was refused.
+            Err(ureq::Error::Status(401, _)) => Err(Refused::Other("Sign in to YouTube Music again in Settings".into())),
             Err(ureq::Error::Status(code, _)) => {
                 Err(Refused::Other(format!("YouTube Music answered with HTTP {code}")))
             }
@@ -717,43 +798,80 @@ impl Client {
         Ok((status, kind, bytes))
     }
 
-    /// Adds a song to the account's YouTube Music history, as the web
-    /// player does when a song plays: the player endpoint gives the song's
-    /// playback stats address, and a ping to it records the play. Does
-    /// nothing when signed out. Blocks, so call it from a worker.
-    pub fn add_to_history(&self, video_id: &str) -> Result<(), String> {
+    /// Tells YouTube Music of a play, as its web player does: the player
+    /// endpoint gives the song's playback and watch time addresses. A ping
+    /// to the first adds the song to the account's history; one to the
+    /// second says which stretches were heard, the listening time YouTube
+    /// Music counts. Does nothing when signed out. Blocks, so call it from
+    /// a worker.
+    pub fn record_play(&self, play: &crate::listen::Play) -> Result<(), String> {
         if !self.signed_in() {
             return Ok(());
         }
-        let response = self.post("player", json!({"videoId": video_id}))?;
-        let url = response
-            .pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl")
-            .and_then(Value::as_str)
-            .ok_or("YouTube Music gave no address to record the play at")?;
+        let response = self.post("player", json!({"videoId": play.video_id}))?;
+        let address = |name: &str| {
+            response.pointer(&format!("/playbackTracking/{name}/baseUrl")).and_then(Value::as_str).map(str::to_string)
+        };
+        let playback = address("videostatsPlaybackUrl").ok_or("YouTube Music gave no address to record the play at")?;
+        let seconds = |s: f32| format!("{s:.3}");
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(play.at);
+        let each = |extra: Vec<(&'static str, String)>| {
+            let mut params = vec![
+                ("ver", "2".to_string()),
+                ("c", "WEB_REMIX".to_string()),
+                ("cver", CLIENT_VERSION.to_string()),
+                ("cpn", play.nonce.clone()),
+                ("rt", since.to_string()),
+            ];
+            params.extend(extra);
+            params
+        };
+        self.stats_ping(&playback, &each(vec![("cmt", seconds(play.heard.first().map_or(0.0, |s| s.0)))]))?;
+        let Some(watchtime) = address("videostatsWatchtimeUrl").filter(|_| !play.heard.is_empty()) else {
+            return Ok(());
+        };
+        let list = |pick: fn(&(f32, f32)) -> f32| play.heard.iter().map(|s| seconds(pick(s))).collect::<Vec<_>>().join(",");
+        self.stats_ping(
+            &watchtime,
+            &each(vec![
+                ("cmt", seconds(play.heard.last().map_or(0.0, |s| s.1))),
+                ("st", list(|s| s.0)),
+                ("et", list(|s| s.1)),
+                ("state", "paused".to_string()),
+                ("final", "1".to_string()),
+            ]),
+        )
+    }
+
+    /// One signed ping to a playback stats address.
+    fn stats_ping(&self, url: &str, params: &[(&str, String)]) -> Result<(), String> {
         // The cookies as they are after the player's answer.
         let Some(auth) = self.session.auth() else {
             return Ok(());
         };
-        let response = self
-            .http()
-            .get(url)
-            .query("ver", "2")
-            .query("c", "WEB_REMIX")
-            .query("cpn", &playback_nonce(video_id))
+        let request = params.iter().fold(self.http().get(url), |request, (name, value)| request.query(name, value));
+        let response = request
             .set("User-Agent", USER_AGENT)
             .set("Origin", ORIGIN)
             .set("Cookie", &auth.cookie)
             .set("Authorization", &sapisid_hash(&auth.sapisid))
             .set("X-Goog-AuthUser", "0")
             .call()
-            .map_err(|e| format!("Recording the play: {e}"))?;
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => format!("YouTube answered with HTTP {code}"),
+                e => format!("Network error: {e}"),
+            })?;
         self.session.take_cookies(&auth.sapisid, &response.all("set-cookie"));
         Ok(())
     }
 
     pub fn browse(&self, id: &str, params: Option<&str>) -> Result<Page, String> {
         let mut body = json!({"browseId": id});
-        if let Some(p) = params {
+        // An artist's Popular "Show all" opens their top songs' playlist
+        // with params, which YouTube Music answers without the playlist's
+        // header, and on a signed-in account without its songs. Without
+        // them it is the playlist as any other.
+        if let Some(p) = params.filter(|_| !id.starts_with("VL")) {
             body["params"] = json!(p);
         }
         let mut page = parse::page(&self.post("browse", body)?);
@@ -798,12 +916,29 @@ impl Client {
                 if item.artists.is_empty() {
                     if let Some(artist) = &artist {
                         item.artists = vec![artist.clone()];
-                        item.subtitle = format!("{} • {}", artist.0, album.0);
+                        item.subtitle = match item.plays() {
+                            Some(plays) => format!("{} • {} • {plays}", artist.0, album.0),
+                            None => format!("{} • {}", artist.0, album.0),
+                        };
                     }
                 }
             }
         }
         Ok(page)
+    }
+
+    /// Your Liked Music, the newest likes first, a hundred songs a page.
+    pub fn liked_songs(&self) -> Result<Vec<Item>, String> {
+        const MOST_PAGES: usize = 50;
+        let mut songs = Vec::new();
+        let mut page = self.browse("VLLM", None)?;
+        for _ in 1..MOST_PAGES {
+            songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
+            let Some(token) = page.continuation else { return Ok(songs) };
+            page = self.more(&token)?;
+        }
+        songs.extend(page.shelves.into_iter().flat_map(|s| s.items));
+        Ok(songs)
     }
 
     pub fn more(&self, token: &str) -> Result<Page, String> {
@@ -822,6 +957,9 @@ impl Client {
     /// YouTube Music's order: 1 songs, 2 videos, 3 albums, 4 artists,
     /// 5 playlists, 6 podcasts. 0 is all.
     pub fn search_in(&self, query: &str, tab: usize) -> Result<Page, String> {
+        if tab == 5 {
+            return self.search_playlists(query);
+        }
         // YouTube Music's filter codes, as its own search page sends them.
         let filter = match tab {
             1 => "II",
@@ -836,6 +974,50 @@ impl Client {
         let mut page = parse::page(&self.post("search", json!({"query": query, "params": params}))?);
         page.title = format!("Results for \u{201c}{query}\u{201d}");
         Ok(page)
+    }
+
+    /// The Playlists tab: people's playlists and YouTube Music's own in one
+    /// list, as its search page now offers them as two chips. The general
+    /// playlists code it no longer offers is the fallback when both are empty.
+    fn search_playlists(&self, query: &str) -> Result<Page, String> {
+        let community = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU=";
+        let featured = "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU=";
+        let ask = |params: &str| self.post("search", json!({"query": query, "params": params})).map(|r| parse::page(&r));
+        let (people, own) = std::thread::scope(|scope| {
+            let own = scope.spawn(|| ask(featured));
+            (ask(community), own.join().unwrap_or_else(|_| Err("search failed".into())))
+        });
+        let mut page = match (people, own) {
+            (Err(e), Err(_)) => return Err(e),
+            (people, own) => {
+                let mut page = people.unwrap_or_default();
+                let mut items: Vec<Item> = page.shelves.drain(..).flat_map(|s| s.items).collect();
+                for item in own.map(|p| p.shelves).unwrap_or_default().into_iter().flat_map(|s| s.items) {
+                    if !items.iter().any(|i| i.browse_id.is_some() && i.browse_id == item.browse_id) {
+                        items.push(item);
+                    }
+                }
+                if !items.is_empty() {
+                    page.shelves = vec![Shelf { title: "Playlists".into(), items, ..Shelf::default() }];
+                }
+                page
+            }
+        };
+        if page.shelves.is_empty() {
+            page = parse::page(&self.post("search", json!({"query": query, "params": "EgWKAQIoAWoMEA4QChADEAQQCRAF"}))?);
+        }
+        // Some accounts get "No results" for every playlist search while
+        // signed out finds them; public playlists are the same for all.
+        if page.shelves.is_empty() && self.signed_in() {
+            page = Client::new().search_playlists(query)?;
+        }
+        page.title = format!("Results for \u{201c}{query}\u{201d}");
+        Ok(page)
+    }
+
+    /// A search's answer as it came, for `--probe search-tab`.
+    pub fn raw_search(&self, query: &str, params: &str) -> Result<Value, String> {
+        self.post("search", json!({"query": query, "params": params}))
     }
 
     /// Playlists made by YouTube Music itself, such as its charts.
@@ -857,6 +1039,13 @@ impl Client {
     pub fn suggest(&self, input: &str) -> Result<(Vec<String>, Vec<Item>), String> {
         let response = self.post("music/get_search_suggestions", json!({"input": input}))?;
         Ok(parse::suggestions(&response))
+    }
+
+    /// A song by its id alone, as its radio lists it first: for its name
+    /// when only the id is known.
+    pub fn song(&self, video_id: &str) -> Option<Item> {
+        let (items, _) = self.queue(Some(video_id), None).ok()?;
+        items.into_iter().find(|i| i.video_id.as_deref() == Some(video_id))
     }
 
     /// The play queue for a song, a playlist, or both. With only a song we
@@ -941,7 +1130,7 @@ impl Client {
     /// when no song is that sure. (YouTube Music's own song/video pairing
     /// isn't sent to Tonearm.)
     pub fn song_version(&self, video: &Item) -> Result<Option<Item>, String> {
-        use crate::song_version::{same_artist, same_title, LENGTH_SLACK};
+        use crate::song_version::{same_artist, same_length, same_title};
         let artist = crate::history::artist_of(video);
         let title = crate::song_version::clean_title(&video.title, &artist);
         if title.is_empty() || artist.is_empty() {
@@ -961,7 +1150,7 @@ impl Client {
                 None => *video_seconds.insert(self.length_of(video)?),
             };
             let seconds = self.length_of(song)?;
-            if video_seconds > 0.0 && seconds > 0.0 && (seconds - video_seconds).abs() <= LENGTH_SLACK {
+            if same_length(seconds, video_seconds) {
                 return Ok(Some(song.clone()));
             }
         }
@@ -974,7 +1163,7 @@ impl Client {
     /// can open or end with a scene of its own. None when no video is that
     /// sure.
     pub fn video_version(&self, song: &Item) -> Result<Option<Item>, String> {
-        use crate::song_version::{clean_title, same_artist, same_title, VIDEO_SLACK};
+        use crate::song_version::{clean_title, is_still_upload, same_artist, same_title, VIDEO_SLACK};
         let artist = crate::history::artist_of(song);
         let title = clean_title(&song.title, &artist);
         if title.is_empty() || artist.is_empty() {
@@ -982,6 +1171,8 @@ impl Client {
         }
         let page = self.search_in(&format!("{title} {artist}"), 2)?;
         let mut song_seconds = None;
+        // A still-picture upload is kept only when no real video matches.
+        let mut still = None;
         for video in page.shelves.iter().flat_map(|s| s.items.iter()).take(5) {
             if video.video_id.is_none() || video.video_id == song.video_id {
                 continue;
@@ -1001,10 +1192,14 @@ impl Client {
                 if !is_video(&video) {
                     video.subtitle = format!("Video • {}", video.subtitle);
                 }
+                if is_still_upload(&video.title) {
+                    still.get_or_insert(video);
+                    continue;
+                }
                 return Ok(Some(video));
             }
         }
-        Ok(None)
+        Ok(still)
     }
 
     /// The YouTube Music song a file on this computer is (its tags' title,
@@ -1168,18 +1363,15 @@ impl Client {
             .map(|_| ())
     }
 
-    /// The playlists in the library, for "Add to playlist": title and
+    /// All the playlists in the library, for "Add to playlist": title and
     /// playlist id. Liked Music and the episodes list are left out, as
     /// songs cannot be added to them by hand.
     pub fn my_playlists(&self) -> Result<Vec<(String, String)>, String> {
-        let page = self.browse("FEmusic_liked_playlists", None)?;
-        Ok(page
-            .shelves
-            .iter()
-            .flat_map(|s| s.items.iter())
+        Ok(crate::my_playlists::youtube(self)?
+            .into_iter()
             .filter_map(|i| {
-                let list = i.browse_id.as_deref()?.strip_prefix("VL")?;
-                (list != "LM" && list != "SE").then(|| (i.title.clone(), list.to_string()))
+                let list = i.browse_id.as_deref()?.strip_prefix("VL")?.to_string();
+                (list != "LM" && list != "SE").then_some((i.title, list))
             })
             .collect())
     }
@@ -1203,19 +1395,73 @@ impl Client {
         privacy: &str,
         video_ids: &[String],
     ) -> Result<String, String> {
-        let mut body = json!({"title": title, "description": description, "privacyStatus": privacy});
-        if !video_ids.is_empty() {
-            body["videoIds"] = json!(video_ids);
+        // YouTube Music refuses a name with angle brackets, and the whole
+        // playlist over one id that isn't a YouTube video (a saved file, a
+        // Spotify song).
+        let title: String = title.chars().filter(|c| !matches!(c, '<' | '>')).collect();
+        let title = title.trim();
+        let videos: Vec<&String> = video_ids.iter().filter(|id| is_video_id(id)).collect();
+        let made = |videos: &[&String]| -> Result<Result<String, Value>, String> {
+            let mut body = json!({"title": title, "description": description, "privacyStatus": privacy});
+            if !videos.is_empty() {
+                body["videoIds"] = json!(videos);
+            }
+            let response = self.post("playlist/create", body)?;
+            Ok(match response.get("playlistId").and_then(Value::as_str) {
+                Some(id) => Ok(id.to_string()),
+                None => Err(response),
+            })
+        };
+        let result = match made(&videos)? {
+            Ok(id) => Ok(id),
+            // Refused with songs: made empty, then each song added on its
+            // own, so one it won't take doesn't sink the rest.
+            Err(_) if !videos.is_empty() => match made(&[])? {
+                Ok(id) => {
+                    for video in &videos {
+                        let _ = self.add_to_playlist(&id, video);
+                    }
+                    Ok(id)
+                }
+                Err(response) => Err(response),
+            },
+            Err(response) => Err(response),
+        };
+        crate::my_playlists::forget();
+        result.map_err(|response| match refusal(&response) {
+            Some(reason) => format!("YouTube Music did not make the playlist: {reason}"),
+            None => "YouTube Music did not make the playlist".into(),
+        })
+    }
+
+    /// Add to playlist's list with your own Spotify playlists after these,
+    /// when Spotify is connected: name and id, a Spotify one by its browse
+    /// id, which the edits below take as well.
+    pub fn my_playlists_everywhere(&self) -> Result<Vec<(String, String)>, String> {
+        let spotify = std::thread::spawn(crate::spotify::own_playlists);
+        let mut lists = self.my_playlists()?;
+        if let Ok(Ok(more)) = spotify.join() {
+            lists.extend(more);
         }
-        let response = self.post("playlist/create", body)?;
-        response
-            .get("playlistId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| "YouTube Music did not make the playlist".into())
+        crate::list_order::sort_choices(&mut lists, |(_, id)| id, |_| false);
+        Ok(lists)
+    }
+
+    /// Adds a song to a playlist of either service, giving its place as
+    /// `add_to_playlist_placed` does.
+    pub fn add_song_placed(&self, playlist_id: &str, item: &Item) -> Result<Option<String>, String> {
+        if crate::spotify::is_playlist(playlist_id) {
+            return crate::spotify::add_song(playlist_id, item);
+        }
+        let video_id = item.video_id.as_deref().ok_or("That has no song to add")?;
+        self.add_to_playlist_placed(playlist_id, video_id)
     }
 
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<(), String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::delete(playlist_id);
+        }
+        crate::my_playlists::forget();
         self.post("playlist/delete", json!({"playlistId": playlist_id}))
             .map(|_| ())
     }
@@ -1237,6 +1483,13 @@ impl Client {
         description: Option<&str>,
         privacy: Option<&str>,
     ) -> Result<(), String> {
+        // A Spotify playlist has no visibility to set here.
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::edit_details(playlist_id, title, description);
+        }
+        if title.is_some() {
+            crate::my_playlists::forget();
+        }
         let mut actions = Vec::new();
         if let Some(title) = title {
             actions.push(json!({"action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title}));
@@ -1262,6 +1515,213 @@ impl Client {
                 "addedVideoId": video_id,
                 "dedupeOption": "DEDUPE_OPTION_SKIP"
             }]),
+        )
+    }
+
+    /// The playlists a song can be saved to, as YouTube Music's own "Save
+    /// to playlist" lists them (most recently changed first), each with
+    /// whether the song is already in it.
+    pub fn save_targets(&self, video_id: &str) -> Result<Vec<SaveTarget>, String> {
+        let body = json!({"videoIds": [video_id]});
+        // YouTube Music's answer no longer says which playlists have the
+        // song; YouTube's own, for the same account, does.
+        let (answer, has, liked) = std::thread::scope(|s| {
+            let has = s.spawn(|| self.post_youtube("playlist/get_add_to_playlist", body.clone()));
+            let liked = s.spawn(|| self.liked(video_id));
+            let answer = self.post("playlist/get_add_to_playlist", body.clone());
+            (answer, has.join(), liked.join().ok().and_then(Result::ok).flatten() == Some(true))
+        });
+        let answer = answer?;
+        let mut options = Vec::new();
+        collect_key(&answer, "playlistAddToOptionRenderer", &mut options);
+        let has = has.ok().and_then(Result::ok).unwrap_or_default();
+        let mut theirs = Vec::new();
+        collect_key(&has, "playlistAddToOptionRenderer", &mut theirs);
+        let has: std::collections::HashSet<&str> = theirs
+            .iter()
+            .filter(|o| o["containsSelectedVideos"].as_str() == Some("ALL"))
+            .filter_map(|o| o["playlistId"].as_str())
+            .collect();
+        Ok(options
+            .into_iter()
+            .filter_map(|o| {
+                let id = o["playlistId"].as_str()?.to_string();
+                let title = text_of(&o["title"]);
+                (!title.is_empty()).then(|| SaveTarget {
+                    title,
+                    line: text_of(&o["shortBylineText"]),
+                    art: parse::find(o, "thumbnails")
+                        .and_then(Value::as_array)
+                        .and_then(|t| t.last())
+                        .and_then(|t| t["url"].as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    contains: has.contains(id.as_str())
+                        || o["containsSelectedVideos"].as_str() == Some("ALL")
+                        || (id == "LM" && liked),
+                    id,
+                })
+            })
+            .collect())
+    }
+
+    /// Whether a song is in any of the user's own playlists (Watch later
+    /// aside), for the player's tick. Liked Music isn't counted: the like
+    /// is known apart. A music-only track YouTube can't see is found in the
+    /// playlists Add to playlist has read ([`Self::youtube_playlists_with`]).
+    pub fn in_a_playlist(&self, video_id: &str) -> Result<bool, String> {
+        let answer = self.post_youtube("playlist/get_add_to_playlist", json!({"videoIds": [video_id]}))?;
+        let mut options = Vec::new();
+        collect_key(&answer, "playlistAddToOptionRenderer", &mut options);
+        Ok(options
+            .iter()
+            .any(|o| o["containsSelectedVideos"].as_str() == Some("ALL") && o["playlistId"].as_str() != Some("WL"))
+            || held().lock().unwrap().values().any(|(_, songs)| songs.contains(video_id)))
+    }
+
+    /// [`Self::in_a_playlist`], and when it says no, the user's YouTube
+    /// Music playlists read for the song: a music-only track is in them
+    /// though YouTube can't see it. Blocks, the first time for a while.
+    pub fn in_a_playlist_read(&self, video_id: &str) -> Result<bool, String> {
+        if self.in_a_playlist(video_id)? {
+            return Ok(true);
+        }
+        let targets = self.save_targets(video_id)?;
+        let listed = std::sync::atomic::AtomicBool::new(false);
+        self.youtube_playlists_with(video_id, &targets, |_| listed.store(true, std::sync::atomic::Ordering::SeqCst));
+        Ok(listed.into_inner())
+    }
+
+    /// Calls `found` with each of `targets` (as [`Self::save_choices`] gave
+    /// them) that holds the song, whichever service it is on: Add to
+    /// playlist's ticks and the player's tick both come from here. Spotify
+    /// doesn't say which playlists have a song, so each is read. YouTube's
+    /// own check can't see a music-only track, so when it ticked no playlist
+    /// of its own, those are read too. Blocks until both are done.
+    pub fn playlists_holding(&self, item: &Item, targets: &[SaveTarget], found: impl Fn(String) + Sync) {
+        let on_spotify = |t: &SaveTarget| crate::spotify::is_playlist(&t.id);
+        let ticked_here = targets.iter().any(|t| t.contains && t.id != "LM" && !on_spotify(t));
+        std::thread::scope(|scope| {
+            if targets.iter().any(on_spotify) {
+                scope.spawn(|| {
+                    let _ = crate::spotify::playlists_with(item, &found);
+                });
+            }
+            if let Some(video_id) = item.video_id.as_deref().filter(|_| !ticked_here) {
+                scope.spawn(|| self.youtube_playlists_with(video_id, targets, &found));
+            }
+        });
+    }
+
+    /// Calls `found` with each of `targets` (YouTube Music playlists, as
+    /// [`Self::save_targets`] gave them) that holds the song, reading them
+    /// a few at a time. YouTube's own check, which the ticks come from,
+    /// can't see a music-only track (some album tracks show only on YouTube
+    /// Music), so for one of those it ticks none. A playlist's songs are
+    /// kept while its count line stays the same. Blocks.
+    pub fn youtube_playlists_with(&self, video_id: &str, targets: &[SaveTarget], found: impl Fn(String) + Sync) {
+        let lists: Vec<&SaveTarget> = targets
+            .iter()
+            .filter(|t| t.id != "LM" && t.id != "WL" && !crate::spotify::is_playlist(&t.id))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while let Some(list) = lists.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                        let kept = held().lock().unwrap().get(&list.id).filter(|(line, _)| *line == list.line).map(|(_, s)| s.contains(video_id));
+                        let has = match kept {
+                            Some(has) => has,
+                            None => {
+                                let Ok(songs) = self.playlist_song_ids(&list.id) else { continue };
+                                let has = songs.contains(video_id);
+                                held().lock().unwrap().insert(list.id.clone(), (list.line.clone(), songs));
+                                has
+                            }
+                        };
+                        if has {
+                            found(list.id.clone());
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// Every song id in a YouTube Music playlist, every page of it.
+    fn playlist_song_ids(&self, playlist: &str) -> Result<std::collections::HashSet<String>, String> {
+        let page = self.browse(&format!("VL{playlist}"), None)?;
+        let mut songs: std::collections::HashSet<String> =
+            crate::menu::songs_of(&page).into_iter().filter_map(|s| s.video_id).collect();
+        let mut token = page.continuation;
+        // 10,000 songs at 100 a page.
+        for _ in 0..100 {
+            let Some(t) = token.take() else { break };
+            let more = self.more(&t)?;
+            songs.extend(crate::menu::songs_of(&more).into_iter().filter_map(|s| s.video_id));
+            token = more.continuation;
+        }
+        Ok(songs)
+    }
+
+    /// Every playlist Add to playlist offers for `item`: for a YouTube
+    /// song, Liked Music and the user's playlists with ticks where it is
+    /// already ([`Self::save_targets`]); for anything else (a Spotify
+    /// song), the playlists without ticks. Spotify's Liked Songs and their
+    /// own playlists there follow either way.
+    pub fn save_choices(&self, item: &Item) -> Result<Vec<SaveTarget>, String> {
+        let spotify = std::thread::spawn(crate::spotify::own_playlist_details);
+        let plain = |(title, id): (String, String), line: &str| SaveTarget {
+            id,
+            title,
+            line: line.to_string(),
+            art: String::new(),
+            contains: false,
+        };
+        let mut list = match item.video_id.as_deref().filter(|id| is_video_id(id)) {
+            Some(id) => self.save_targets(id)?,
+            None => self.my_playlists()?.into_iter().map(|p| plain(p, "")).collect(),
+        };
+        if let Ok(Ok(more)) = spotify.join() {
+            list.push(SaveTarget {
+                id: crate::spotify::LIKED.to_string(),
+                title: "Liked Songs".to_string(),
+                art: crate::spotify::LIKED_COVER.to_string(),
+                ..SaveTarget::default()
+            });
+            list.extend(more.into_iter().map(|l| SaveTarget {
+                id: crate::spotify::playlist_key(&l.id),
+                // Spotify's list of playlists gives no count: none shown then.
+                line: match l.count {
+                    0 => String::new(),
+                    1 => "1 song".to_string(),
+                    n => format!("{n} songs"),
+                },
+                title: l.name,
+                art: l.thumb,
+                contains: false,
+            }));
+        }
+        crate::list_order::sort_choices(&mut list, |t| &t.id, |t| t.contains);
+        Ok(list)
+    }
+
+    /// Takes a song out of a playlist of either service, by the song.
+    pub fn take_out_of_playlist(&self, playlist_id: &str, item: &Item) -> Result<(), String> {
+        if crate::spotify::is_playlist(playlist_id) {
+            return crate::spotify::remove_item(playlist_id, item);
+        }
+        self.remove_song_from_playlist(playlist_id, item.video_id.as_deref().ok_or("That has no song to remove")?)
+    }
+
+    /// Takes every copy of a song out of a playlist, by the song alone.
+    pub fn remove_song_from_playlist(&self, playlist_id: &str, video_id: &str) -> Result<(), String> {
+        if let Some((_, songs)) = held().lock().unwrap().get_mut(playlist_id) {
+            songs.remove(video_id);
+        }
+        self.edit_playlist(
+            playlist_id,
+            json!([{"action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": video_id}]),
         )
     }
 
@@ -1298,6 +1758,9 @@ impl Client {
         video_id: &str,
         set_video_id: &str,
     ) -> Result<(), String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::remove_song(playlist_id, set_video_id);
+        }
         self.edit_playlist(
             playlist_id,
             json!([{
@@ -1313,6 +1776,9 @@ impl Client {
     /// Sends only the songs that have to move, all in one change; says how
     /// many moved.
     pub fn reorder_playlist(&self, playlist_id: &str, before: &[String], after: &[String]) -> Result<usize, String> {
+        if crate::spotify::playlist_id_of(playlist_id).is_some() {
+            return crate::spotify::reorder(playlist_id, before, after);
+        }
         let moves = crate::reorder::moves(before, after);
         if moves.is_empty() {
             return Ok(0);
@@ -1350,6 +1816,9 @@ impl Client {
     /// `setVideoId`, which removing or moving it needs), or None when it
     /// was in the playlist already and so not added.
     pub fn add_to_playlist_placed(&self, playlist_id: &str, video_id: &str) -> Result<Option<String>, String> {
+        if let Some((_, songs)) = held().lock().unwrap().get_mut(playlist_id) {
+            songs.insert(video_id.to_string());
+        }
         let response = self.edit_playlist_response(
             playlist_id,
             json!([{
@@ -1378,6 +1847,45 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plays_come_out_of_the_line() {
+        let item = Item { subtitle: "Dice SoHo \u{2022} 10M plays".into(), ..Item::default() };
+        assert_eq!(item.plays(), Some("10M plays"));
+        assert_eq!(item.line_without_plays(), "Dice SoHo");
+        let album = Item { subtitle: "Don Toliver \u{2022} NITROUS".into(), ..Item::default() };
+        assert_eq!(album.plays(), None);
+        assert_eq!(album.line_without_plays(), "Don Toliver \u{2022} NITROUS");
+    }
+
+    #[test]
+    fn only_a_video_frames_bars_are_cut() {
+        let frame = "https://i.ytimg.com/vi/abc/hqdefault.jpg";
+        assert_eq!(frame_bars(frame, 480, 360), 45);
+        // Scaled down by a decoder, and rounded.
+        assert_eq!(frame_bars(frame, 213, 160), 20);
+        assert_eq!(frame_bars(frame, 1280, 720), 0);
+        assert_eq!(frame_bars("https://lh3.googleusercontent.com/a", 480, 360), 0);
+    }
+
+    #[test]
+    fn the_latest_release_is_the_first_of_the_newest_year() {
+        let release = |title: &str, subtitle: &str| Item {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            browse_id: Some(format!("MPREb_{title}")),
+            ..Item::default()
+        };
+        let shelf = |items: Vec<Item>| Shelf { items, carousel: true, ..Shelf::default() };
+        let shelves = vec![
+            shelf(vec![Item { title: "Song".into(), subtitle: "Song • 2026".into(), ..Item::default() }]),
+            shelf(vec![release("Old", "Album • 2019"), release("New", "Album • 2025")]),
+            shelf(vec![release("Single", "Single • 2025"), release("Undated", "Single")]),
+        ];
+        let (item, year) = latest_release(&shelves).expect("a release");
+        assert_eq!((item.title.as_str(), year), ("New", 2025));
+        assert!(latest_release(&shelves[..1]).is_none());
+    }
 
     #[test]
     fn all_tab_rows_say_what_they_are() {
@@ -1464,5 +1972,91 @@ mod tests {
         };
         assert!(is_video(&video));
         assert!(!is_video(&song));
+        // A video in a playlist names only the artist, but its picture is a frame.
+        let in_playlist = Item {
+            video_id: Some("c".into()),
+            subtitle: "kuala".into(),
+            thumb: "https://i.ytimg.com/vi/c/sddefault.jpg".into(),
+            ..Item::default()
+        };
+        assert!(is_video(&in_playlist));
+        // A song YouTube's own search found has the frame, and counts plays.
+        let found = Item { thumb: in_playlist.thumb.clone(), ..song.clone() };
+        assert!(!is_video(&found));
     }
+}
+
+/// A YouTube video's id: 11 letters, digits, - or _.
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The words of the first message YouTube Music put in a reply, as when it
+/// turns a request down.
+fn refusal(response: &Value) -> Option<String> {
+    match response {
+        Value::Object(map) => {
+            for key in ["responseText", "text", "message"] {
+                if let Some(text) = map.get(key) {
+                    let words = match text {
+                        Value::String(s) => s.clone(),
+                        _ => text["runs"]
+                            .as_array()
+                            .map(|runs| runs.iter().filter_map(|r| r["text"].as_str()).collect())
+                            .unwrap_or_default(),
+                    };
+                    if !words.trim().is_empty() {
+                        return Some(words.trim().to_string());
+                    }
+                }
+            }
+            map.values().find_map(refusal)
+        }
+        Value::Array(items) => items.iter().find_map(refusal),
+        _ => None,
+    }
+}
+
+/// A playlist in Add to playlist: its browse id (no VL), name, the line
+/// under it, its picture, and whether the song is in it already.
+#[derive(Clone, Debug, Default)]
+pub struct SaveTarget {
+    pub id: String,
+    pub title: String,
+    pub line: String,
+    pub art: String,
+    pub contains: bool,
+}
+
+/// The user's YouTube Music playlists read by
+/// [`Client::youtube_playlists_with`]: each one's count line when read and
+/// the song ids in it, by playlist id.
+fn held() -> &'static Mutex<std::collections::HashMap<String, (String, std::collections::HashSet<String>)>> {
+    static HELD: std::sync::OnceLock<Mutex<std::collections::HashMap<String, (String, std::collections::HashSet<String>)>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Every value under `key`, anywhere in the reply.
+fn collect_key<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(map) => {
+            for (k, child) in map {
+                if k == key {
+                    out.push(child);
+                } else {
+                    collect_key(child, key, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|i| collect_key(i, key, out)),
+        _ => {}
+    }
+}
+
+/// A text as YouTube Music sends it: plain, or in runs.
+fn text_of(v: &Value) -> String {
+    v["simpleText"].as_str().map(str::to_string).unwrap_or_else(|| {
+        v["runs"].as_array().map(|r| r.iter().filter_map(|r| r["text"].as_str()).collect()).unwrap_or_default()
+    })
 }

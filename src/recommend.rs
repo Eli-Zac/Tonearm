@@ -191,6 +191,10 @@ impl App {
             page.places.extend(places);
         }
         self.show_mix_rows();
+        // Add songs was clicked before they were here.
+        if self.page.borrow().add_asked {
+            self.add_songs();
+        }
     }
 
     /// The Add button on a suggestion: into the playlist, and out of the
@@ -202,7 +206,7 @@ impl App {
             let playlist = page.header.as_ref().filter(|h| h.editable).and_then(|h| h.playlist_id.clone());
             (item, playlist)
         };
-        let (Some(video_id), Some(playlist)) = (item.video_id.clone(), playlist) else {
+        let (Some(_), Some(playlist)) = (item.video_id.as_ref(), playlist) else {
             return;
         };
         // Out at once, so it cannot be added twice.
@@ -232,7 +236,7 @@ impl App {
         let client = self.client.clone();
         let generation = self.page.borrow().generation;
         self.api.run(move || {
-            let result = client.add_to_playlist_placed(&playlist, &video_id);
+            let result = client.add_song_placed(&playlist, &item);
             on_ui(move |app| match result {
                 Ok(set_video_id) => {
                     app.list_added(generation, id, set_video_id);
@@ -250,7 +254,7 @@ impl App {
     /// the playlist has it now, while the page is still open. Not when the
     /// list has more to load (its end is not shown yet, and the song comes
     /// with it) or already shows the song.
-    fn list_added(&self, generation: u64, id: usize, set_video_id: Option<String>) {
+    fn list_added(self: &Rc<Self>, generation: u64, id: usize, set_video_id: Option<String>) {
         if let Some(data) = self.forget_adding(generation, id) {
             self.insert_track(id, data, set_video_id);
         }
@@ -281,7 +285,7 @@ impl App {
     }
 
     /// Puts page item `id`'s row at the end of the track list.
-    fn insert_track(&self, id: usize, mut data: RowData, set_video_id: Option<String>) {
+    fn insert_track(self: &Rc<Self>, id: usize, mut data: RowData, set_video_id: Option<String>) {
         {
             let mut page = self.page.borrow_mut();
             if page.continuation.is_some() || id >= page.items.len() {

@@ -12,14 +12,14 @@ members = ["crates/tonearm-core", "crates/tonearm-android", "crates/tonearm-ui"]
 
 # The app's version, which every crate here shares. A release bumps it here.
 [workspace.package]
-version = "0.26.0"
+version = "0.31.1"
 
 [dependencies]
-tonearm-core = { path = "crates/tonearm-core", features = ["beat-model"] }
+tonearm-core = { path = "crates/tonearm-core", features = ["beat-model", "voice-model"] }
 # The window, generated from ui/app.slint: a crate of its own, so a change
 # to the Rust code here does not build it again.
 tonearm-ui = { path = "crates/tonearm-ui" }
-slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "raw-window-handle-06", "unstable-winit-030"] }
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "raw-window-handle-06", "unstable-winit-030", "unstable-fontique-011"] }
 ureq = { version = "2.12", default-features = false, features = ["json", "gzip", "native-tls", "proxy-from-env"] }
 native-tls = "0.2"
 serde_json = "1"
@@ -29,6 +29,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 rodio = { version = "0.20", default-features = false, features = ["symphonia-aac", "symphonia-isomp4"] }
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "flac", "alac", "pcm", "wav", "aiff"] }
 dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 roxmltree = "0.20"
 md5 = "0.7"
 # Already built for Slint's text. Draws blurred lyric lines.
@@ -46,7 +47,7 @@ wry = { version = "0.57", default-features = false }
 [target.'cfg(windows)'.dependencies]
 souvlaki = { version = "0.8", default-features = false }
 windows-sys = { version = "0.59", features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Threading"] }
-windows = { version = "0.58", features = ["Win32_System_Com", "Win32_NetworkManagement_Dns", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Foundation", "Networking_Connectivity", "Win32_UI_Input", "Win32_Devices_HumanInterfaceDevice", "Media_Control", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Time", "Win32_Graphics_DirectManipulation", "Win32_UI_Input_Pointer"] }
+windows = { version = "0.58", features = ["Win32_System_Com", "Win32_NetworkManagement_Dns", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Foundation", "Networking_Connectivity", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_Devices_HumanInterfaceDevice", "Media_Control", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Time", "Win32_Graphics_DirectManipulation", "Win32_UI_Input_Pointer", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Console"] }
 
 [build-dependencies]
 
@@ -69,13 +70,21 @@ opt-level = 2
 opt-level = 2
 
 # Quick optimized builds for local work. Skips the slow whole program
-# optimization that the release profile does.
+# optimization that the release profile does. Unwinds as tests must, so a
+# test run reuses the build's crates instead of compiling the UI again.
 [profile.fast]
 inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
 strip = false
+panic = "unwind"
+
+# The window's generated code (tens of MB of Rust) was most of a build's time:
+# 20 minutes for any change to it, and about 5 like this.
+[profile.fast.package.tonearm-ui]
+opt-level = 0
+codegen-units = 256
 
 # LAME for shared transitions, with a fix to build it on Windows for Android
 # (third_party/mp3lame-sys/README.md).

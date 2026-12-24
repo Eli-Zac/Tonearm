@@ -85,6 +85,7 @@ pub fn started(from: Side, to: Side, settings: Option<Settings>, plan: &Transiti
     let mut last = LAST.lock().unwrap();
     *last = (!saved && !from.video_id.is_empty() && !to.video_id.is_empty() && from.video_id != to.video_id).then(|| {
         let choice = choice(&from, &to, settings.as_ref(), plan);
+        crate::mix_lessons::started(&from, &to, settings.as_ref(), plan, &choice);
         LastMix { from, to, at: now(), choice }
     });
 }
@@ -198,7 +199,7 @@ fn count_one() {
         n = 0;
     }
     n += 1;
-    let _ = store::save(COUNT_KEY, &format!("{day} {n}"));
+    store::save_soon(COUNT_KEY, &format!("{day} {n}"));
     if n == 1 || n % SEND_EVERY == 0 {
         send_count(day, n);
     }
@@ -215,7 +216,9 @@ fn send_count(day: String, mixes: u32) {
 /// Asked of the server; false when it can't be reached.
 pub fn is_developer() -> bool {
     let Some(token) = account::token() else { return false };
-    account::call("GET", "/v1/me", Some(&token), None).ok().and_then(|v| v["developer"].as_bool()).unwrap_or(false)
+    let developer = account::call("GET", "/v1/me", Some(&token), None).ok().and_then(|v| v["developer"].as_bool()).unwrap_or(false);
+    crate::mix_lessons::note_developer(developer);
+    developer
 }
 
 /// A reported pair on the Mixes to fix list (developers only), all its

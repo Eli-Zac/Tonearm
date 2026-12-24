@@ -35,9 +35,6 @@ pub struct Lyrics {
     pub synced: bool,
     /// Where they came from, such as "LRCLIB", to credit under them.
     pub source: String,
-    /// Timed to the music video itself (its song's lyrics moved to fit it,
-    /// or its captions): only then does a fullscreen video show them.
-    pub video_timed: bool,
     /// The rows down the lyrics, laid out by the core as the desktop's.
     pub rows: Vec<LyricRow>,
 }
@@ -76,7 +73,6 @@ impl From<&core::Lyrics> for Lyrics {
         Lyrics {
             synced: found.synced,
             source: found.source.to_string(),
-            video_timed: core::timed_to_video(found.source),
             rows: found.rows().into_iter().map(LyricRow::from).collect(),
             lines: found
                 .lines
@@ -96,12 +92,21 @@ impl From<&core::Lyrics> for Lyrics {
     }
 }
 
+/// The lines picked to share, from `start` up to `end`.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct LinesPicked {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// What is picked after a tap on `line` (`tonearm_core::lyrics_share`).
+#[uniffi::export]
+pub fn pick_lines(picked: LinesPicked, line: u32) -> LinesPicked {
+    let now = tonearm_core::lyrics_share::pick(picked.start as usize..picked.end as usize, line as usize);
+    LinesPicked { start: now.start as u32, end: now.end as u32 }
+}
+
 /// "3:12" or "1:02:03" in seconds. Zero when it isn't a length.
 pub fn seconds_of(duration: &str) -> f32 {
-    let mut total = 0u32;
-    for part in duration.trim().split(':') {
-        let Ok(n) = part.parse::<u32>() else { return 0.0 };
-        total = total * 60 + n;
-    }
-    total as f32
+    tonearm_core::words::clock_parse(duration).unwrap_or(0) as f32
 }

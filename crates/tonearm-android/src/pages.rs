@@ -76,6 +76,26 @@ pub struct Item {
     /// under a daily discover card. Empty when there is nothing to say.
     #[uniffi(default = "")]
     pub because: String,
+    /// A playlist with mix mode on, on the account or as a Tonearm mix:
+    /// its row shows the mixed mark before its line.
+    #[uniffi(default = false)]
+    pub mixed: bool,
+    /// A mixed playlist's own line ("Playlist • Eli"), for a card, which
+    /// has the mark alone: the words take too much room there.
+    #[uniffi(default = "")]
+    pub card_line: String,
+    /// A podcast episode on its show's page, drawn as Spotify draws one.
+    #[uniffi(default = None)]
+    pub episode: Option<Episode>,
+}
+
+/// What an episode's row shows under its title.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct Episode {
+    /// Its description, cut to two lines by the row.
+    pub about: String,
+    /// "1.9K views • Aug 31, 2019 • 44 min".
+    pub line: String,
 }
 
 /// A chart song's move, marked beside its rank.
@@ -153,7 +173,7 @@ pub struct Header {
     /// Whether it is a playlist, which mix mode can be turned on for: any
     /// playlist, as on the desktop, the user's own or not (Replay Mix).
     pub can_mix: bool,
-    /// A Tonearm DJ mix, which always mixes: its Mix button stays on.
+    /// A Tonearm mix, which always mixes: its Mix button stays on.
     pub mix_locked: bool,
     /// What the play and shuffle buttons start, for an artist.
     pub shuffle: Option<Item>,
@@ -181,14 +201,14 @@ pub struct Header {
     /// A release not out yet: when it comes out, in milliseconds since
     /// 1970, which the page counts down to.
     pub release_at: Option<i64>,
-    /// A Tonearm DJ mix's moving art and the line above its title.
+    /// A Tonearm mix's moving art and the line above its title.
     pub dj: Option<DjHeader>,
 }
 
-/// A Tonearm DJ mix's header: see `tonearm_core::innertube::model::DjHeader`.
+/// A Tonearm mix's header: see `tonearm_core::innertube::model::DjHeader`.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct DjHeader {
-    /// "TONEARM DJ · BEDROOM POP".
+    /// "TONEARM MIX • BEDROOM POP".
     pub eyebrow: String,
     /// "01", or "Radio".
     pub number: String,
@@ -223,8 +243,42 @@ pub struct Page {
 /// A cover already on a row, again at about `px` pixels, for showing it
 /// big (a song's people card).
 #[uniffi::export]
+pub fn frame_bars(url: String, width: u32, height: u32) -> u32 {
+    tonearm_core::innertube::frame_bars(&url, width, height)
+}
+
+#[uniffi::export]
 pub fn art_at(url: String, px: u32) -> String {
     art(&url, px)
+}
+
+/// A list page's sorts by name, in their menu's order (the shared core's,
+/// as the desktop's): the list's own order first.
+#[uniffi::export]
+pub fn song_sorts(album: bool) -> Vec<String> {
+    tonearm_core::song_sort::SORTS.iter().map(|(column, _)| tonearm_core::song_sort::name(*column, album).to_string()).collect()
+}
+
+/// A list's songs in the sort picked from `song_sorts`, as their places in
+/// the list's own order. The order that mixes best (`song_sort_is_mix`) reads
+/// every song's analysis, so it is asked for off the thread that draws.
+#[uniffi::export]
+pub fn song_sort_order(songs: Vec<Item>, pick: u32) -> Vec<u32> {
+    use tonearm_core::song_sort;
+    let column = song_sort::SORTS.get(pick as usize).map_or(0, |(column, _)| *column);
+    if column == song_sort::MIX {
+        let songs: Vec<model::Item> = songs.iter().map(core_item).collect();
+        return song_sort::mix_places(&songs).into_iter().map(|place| place as u32).collect();
+    }
+    let keys: Vec<String> = songs.iter().map(|s| song_sort::key(column, &s.title, &s.artist, &s.album, &s.duration)).collect();
+    song_sort::order(&keys, column, false).into_iter().map(|place| place as u32).collect()
+}
+
+/// Whether the sort picked from `song_sorts` is the one that mixes best,
+/// which takes a while to work out.
+#[uniffi::export]
+pub fn song_sort_is_mix(pick: u32) -> bool {
+    tonearm_core::song_sort::SORTS.get(pick as usize).is_some_and(|(column, _)| *column == tonearm_core::song_sort::MIX)
 }
 
 /// A link with its scheme, at about `px` pixels.
@@ -232,7 +286,7 @@ fn art(url: &str, px: u32) -> String {
     if url.is_empty() {
         return String::new();
     }
-    // A picture on the phone, as a Tonearm DJ cover: its path, which the
+    // A picture on the phone, as a Tonearm Mixes cover: its path, which the
     // image loader reads as it is.
     if let Some(path) = url.strip_prefix("file:") {
         return path.to_string();
@@ -246,11 +300,8 @@ fn art(url: &str, px: u32) -> String {
 }
 
 pub fn item(i: &model::Item) -> Item {
-    let artist = if i.artists.is_empty() {
-        String::new()
-    } else {
-        i.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
-    };
+    let artist = i.artist_line();
+    let mixed = tonearm_core::dj::mixed_subtitle(i);
     Item {
         kind: match i.kind {
             model::Kind::Song => ItemKind::Song,
@@ -260,7 +311,10 @@ pub fn item(i: &model::Item) -> Item {
             model::Kind::Other => ItemKind::Other,
         },
         title: i.title.clone(),
-        subtitle: i.subtitle.clone(),
+        mixed: mixed.is_some(),
+        card_line: if mixed.is_some() { i.subtitle.clone() } else { String::new() },
+        episode: i.episode.then(|| Episode { about: i.about.clone(), line: i.episode_line() }),
+        subtitle: mixed.unwrap_or_else(|| i.subtitle.clone()),
         thumb: art(&i.thumb, 544),
         duration: i.duration.clone(),
         video_id: i.video_id.clone(),

@@ -42,7 +42,7 @@ pub fn linked() -> bool {
 }
 
 fn keep(link: &Link) {
-    let _ = store::save(KEY, &json!({ "linked": link.linked, "username": link.username }).to_string());
+    store::save_soon(KEY, &json!({ "linked": link.linked, "username": link.username }).to_string());
 }
 
 /// Forgets the link here, as when this device signs out of the account.

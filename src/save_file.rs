@@ -22,7 +22,7 @@ impl App {
         // The dialog waits for the user on a thread of its own, so the
         // window keeps drawing (and playing) behind it.
         std::thread::spawn(move || {
-            let Some(path) = ask(owner, &name) else { return };
+            let Some(path) = ask(owner, &name, &SONG) else { return };
             let title = item.title.clone();
             on_ui({
                 let title = title.clone();
@@ -40,20 +40,32 @@ impl App {
 
 /// The window's handle as a number, which can cross to the dialog's thread.
 #[cfg(windows)]
-fn window_id(window: &slint::Window) -> isize {
+pub(crate) fn window_id(window: &slint::Window) -> isize {
     crate::taskbar::hwnd_of(window).map_or(0, |hwnd| hwnd.0 as isize)
 }
 
 #[cfg(not(windows))]
-fn window_id(_window: &slint::Window) -> isize {
+pub(crate) fn window_id(_window: &slint::Window) -> isize {
     0
 }
 
-/// Windows' Save dialog over the window, suggesting `name`, for .m4a
-/// files. None when it is cancelled or fails.
+/// What a Save dialog asks for: its title, and the one kind of file it
+/// offers (shown as `kind`, matching `spec`, ending `ext`).
+pub(crate) struct Asking {
+    pub title: &'static str,
+    pub kind: &'static str,
+    pub spec: &'static str,
+    pub ext: &'static str,
+}
+
+/// A song, as an .m4a.
+const SONG: Asking = Asking { title: "Save song", kind: "M4A audio", spec: "*.m4a", ext: "m4a" };
+
+/// Windows' Save dialog over the window, suggesting `name`, for the kind
+/// of file asked. None when it is cancelled or fails.
 #[cfg(windows)]
-fn ask(owner: isize, name: &str) -> Option<PathBuf> {
-    use windows::core::{w, HSTRING};
+pub(crate) fn ask(owner: isize, name: &str, asking: &Asking) -> Option<PathBuf> {
+    use windows::core::HSTRING;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -67,11 +79,12 @@ fn ask(owner: isize, name: &str) -> Option<PathBuf> {
         let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let path = (|| -> windows::core::Result<PathBuf> {
             let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-            let types = [COMDLG_FILTERSPEC { pszName: w!("M4A audio"), pszSpec: w!("*.m4a") }];
+            let (kind, spec) = (HSTRING::from(asking.kind), HSTRING::from(asking.spec));
+            let types = [COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(kind.as_ptr()), pszSpec: windows::core::PCWSTR(spec.as_ptr()) }];
             dialog.SetFileTypes(&types)?;
-            dialog.SetDefaultExtension(w!("m4a"))?;
+            dialog.SetDefaultExtension(&HSTRING::from(asking.ext))?;
             dialog.SetFileName(&HSTRING::from(name))?;
-            dialog.SetTitle(w!("Save song"))?;
+            dialog.SetTitle(&HSTRING::from(asking.title))?;
             let options = dialog.GetOptions()?;
             dialog.SetOptions(options | FOS_OVERWRITEPROMPT | FOS_STRICTFILETYPES)?;
             dialog.Show(HWND(owner as *mut _))?;
@@ -90,6 +103,6 @@ fn ask(owner: isize, name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn ask(_owner: isize, _name: &str) -> Option<PathBuf> {
+pub(crate) fn ask(_owner: isize, _name: &str, _asking: &Asking) -> Option<PathBuf> {
     None
 }

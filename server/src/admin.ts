@@ -9,6 +9,7 @@
 // The page (admin-page.ts) is one document for every address below; its
 // script draws the page the address names and fetches its numbers from /api/*.
 import { PAGE, SIGN_IN_PAGE, NOT_ALLOWED_PAGE } from "./admin-page";
+import * as liveDj from "./live-dj";
 import * as mixReports from "./mix-reports";
 
 export interface AdminEnv {
@@ -20,6 +21,7 @@ export interface AdminEnv {
   ADMIN_GITHUB_IDS: string; // comma-separated GitHub user ids
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string; // secret
+  LIVE_DJ_OPEN?: string;
   CF_ACCOUNT_ID: string;
   CF_API_TOKEN?: string; // secret: Account Analytics read, for request counts
 }
@@ -35,7 +37,7 @@ const PER_PAGE = 50;
 const SCRIPT = "tonearm-server";
 const SITE = "https://tonearm.eli-zac.dev";
 // The dashboard's own addresses; anything else is its "not found" page.
-const PAGES = /^\/(accounts(\/[^/]+)?|devices|analyses|transitions|dj|reports|parties|health|storage|features)?$/;
+const PAGES = /^\/(accounts(\/[^/]+)?|devices|songs|transitions|dj|reports|verified|parties|health|storage|features)?$/;
 
 const SECURITY = {
   "content-security-policy":
@@ -430,7 +432,7 @@ async function account(env: AdminEnv, id: string): Promise<Response> {
     env.DB.prepare("SELECT day FROM dj_mixes WHERE account_id = ?").bind(id).first(),
     env.DB.prepare("SELECT name, started FROM hosting WHERE account_id = ?").bind(id).first(),
   ]);
-  const developer = await mixReports.isDeveloper(env, id);
+  const [developer, live_dj] = await Promise.all([mixReports.isDeveloper(env, id), liveDj.allowed(env, id)]);
   return data({
     ...row,
     devices: devices.results,
@@ -441,10 +443,11 @@ async function account(env: AdminEnv, id: string): Promise<Response> {
     dj_day: dj?.day ?? null,
     hosting: hosting ?? null,
     developer,
+    live_dj,
   });
 }
 
-// ---- The two changes the dashboard makes. Only from the dashboard's own
+// ---- The changes the dashboard makes. Only from the dashboard's own
 // page: a form or script on another site can't send the Origin it checks.
 function sameSite(req: Request, env: AdminEnv): boolean {
   const origin = req.headers.get("origin");
@@ -455,17 +458,20 @@ function sameSite(req: Request, env: AdminEnv): boolean {
   }
 }
 
-async function setDeveloper(req: Request, env: AdminEnv, id: string, login: string): Promise<Response> {
+/** An account's Developer or Tonearm DJ switch. */
+async function setSwitch(req: Request, env: AdminEnv, id: string, which: string, login: string): Promise<Response> {
   let input: any = null;
   try { input = await req.json(); } catch {}
   if (typeof input?.on !== "boolean") return data({ error: "send {on}" }, 400);
   if (!(await env.DB.prepare("SELECT 1 FROM accounts WHERE id = ?").bind(id).first())) return data({ error: "no such account" }, 404);
-  if (input.on) {
+  if (which === "live-dj") {
+    await liveDj.setAllowed(env, id, input.on, login);
+  } else if (input.on) {
     await env.DB.prepare("INSERT OR IGNORE INTO developers (account_id, added, added_by) VALUES (?, ?, ?)").bind(id, Date.now(), login).run();
   } else {
     await env.DB.prepare("DELETE FROM developers WHERE account_id = ?").bind(id).run();
   }
-  return data({ developer: input.on });
+  return data({ on: input.on });
 }
 
 async function settleReports(req: Request, env: AdminEnv): Promise<Response> {
@@ -604,8 +610,27 @@ const SONG_SORTS: Record<string, string> = {
   bpm: "s.bpm",
 };
 
+/**
+ * What else is kept for the songs, by id: the vocals map's size, the verified
+ * mixes and the open reports, in or out of each. Asked for the songs on the
+ * page alone, as each is a few rows by index (the + keeps SQLite from going
+ * through every open report instead).
+ */
+async function keptFor(env: AdminEnv, ids: string[]): Promise<Map<string, any>> {
+  if (!ids.length) return new Map();
+  const { results } = await env.DB.prepare(
+    `SELECT j.value AS video_id,
+            (SELECT size FROM voice_maps WHERE video_id = j.value) AS vocals,
+            (SELECT COUNT(*) FROM mix_library WHERE from_id = j.value) + (SELECT COUNT(*) FROM mix_library WHERE to_id = j.value) AS mixes,
+            (SELECT COUNT(*) FROM mix_reports WHERE from_id = j.value AND +status = 'open')
+              + (SELECT COUNT(*) FROM mix_reports WHERE to_id = j.value AND status = 'open') AS reports
+       FROM json_each(?) j`,
+  ).bind(JSON.stringify(ids)).all();
+  return new Map((results as any[]).map((r) => [r.video_id, r]));
+}
+
 // Every song in the community's analyses, or one account's, a page at a time.
-async function analyses(env: AdminEnv, url: URL): Promise<Response> {
+async function songs(env: AdminEnv, url: URL): Promise<Response> {
   const raw = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
   const q = raw.toLowerCase();
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
@@ -639,18 +664,34 @@ async function analyses(env: AdminEnv, url: URL): Promise<Response> {
   ]);
   const all = counts?.n ?? 0, older = counts?.old ?? 0;
   const list = rows.results as any[];
-  await describe(env, list);
+  const [kept] = await Promise.all([keptFor(env, list.map((r) => r.video_id)), describe(env, list)]);
   return data({
-    analyses: list.map((r) => ({
+    songs: list.map((r) => ({
       video_id: r.video_id, version: r.version, updated: r.updated, size: r.size,
+      vocals: kept.get(r.video_id)?.vocals ?? null, mixes: kept.get(r.video_id)?.mixes ?? 0, reports: kept.get(r.video_id)?.reports ?? 0,
       account_id: r.account_id, email: r.email, username: r.username, picture_hash: r.picture_hash,
-      title: r.title, artist: r.artist, bpm: r.bpm, key: r.song_key,
+      title: r.title, artist: r.artist, looked_up: Number(r.named) > 0, bpm: r.bpm, key: r.song_key,
     })),
     total: old ? older : all,
     counts: { all, old: older },
     newest,
     page: at, per: PER_PAGE, sort, dir: dir.toLowerCase(), old: !!old,
   });
+}
+
+// Names for the songs a page shows that its own load had no lookups left
+// for (one request may only make so many), asked for by the page itself.
+async function songNames(env: AdminEnv, url: URL): Promise<Response> {
+  const ids = [...new Set((url.searchParams.get("ids") ?? "").split(","))].filter((id) => /^[\w-]{11}$/.test(id)).slice(0, LOOKUPS_AT_ONCE);
+  if (!ids.length) return data({ names: [] });
+  const { results } = await env.DB.prepare(
+    `SELECT ca.video_id, ca.version, s.title, s.artist, s.named, s.bpm, s.song_key, s.info_version
+       FROM community_analyses ca LEFT JOIN admin_songs s ON s.video_id = ca.video_id
+      WHERE ca.video_id IN (${ids.map(() => "?").join(",")})`,
+  ).bind(...ids).all();
+  const rows = results as any[];
+  await describe(env, rows);
+  return data({ names: rows.map((r) => ({ video_id: r.video_id, title: r.title, artist: r.artist })) });
 }
 
 // The shared transition links still live, newest first.
@@ -684,7 +725,7 @@ async function sharedTransitions(env: AdminEnv, url: URL): Promise<Response> {
   });
 }
 
-// Each account's latest Tonearm DJ mixes: the day, its scenes and their sizes. Never the songs.
+// Each account's latest Tonearm Mixes: the day, its scenes and their sizes. Never the songs.
 async function djMixes(env: AdminEnv, url: URL): Promise<Response> {
   const at = pageOf(url);
   const [rows, total] = await Promise.all([
@@ -712,6 +753,49 @@ async function djMixes(env: AdminEnv, url: URL): Promise<Response> {
         })),
       };
     }),
+    total, page: at, per: PER_PAGE,
+  });
+}
+
+// The mixes developers verified into the shared library, newest first, each
+// with its two songs' names and who shared it.
+async function verifiedMixes(env: AdminEnv, url: URL): Promise<Response> {
+  const at = pageOf(url);
+  const [rows, total] = await Promise.all([
+    env.DB.prepare(
+      `SELECT m.from_id, m.to_id, m.shared, m.account_id, a.email, p.username, p.picture_hash,
+              f.title AS from_title, f.artist AS from_artist, f.named AS from_named, f.bpm AS from_bpm, f.song_key AS from_key, f.info_version AS from_info,
+              t.title AS to_title, t.artist AS to_artist, t.named AS to_named, t.bpm AS to_bpm, t.song_key AS to_key, t.info_version AS to_info
+         FROM mix_library m
+         LEFT JOIN accounts a ON a.id = m.account_id
+         LEFT JOIN profiles p ON p.account_id = m.account_id
+         LEFT JOIN admin_songs f ON f.video_id = m.from_id
+         LEFT JOIN admin_songs t ON t.video_id = m.to_id
+        ORDER BY m.shared DESC LIMIT ? OFFSET ?`,
+    ).bind(PER_PAGE, (at - 1) * PER_PAGE).all(),
+    one(env, "SELECT COUNT(*) AS n FROM mix_library"),
+  ]);
+  const list = rows.results as any[];
+  // Songs the dashboard hasn't named yet are named now, as on the Songs page.
+  const unnamed = new Map<string, any>();
+  for (const r of list) {
+    for (const side of ["from", "to"]) {
+      if (r[`${side}_title`] == null) {
+        unnamed.set(r[`${side}_id`], {
+          video_id: r[`${side}_id`], title: null, artist: null, named: Number(r[`${side}_named`]) || 0,
+          bpm: r[`${side}_bpm`] ?? null, song_key: r[`${side}_key`] ?? null, info_version: r[`${side}_info`] ?? null, version: r[`${side}_info`] ?? null,
+        });
+      }
+    }
+  }
+  if (unnamed.size) await describe(env, [...unnamed.values()]);
+  return data({
+    mixes: list.map((r) => ({
+      from: r.from_id, to: r.to_id, shared: r.shared,
+      from_title: r.from_title ?? unnamed.get(r.from_id)?.title ?? null, from_artist: r.from_artist ?? unnamed.get(r.from_id)?.artist ?? null,
+      to_title: r.to_title ?? unnamed.get(r.to_id)?.title ?? null, to_artist: r.to_artist ?? unnamed.get(r.to_id)?.artist ?? null,
+      account_id: r.account_id, email: r.email, username: r.username, picture_hash: r.picture_hash,
+    })),
     total, page: at, per: PER_PAGE,
   });
 }
@@ -763,8 +847,13 @@ const TABLES: [string, string][] = [
   ["discord_pending", "Discord links being made"],
   ["analyses", "Old per-account analyses (no longer written)"],
   ["community_analyses", "Shared song analyses"],
-  ["dj_mixes", "Each account's Tonearm DJ mixes"],
+  ["dj_mixes", "Each account's Tonearm Mixes"],
   ["transitions", "Shared transition links"],
+  ["listening", "Weeks of plays, for listening stats"],
+  ["listening_cleared", "Accounts that cleared their plays"],
+  ["mix_library", "Verified mixes, played for everyone"],
+  ["mix_reports", "Mixes reported as sounding off"],
+  ["voice_maps", "Shared vocals maps"],
   ["daily_stats", "The dashboard's daily snapshots"],
   ["server_events", "Errors and limit hits, 30 days"],
   ["admin_sessions", "Dashboard sign-ins"],
@@ -778,13 +867,13 @@ async function storage(env: AdminEnv): Promise<Response> {
     ),
   );
   const probe = await env.DB.prepare("SELECT 1").run();
-  const files = { analyses: { files: 0, bytes: 0 }, clips: { files: 0, bytes: 0 }, other: { files: 0, bytes: 0 } };
+  const files = { analyses: { files: 0, bytes: 0 }, vocals: { files: 0, bytes: 0 }, clips: { files: 0, bytes: 0 }, other: { files: 0, bytes: 0 } };
   let cursor: string | undefined;
   let complete = false;
   for (let i = 0; i < 20; i++) {
     const page = await env.CLIPS.list({ cursor, limit: 1000 });
     for (const o of page.objects) {
-      const group = o.key.startsWith("analysis/") ? files.analyses : o.key.endsWith(".mp3") ? files.clips : files.other;
+      const group = o.key.startsWith("analysis/") ? files.analyses : o.key.startsWith("voice/") ? files.vocals : o.key.endsWith(".mp3") ? files.clips : files.other;
       group.files++;
       group.bytes += Number(o.size) || 0;
     }
@@ -803,7 +892,7 @@ async function storage(env: AdminEnv): Promise<Response> {
 }
 
 /** The landing page's file at `path`, kept a day. */
-async function siteFile(path: string, type: string): Promise<Response> {
+export async function siteFile(path: string, type: string): Promise<Response> {
   const file = await fetch(SITE + path, { cf: { cacheTtl: 86400 } } as any);
   return new Response(file.body, {
     status: file.status,
@@ -839,8 +928,8 @@ export async function handle(req: Request, env: AdminEnv): Promise<Response> {
   }
   if (!who) return data({ error: "sign in first" }, 401);
   if (req.method === "POST" && sameSite(req, env)) {
-    const dev = path.match(/^\/api\/accounts\/([^/]+)\/developer$/);
-    if (dev) return setDeveloper(req, env, decodeURIComponent(dev[1]), who.login);
+    const change = path.match(/^\/api\/accounts\/([^/]+)\/(developer|live-dj)$/);
+    if (change) return setSwitch(req, env, decodeURIComponent(change[1]), change[2], who.login);
     if (path === "/api/reports/settle") return settleReports(req, env);
   }
   if (req.method !== "GET") return data({ error: "read-only" }, 405);
@@ -853,9 +942,11 @@ export async function handle(req: Request, env: AdminEnv): Promise<Response> {
   if (path === "/api/health") return health(env, url);
   if (path === "/api/events") return events(env, url);
   if (path === "/api/accounts") return accounts(env, url);
-  if (path === "/api/analyses") return analyses(env, url);
+  if (path === "/api/songs") return songs(env, url);
+  if (path === "/api/song-names") return songNames(env, url);
   if (path === "/api/transitions") return sharedTransitions(env, url);
   if (path === "/api/dj") return djMixes(env, url);
+  if (path === "/api/verified") return verifiedMixes(env, url);
   if (path === "/api/parties") return parties(env);
   if (path === "/api/storage") return storage(env);
   if (path.startsWith("/api/pictures/")) return picture(env, decodeURIComponent(path.slice("/api/pictures/".length)), url);
@@ -889,14 +980,21 @@ export async function daily(env: AdminEnv): Promise<void> {
     env.DB.prepare("DELETE FROM analysis_uploads WHERE day < ?").bind(day),
     env.DB.prepare("DELETE FROM admin_sessions WHERE expires < ?").bind(now),
   ]);
-  // Names for songs nobody has paged to yet, so searching by title finds more each day.
+}
+
+/**
+ * Names songs nobody has paged to yet, newest first, so searching by title
+ * finds more: as many as one run may look up, so the hourly cron
+ * (wrangler.jsonc) runs it.
+ */
+export async function nameSongs(env: AdminEnv): Promise<void> {
   try {
     const { results } = await env.DB.prepare(
-    `SELECT ca.video_id, ca.version, s.title, s.artist, s.named, s.bpm, s.song_key, s.info_version
-       FROM community_analyses ca LEFT JOIN admin_songs s ON s.video_id = ca.video_id
-      WHERE s.video_id IS NULL OR (s.title IS NULL AND s.named < ?)
-      ORDER BY ca.updated DESC LIMIT ?`,
-  ).bind(now - RENAME_AFTER_MS, LOOKUPS_AT_ONCE).all();
+      `SELECT ca.video_id, ca.version, s.title, s.artist, s.named, s.bpm, s.song_key, s.info_version
+         FROM community_analyses ca LEFT JOIN admin_songs s ON s.video_id = ca.video_id
+        WHERE s.video_id IS NULL OR (s.title IS NULL AND s.named < ?)
+        ORDER BY ca.updated DESC LIMIT ?`,
+    ).bind(Date.now() - RENAME_AFTER_MS, LOOKUPS_AT_ONCE).all();
     await describe(env, results as any[]);
   } catch (e) {
     console.error("naming songs failed:", e);

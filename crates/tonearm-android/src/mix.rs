@@ -1,7 +1,14 @@
 use crate::{pages, song, Song, Tonearm, TonearmError};
 use std::sync::atomic::Ordering;
 use tonearm_core::analysis::Analysis;
-use tonearm_core::transition::{self, Preset, Settings};
+use tonearm_core::transition::{self, Settings};
+
+/// The queue and the place in it, set aside while the editor's preview plays
+/// its two songs alone, and whether it was playing.
+pub(crate) struct Held {
+    pub(crate) session: tonearm_core::session::Session,
+    playing: bool,
+}
 
 /// Tempo, key and transition label shown under a song in mix mode.
 #[derive(uniffi::Record, Clone, Debug)]
@@ -19,6 +26,36 @@ pub struct MixRow {
     pub analysis_state: u32,
     /// How far along the analysis is, 0 to 1, while it is being analysed.
     pub analysis_fraction: f32,
+    /// The correction library has a mix for the pair, whoever kept it.
+    pub verified: bool,
+}
+
+/// A song's tempo and key in the queue.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct SongTempo {
+    /// "128", or empty.
+    pub bpm: String,
+    /// Its Camelot name, or empty.
+    pub key: String,
+    pub key_color: u32,
+}
+
+/// One line of a developer's Save menu (`mix_editor::SaveChoice`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct SaveChoiceView {
+    pub act: i32,
+    pub title: String,
+    pub line: String,
+    pub enabled: bool,
+    pub danger: bool,
+}
+
+/// A developer's Save button and its menu (`mix_editor::SaveMenu`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct SaveMenuView {
+    pub primary: i32,
+    pub label: String,
+    pub choices: Vec<SaveChoiceView>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -41,6 +78,16 @@ pub struct MixSettings {
     /// came.
     #[uniffi(default = false)]
     pub ride: bool,
+    /// The mix's exact song times when dragged by hand, as JSON, or empty;
+    /// passed back as it came.
+    #[uniffi(default = "")]
+    pub fixed: String,
+    /// Where through the mix, 0 to 1, the old song's singing stops and the
+    /// new one's starts; none where a song keeps its own.
+    #[uniffi(default = None)]
+    pub vocals_out: Option<f64>,
+    #[uniffi(default = None)]
+    pub vocals_in: Option<f64>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -71,6 +118,8 @@ pub struct MixPalette {
     pub bass: u32,
     pub filter: u32,
     pub effect: u32,
+    pub looping: u32,
+    pub vocals: u32,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -86,8 +135,20 @@ pub struct MixPicture {
     pub bass: String,
     pub filter: String,
     pub effect: String,
+    /// The box over the song going out for the part of it that loops, and
+    /// the faint copies of it the rest of the mix repeats it through.
+    pub loop_first: String,
+    pub loop_rest: String,
+    /// A bar for each stretch each song sings, over three pictures' width,
+    /// and where the old song's singing stops and the new one's starts, 0 to
+    /// 1 across the picture.
+    pub out_sung: String,
+    pub in_sung: String,
+    pub out_sung_until: Option<f32>,
+    pub in_sung_from: Option<f32>,
     pub bars: String,
     pub beats: String,
+    pub centre: String,
     pub left: f64,
     pub right: f64,
     pub in_speed: f64,
@@ -111,6 +172,10 @@ pub struct MixEditorData {
     pub preset_selected: i32,
     pub choices: Vec<MixEditorChoice>,
     pub changed: bool,
+    /// The Save button and its menu, which only a developer's account shows.
+    pub save_menu: SaveMenuView,
+    /// The correction library has a mix for the pair.
+    pub verified: bool,
     pub can_beatmatch: bool,
     pub why_unmatched: String,
     pub beatmatch: bool,
@@ -140,6 +205,9 @@ impl From<Settings> for MixSettings {
             bars: settings.bars,
             timing: settings.timing,
             ride: settings.ride,
+            fixed: settings.fixed.map_or_else(String::new, |f| f.to_json().to_string()),
+            vocals_out: settings.vocals.out_until,
+            vocals_in: settings.vocals.in_from,
         }
     }
 }
@@ -176,6 +244,8 @@ impl TryFrom<&MixSettings> for Settings {
             timing: settings.timing,
             ride: settings.ride,
             assistant: false,
+            fixed: serde_json::from_str(&settings.fixed).ok().and_then(|v| Fixed::from_json(&v)),
+            vocals: tonearm_core::mix::Vocals { out_until: settings.vocals_out, in_from: settings.vocals_in },
         })
     }
 }
@@ -205,7 +275,7 @@ fn settings_for(from: &pages::Item, to: &pages::Item, out: Option<&Analysis>, in
     from.video_id
         .as_deref()
         .zip(to.video_id.as_deref())
-        .and_then(|(from, to)| tonearm_core::library::transition(from, to))
+        .and_then(|(from, to)| tonearm_core::library::played_mix(from, to))
         .unwrap_or_else(|| Settings::auto(out, inn, true))
 }
 
@@ -213,6 +283,12 @@ fn settings_for(from: &pages::Item, to: &pages::Item, out: Option<&Analysis>, in
 /// editor shows the mix as it will play.
 fn voices_of(from: &pages::Item, to: &pages::Item) -> Option<transition::Voices> {
     Some(transition::Voices::of(from.video_id.as_deref()?, to.video_id.as_deref()?))
+}
+
+/// When each of two songs sings by its better vocals map, as far as those
+/// are here (`mix_editor_find_vocals`).
+fn mapped(from: &pages::Item, to: &pages::Item) -> transition::Voices {
+    transition::Voices::mapped(from.video_id.as_deref().unwrap_or_default(), to.video_id.as_deref().unwrap_or_default())
 }
 
 fn editor_data(
@@ -227,8 +303,30 @@ fn editor_data(
     let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
     let step = tonearm_core::mix_editor::drag_step(&settings, out, out_length, inn, mix_length, false);
     let voices = voices_of(from, to);
-    let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step, voices.as_ref());
+    let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step, voices.as_ref(), &mapped(from, to));
+    let ids = from.video_id.as_deref().zip(to.video_id.as_deref());
+    let library_mix = ids.and_then(|(a, b)| tonearm_core::library::library_mix(a, b));
+    let has_own = ids.is_some_and(|(a, b)| tonearm_core::library::transition(a, b).is_some());
+    let verified = tonearm_core::mix_editor::Verified::of(library_mix.as_ref(), &settings);
+    let shown = tonearm_core::mix_editor::Shown::of(&settings, out.is_some() && inn.is_some());
+    let menu = tonearm_core::mix_editor::save_menu(shown, data.changed, has_own, verified, false);
     MixEditorData {
+        save_menu: SaveMenuView {
+            primary: menu.primary.number(),
+            label: menu.label.to_string(),
+            choices: menu
+                .choices
+                .iter()
+                .map(|c| SaveChoiceView {
+                    act: c.act.number(),
+                    title: c.title.to_string(),
+                    line: c.line.to_string(),
+                    enabled: c.enabled,
+                    danger: c.danger,
+                })
+                .collect(),
+        },
+        verified: library_mix.is_some(),
         settings: settings.into(),
         presets: data.presets,
         preset_selected: data.preset_selected,
@@ -279,8 +377,15 @@ fn editor_data(
             bass: data.picture.bass,
             filter: data.picture.filter,
             effect: data.picture.effect,
+            loop_first: data.picture.loop_first,
+            loop_rest: data.picture.loop_rest,
+            out_sung: data.picture.out_sung,
+            in_sung: data.picture.in_sung,
+            out_sung_until: data.picture.out_sung_until,
+            in_sung_from: data.picture.in_sung_from,
             bars: data.picture.bars,
             beats: data.picture.beats,
+            centre: data.picture.centre,
             left: data.picture.left,
             right: data.picture.right,
             in_speed: data.picture.in_speed,
@@ -297,15 +402,11 @@ fn editor_data(
                 bass: data.picture.palette.bass,
                 filter: data.picture.palette.filter,
                 effect: data.picture.palette.effect,
+                looping: data.picture.palette.looping,
+                vocals: data.picture.palette.vocals,
             },
         },
     }
-}
-
-fn camelot(key: u8) -> String {
-    let (tonic, minor) = (key as usize % 12, key >= 12);
-    let major = if minor { (tonic + 3) % 12 } else { tonic };
-    format!("{}{}", (major * 7 + 7) % 12 + 1, if minor { 'A' } else { 'B' })
 }
 
 impl Tonearm {
@@ -418,6 +519,33 @@ impl Tonearm {
         tonearm_core::analysis::version()
     }
 
+    /// The tempo and key of each of `video_ids` that has been analysed.
+    pub fn song_tempos(&self, video_ids: Vec<String>) -> std::collections::HashMap<String, SongTempo> {
+        tonearm_core::library::summaries(&video_ids)
+            .into_iter()
+            .map(|(id, summary)| {
+                let (bpm, key) = summary.shown();
+                (id, SongTempo { bpm, key_color: tonearm_core::mix_editor::key_color(&key), key })
+            })
+            .collect()
+    }
+
+    /// The tempo and key heard right now, while a mix changes them; empty
+    /// while none is under way or the song leading it has no analysis.
+    pub fn mix_heard(&self) -> Option<SongTempo> {
+        if self.mix_under_way(false).length_ms == 0 && !self.audio.status.mix_settling() {
+            return None;
+        }
+        let heard = self.audio.status.mix_heard()?;
+        let (bpm, key) = heard.shown(self.mixing.lock().unwrap().as_ref()?.songs)?;
+        Some(SongTempo { bpm, key_color: tonearm_core::mix_editor::key_color(&key), key })
+    }
+
+    /// A song's line in the queue, the same on both apps.
+    pub fn queue_line(&self, song: crate::Song) -> String {
+        tonearm_core::queue::line(&song.artist, &song.duration)
+    }
+
     /// Mix metadata for the ordered songs of a playlist.
     /// `songs` are the playlist's rows that play, in order. Videos among
     /// them are never analysed, as on the computer: their tempo and key
@@ -448,17 +576,11 @@ impl Tonearm {
                 let transition = next
                     .and_then(|next| tonearm_core::library::transition(id, next))
                     .map_or_else(|| if next.is_some() { "Auto" } else { "" }.to_string(), |s| s.label().to_string());
-                let key = summary
-                    .and_then(|s| s.key.filter(|_| s.key_confidence >= 0.4))
-                    .map(camelot)
-                    .unwrap_or_default();
+                let (bpm, key) = summary.map(tonearm_core::library::Summary::shown).unwrap_or_default();
                 MixRow {
                     from_video_id: id.clone(),
                     to_video_id: next.cloned(),
-                    bpm: summary
-                        .filter(|s| s.bpm > 0.0)
-                        .map(|s| format!("{}{:.0}", if s.steady { "" } else { "~" }, s.bpm))
-                        .unwrap_or_default(),
+                    bpm,
                     key_color: tonearm_core::mix_editor::key_color(&key),
                     key,
                     transition,
@@ -474,7 +596,8 @@ impl Tonearm {
                             tonearm_core::analysis::Progress::Fetching => 4,
                         },
                     },
-                    analysis_fraction: tonearm_core::analysis::fraction(id),
+                    verified: next.is_some_and(|next| tonearm_core::library::has_library_mix(id, next)),
+                    analysis_fraction:tonearm_core::analysis::fraction(id),
                 }
             })
             .collect()
@@ -532,8 +655,35 @@ impl Tonearm {
         Ok(tonearm_core::mix_editor::pick_preset(current, index as usize, out.as_ref(), inn.as_ref())?.into())
     }
 
-    pub fn mix_editor_choice(&self, settings: MixSettings, part: u32, index: u32) -> Result<MixSettings, TonearmError> {
-        Ok(tonearm_core::mix_editor::pick_choice(Settings::try_from(&settings)?, part as usize, index as usize)?.into())
+    /// The choice at `index` of row `part` of the editor's data.
+    pub fn mix_editor_choice(
+        &self,
+        from: pages::Item,
+        to: pages::Item,
+        settings: MixSettings,
+        part: u32,
+        index: u32,
+    ) -> Result<MixSettings, TonearmError> {
+        use tonearm_core::mix_editor::{pick_choice, pick_vocals, CHOICE_VOCALS};
+        let settings = Settings::try_from(&settings)?;
+        Ok(match part as usize {
+            CHOICE_VOCALS => pick_vocals(settings, index as usize, &mapped(&from, &to))?,
+            part => pick_choice(settings, part, index as usize)?,
+        }
+        .into())
+    }
+
+    /// Gets the songs' better vocals maps, which say what the Vocals row
+    /// offers. Whether either has one. Blocks on the network.
+    pub fn mix_editor_find_vocals(&self, from: pages::Item, to: pages::Item) -> bool {
+        let found = [from, to].map(|song| song.video_id.is_some_and(|id| tonearm_core::karaoke::singing::find(&id)));
+        found.contains(&true)
+    }
+
+    /// Moves where the old song's singing stops (`side` 0) or the new one's
+    /// starts to `at`, 0 to 1 through the mix.
+    pub fn mix_editor_move_vocals(&self, settings: MixSettings, side: u32, at: f64) -> Result<MixSettings, TonearmError> {
+        Ok(tonearm_core::mix_editor::move_vocals(Settings::try_from(&settings)?, side as usize, at).into())
     }
 
     pub fn mix_editor_drag(
@@ -578,20 +728,45 @@ impl Tonearm {
         Ok(tonearm_core::mix_editor::toggle_key_lock(Settings::try_from(&settings)?, can_beatmatch).into())
     }
 
+    /// Keeps the mix of the editor, to be verified next with `verify`.
     pub fn set_transition(
         &self,
         from: pages::Item,
         to: pages::Item,
         settings: MixSettings,
+        verify: bool,
     ) -> Result<(), TonearmError> {
         let (Some(from_id), Some(to_id)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return Err("Both songs need a video id".to_string().into());
         };
         let settings = Settings::try_from(&settings)?;
-        tonearm_core::library::set_transition(from_id, to_id, (settings.preset != Preset::Auto).then_some(settings));
+        tonearm_core::library::keep_transition(from_id, to_id, tonearm_core::mix_editor::to_keep(settings, verify));
         self.preview_mix.lock().unwrap().take();
         self.forget_fade();
         Ok(())
+    }
+
+    /// Whether the account is a developer's, who gets Edit transition's
+    /// Share this fix (docs/automix-plan.md, step 2). Asked of the server
+    /// once at start; the editor reads the answer with `mix_developer_known`.
+    pub fn mix_developer(&self) -> bool {
+        tonearm_core::mix_report::is_developer()
+    }
+
+    /// The last answer of `mix_developer`, at once.
+    pub fn mix_developer_known(&self) -> bool {
+        tonearm_core::mix_lessons::is_developer()
+    }
+
+    /// Puts the pair's mix kept here into the correction library (`verify`),
+    /// or takes the pair out of it, as the Save menu does. A developer's
+    /// account only, as the server also holds.
+    pub fn verify_mix(&self, from: pages::Item, to: pages::Item, verify: bool) -> Result<(), TonearmError> {
+        let (Some(a), Some(b)) = (from.video_id.as_deref(), to.video_id.as_deref()) else { return Ok(()) };
+        if !(tonearm_core::mix_lessons::is_developer() || tonearm_core::mix_report::is_developer()) {
+            return Ok(());
+        }
+        tonearm_core::mix_library::share(a, b, verify).map_err(Into::into)
     }
 
     /// Whether both songs are analysed, so a preview of their mix starts at
@@ -607,6 +782,7 @@ impl Tonearm {
         from: pages::Item,
         to: pages::Item,
         settings: MixSettings,
+        rest: Vec<pages::Item>,
     ) -> Result<(), TonearmError> {
         let current = Settings::try_from(&settings)?;
         let (Some(from_id), Some(to_id)) = (from.video_id.clone(), to.video_id.clone()) else {
@@ -617,46 +793,40 @@ impl Tonearm {
         let inn = analysis(&to);
         let duration = out.as_ref().map_or(crate::lyrics::seconds_of(&from.duration) as f64, |a| a.length as f64);
         let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
-        // As the player will plan it, voices and all, so the preview starts
-        // just before the mix it plays.
         let voices = transition::Voices::of(&from_id, &to_id);
-        let plan = transition::plan_with(current, out.as_ref(), duration, inn.as_ref(), mix_length, Some(&voices));
-        let start = (plan.out_at.unwrap_or(duration - plan.length) - 5.0).max(0.0);
-        let picture = tonearm_core::mix_editor::picture_data(
-            &plan,
-            duration,
-            out.as_ref(),
-            inn.as_ref(),
-            tonearm_core::mix_editor::drag_step(&current, out.as_ref(), duration, inn.as_ref(), mix_length, false),
-        );
+        let run = tonearm_core::mix_editor::preview_run(current, out.as_ref(), duration, inn.as_ref(), mix_length, Some(&voices));
+        // `rest` is what follows the pair in the list it was heard from.
         let songs = [from, to]
             .into_iter()
+            .chain(rest)
             .map(|item| pages::core_item(&item))
             .filter_map(|item| song(&item))
             .collect::<Vec<_>>();
-        if songs.len() != 2 {
+        if songs.len() < 2 {
             return Err("Both songs need a video id".to_string().into());
         }
-        let start_ms = (start * 1000.0) as u64;
+        let start_ms = (run.start * 1000.0) as u64;
         let preview = crate::PreviewMix {
             from: from_id.clone(),
             to: to_id,
             settings: current,
-            out_start: plan.out_at.unwrap_or(duration - plan.length),
-            in_from: plan.in_from,
-            speed: picture.in_speed,
-            left: picture.left,
-            right: picture.right,
+            out_start: run.out_start,
+            in_from: run.in_from,
+            speed: run.in_speed,
+            left: run.left,
+            right: run.right,
         };
         // A remote: the active device plays it, from the same place, mixed.
         // Kept here too, so the editor's playhead follows that device.
         // Its choices go too, saved or not, so the device plays the mix
         // this editor shows.
-        if self.connect_play_list(&songs, 0, Some(start_ms), true, Some(&current)) {
+        if self.connect_play_list(&songs, 0, Some(start_ms), true, Some(&current), true) {
             *self.preview_mix.lock().unwrap() = Some(preview);
             return Ok(());
         }
         *self.resume_at.lock().unwrap() = Some((from_id, start_ms));
+        // The pair alone, with the queue set aside until the editor closes.
+        self.preview_start.store(true, Ordering::SeqCst);
         self.set_queue_from_playlist(songs, 0, None)?;
         *self.preview_mix.lock().unwrap() = Some(preview);
         // The old plan for the pair was for other settings.
@@ -666,13 +836,49 @@ impl Tonearm {
         Ok(())
     }
 
-    /// Where the active preview is in the editor's picture.
+    /// Sets the queue aside for a preview of the pair alone.
+    pub(crate) fn hold_queue(&self) {
+        if self.held.lock().unwrap().is_some() {
+            return;
+        }
+        let state = self.audio.status.state.load(Ordering::SeqCst);
+        if let Some(session) = self.session_now(state) {
+            *self.held.lock().unwrap() = Some(Held { session, playing: state == tonearm_core::audio::PLAYING });
+        }
+    }
+
+    /// The editor closed: the queue set aside comes back, with its song at
+    /// the place it was, playing again if it was playing. Also what another
+    /// device's editor asks when its preview played here.
+    pub fn end_mix_preview(&self) {
+        self.connect_end_preview();
+        let Some(held) = self.held.lock().unwrap().take() else {
+            // With no queue to put back (none was playing), the preview
+            // just stops where it is.
+            if self.preview_mix.lock().unwrap().take().is_some() {
+                self.audio.pause();
+            }
+            return;
+        };
+        self.audio.stop();
+        self.apply_session(held.session);
+        if held.playing {
+            let _ = self.play_current();
+        }
+    }
+
+    /// Where the active preview is in the editor's picture, 0 to 1; NaN
+    /// while the song coming in waits to start.
     pub fn mix_preview_position(&self) -> Option<f32> {
         let preview = self.preview_mix.lock().unwrap();
         let preview = preview.as_ref()?;
         let (video_id, position) = self.preview_heard()?;
         let at = if video_id == preview.from {
             position - preview.out_start
+        } else if video_id == preview.to && preview.in_from < 0.0 && position <= 0.0 {
+            // The song coming in is still waiting to start, part way into the
+            // mix: NaN tells the playhead to run on by its own clock.
+            return Some(f32::NAN);
         } else if video_id == preview.to {
             (position - preview.in_from) / preview.speed
         } else {

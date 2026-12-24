@@ -17,7 +17,7 @@ pub struct Parts {
     releases: Option<Page>,
     /// The account's play history. Only when signed in.
     played: Option<Page>,
-    /// Today's Tonearm DJ mixes.
+    /// Today's Tonearm Mixes.
     dj: Vec<crate::dj::Mix>,
     /// Folded names of the artists the account follows.
     followed: Vec<String>,
@@ -369,7 +369,7 @@ pub fn compose(parts: Parts, taste: &History) -> Result<Page, String> {
         shelf(new_title, new),
     ];
     let rest = std::mem::take(&mut home.shelves);
-    // Tonearm DJ's mixes first: on the phone right under Quick access.
+    // Tonearm Mixes first: on the phone right under Quick access.
     home.shelves = crate::dj::shelf(&parts.dj)
         .into_iter()
         .chain(lead)

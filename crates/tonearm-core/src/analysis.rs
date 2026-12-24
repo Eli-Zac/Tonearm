@@ -79,7 +79,7 @@ const FASTEST: f32 = 200.0;
 /// the song's is taken to have the song's tempo.
 const STEADY_TEMPO: f64 = 0.04;
 /// A beat more than this far off the grid, in seconds, is off it.
-const ON_GRID: f32 = 0.035;
+pub(crate) const ON_GRID: f32 = 0.035;
 /// Spectral flux peaks this many seconds before the hit that causes it,
 /// as the compressed spectrum jumps while the hit is still at the window's
 /// edge. Measured on drum loops from 92 to 174 BPM.
@@ -118,6 +118,90 @@ impl Analysis {
         60.0 / self.bpm as f64
     }
 
+    /// How strongly the bass pulses on the beat from `from` to `to`
+    /// seconds: the bass's rises summed into eighths of each tracked beat
+    /// there, the fullest eighth against the average. About 1 where nothing
+    /// in the bass keeps the beat (an intro of voice and piano, a build),
+    /// 3 or more under a kick. On whichever eighth the kick falls, as a
+    /// beat tracked on the off-beat keeps a clear pulse too. None without
+    /// a waveform or with too few beats there.
+    pub fn pulse(&self, from: f64, to: f64) -> Option<f64> {
+        let eighths = self.eighths(from, to)?;
+        let mean = eighths.iter().sum::<f64>() / 8.0;
+        (mean > 0.0).then(|| eighths.iter().cloned().fold(0.0, f64::max) / mean)
+    }
+
+    /// The eighth of the tracked beat, 0 to 7, the kick falls on from
+    /// `from` to `to` seconds, where the bass pulses at all (`pulse` of 2
+    /// or more). A kick a quarter beat or more from the beat means the
+    /// grid there sits between the hits, as on a syncopated trap beat.
+    pub fn kick_eighth(&self, from: f64, to: f64) -> Option<usize> {
+        let eighths = self.eighths(from, to)?;
+        let mean = eighths.iter().sum::<f64>() / 8.0;
+        let (k, top) = eighths.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+        (mean > 0.0 && top / mean >= 2.0).then_some(k)
+    }
+
+    /// The song's bass hits, as (seconds, strength 0 to 1), in time order:
+    /// each sharp rise of the bass that peaks above its neighbours, at least
+    /// 0.15 s after the last. Strength is against the song's loudest rises,
+    /// so a soft verse pulses less than the drop. Empty without a waveform.
+    pub fn bass_hits(&self) -> Vec<(f32, f32)> {
+        let points = self.waveform.len() / 3;
+        if points < 8 {
+            return Vec::new();
+        }
+        let rises: Vec<f32> =
+            (0..points).map(|f| if f == 0 { 0.0 } else { (self.waveform[f * 3] as f32 - self.waveform[(f - 1) * 3] as f32).max(0.0) }).collect();
+        // The rise only the loudest few per cent of hits reach is full strength.
+        let mut sorted: Vec<f32> = rises.iter().copied().filter(|&r| r > 0.0).collect();
+        if sorted.len() < 8 {
+            return Vec::new();
+        }
+        sorted.sort_by(f32::total_cmp);
+        let full = sorted[sorted.len() * 97 / 100].max(1.0);
+        let at = |f: usize| ((f * 2 * HOP) as f32 + FRAME as f32 / 2.0) / TARGET_RATE + ONSET_LEAD;
+        let mut hits: Vec<(f32, f32)> = Vec::new();
+        for f in 1..points {
+            let strength = (rises[f] / full).min(1.0);
+            let near = f.saturating_sub(3)..(f + 4).min(points);
+            if strength < 0.3 || near.clone().any(|g| rises[g] > rises[f] || (g < f && rises[g] == rises[f])) {
+                continue;
+            }
+            let t = at(f);
+            if hits.last().is_some_and(|&(last, _)| t - last < 0.15) {
+                continue;
+            }
+            hits.push((t, strength));
+        }
+        hits
+    }
+
+    /// The bass's rises from `from` to `to` seconds summed into eighths of
+    /// each tracked beat there.
+    fn eighths(&self, from: f64, to: f64) -> Option<[f64; 8]> {
+        let frames = self.waveform.len() / 3;
+        let beats: Vec<f64> = self.beats.iter().map(|&t| t as f64).filter(|t| (from..to).contains(t)).collect();
+        if frames < 64 || beats.len() < 8 {
+            return None;
+        }
+        // A point of the waveform is two analysis frames, timed by their
+        // centres as beats are.
+        let frame = |t: f64| ((t - ONSET_LEAD as f64) * TARGET_RATE as f64 - FRAME as f64 / 2.0) / HOP as f64 / 2.0;
+        let rise = |f: usize| (self.waveform[f * 3] as f64 - self.waveform[(f - 1) * 3] as f64).max(0.0);
+        let beat = self.beat();
+        let mut eighths = [0.0f64; 8];
+        for &t in &beats {
+            for (k, sum) in eighths.iter_mut().enumerate() {
+                let f = frame(t + beat * k as f64 / 8.0).round();
+                if f >= 1.0 && (f as usize) < frames {
+                    *sum += rise(f as usize);
+                }
+            }
+        }
+        Some(eighths)
+    }
+
     /// Whether the beat grid can be trusted for mixing.
     pub fn steady(&self) -> bool {
         self.bpm > 0.0 && self.bpm_confidence >= 0.6 && self.beats.len() >= 32
@@ -126,12 +210,7 @@ impl Analysis {
     /// The key as DJs write it on the Camelot wheel, like 8A for A minor.
     /// Neighbours on the wheel mix in key.
     pub fn camelot(&self) -> Option<String> {
-        let key = self.key? as usize;
-        let (tonic, minor) = (key % 12, key >= 12);
-        // Its relative major gives the number: C major and A minor are 8.
-        let major = if minor { (tonic + 3) % 12 } else { tonic };
-        let number = (major * 7 + 7) % 12 + 1;
-        Some(format!("{number}{}", if minor { 'A' } else { 'B' }))
+        self.key.map(camelot)
     }
 
     /// The key by name, like A minor.
@@ -142,7 +221,7 @@ impl Analysis {
     /// Each tracked beat's number, counting from the first. A gap of two
     /// beats counts two, as the tracker can skip one, and the count follows
     /// the tempo as it changes, so bars stay bars through a tempo change.
-    fn beat_numbers(&self) -> Vec<i64> {
+    pub(crate) fn beat_numbers(&self) -> Vec<i64> {
         let gaps: Vec<f32> = self.beats.windows(2).map(|w| w[1] - w[0]).collect();
         let mut numbers = Vec::with_capacity(self.beats.len());
         let mut n = 0i64;
@@ -171,9 +250,33 @@ impl Analysis {
     /// A live band's bass jumps between beats too, so moving more than half
     /// of a song's beats takes a kick that is clear nearly all the way
     /// through, and more than three quarters are never moved.
+    ///
+    /// A song tracked off for only a few beats at a time, as an intro of hats
+    /// before its kick can be, is put back too, which `straightened_by`
+    /// leaves: a slip is only its own when it covers 6% of the beats. Its
+    /// kicks must say so just the same.
     pub fn straightened(&self) -> Option<Analysis> {
+        self.straighten(true, true)
+    }
+
+    /// `straightened`, reading the bass at each place by the analysis's
+    /// own frame timing when `exact`. Without it a place is read by the
+    /// waveform's points per second, which sits some 70 ms late, more by
+    /// the song's end. `exact` also takes a kick 1.5 times the bass
+    /// between, not 2, to move over half of a song's beats: the waveform's
+    /// bass blurs a kick with the bass line, and a song slipped for most of
+    /// it was left on its off-beats. Mix timing ways before 10 keep the old.
+    pub fn straightened_by(&self, exact: bool) -> Option<Analysis> {
+        self.straighten(exact, false)
+    }
+
+    /// `straightened_by`, and with `few` a slip of a few beats at a time,
+    /// however few of the song's they are, counting too.
+    fn straighten(&self, exact: bool, few: bool) -> Option<Analysis> {
         /// How far off its place a beat may be, as a share of a beat.
         const NEAR: f64 = 0.15;
+        /// The most beats in a row a slip may be, to count when few.
+        const RUN: i32 = 16;
         /// The share of beats that must be on the half beat grid.
         const ON: f64 = 0.9;
         /// The fewest beats on the other places that make a slip.
@@ -207,13 +310,32 @@ impl Analysis {
         let all = self.beats.len() as f64;
         let odd = placed.iter().filter(|p| p.1.rem_euclid(2) == 1).count() as f64;
         let even = placed.len() as f64 - odd;
-        if placed.len() as f64 / all < ON || odd.min(even) / all < SLIPPED {
+        // The beats on the places most of the song's are not, when they come
+        // in short stretches only: the tracker off for a few beats, as in an
+        // intro of hats before the kick, or a change of section.
+        let main = (usize::from(odd > even)) as i64;
+        let mut run = 0;
+        let longest = placed
+            .iter()
+            .map(|p| {
+                run = if p.1.rem_euclid(2) == main { 0 } else { run + 1 };
+                run
+            })
+            .max()
+            .unwrap_or(0);
+        let short_slips = few && odd.min(even) > 0.0 && longest <= RUN;
+        if placed.len() as f64 / all < ON || (odd.min(even) / all < SLIPPED && !short_slips) {
             return None;
         }
         // How much the bass jumps about a place.
         let fps = frames as f64 / self.length as f64;
         let jump = |place: i64| -> f64 {
-            let at = ((start + place as f64 * half) * fps) as i64;
+            let t = start + place as f64 * half;
+            let at = if exact {
+                (((t - ONSET_LEAD as f64) * TARGET_RATE as f64 - FRAME as f64 / 2.0) / HOP as f64 / 2.0).round() as i64
+            } else {
+                (t * fps) as i64
+            };
             (at - 2..=at + 2)
                 .filter(|&f| f >= 1 && f < frames as i64)
                 .map(|f| (self.waveform[f as usize * 3] as f64 - self.waveform[(f as usize - 1) * 3] as f64).max(0.0))
@@ -234,7 +356,7 @@ impl Analysis {
         let staying = if real == 0 { even } else { odd } / placed.len() as f64;
         let (clear, most) = match staying {
             s if s >= 0.5 => (1.4, 0.6),
-            s if s >= 0.25 => (2.0, 0.8),
+            s if s >= 0.25 => (if exact { 1.5 } else { 2.0 }, if few { 0.7 } else { 0.8 }),
             _ => return None,
         };
         if total[real] < total[other] * clear {
@@ -296,6 +418,70 @@ impl Analysis {
         })
     }
 
+    /// The song with its bars kept four beats long through stretches where
+    /// the downbeats found come every beat or two, as a half bar's snare or
+    /// a busy outro can make them: the count from the last full bar before
+    /// such a stretch carries on through it, to where full bars start again
+    /// (a bar there may come short, as the song's count really moved). A
+    /// stretch is bars of three beats or fewer with two of one or two beats
+    /// in a row among them, so a song in three, or one odd bar, is left alone,
+    /// as is a song with under half its beats in bars of four. None when
+    /// there is no such stretch.
+    pub fn steady_bars(&self) -> Option<Analysis> {
+        if self.downbeats.len() < 4 || self.beats.len() < 16 {
+            return None;
+        }
+        // Each downbeat as the tracked beat it falls on.
+        let beat = self.beat() as f32;
+        let mut at: Vec<usize> = self
+            .downbeats
+            .iter()
+            .filter_map(|&d| {
+                let i = self.beats.partition_point(|&b| b < d);
+                [i.checked_sub(1), Some(i)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&i| i < self.beats.len())
+                    .min_by(|&a, &b| (self.beats[a] - d).abs().total_cmp(&(self.beats[b] - d).abs()))
+                    .filter(|&i| (self.beats[i] - d).abs() < 0.25 * beat)
+            })
+            .collect();
+        at.dedup();
+        // Only a song mostly in bars of four: one whose beats were tracked
+        // at half its speed has bars of two all through, and those are its
+        // real bars.
+        let in_fours: usize = at.windows(2).map(|w| w[1] - w[0]).filter(|&n| n == 4).sum();
+        if in_fours * 2 < at.last()? - at.first()? {
+            return None;
+        }
+        let mut kept: Vec<usize> = Vec::with_capacity(at.len());
+        let mut changed = false;
+        let mut i = 0;
+        while i < at.len() {
+            // The stretch of short bars starting at this downbeat, if any.
+            let (mut j, mut row, mut split) = (i, 0, false);
+            while j + 1 < at.len() && at[j + 1] - at[j] <= 3 {
+                row = if at[j + 1] - at[j] <= 2 { row + 1 } else { 0 };
+                split |= row >= 2;
+                j += 1;
+            }
+            if !split {
+                kept.push(at[i]);
+                i += 1;
+                continue;
+            }
+            // From this downbeat every four beats, up to the full bar that
+            // ends the stretch (`at[j]`, kept), or the song's last beat when
+            // the stretch runs to the end.
+            let to_end = j + 1 == at.len();
+            let until = if to_end { self.beats.len() } else { at[j] };
+            kept.extend((at[i]..until).step_by(4));
+            changed = true;
+            i = if to_end { j + 1 } else { j };
+        }
+        changed.then(|| Analysis { downbeats: kept.iter().map(|&i| self.beats[i]).collect(), ..self.clone() })
+    }
+
     /// The found downbeat nearest `t`, if one is within `reach` seconds.
     fn downbeat_near(&self, t: f64, reach: f64) -> Option<f64> {
         self.downbeats
@@ -325,26 +511,7 @@ impl Analysis {
         if picked.len() < 8 {
             return None;
         }
-        // A straight line through them, then again without the ones far off it.
-        let fit = |points: &[(f64, f64)]| -> Option<(f64, f64)> {
-            let count = points.len() as f64;
-            let (mk, mt) = points.iter().fold((0.0, 0.0), |(a, b), (k, t)| (a + k / count, b + t / count));
-            let (mut kk, mut kt) = (0.0, 0.0);
-            for (k, t) in points {
-                kk += (k - mk) * (k - mk);
-                kt += (k - mk) * (t - mt);
-            }
-            (kk > 0.0).then(|| (mt - kt / kk * mk, kt / kk))
-        };
-        let (mut a, mut beat) = fit(&picked)?;
-        let near: Vec<(f64, f64)> = picked
-            .iter()
-            .copied()
-            .filter(|(k, t)| (t - (a + beat * k)).abs() < ON_GRID as f64 * 2.0)
-            .collect();
-        if near.len() >= 8 {
-            (a, beat) = fit(&near)?;
-        }
+        let (mut a, mut beat) = line_through(&picked)?;
         let on_grid = |a: f64, beat: f64| {
             picked.iter().filter(|(k, t)| (t - (a + beat * k)).abs() < ON_GRID as f64).count()
         };
@@ -388,6 +555,38 @@ impl Analysis {
             beats: picked.len(),
         })
     }
+}
+
+/// The straight line `y = start + slope * x` through points given as (x, y),
+/// fitted again without the ones more than twice `ON_GRID` off the first fit.
+/// Returns (start, slope): for beats given as (number, time), the first beat's
+/// time and the seconds between beats.
+pub(crate) fn line_through(picked: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let fit = |points: &[(f64, f64)]| -> Option<(f64, f64)> {
+        let count = points.len() as f64;
+        let (mk, mt) = points.iter().fold((0.0, 0.0), |(a, b), (k, t)| (a + k / count, b + t / count));
+        let (mut kk, mut kt) = (0.0, 0.0);
+        for (k, t) in points {
+            kk += (k - mk) * (k - mk);
+            kt += (k - mk) * (t - mt);
+        }
+        (kk > 0.0).then(|| (mt - kt / kk * mk, kt / kk))
+    };
+    let (mut a, mut beat) = fit(picked)?;
+    let near: Vec<(f64, f64)> =
+        picked.iter().copied().filter(|(k, t)| (t - (a + beat * k)).abs() < ON_GRID as f64 * 2.0).collect();
+    if near.len() >= 8 {
+        (a, beat) = fit(&near)?;
+    }
+    Some((a, beat))
+}
+
+/// A key's name on the Camelot wheel (see [`Analysis::camelot`]).
+pub fn camelot(key: u8) -> String {
+    let (tonic, minor) = (key as usize % 12, key >= 12);
+    // Its relative major gives the number: C major and A minor are 8.
+    let major = if minor { (tonic + 3) % 12 } else { tonic };
+    format!("{}{}", (major * 7 + 7) % 12 + 1, if minor { 'A' } else { 'B' })
 }
 
 /// A key number's name (`Analysis::key`), like A minor.
@@ -682,18 +881,52 @@ pub fn want_soon(video_id: &str, priority: Priority) {
     }
 }
 
+/// Only `keep` (the song playing and the next one) are still wanted soon:
+/// a song taken out of the queue, or moved back, goes behind the rest
+/// rather than ahead of the song that is next now.
+pub fn keep_soon(keep: &[&str]) {
+    {
+        let mut soon = SOON.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(soon) = soon.as_mut() {
+            soon.retain(|id, _| keep.contains(&id.as_str()));
+        }
+    }
+    worker().demote_except(keep);
+}
+
+impl Worker {
+    /// Songs waiting as the one playing or the next that are neither any
+    /// more go behind the rest. Asked for by hand stays first.
+    fn demote_except(&mut self, keep: &[&str]) {
+        let stale: Vec<usize> = (0..self.pending.len())
+            .filter(|&n| {
+                let job = &self.pending[n];
+                matches!(job.priority, Priority::Playing | Priority::Next) && !keep.contains(&job.video_id.as_str())
+            })
+            .collect();
+        for n in stale.into_iter().rev() {
+            let mut job = self.pending.remove(n).expect("found above");
+            job.priority = Priority::Later;
+            self.enqueue(job);
+        }
+    }
+}
+
 /// The status line while a mix waits on a song's analysis, the playing
 /// song's first: "Analysing this song" once it is in the analyzer (asked of
 /// the community, in line or worked on), "Downloading next song" while its
-/// audio is still coming in. None when neither song holds the mix up.
+/// audio is coming in. None when neither song holds the mix up, or nothing
+/// is under way for it yet (the next song while paused, say), so a busy
+/// line never stays up for a wait nothing is working on.
 /// `playing` and `next` are songs only, never videos.
 pub fn mix_wait(playing: Option<&str>, next: Option<&str>) -> Option<String> {
     [(playing, "this song"), (next, "next song")].into_iter().find_map(|(id, which)| {
         let id = id.filter(|id| outstanding(id))?;
-        Some(match progress(id) {
-            Progress::Idle => format!("Downloading {which}"),
-            _ => format!("Analysing {which}"),
-        })
+        match progress(id) {
+            Progress::Idle if crate::offline::coming_in(id) => Some(format!("Downloading {which}")),
+            Progress::Idle => None,
+            _ => Some(format!("Analysing {which}")),
+        }
     })
 }
 
@@ -760,24 +993,18 @@ pub fn request_at(video_id: &str, priority: Priority) {
 }
 
 /// Analyzes a song on the calling thread, from a whole copy of its file,
-/// and keeps and shares it as the worker does; whether it has one now. For
-/// Tonearm DJ, which waits on it, so it runs even where analysis is off.
-pub fn analyze_now(video_id: &str, bytes: Vec<u8>) -> bool {
+/// and keeps and shares it as the worker does, unless it has one. For what
+/// waits on it (Tonearm Mixes, Tonearm Lab), so it runs even where analysis
+/// is off.
+pub fn analyze_now(video_id: &str, bytes: Vec<u8>) -> Result<(), String> {
     if crate::library::has_analysis(video_id) || crate::analysis_share::fetch_now(video_id) {
-        return true;
+        return Ok(());
     }
-    match analyze_source(Box::new(std::io::Cursor::new(bytes))) {
-        Ok(analysis) => {
-            crate::library::save_analysis(video_id, &analysis);
-            crate::analysis_share::upload(video_id, &analysis);
-            emit(Event::Ready(video_id.to_string()));
-            true
-        }
-        Err(message) => {
-            eprintln!("analysis of {video_id}: {message}");
-            false
-        }
-    }
+    let analysis = analyze_source(Box::new(std::io::Cursor::new(bytes))).inspect_err(|e| eprintln!("analysis of {video_id}: {e}"))?;
+    crate::library::save_analysis(video_id, &analysis);
+    crate::analysis_share::upload(video_id, &analysis);
+    emit(Event::Ready(video_id.to_string()));
+    Ok(())
 }
 
 /// Gives back the beat model's memory after `analyze_now`, unless the
@@ -950,7 +1177,7 @@ impl Fft {
     }
 }
 
-fn hann(n: usize) -> Vec<f32> {
+pub(crate) fn hann(n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos())
         .collect()
@@ -1602,11 +1829,199 @@ fn waveform(bands: &[[f32; 3]]) -> Vec<u8> {
         .collect()
 }
 
+/// How hard the bass hits at `t` seconds, 0 to 1, from `bass_hits`: full on
+/// a hit, falling away over the next tenth of a second or so.
+pub fn bass_pulse(hits: &[(f32, f32)], t: f32) -> f32 {
+    let after = hits.partition_point(|&(at, _)| at <= t);
+    let Some(&(at, strength)) = after.checked_sub(1).and_then(|i| hits.get(i)) else { return 0.0 };
+    strength * (-(t - at) / 0.09).exp()
+}
+
+/// How far, in seconds, the length an analysis was made of may differ from
+/// the length of the audio that plays and still be the same recording. The
+/// same file decoded two ways differs by encoder padding: at most 0.12 s over
+/// the 1700 saved songs of one library (half of them within 0.05 s). Another
+/// cut, edit or encoding, whose beats then sit at other times, differs by
+/// more.
+pub const SAME_AUDIO: f32 = 0.2;
+
+/// Whether an analysis made of `analysed` seconds of audio is of the audio
+/// that plays, `played` seconds. A mix is planned from an analysis's beats,
+/// so one of another recording would put a song off by the same amount for
+/// the whole mix.
+pub fn fits_audio(analysed: f32, played: f32) -> bool {
+    // A length not known yet can't say the analysis is wrong.
+    played <= 0.0 || analysed <= 0.0 || (analysed - played).abs() <= SAME_AUDIO
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_analysis_of_another_cut_does_not_fit_the_audio() {
+        assert!(fits_audio(211.02, 211.0));
+        assert!(fits_audio(211.0, 211.15));
+        assert!(!fits_audio(211.0, 211.4));
+        assert!(!fits_audio(180.0, 211.0));
+        // Nothing known of the played length yet: not doubted.
+        assert!(fits_audio(211.0, 0.0));
+        assert!(fits_audio(0.0, 211.0));
+    }
+
+    /// Prints how far the length an analysis was made of is from the length
+    /// the player gets from the same song's saved file, over the library.
+    #[test]
+    #[ignore]
+    fn probe_length_fit() {
+        let ids: Vec<String> = crate::library::analyses_after(0, (0, ""), 100_000).into_iter().map(|(id, _)| id).collect();
+        let mut gaps: Vec<(f32, String)> = Vec::new();
+        for id in &ids {
+            let (Some(a), Some(path)) = (crate::library::analysis(id), crate::offline::saved_file(id)) else { continue };
+            let Ok(file) = std::fs::File::open(&path) else { continue };
+            let Ok(track) = crate::decode::Track::open(Box::new(file), 48_000) else { continue };
+            let Some(total) = rodio::Source::total_duration(&track) else { continue };
+            gaps.push((a.length - total.as_secs_f32(), id.clone()));
+        }
+        gaps.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+        println!("{} songs with a saved file", gaps.len());
+        for q in [0.5, 0.9, 0.99, 1.0] {
+            let at = ((gaps.len() as f32 * q) as usize).min(gaps.len().saturating_sub(1));
+            if let Some((gap, id)) = gaps.get(at) {
+                println!("{:>5.1}% within {:.3} s ({id})", q * 100.0, gap.abs());
+            }
+        }
+        let over: Vec<_> = gaps.iter().filter(|(g, _)| g.abs() > SAME_AUDIO).collect();
+        println!("{} beyond {SAME_AUDIO} s: {:?}", over.len(), over.iter().take(10).collect::<Vec<_>>());
+    }
+
     const RATE: f32 = 11_025.0;
+
+    /// Each analysed song's bars in beats, from its downbeats: how many
+    /// songs have stretches of bars only one or two beats long (three in a
+    /// row or more), and where. `PROBE_ID=<id>` prints one song's bars.
+    /// Read only; point `TONEARM_PROFILE` at a copy.
+    #[test]
+    #[ignore]
+    fn probe_bar_runs() {
+        let ids: Vec<String> = crate::library::analyses_after(0, (0, ""), 100_000).into_iter().map(|(id, _)| id).collect();
+        let one = std::env::var("PROBE_ID").ok();
+        let (mut songs, mut broken, mut beats_broken, mut beats_all) = (0, 0, 0usize, 0usize);
+        for id in ids.iter().filter(|id| one.as_ref().is_none_or(|o| o == *id)) {
+            let Some(a) = crate::library::analysis(id) else { continue };
+            if a.downbeats.len() < 8 || a.beats.len() < 32 {
+                continue;
+            }
+            songs += 1;
+            let sizes = bar_sizes(&a);
+            beats_all += sizes.iter().map(|(_, n)| n).sum::<usize>();
+            let runs = short_runs(&sizes);
+            if one.is_some() {
+                println!("{id} bpm {:.1}: {:?}", a.bpm, sizes.iter().map(|(t, n)| format!("{t:.1}:{n}")).collect::<Vec<_>>());
+            }
+            if !runs.is_empty() {
+                broken += 1;
+                let span: usize = runs.iter().map(|r| r.2).sum();
+                beats_broken += span;
+                println!(
+                    "{id} bpm {:.0}: {} runs, {span} beats of {} ({:.0}%), first at {:.0} s",
+                    a.bpm,
+                    runs.len(),
+                    a.beats.len(),
+                    100.0 * span as f64 / a.beats.len() as f64,
+                    runs[0].0
+                );
+            }
+        }
+        println!("{broken} of {songs} songs have runs of 1-2 beat bars; {beats_broken} of {beats_all} beats in them");
+        let steadied = ids.iter().filter_map(|id| crate::library::analysis(id)).filter(|a| a.steady_bars().is_some()).count();
+        println!("steady_bars changes {steadied} songs");
+    }
+
+    /// A song at 120 bpm whose found bars are `sizes` beats long.
+    fn barred(sizes: &[usize]) -> Analysis {
+        let total: usize = sizes.iter().sum();
+        let beats: Vec<f32> = (0..total + 4).map(|i| i as f32 * 0.5).collect();
+        let mut downbeats = Vec::new();
+        let mut i = 0;
+        for &n in sizes {
+            downbeats.push(beats[i]);
+            i += n;
+        }
+        downbeats.push(beats[i]);
+        Analysis {
+            length: beats[beats.len() - 1] + 0.5,
+            bpm: 120.0,
+            bpm_confidence: 1.0,
+            grid_start: 0.0,
+            beats,
+            downbeats,
+            key: None,
+            key_confidence: 0.0,
+            waveform: Vec::new(),
+        }
+    }
+
+    /// The bars of `a` in beats.
+    fn sizes_of(a: &Analysis) -> Vec<usize> {
+        a.downbeats.windows(2).map(|w| ((w[1] - w[0]) / 0.5).round() as usize).collect()
+    }
+
+    #[test]
+    fn half_bars_found_in_a_stretch_keep_the_count_of_four() {
+        let a = barred(&[4, 4, 2, 2, 2, 2, 4, 4]).steady_bars().unwrap();
+        assert_eq!(sizes_of(&a), vec![4, 4, 4, 4, 4, 4]);
+    }
+
+    #[test]
+    fn bars_of_a_beat_to_the_end_keep_the_count_of_four() {
+        let a = barred(&[4, 4, 4, 4, 4, 1, 1, 1, 1, 1, 1, 2, 1, 1]).steady_bars().unwrap();
+        assert_eq!(sizes_of(&a)[..7], [4, 4, 4, 4, 4, 4, 4]);
+    }
+
+    #[test]
+    fn the_count_moves_where_full_bars_start_again_off_it() {
+        // Half bars, then full bars a beat later than the count would say.
+        let a = barred(&[4, 2, 2, 2, 3, 4, 4]).steady_bars().unwrap();
+        assert_eq!(sizes_of(&a), vec![4, 4, 4, 1, 4, 4]);
+    }
+
+    #[test]
+    fn a_song_in_three_and_one_odd_bar_are_left_alone() {
+        assert!(barred(&[3, 3, 3, 3, 3, 3]).steady_bars().is_none());
+        assert!(barred(&[4, 4, 2, 4, 4, 1, 4]).steady_bars().is_none());
+    }
+
+    #[test]
+    fn a_song_tracked_at_half_speed_keeps_its_bars_of_two() {
+        assert!(barred(&[2, 2, 2, 2, 1, 3, 2, 2, 2, 1, 1, 2, 2, 2]).steady_bars().is_none());
+    }
+
+    /// Each bar as (its start, its beats), from the song's downbeats.
+    fn bar_sizes(a: &Analysis) -> Vec<(f32, usize)> {
+        a.downbeats
+            .windows(2)
+            .map(|w| (w[0], a.beats.iter().filter(|&&b| b >= w[0] - 0.02 && b < w[1] - 0.02).count()))
+            .collect()
+    }
+
+    /// Runs of three or more bars in a row of one or two beats, as (start
+    /// seconds, bars, beats).
+    fn short_runs(sizes: &[(f32, usize)]) -> Vec<(f32, usize, usize)> {
+        let mut runs = Vec::new();
+        let mut i = 0;
+        while i < sizes.len() {
+            let mut j = i;
+            while j < sizes.len() && sizes[j].1 <= 2 {
+                j += 1;
+            }
+            if j - i >= 3 {
+                runs.push((sizes[i].0, j - i, sizes[i..j].iter().map(|s| s.1).sum()));
+            }
+            i = j.max(i + 1);
+        }
+        runs
+    }
 
     /// A kick on every beat, louder on the downbeat, with a chord that
     /// changes each bar, a beat late to start.
@@ -1652,6 +2067,16 @@ mod tests {
 
     fn order(w: &Worker) -> Vec<&str> {
         w.pending.iter().map(|j| j.video_id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_song_no_longer_next_goes_behind_the_rest() {
+        let mut w = worker_with_nothing();
+        w.enqueue(job("removed", Priority::Next));
+        w.enqueue(job("next", Priority::Next));
+        w.enqueue(job("later", Priority::Later));
+        w.demote_except(&["next"]);
+        assert_eq!(order(&w), ["next", "later", "removed"]);
     }
 
     fn worker_with_nothing() -> Worker {
@@ -1702,6 +2127,29 @@ mod tests {
             }
             assert!((re[k] - r).abs() < 1e-3 && (im[k] - i).abs() < 1e-3, "bin {k}");
         }
+    }
+
+    #[test]
+    fn finds_each_kick_as_a_bass_hit_louder_on_the_downbeat() {
+        let (bpm, first) = (120.0, 0.5);
+        let a = analyze(&drum_loop(bpm, 30.0, first), RATE);
+        let hits = a.bass_hits();
+        let beat = 60.0 / bpm;
+        let kicks = ((30.0 - first) / beat) as usize;
+        assert!(hits.len() + 2 >= kicks && hits.len() <= kicks + 1, "{} hits for {kicks} kicks", hits.len());
+        for &(t, _) in &hits {
+            let off = ((t - first) / beat).round() * beat + first - t;
+            assert!(off.abs() < 0.04, "hit at {t} is {off} s off a kick");
+        }
+        let strength = |downbeat: bool| {
+            let picked: Vec<f32> =
+                hits.iter().filter(|&&(t, _)| ((((t - first) / beat).round() as i64) % 4 == 0) == downbeat).map(|h| h.1).collect();
+            picked.iter().sum::<f32>() / picked.len() as f32
+        };
+        assert!(strength(true) > strength(false), "downbeats {} others {}", strength(true), strength(false));
+        assert!(bass_pulse(&hits, hits[3].0) > 0.9 * hits[3].1);
+        assert!(bass_pulse(&hits, hits[3].0 + 0.3) < 0.3 * hits[3].1);
+        assert_eq!(bass_pulse(&hits, 0.1), 0.0);
     }
 
     #[test]
@@ -1766,11 +2214,13 @@ mod tests {
     /// from `from` to `to`; `kick(t)` is whether a kick lands at `t`.
     fn slipped(from: f32, to: f32, kick: impl Fn(f32) -> bool) -> Analysis {
         let beats = (0..240).map(|n| n as f32 * 0.5).map(|t| if (from..to).contains(&t) { t + 0.25 } else { t }).collect();
-        let mut waveform = vec![0u8; 120 * 40 * 3];
+        // Points timed as the analysis times them, two frames each.
+        let points = (120.0 * TARGET_RATE / 256.0) as usize;
+        let mut waveform = vec![0u8; points * 3];
         for n in 0..480 {
             let t = n as f32 * 0.25;
             if kick(t) {
-                let f = (t * 40.0) as usize;
+                let f = (((t - ONSET_LEAD) * TARGET_RATE - FRAME as f32 / 2.0) / 256.0).round().max(0.0) as usize;
                 waveform[f.max(1) * 3] = 200;
                 waveform[(f.max(1) + 1) * 3] = 100;
             }
@@ -1786,6 +2236,22 @@ mod tests {
             key_confidence: 0.0,
             waveform,
         }
+    }
+
+    #[test]
+    fn a_song_slipped_for_most_of_it_goes_back_to_a_kick_blurred_by_its_bass() {
+        // Over half its beats on the off-beat, with a bass line there
+        // that the waveform's bass shows at 0.6 of the kick.
+        let mut a = slipped(0.0, 70.0, |t: f32| (t / 0.5).fract() == 0.0);
+        for n in 0..240 {
+            let t = n as f32 * 0.5 + 0.25;
+            let f = (((t - ONSET_LEAD) * TARGET_RATE - FRAME as f32 / 2.0) / 256.0).round() as usize;
+            a.waveform[f * 3] = 120;
+        }
+        let b = a.straightened().expect("a slip");
+        assert!(b.beats.iter().take(100).all(|t| (t / 0.5).fract().abs() < 0.02), "{:?}", &b.beats[..8]);
+        // Older mix timing ways leave it.
+        assert!(a.straightened_by(false).is_none());
     }
 
     #[test]
@@ -1806,6 +2272,25 @@ mod tests {
             assert!((part.nearest_downbeat(104.0) - 104.0).abs() < 0.01);
             // Nothing left to do.
             assert!(b.straightened().is_none());
+        }
+    }
+
+    #[test]
+    fn a_few_slipped_beats_go_back_to_the_kick_but_only_by_the_newest_way() {
+        let on_beat = |t: f32| (t / 0.5).fract() == 0.0;
+        // 7 beats of 240 tracked off, under the 6% that makes a slip of its
+        // own, at the start and in the middle.
+        for (from, to) in [(0.0, 3.5), (30.0, 33.5)] {
+            let a = slipped(from, to, on_beat);
+            assert!(a.straightened_by(true).is_none());
+            let b = a.straightened().expect("a few beats slipped");
+            for &t in &b.beats {
+                assert!(((t / 0.5).round() * 0.5 - t).abs() < 0.01, "{from}: beat at {t}");
+            }
+            assert!(b.straightened().is_none());
+            // Whose kick really is on those beats stays.
+            let moved = |t: f32| ((if (from..to).contains(&t) { t - 0.25 } else { t }) / 0.5).fract() == 0.0;
+            assert!(slipped(from, to, moved).straightened().is_none(), "{from}");
         }
     }
 

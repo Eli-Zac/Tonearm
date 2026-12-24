@@ -43,6 +43,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Play X on Tonearm" (VoiceSearch.kt). -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Party links open the app and join (docs/party.md). The site
                  vouches for the app in /.well-known/assetlinks.json. -->
             <intent-filter android:autoVerify="true">
@@ -156,6 +161,17 @@
             android:name=".ArtProvider"
             android:authorities="app.tonearm.art"
             android:exported="true" />
+
+        <!-- Pictures shared to another app (TransitionShare.kt). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.tonearm.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
 
         <!-- A media app on Android Auto. -->
         <meta-data

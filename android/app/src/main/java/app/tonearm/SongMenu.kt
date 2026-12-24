@@ -10,7 +10,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,6 +28,11 @@ import uniffi.tonearm_android.MenuLine
 import uniffi.tonearm_android.Song
 import uniffi.tonearm_android.Trend
 import uniffi.tonearm_android.Tonearm as Core
+import uniffi.tonearm_android.SongVote
+import uniffi.tonearm_android.VoteMine
+import uniffi.tonearm_android.playingFromArtist
+import uniffi.tonearm_android.playingFromItem
+import uniffi.tonearm_android.playingFromRadio
 
 /** What an item's menu needs from the app. */
 interface MenuHost {
@@ -57,6 +64,8 @@ data class MenuRequest(
     /** Its place in the queue, when opened on a song up next there: the
      *  menu then offers Remove from queue. */
     val queueIndex: Int? = null,
+    /** Opened from Now Playing: the menu then offers Sound sync. */
+    val nowPlaying: Boolean = false,
 )
 
 /** A song's menu "Save to file…": the song waiting for Android's save
@@ -99,8 +108,8 @@ fun Song.asItem() = Item(
 @Composable
 fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Unit) {
     val item = request.item
-    // Add to playlist turns the menu into the list of the user's playlists.
-    var picking by remember(request) { mutableStateOf(false) }
+    // Pin to Quick access turns it into Quick access and its folders.
+    var placing by remember(request) { mutableStateOf(false) }
     // Only locks inside the core, so cheap enough to read as it opens.
     val lines = remember(request) {
         // Opening the item itself is what tapping it does, so the menu has
@@ -139,13 +148,15 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             Art(item.thumb, 48.dp, if (item.round()) CircleShape else Tonearm.artShape(48.dp))
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 Title(item.title, size = 16.sp)
-                val under = item.artist.ifEmpty { item.subtitle }
+                // On a playlist that votes: how many votes the song has.
+                val votes = Votes.of(item)?.votes?.let { if (it == 1L) "1 vote" else "$it votes" }
+                val under = listOfNotNull(item.artist.ifEmpty { item.subtitle }.ifEmpty { null }, votes).joinToString(" • ")
                 if (under.isNotEmpty()) Dim(under, 14.sp)
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
-        if (picking) {
-            PlaylistPicker(item, core, host, onClose)
+        SheetLine()
+        if (placing) {
+            PinPlaces(item, core, host, onClose)
         } else {
             // A song up next in the queue: first of all, it can go.
             request.queueIndex?.let { at ->
@@ -156,7 +167,22 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
                     }
                 }
             }
-            Entries(item, lines, core, host, onClose) { picking = true }
+            // A collaborative playlist's song: its vote, first.
+            VoteEntries(item, core, host, onClose)
+            // Add to playlist closes the menu for its own sheet.
+            Entries(item, lines, core, host, onClose, onPlace = { placing = true }) {
+                onClose()
+                SaveTo.open = item
+            }
+            // Only while this phone plays it: elsewhere, its outputs aren't heard.
+            if (request.nowPlaying && !CarLag.elsewhere) {
+                Column(Modifier.padding(bottom = 6.dp)) {
+                    MenuEntry(Icons.speakerHigh, "Sound sync") {
+                        onClose()
+                        SoundSync.open = true
+                    }
+                }
+            }
             // The user's own playlist: everything about it (title,
             // description, visibility, voting, Collaborate, delete) in one
             // sheet, as the desktop's.
@@ -184,6 +210,53 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     }
 }
 
+/**
+ * Collaborative playlist songs' votes as cast on this phone, by the song's
+ * place in its playlist: the rows' own are as the playlist was loaded.
+ */
+object Votes {
+    private val cast = androidx.compose.runtime.mutableStateMapOf<String, SongVote>()
+
+    private fun key(item: Item) = item.setVideoId ?: item.videoId ?: item.title
+
+    /** The song's vote as it stands now, or null off a playlist that votes. */
+    fun of(item: Item): SongVote? = cast[key(item)] ?: item.vote
+
+    /** Up (`up` true) or down: shown at once, then cast, and put back with
+     *  a word if YouTube Music doesn't take it. */
+    fun press(item: Item, up: Boolean, core: Core, host: MenuHost) {
+        val before = of(item) ?: return
+        val key = key(item)
+        cast[key] = core.votePressed(before, up)
+        host.run {
+            try {
+                core.vote(before, up)
+                null
+            } catch (e: Exception) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { cast[key] = before }
+                e.message ?: "Couldn't vote"
+            }
+        }
+    }
+}
+
+/** Vote up and Vote down on a collaborative playlist's song, each taking
+ *  its vote back once cast. Nothing off a playlist that votes. */
+@Composable
+private fun VoteEntries(item: Item, core: Core, host: MenuHost, onClose: () -> Unit) {
+    val vote = Votes.of(item) ?: return
+    Column(Modifier.padding(top = 6.dp)) {
+        MenuEntry(Icons.arrowUp, if (vote.mine == VoteMine.UP) "Take back vote up" else "Vote up") {
+            onClose()
+            Votes.press(item, true, core, host)
+        }
+        MenuEntry(Icons.arrowDown, if (vote.mine == VoteMine.DOWN) "Take back vote down" else "Vote down") {
+            onClose()
+            Votes.press(item, false, core, host)
+        }
+    }
+}
+
 private fun glyph(icon: MenuIcon) = when (icon) {
     MenuIcon.PLAY -> Icons.play
     MenuIcon.SHUFFLE -> Icons.shuffle
@@ -199,6 +272,7 @@ private fun glyph(icon: MenuIcon) = when (icon) {
     MenuIcon.LIBRARY -> Icons.library
     MenuIcon.PIN -> Icons.pin
     MenuIcon.REPORT -> Icons.warningCircle
+    MenuIcon.LINK -> Icons.link
 }
 
 @Composable
@@ -208,17 +282,17 @@ private fun Entries(
     core: Core,
     host: MenuHost,
     onClose: () -> Unit,
+    onPlace: () -> Unit,
     onPick: () -> Unit,
 ) {
     // A page's title until it loads: the artist's or album's name.
     fun titleOf(id: String) = item.artists.firstOrNull { it.id == id }?.name
         ?: if (id == item.albumId) item.album else item.title
-    fun radioOf(name: String) =
-        name.takeIf { it.isNotBlank() }?.let { uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "$it Radio") }
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     fun pick(line: MenuLine) {
         when (val action = line.action) {
             is MenuAction.AddToPlaylist -> return onPick()
+            is MenuAction.TogglePin -> return onPlace()
             else -> onClose()
         }
         when (val action = line.action) {
@@ -235,9 +309,9 @@ private fun Entries(
                 android.os.Handler(android.os.Looper.getMainLooper()).post { host.open(album.id, album.name) }
                 null
             }
-            is MenuAction.SongRadio -> host.play(radioOf(item.title)) { core.playRadio(item) }
-            is MenuAction.ArtistRadio -> host.play(radioOf(titleOf(action.id))) { core.playArtist(action.id, false) }
-            is MenuAction.ArtistShuffle -> host.play(playingFromPage(action.id, titleOf(action.id))) {
+            is MenuAction.SongRadio -> host.play(playingFromRadio(item.title)) { core.playRadio(item) }
+            is MenuAction.ArtistRadio -> host.play(playingFromArtist(item, action.id, false)) { core.playArtist(action.id, false) }
+            is MenuAction.ArtistShuffle -> host.play(playingFromArtist(item, action.id, true)) {
                 core.playArtist(action.id, true)
             }
             is MenuAction.Like -> item.videoId?.let { id -> host.run { core.like(id); LikeState.note(id, true); "Liked ${item.title}" } }
@@ -273,13 +347,9 @@ private fun Entries(
                     }
                 }
             }
-            // Synced after, so the pin reaches the account's other devices.
-            is MenuAction.TogglePin -> host.run {
-                core.togglePin(item).also {
-                    QuickAccess.changed()
-                    Prefs.syncSoon(core)
-                }
-            }
+            is MenuAction.Share -> TransitionShare.send(context, action.link, "Share playlist")
+            // The menu turned into `PinPlaces` instead.
+            is MenuAction.TogglePin -> {}
         }
     }
     Column(Modifier.padding(vertical = 6.dp)) {
@@ -287,34 +357,49 @@ private fun Entries(
     }
 }
 
-/** The user's playlists, to put the song in one. */
+/** Where a pin can go: Quick access, each of its folders, a new folder
+ *  (named in place), and Unpin when it is pinned, a tick where it is now.
+ *  Nothing pins until one is picked. Synced after, so the pin reaches the
+ *  account's other devices. */
 @Composable
-private fun PlaylistPicker(item: Item, core: Core, host: MenuHost, onClose: () -> Unit) {
-    val playlists by produceState<List<Link>?>(null, item) {
-        value = withContext(Dispatchers.IO) { runCatching { core.myPlaylists() }.getOrDefault(emptyList()) }
-    }
-    val list = playlists
-    when {
-        list == null -> Loading(Modifier.fillMaxWidth().height(160.dp))
-        list.isEmpty() -> Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-            Dim("No playlists to add to", 15.sp)
+private fun PinPlaces(item: Item, core: Core, host: MenuHost, onClose: () -> Unit) {
+    // Where it is (null: not pinned, "": in no folder), and the folders.
+    val read by produceState<Pair<String?, List<String>>?>(null, item) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { (if (core.isPinned(item)) core.pinFolder(item) ?: "" else null) to core.pinFolders() }
+                .getOrDefault(null to emptyList())
         }
-        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(vertical = 6.dp)) {
-            items(list) { playlist ->
-                MenuEntry(Icons.library, playlist.name) {
-                    onClose()
-                    val id = playlist.id ?: return@MenuEntry
-                    val video = item.videoId ?: return@MenuEntry
-                    host.run {
-                        val place = core.addToPlaylist(id, video)
-                        // Its page shows the song: at once if open, else
-                        // when next opened.
-                        PlaylistAdds.added(id, item, place)
-                        "Added ${item.title} to ${playlist.name}"
-                    }
-                }
+    }
+    var naming by remember(item) { mutableStateOf<String?>(null) }
+    fun done(call: () -> String?) {
+        onClose()
+        host.run {
+            call().also {
+                QuickAccess.changed()
+                Prefs.syncSoon(core)
             }
         }
+    }
+    val (here, folders) = read ?: return Loading(Modifier.fillMaxWidth().height(160.dp))
+    val name = naming
+    if (name != null) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val requester = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { requester.requestFocus() }
+            TextBox("Folder name", "Name the folder", name, modifier = Modifier.focusRequester(requester)) { naming = it }
+            PillButton("Pin", primary = true, modifier = Modifier.align(Alignment.End).alpha(if (name.isBlank()) 0.4f else 1f)) {
+                if (name.isNotBlank()) done { core.pinTo(item, name.trim()) }
+            }
+        }
+        return
+    }
+    Column(Modifier.padding(vertical = 6.dp)) {
+        MenuEntry(if (here == "") Icons.checkCircle else Icons.pin, "Quick access (no folder)") { done { core.pinTo(item, null) } }
+        folders.forEach { folder ->
+            MenuEntry(if (here == folder) Icons.checkCircle else Icons.library, folder) { done { core.pinTo(item, folder) } }
+        }
+        MenuEntry(Icons.edit, "New folder…") { naming = "" }
+        if (here != null) MenuEntry(Icons.trash, "Unpin") { done { core.togglePin(item) } }
     }
 }
 
@@ -333,7 +418,7 @@ internal fun MenuEntry(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        icon()
+        Box(Modifier.size(IconRole.Control.size), contentAlignment = Alignment.Center) { icon() }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
             Title(label, size = 16.sp, weight = FontWeight.Medium)
@@ -346,4 +431,4 @@ internal fun MenuEntry(
 /** A menu's row with an icon from the icon font. */
 @Composable
 internal fun MenuEntry(glyph: String, label: String, onClick: () -> Unit) =
-    MenuEntry(label, onClick) { Icon(glyph, size = 22.sp, color = Tonearm.dim) }
+    MenuEntry(label, onClick) { Icon(glyph, role = IconRole.Control, tone = IconTone.Idle) }

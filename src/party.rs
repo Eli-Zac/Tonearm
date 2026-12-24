@@ -40,7 +40,7 @@ pub(crate) struct Own {
     queue: tonearm_core::queue::Queue<Item>,
     /// Where in its song, in seconds.
     position: f32,
-    playing_from: String,
+    playing_from: crate::PlayingFrom,
 }
 
 /// The Party this computer is in.
@@ -103,9 +103,9 @@ struct Loaded {
 /// How often the gap to the host is written to the log while playing along.
 const GAP_LOG_EVERY: Duration = Duration::from_secs(3);
 
-/// How much later this computer's sound is heard than its own speakers'
-/// would be. rodio can't tell an output's delay, so this is the speakers'.
-const OUT_MS: u64 = 0;
+/// How much later this computer's sound is heard than the engine's place:
+/// the sound card's buffer. A Bluetooth output's own delay can't be told.
+const OUT_MS: u64 = audio::OUTPUT_BUFFER.as_millis() as u64;
 
 /// Engine generations for the host's songs start here, far from the
 /// player's own count, so the two are never taken for each other.
@@ -598,7 +598,7 @@ impl App {
         };
         let line = {
             let id = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
-            self.connect_status(id.as_deref())
+            self.connect_status(id.as_deref(), tonearm_core::play_status::Viewer::Party)
         };
         let party = self.party.borrow();
         let adders = party.as_ref().map(|h| &h.adders);
@@ -666,8 +666,7 @@ impl App {
                     if let Some(state) = state {
                         self.party_show_state(state, true);
                     }
-                    let mut letters = message.chars();
-                    self.toast(letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or(message));
+                    self.toast(tonearm_core::account::sentence(&message));
                 }
                 Event::Reconnecting => self.ui.set_party_note("Reconnecting…".into()),
                 Event::Removed => {
@@ -800,7 +799,7 @@ impl App {
                     ui.set_fade_art(ui.get_track_art());
                     ui.set_fade_has_art(ui.get_track_has_art());
                 }
-                self.show_track(0);
+                self.change_by("showing the Party's song").show_track(0);
                 if let Some(seconds) = left {
                     self.ui.invoke_begin_crossfade(seconds);
                 }
@@ -856,7 +855,7 @@ impl App {
 
     /// The guest's own queue and song again, paused where they were.
     pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
-        *self.playing_from.borrow_mut() = own.playing_from;
+        self.keep_playing_from(own.playing_from);
         let index = own.queue.index();
         self.player.borrow_mut().queue = own.queue;
         self.rebuild_queue_model();
@@ -877,7 +876,7 @@ impl App {
             ui.set_playing(false);
             return;
         }
-        if let Some((item, _, _)) = self.show_track(index) {
+        if let Some((item, _)) = self.change_by("queue put back").show_track(index) {
             if let Some(id) = item.video_id {
                 self.show_resume_point(id, own.position);
             }
@@ -1433,16 +1432,7 @@ impl App {
 
     /// A guest's line under the Party's name: what the host plays.
     fn party_show_line(&self, state: &Value) {
-        let song = &state["song"];
-        let title = song["title"].as_str().unwrap_or_default();
-        let line = if title.is_empty() {
-            String::new()
-        } else {
-            let by = song["subtitle"].as_str().unwrap_or_default();
-            let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
-            if state["playing"].as_bool().unwrap_or(false) { format!("Playing {what}") } else { format!("Paused on {what}") }
-        };
-        self.ui.set_party_playing(line.into());
+        self.ui.set_party_playing(party::playing_line(state).into());
     }
 
     /// Carries out a guest's request, as host. Only on the account's device

@@ -55,6 +55,13 @@ const UNREACHED: Duration = Duration::from_secs(12);
 /// session is that swap, and the cast moves to it.
 const SWAP_WINDOW: Duration = Duration::from_secs(10);
 
+/// How long a device has to open a receiver before it is asked again. A TV
+/// waking up takes a while, and asking it anything sooner cancels the
+/// receiver it is busy opening.
+const SLOW: Duration = Duration::from_secs(15);
+/// A device that still runs no receiver by now never will.
+const NO_PLAYER: Duration = Duration::from_secs(50);
+
 /// What happens to a cast, for the app.
 #[derive(Debug)]
 pub enum Event {
@@ -508,6 +515,73 @@ impl Drop for Session {
     }
 }
 
+/// Asking a device to open a receiver, again when it refuses or says
+/// nothing: ours first, then Google's in its place.
+struct Launch {
+    app: &'static str,
+    /// The requests that asked for `app`, the latest last.
+    asked: Vec<u64>,
+    asked_at: Instant,
+    /// When to ask next, after a refusal.
+    again_at: Option<Instant>,
+    refused: u32,
+    silent: u32,
+}
+
+impl Launch {
+    fn new(app: &'static str, request: u64, now: Instant) -> Launch {
+        Launch { app, asked: vec![request], asked_at: now, again_at: None, refused: 0, silent: 0 }
+    }
+
+    /// Whether `app` is to be asked for now, which `sent` then notes.
+    fn due(&mut self, now: Instant) -> bool {
+        if let Some(at) = self.again_at {
+            return now >= at;
+        }
+        if now.duration_since(self.asked_at) < SLOW {
+            return false;
+        }
+        self.silent += 1;
+        if self.silent >= 2 {
+            self.stand_in();
+        }
+        true
+    }
+
+    fn sent(&mut self, request: u64, now: Instant) {
+        self.asked.push(request);
+        self.asked_at = now;
+        self.again_at = None;
+    }
+
+    /// The device refused `request`. False when it has refused them all.
+    fn refused(&mut self, request: Option<u64>, now: Instant) -> bool {
+        // An earlier request, cancelled by the one after it.
+        if request.is_some_and(|id| id != 0 && Some(&id) != self.asked.last()) {
+            return true;
+        }
+        self.refused += 1;
+        if self.refused < 3 {
+            self.again_at = Some(now + Duration::from_millis(1500));
+            return true;
+        }
+        self.again_at = Some(now);
+        self.stand_in()
+    }
+
+    /// Google's receiver from here on. False when it already was.
+    fn stand_in(&mut self) -> bool {
+        if self.app == DEFAULT_APP {
+            return false;
+        }
+        self.app = DEFAULT_APP;
+        self.asked.clear();
+        self.refused = 0;
+        self.silent = 0;
+        true
+    }
+}
+
 struct Cast {
     /// The receiver app opened on the device.
     app: &'static str,
@@ -530,8 +604,11 @@ impl Cast {
         let mut channel = Channel::connect(self.device.addr).map_err(|e| format!("Couldn't connect to {name}: {e}"))?;
         let server = Server::start(channel.local_ip, self.pipe.clone())?;
         channel.send(PLATFORM, CONNECTION, &json!({"type": "CONNECT"}))?;
-        let mut launch = self.next_request();
-        channel.send(PLATFORM, RECEIVER, &json!({"type": "LAUNCH", "appId": self.app, "requestId": launch}))?;
+        let request = self.next_request();
+        channel.send(PLATFORM, RECEIVER, &json!({"type": "LAUNCH", "appId": self.app, "requestId": request}))?;
+        // LG's TVs refuse ours now and then (NOT_FOUND) or take their time
+        // over it, then open it.
+        let mut launch = Launch::new(self.app, request, Instant::now());
 
         // Wait for the receiver app to come up and say where to reach it.
         // Only once the device has answered our launch: until then a status
@@ -545,38 +622,25 @@ impl Cast {
         // full, which is how loud the device's own remote has it.
         let mut scaled = ignores_its_volume(&self.device);
         let mut answered = false;
-        // LG's TVs refuse ours now and then (NOT_FOUND) or don't answer at
-        // all, then open it on a later try. Asked again a few times before
-        // Google's receiver stands in.
-        let mut refused = 0;
-        let mut retry_at: Option<Instant> = None;
-        let mut launched = Instant::now();
         let (mut transport, mut session) = loop {
-            if started.elapsed() > Duration::from_secs(25) {
+            if started.elapsed() > NO_PLAYER {
                 return Err(format!("{name} didn't start the player"));
             }
             if let Ok(Command::Stop) = rx.try_recv() {
                 return Ok(());
             }
-            if retry_at.is_some_and(|at| Instant::now() >= at) {
-                retry_at = None;
-                launch = self.next_request();
-                launched = Instant::now();
-                channel.send(PLATFORM, RECEIVER, &json!({"type": "LAUNCH", "appId": self.app, "requestId": launch}))?;
-            }
-            // No word on ours for a while: Google's instead.
-            if self.app != DEFAULT_APP && !answered && retry_at.is_none() && launched.elapsed() > Duration::from_secs(8) {
-                eprintln!("cast: {name} didn't answer opening {}, using the default receiver", self.app);
-                self.app = DEFAULT_APP;
-                launch = self.next_request();
-                launched = Instant::now();
-                channel.send(PLATFORM, RECEIVER, &json!({"type": "LAUNCH", "appId": self.app, "requestId": launch}))?;
+            if launch.due(Instant::now()) {
+                self.app = launch.app;
+                eprintln!("cast: asking {name} for {} again after {:.1} s", self.app, started.elapsed().as_secs_f32());
+                let request = self.next_request();
+                channel.send(PLATFORM, RECEIVER, &json!({"type": "LAUNCH", "appId": self.app, "requestId": request}))?;
+                launch.sent(request, Instant::now());
             }
             let Some(message) = channel.poll()? else { continue };
             self.ping_back(&mut channel, &message)?;
             let p = &message.payload;
             if std::env::var_os("TONEARM_CAST_DEBUG").is_some() {
-                eprintln!("cast launch {launch}: {} {p}", message.namespace);
+                eprintln!("cast launch: {} {p}", message.namespace);
             }
             match p["type"].as_str() {
                 Some("RECEIVER_STATUS") => {
@@ -587,27 +651,17 @@ impl Cast {
                         }
                         volume = Some(level as f32);
                     }
-                    answered |= p["requestId"].as_u64() == Some(launch);
+                    answered |= p["requestId"].as_u64().is_some_and(|id| launch.asked.contains(&id));
                     if let Some(app) = our_app(p, self.app).filter(|_| answered) {
                         break app;
                     }
                 }
-                // A device that won't open ours, such as one not yet allowed
-                // to while it is unpublished, gets Google's instead.
-                Some("LAUNCH_ERROR") if self.app != DEFAULT_APP && refused < 2 => {
-                    refused += 1;
-                    eprintln!("cast: {name} wouldn't open {} ({}), asking again", self.app, p["reason"]);
-                    retry_at = Some(Instant::now() + Duration::from_millis(1500));
-                }
-                Some("LAUNCH_ERROR") if self.app != DEFAULT_APP => {
-                    eprintln!("cast: {name} wouldn't open {} ({}), using the default receiver", self.app, p["reason"]);
-                    self.app = DEFAULT_APP;
-                    launch = self.next_request();
-                    launched = Instant::now();
-                    channel.send(PLATFORM, RECEIVER, &json!({"type": "LAUNCH", "appId": self.app, "requestId": launch}))?;
-                }
                 Some("LAUNCH_ERROR") => {
-                    return Err(format!("{name} couldn't start the player ({})", p["reason"].as_str().unwrap_or("no reason")))
+                    let reason = p["reason"].as_str().unwrap_or("no reason");
+                    eprintln!("cast: {name} refused request {} ({reason})", p["requestId"]);
+                    if !launch.refused(p["requestId"].as_u64(), Instant::now()) {
+                        return Err(format!("{name} couldn't start the player ({reason})"));
+                    }
                 }
                 _ => {}
             }
@@ -1076,6 +1130,41 @@ mod tests {
         assert_eq!(screen.anchor.as_ref().map(|a| a.2), Some(0.0));
         assert!(screen.due().is_some_and(|n| n.id == "a" && n.paused && n.position == 30.0));
         assert!(screen.due().is_none());
+    }
+
+    #[test]
+    fn a_slow_device_is_asked_again_before_googles_stands_in() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut launch = Launch::new("ours", 1, start);
+        assert!(!launch.due(at(14)));
+        assert!(launch.due(at(15)));
+        assert_eq!(launch.app, "ours");
+        launch.sent(2, at(15));
+        // Asking again cancels the first, which is no refusal.
+        assert!(launch.refused(Some(1), at(15)));
+        assert!(!launch.due(at(20)));
+        // A late answer to either still counts.
+        assert_eq!(launch.asked, [1, 2]);
+        assert!(launch.due(at(30)));
+        assert_eq!(launch.app, DEFAULT_APP);
+        launch.sent(3, at(30));
+        assert!(launch.refused(Some(2), at(31)));
+        assert!(!launch.due(at(40)));
+    }
+
+    #[test]
+    fn a_refused_receiver_is_asked_for_three_times_then_googles() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(2);
+        let mut launch = Launch::new("ours", 1, now);
+        for request in 1..=5 {
+            assert!(launch.refused(Some(request), now), "{request}");
+            assert_eq!(launch.app, if request < 3 { "ours" } else { DEFAULT_APP });
+            assert!(launch.due(later));
+            launch.sent(request + 1, now);
+        }
+        assert!(!launch.refused(Some(6), now));
     }
 
     #[test]

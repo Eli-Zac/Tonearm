@@ -1,4 +1,4 @@
-//! Tonearm DJ (docs/tonearm-dj.md): up to five themed mixes a day, one per
+//! Tonearm Mixes (docs/tonearm-dj.md): up to five themed mixes a day, one per
 //! scene you play enough of (`dj_scenes`), and Tonearm Radio, drifting from
 //! scene to scene through all your taste. About two-thirds songs you've
 //! played and a third new ones from YouTube Music's radio of the scene, all
@@ -12,7 +12,7 @@
 //! Signed out, a device makes its own. The day is the maker's local date.
 //! Making takes a while the first time (what is known of each artist is
 //! fetched), so it runs in the background, and Home shows the last mixes
-//! there were, with a card saying what Tonearm DJ is up to (`making`).
+//! there were, with a card saying what Tonearm Mixes is up to (`making`).
 
 use crate::dj_cover::Look;
 use crate::dj_scenes::{self, Artist, Palette, Scene};
@@ -20,10 +20,13 @@ use crate::history::{self, History};
 use crate::innertube::model::{Header, Item, Page, PageKind, Shelf};
 use crate::innertube::Client;
 use crate::library::{self, Feel};
+use crate::transition::Ready;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub mod live;
 
 /// The browse id of a mix is this and its number, "01" to "05", or "radio".
 pub const PREFIX: &str = "tonearm:dj:";
@@ -32,7 +35,7 @@ const MAKING_ID: &str = "tonearm:dj:making";
 /// The card's subtitle while today's mixes are being made.
 pub const MAKING_SUBTITLE: &str = "Making today's mixes";
 /// The Home shelf's title.
-pub const TITLE: &str = "Tonearm DJ";
+pub const TITLE: &str = "Tonearm Mixes";
 /// Where the day's mixes are kept between starts.
 const FILE: &str = "dj";
 /// The songs of the last few days' mixes, which rest.
@@ -122,6 +125,8 @@ struct Song {
     artist: String,
     /// Not one you've played.
     new: bool,
+    /// How well you know it: about how many times you've listened to it.
+    known: f32,
 }
 
 impl Song {
@@ -231,11 +236,17 @@ fn first_artist(item: &Item) -> (String, Option<String>) {
     item.artists.first().cloned().unwrap_or_else(|| (history::artist_of(item), None))
 }
 
+/// How driving a song is, 0 to 1: how full it is against the others, and
+/// how fast.
+fn energy(fullness: f32, bpm: f32) -> f32 {
+    let tempo = if bpm < 75.0 { bpm * 2.0 } else { bpm };
+    0.7 * fullness + 0.3 * ((tempo - 80.0) / 70.0).clamp(0.0, 1.0)
+}
+
 /// Songs with their feel, how much they are played and their artist,
 /// compared with each other. Those with no steady beat or an odd length go.
 fn compared(found: Vec<(Item, Feel, f32, String, bool)>) -> Vec<Song> {
     let found: Vec<_> = found.into_iter().filter(|(_, f, ..)| f.bpm > 0.0).collect();
-    let tempos: Vec<f32> = found.iter().map(|(_, f, ..)| if f.bpm < 75.0 { f.bpm * 2.0 } else { f.bpm }).collect();
     let fullness = ranks(&found.iter().map(|(_, f, ..)| f.fullness).collect::<Vec<_>>());
     let drums = ranks(&found.iter().map(|(_, f, ..)| f.drums).collect::<Vec<_>>());
     let liked = ranks(&found.iter().map(|(_, _, a, ..)| *a).collect::<Vec<_>>());
@@ -243,11 +254,9 @@ fn compared(found: Vec<(Item, Feel, f32, String, bool)>) -> Vec<Song> {
         .into_iter()
         .enumerate()
         .map(|(n, (item, mut feel, _, artist, new))| {
-            let tempo = tempos[n];
-            let pace = ((tempo - 80.0) / 70.0).clamp(0.0, 1.0);
             // Punch as a rank among these songs, 0 to 1.
             feel.drums = drums[n];
-            Song { artist, item, feel, energy: 0.7 * fullness[n] + 0.3 * pace, liked: if new { 0.0 } else { liked[n] }, new }
+            Song { artist, item, feel, energy: energy(fullness[n], feel.bpm), liked: if new { 0.0 } else { liked[n] }, new, known: 0.0 }
         })
         .collect()
 }
@@ -265,9 +274,8 @@ const SHORT: usize = 2 * FEWEST;
 const ANALYSE_SCENE: usize = 12;
 const ANALYSE_MOST: usize = 24;
 
-/// The songs to analyse for scenes short of analysed songs, by video id
-/// with whether it's new: each such scene's played songs first, then its
-/// new ones, taking turns between artists so a scene short of artists
+/// The songs to analyse for scenes short of analysed songs, by video id:
+/// each such scene's played songs first, then its new ones, taking turns between artists so a scene short of artists
 /// gains them.
 fn to_analyse(
     scenes: &[Scene],
@@ -276,9 +284,9 @@ fn to_analyse(
     found: &[(Item, Feel, f32, String, bool)],
     fresh: &[(Item, usize)],
     fresh_feels: &HashMap<String, Feel>,
-) -> Vec<(String, bool)> {
+) -> Vec<String> {
     let has = |id: &Option<String>| id.as_ref().is_some_and(|id| library::has_analysis(id));
-    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for &s in worth {
         let scene = &scenes[s];
         let mut artists: HashSet<String> = HashSet::new();
@@ -301,27 +309,27 @@ fn to_analyse(
         mine.sort_by(|a, b| b.1.total_cmp(&a.1));
         let candidates = mine
             .iter()
-            .map(|(i, _, a)| (i, a.clone(), false))
-            .chain(fresh.iter().filter(|(i, at)| *at == s && !has(&i.video_id)).map(|(i, _)| (i, history::fold(&first_artist(i).0), true)));
+            .map(|(i, _, a)| (i, a.clone()))
+            .chain(fresh.iter().filter(|(i, at)| *at == s && !has(&i.video_id)).map(|(i, _)| (i, history::fold(&first_artist(i).0))));
         // Taking turns: an artist's second song after every artist's first.
         let mut turns: HashMap<String, usize> = HashMap::new();
-        let mut ranked: Vec<(usize, usize, String, bool)> = candidates
+        let mut ranked: Vec<(usize, usize, String)> = candidates
             .enumerate()
-            .filter_map(|(n, (item, artist, new))| {
+            .filter_map(|(n, (item, artist))| {
                 let id = item.video_id.clone()?;
                 let turn = turns.entry(artist).or_insert(0);
                 *turn += 1;
-                Some((*turn, n, id, new))
+                Some((*turn, n, id))
             })
             .collect();
         ranked.sort();
         let room = ANALYSE_SCENE.min(SHORT.saturating_sub(songs).max(ANALYSE_SCENE / 2));
-        for (_, _, id, new) in ranked.into_iter().take(room) {
+        for (_, _, id) in ranked.into_iter().take(room) {
             if out.len() == ANALYSE_MOST {
                 return out;
             }
-            if !out.iter().any(|(o, _)| *o == id) {
-                out.push((id, new));
+            if !out.contains(&id) {
+                out.push(id);
             }
         }
     }
@@ -329,7 +337,7 @@ fn to_analyse(
 }
 
 /// Fetches and analyses `songs`, two at a time, counting them done.
-fn analyse(songs: &[(String, bool)]) {
+fn analyse(songs: &[String]) {
     let Some(resolver) = crate::resolver::default() else { return };
     let resolver: &dyn crate::resolver::Resolver = resolver.as_ref();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -338,11 +346,11 @@ fn analyse(songs: &[(String, bool)]) {
         for _ in 0..2 {
             scope.spawn(|| loop {
                 let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((id, _)) = songs.get(n) else { break };
+                let Some(id) = songs.get(n) else { break };
                 if !library::has_analysis(id) && !crate::analysis_share::fetch_now(id) {
                     match resolver.resolve(id).and_then(|stream| crate::audio::fetch_all(&stream.url, &stream.headers)) {
                         Ok(bytes) => {
-                            crate::analysis::analyze_now(id, bytes);
+                            let _ = crate::analysis::analyze_now(id, bytes);
                         }
                         Err(message) => eprintln!("tonearm dj: {id}: {message}"),
                     }
@@ -368,7 +376,7 @@ enum Part {
     Covers,
 }
 
-/// What Tonearm DJ says it's doing in each part, a playful word and the
+/// What Tonearm Mixes says it's doing in each part, a playful word and the
 /// plain line under it, for anyone: no "scenes" or "crates".
 pub fn lines(part: u8) -> &'static [(&'static str, &'static str)] {
     match part {
@@ -412,20 +420,54 @@ struct Making {
     of: u32,
 }
 
+impl Making {
+    fn begun() -> Making {
+        Making { part: Part::Music, at: Instant::now(), done: 0, of: 0 }
+    }
+
+    /// How much of the gathering is behind it, 0 to 1, by how long each
+    /// part of it usually takes. The last, the new songs' analyses fetched,
+    /// isn't counted, so it never says 1.
+    fn gathered(&self) -> f32 {
+        const SECONDS: [f32; 4] = [5.0, 25.0, 4.0, 6.0];
+        let part = (self.part as usize).min(SECONDS.len() - 1);
+        let within = if self.of > 0 { self.done as f32 / self.of as f32 } else { 0.0 };
+        (SECONDS[..part].iter().sum::<f32>() + SECONDS[part] * within) / SECONDS.iter().sum::<f32>()
+    }
+}
+
 static MAKING: Mutex<Option<Making>> = Mutex::new(None);
+/// The songs being gathered, for the mixes or for Tonearm DJ alone, and the
+/// most `gathering` has told of it.
+static GATHERED: Mutex<Option<(Making, f32)>> = Mutex::new(None);
+
+/// Moves on the making and the gathering, whichever is under way.
+fn moved(change: impl Fn(&mut Making)) {
+    if let Some(m) = MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        change(m);
+    }
+    if let Some((m, _)) = GATHERED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        change(m);
+    }
+}
 
 /// On to `part`, with `of` things to count through (0: not counted).
 fn part(part: Part, of: usize) {
-    if let Some(m) = MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        *m = Making { part, at: m.at, done: 0, of: of as u32 };
-    }
+    moved(|m| *m = Making { part, at: m.at, done: 0, of: of as u32 });
 }
 
 /// `done` of the part's things done.
 fn done(done: usize) {
-    if let Some(m) = MAKING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        m.done = (done as u32).min(m.of);
-    }
+    moved(|m| m.done = (done as u32).min(m.of));
+}
+
+/// How far gathering the songs has got, 0 to 1, never going back; None when
+/// they aren't being gathered.
+fn gathering() -> Option<f32> {
+    let mut gathered = GATHERED.lock().unwrap_or_else(|e| e.into_inner());
+    let (making, most) = gathered.as_mut()?;
+    *most = most.max(making.gathered());
+    Some(*most)
 }
 
 /// How the making is going, for the card that shows it: the part, 0 to 4
@@ -457,7 +499,7 @@ pub fn set_remote(making: Option<(u8, u32, u32)>) -> bool {
     was.is_none() && making.is_some()
 }
 
-/// What Tonearm DJ is up to while it makes today's mixes, a line that
+/// What Tonearm Mixes is up to while it makes today's mixes, a line that
 /// changes every few seconds ("Cooking… up today's mixes"); None when it
 /// isn't making them.
 pub fn making() -> Option<String> {
@@ -489,18 +531,235 @@ fn played(history: &History) -> Vec<(Item, f32, String)> {
         .collect()
 }
 
+/// What a like counts for, in listens.
+const LIKE: f32 = 5.0;
+/// Liked songs not played lately that join the songs to pick from, the
+/// newest likes first.
+const MOST_LIKED: usize = 300;
+
+/// Adds your liked songs to those `played`, and tells how well you know each.
+fn with_liked(played: Vec<(Item, f32, String)>, liked: Vec<Item>, history: &History) -> Vec<(Item, f32, String, f32)> {
+    let name = crate::listening::song_name;
+    let times = crate::listening::times_played();
+    let likes: HashSet<String> = liked.iter().map(name).collect();
+    let mut seen: HashSet<String> = played.iter().map(|(item, ..)| name(item)).collect();
+    let rest: Vec<(Item, f32, String)> = liked
+        .into_iter()
+        .filter(|item| !crate::innertube::is_video(item) && !is_edit(&item.title) && seen.insert(name(item)))
+        .take(MOST_LIKED)
+        .map(|item| {
+            let (weight, artist) = (history.affinity(&item) as f32, history::fold(&first_artist(&item).0));
+            (item, weight, artist)
+        })
+        .collect();
+    played
+        .into_iter()
+        .chain(rest)
+        .map(|(item, weight, artist)| {
+            let name = name(&item);
+            let listens = (history.listens(&item) as f32).max(times.get(&name).copied().unwrap_or(0) as f32);
+            let known = listens + if likes.contains(&name) { LIKE } else { 0.0 };
+            (item, weight, artist, known)
+        })
+        .collect()
+}
+
 /// A scene's pool: its songs, as indexes into the songs.
 struct Pool<'a> {
     scene: &'a Scene,
     songs: Vec<usize>,
 }
 
-/// Makes the day's mixes. `previous`, the last day's, give scenes their
-/// numbers; `rested` are songs of the last few days' mixes. Blocks for a
-/// while: artists, radios and analyses are fetched.
-fn make(client: &Client, history: &History, day: &str, previous: &[Mix], rested: &HashSet<String>) -> Vec<Mix> {
-    let clock = std::time::Instant::now();
-    let took = |what: &str| if std::env::var_os("TONEARM_DJ_TIMES").is_some() { eprintln!("{:>6.1}s  {what}", clock.elapsed().as_secs_f32()) };
+/// The songs there are to pick from, all analysed: those you play and new
+/// ones like them, by scene.
+struct Crate {
+    songs: Vec<Song>,
+    scenes: Vec<Scene>,
+    /// The scenes with songs, most played first, each with its songs.
+    members: Vec<(usize, Vec<usize>)>,
+    known: HashMap<String, Artist>,
+    /// The songs' punch before it was ranked, in order, to place another by.
+    drums: Vec<f32>,
+}
+
+/// What gathering found, as kept on disk: gathering takes a minute, and
+/// Tonearm DJ starts from the last one at once.
+struct Gathered {
+    /// When, unix seconds.
+    at: u64,
+    /// Each song, how much it is played, its first artist folded, for a new
+    /// one the scene it was found for, and how well you know it.
+    songs: Vec<(Item, f32, String, Option<usize>, f32)>,
+    scenes: Vec<Scene>,
+    /// The scenes worth a mix, most played first.
+    worth: Vec<usize>,
+    /// Songs still to be analysed, for the scenes short of analysed ones.
+    lacking: Vec<String>,
+}
+
+impl Gathered {
+    const FILE: &str = "dj-songs";
+    /// How long one is mixed from before the songs are gathered again.
+    const FRESH: u64 = 6 * 3600;
+
+    fn age(&self) -> u64 {
+        (chrono::Utc::now().timestamp() as u64).saturating_sub(self.at)
+    }
+
+    fn load() -> Option<Gathered> {
+        Gathered::parse(&crate::store::load(Self::FILE)?).filter(|g| !g.songs.is_empty())
+    }
+
+    fn save(&self) {
+        crate::store::save_soon(Self::FILE, &self.to_json());
+    }
+
+    fn to_json(&self) -> String {
+        let songs: Vec<Value> =
+            self.songs.iter().map(|(item, weight, artist, scene, known)| json!([item.to_json(), weight, artist, scene, known])).collect();
+        let scenes: Vec<Value> = self.scenes.iter().map(|s| json!([s.artists, s.tags, s.weight])).collect();
+        json!({ "at": self.at, "songs": songs, "scenes": scenes, "worth": self.worth, "lacking": self.lacking }).to_string()
+    }
+
+    fn parse(text: &str) -> Option<Gathered> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let scenes: Vec<Scene> = v["scenes"]
+            .as_array()?
+            .iter()
+            .filter_map(|s| {
+                Some(Scene {
+                    artists: serde_json::from_value(s[0].clone()).ok()?,
+                    tags: serde_json::from_value(s[1].clone()).ok()?,
+                    weight: s[2].as_f64()? as f32,
+                })
+            })
+            .collect();
+        let place = |v: &Value| v.as_u64().map(|n| n as usize).filter(|n| *n < scenes.len());
+        let songs = v["songs"]
+            .as_array()?
+            .iter()
+            .filter_map(|s| {
+                // Left out by versions before Familiar went by it.
+                let known = s[4].as_f64().unwrap_or(0.0) as f32;
+                Some((Item::from_json(&s[0]), s[1].as_f64()? as f32, s[2].as_str()?.to_string(), place(&s[3]), known))
+            })
+            .collect();
+        let worth = v["worth"].as_array()?.iter().filter_map(place).collect();
+        let lacking = v["lacking"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.to_string())).collect();
+        Some(Gathered { at: v["at"].as_u64()?, songs, scenes, worth, lacking })
+    }
+
+    /// The crate of them: the ones analysed by now, fit for a mix.
+    fn songs(&self) -> Crate {
+        let ids: Vec<String> = self.songs.iter().filter_map(|(i, ..)| i.video_id.clone()).collect();
+        let feels = library::feels(&ids);
+        let mut found = Vec::new();
+        let mut scene_of = Vec::new();
+        let mut knows = Vec::new();
+        for (item, weight, artist, scene, known) in &self.songs {
+            let Some(feel) = item.video_id.as_ref().and_then(|id| feels.get(id)).copied().filter(|f| fits(f) && f.bpm > 0.0) else {
+                continue;
+            };
+            scene_of.push(*scene);
+            knows.push(*known);
+            found.push((item.clone(), feel, *weight, artist.clone(), scene.is_some()));
+        }
+        let mut drums: Vec<f32> = found.iter().map(|(_, feel, ..)| feel.drums).collect();
+        drums.sort_by(f32::total_cmp);
+        let mut songs = compared(found);
+        for (song, known) in songs.iter_mut().zip(knows) {
+            song.known = known;
+        }
+        let belongs = |s: usize, n: usize| match scene_of[n] {
+            Some(scene) => scene == s,
+            None => self.scenes[s].artists.contains(&songs[n].artist),
+        };
+        let members = self.worth.iter().map(|&s| (s, (0..songs.len()).filter(|&n| belongs(s, n)).collect())).collect();
+        Crate { songs, scenes: self.scenes.clone(), members, known: dj_scenes::known(), drums }
+    }
+}
+
+/// The crate last put together, when its songs were gathered.
+static CRATE: Mutex<Option<(u64, Arc<Crate>)>> = Mutex::new(None);
+/// Held while songs are gathered: one gathering at a time.
+static GATHERING: Mutex<()> = Mutex::new(());
+
+/// The crate of the songs last gathered here, however old, and its age.
+fn kept_crate() -> Option<(u64, Arc<Crate>)> {
+    let gathered = Gathered::load()?;
+    let mut kept = CRATE.lock().unwrap_or_else(|e| e.into_inner());
+    match kept.as_ref() {
+        Some((at, songs)) if *at == gathered.at => Some((gathered.age(), songs.clone())),
+        _ => {
+            let songs = Arc::new(gathered.songs());
+            *kept = Some((gathered.at, songs.clone()));
+            Some((gathered.age(), songs))
+        }
+    }
+}
+
+/// The crate, its songs gathered in the last few hours and its short scenes
+/// filled. Blocks a few minutes when that is still to be done; a second
+/// asking meanwhile waits for the first.
+fn crate_of(client: &Client) -> Arc<Crate> {
+    let _one = GATHERING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut gathered = Gathered::load().filter(|g| g.age() < Gathered::FRESH).unwrap_or_else(|| {
+        *GATHERED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Making::begun(), 0.0));
+        let gathered = gather(client, &History::load());
+        *GATHERED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // One with nothing in it is tried again: offline, or nothing played
+        // yet. Kept before the short scenes are filled, for `crate_at_hand`.
+        if !gathered.songs.is_empty() {
+            gathered.save();
+        }
+        gathered
+    });
+    // Not on mobile data: each is a whole song fetched.
+    if !gathered.lacking.is_empty() && !crate::song_version::metered() {
+        let took = timer();
+        part(Part::Checking, gathered.lacking.len());
+        analyse(&std::mem::take(&mut gathered.lacking));
+        took("short scenes' songs analysed");
+        gathered.save();
+        *CRATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    kept_crate().map_or_else(|| Arc::new(gathered.songs()), |(_, songs)| songs)
+}
+
+/// The crate at hand, for something that can't wait: the last one, with a
+/// new one gathered behind it when that is old. Blocks only the first time,
+/// until the songs are in: the short scenes fill behind it.
+fn crate_at_hand(client: &Client) -> Arc<Crate> {
+    let kept = kept_crate();
+    if let Some((_, songs)) = kept.as_ref().filter(|(age, _)| *age < Gathered::FRESH) {
+        return songs.clone();
+    }
+    let gathering = {
+        let client = client.clone();
+        std::thread::spawn(move || crate_of(&client))
+    };
+    if let Some((_, songs)) = kept {
+        return songs;
+    }
+    while !gathering.is_finished() {
+        if let Some((_, songs)) = kept_crate() {
+            return songs;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    gathering.join().unwrap_or_else(|_| crate_of(client))
+}
+
+/// Prints how long each step took, asked to by `TONEARM_DJ_TIMES`.
+fn timer() -> impl Fn(&str) {
+    let clock = Instant::now();
+    move |what| if std::env::var_os("TONEARM_DJ_TIMES").is_some() { eprintln!("{:>6.1}s  {what}", clock.elapsed().as_secs_f32()) }
+}
+
+/// Gathers the songs. Blocks for a while: artists, radios and analyses are
+/// fetched.
+fn gather(client: &Client, history: &History) -> Gathered {
+    let took = timer();
     let played = played(history);
     took("history read");
     // The artists you play most, with their pages.
@@ -525,13 +784,16 @@ fn make(client: &Client, history: &History, day: &str, previous: &[Mix], rested:
     });
     took("your artists looked up");
     let scenes = dj_scenes::group(&top, &known);
+    let knows = with_liked(played, client.liked_songs().unwrap_or_default(), history);
+    let played: Vec<(Item, f32, String)> = knows.iter().map(|(item, weight, artist, _)| (item.clone(), *weight, artist.clone())).collect();
+    took("liked songs read");
     // Played songs, with the community's analyses of those not here.
     let ids: Vec<String> = played.iter().filter_map(|(i, ..)| i.video_id.clone()).collect();
     crate::analysis_share::fetch_many(&ids);
     took("played songs: analyses fetched");
     let feels = library::feels(&ids);
     took("played songs: feels");
-    let mut found: Vec<(Item, Feel, f32, String, bool)> = played
+    let found: Vec<(Item, Feel, f32, String, bool)> = played
         .iter()
         .filter_map(|(item, weight, artist)| {
             let feel = item.video_id.as_ref().and_then(|id| feels.get(id)).copied().filter(fits)?;
@@ -594,55 +856,33 @@ fn make(client: &Client, history: &History, day: &str, previous: &[Mix], rested:
     let fresh_ids: Vec<String> = fresh.iter().filter_map(|(i, _)| i.video_id.clone()).collect();
     crate::analysis_share::fetch_many(&fresh_ids);
     took("new songs: analyses fetched");
-    let mut fresh_feels = library::feels(&fresh_ids);
+    let fresh_feels = library::feels(&fresh_ids);
     took("new songs: feels");
-    // A scene short of analysed songs has some analysed now, so it makes a
-    // mix: its played songs first, then its new ones.
-    // Not on mobile data: each is a whole song fetched.
-    let lacking =
-        if crate::song_version::metered() { Vec::new() } else { to_analyse(&scenes, &worth, &played, &found, &fresh, &fresh_feels) };
-    if !lacking.is_empty() {
-        part(Part::Checking, lacking.len());
-        analyse(&lacking);
-        took("short scenes' songs analysed");
-        let analysed: Vec<String> = lacking.iter().map(|(id, _)| id.clone()).collect();
-        let now = library::feels(&analysed);
-        for (item, weight, artist) in &played {
-            let Some(feel) = item.video_id.as_ref().and_then(|id| now.get(id)).copied().filter(fits) else { continue };
-            if !found.iter().any(|f| f.0.video_id == item.video_id) {
-                found.push((item.clone(), feel, *weight, artist.clone(), false));
-            }
-        }
-        fresh_feels.extend(now);
-    }
-    let mut fresh_scene: HashMap<String, usize> = HashMap::new();
-    for (item, s) in fresh {
-        let Some(feel) = item.video_id.as_ref().and_then(|id| fresh_feels.get(id)).copied().filter(fits) else { continue };
-        fresh_scene.insert(item.video_id.clone().unwrap_or_default(), s);
-        let artist = history::fold(&first_artist(&item).0);
-        found.push((item, feel, 0.0, artist, true));
-    }
-    part(Part::Mixing, 0);
-    let songs = compared(found);
-    took("songs compared");
-    let pools: Vec<Pool> = worth
-        .iter()
-        .map(|&s| Pool {
-            scene: &scenes[s],
-            songs: (0..songs.len())
-                .filter(|&n| {
-                    let song = &songs[n];
-                    if song.new {
-                        song.item.video_id.as_ref().and_then(|id| fresh_scene.get(id)) == Some(&s)
-                    } else {
-                        scenes[s].artists.contains(&song.artist)
-                    }
-                })
-                .collect(),
-        })
+    // A scene short of analysed songs gets some analysed, so it makes a mix:
+    // its played songs first, then its new ones.
+    let lacking = to_analyse(&scenes, &worth, &played, &found, &fresh, &fresh_feels);
+    let songs = knows
+        .into_iter()
+        .map(|(item, weight, artist, known)| (item, weight, artist, None, known))
+        .chain(fresh.into_iter().map(|(item, s)| {
+            let artist = history::fold(&first_artist(&item).0);
+            (item, 0.0, artist, Some(s), 0.0)
+        }))
         .collect();
-    let mut mixes = themed(&songs, &pools, day, rested);
-    let radio = radio(&songs, &pools, day, rested, &mixes);
+    Gathered { at: chrono::Utc::now().timestamp() as u64, songs, scenes, worth, lacking }
+}
+
+/// Makes the day's mixes. `previous`, the last day's, give scenes their
+/// numbers; `rested` are songs of the last few days' mixes. Blocks while the
+/// songs are gathered.
+fn make(client: &Client, day: &str, previous: &[Mix], rested: &HashSet<String>) -> Vec<Mix> {
+    let gathered = crate_of(client);
+    let Crate { songs, scenes, known, .. } = &*gathered;
+    let took = timer();
+    part(Part::Mixing, 0);
+    let pools: Vec<Pool> = gathered.members.iter().map(|(s, mine)| Pool { scene: &scenes[*s], songs: mine.clone() }).collect();
+    let mut mixes = themed(songs, &pools, day, rested);
+    let radio = radio(songs, &pools, day, rested, &mixes);
     number(&mut mixes, previous);
     took("mixes put together");
     // The covers' looks: each scene's three artists most in its mix.
@@ -955,11 +1195,28 @@ fn radio(songs: &[Song], pools: &[Pool], day: &str, rested: &HashSet<String>, mi
 /// songs, and `most` by one artist. `after`, a song already played, is
 /// followed by the first; otherwise the best scored starts.
 fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usize, most: usize, dice: &mut Dice, after: Option<usize>) -> Vec<usize> {
+    linked_chain(songs, candidates, shape, length, most, dice, after, &HashMap::new())
+}
+
+/// As `chain`, with each song in `links` followed by the one it leads to.
+#[allow(clippy::too_many_arguments)]
+fn linked_chain(
+    songs: &[Song],
+    candidates: &[(usize, f32)],
+    shape: Shape,
+    length: usize,
+    most: usize,
+    dice: &mut Dice,
+    after: Option<usize>,
+    links: &HashMap<usize, usize>,
+) -> Vec<usize> {
+    let led_to: HashSet<usize> = links.values().copied().collect();
     let length = length.min(candidates.len());
     let mut order: Vec<usize> = Vec::new();
+    let mut placed = vec![false; songs.len()];
     let mut per_artist: HashMap<&str, usize> = HashMap::new();
     // Full analyses, read as the planner needs them.
-    let mut analyses: HashMap<usize, Option<crate::analysis::Analysis>> = HashMap::new();
+    let mut ready: HashMap<usize, Option<Ready>> = HashMap::new();
     if after.is_none() {
         let first = match shape {
             // A build starts from the calmest of the ten best.
@@ -968,15 +1225,22 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
         };
         let Some(&(first, _)) = first else { return order };
         order.push(first);
+        placed[first] = true;
         per_artist.insert(songs[first].artist.as_str(), 1);
     }
     while order.len() < length {
         let Some(last_n) = order.last().copied().or(after) else { break };
+        if let Some(&next) = links.get(&last_n).filter(|n| !placed[**n]) {
+            *per_artist.entry(songs[next].artist.as_str()).or_insert(0) += 1;
+            order.push(next);
+            placed[next] = true;
+            continue;
+        }
         let last = &songs[last_n];
         let at = order.len() as f32 / (length - 1).max(1) as f32;
         let mut costs: Vec<(usize, f32)> = candidates
             .iter()
-            .filter(|(n, _)| !order.contains(n) && Some(*n) != after)
+            .filter(|(n, _)| !placed[*n] && Some(*n) != after && !led_to.contains(n))
             .filter(|(n, _)| per_artist.get(songs[*n].artist.as_str()).copied().unwrap_or(0) < most)
             .map(|&(n, score)| {
                 let song = &songs[n];
@@ -998,44 +1262,89 @@ fn chain(songs: &[Song], candidates: &[(usize, f32)], shape: Shape, length: usiz
         // The few best by the summary are tried with the mixer's own
         // planner: a pair it cannot beat match where they meet would mix
         // as a plain fade, so it goes down the list.
-        for (n, cost) in costs.iter_mut().take(PLANNED) {
-            let mut read = |i: usize| {
-                analyses
-                    .entry(i)
-                    .or_insert_with(|| songs[i].item.video_id.as_deref().and_then(library::analysis))
-                    .clone()
-            };
-            let (out, inn) = (read(last_n), read(*n));
-            if let (Some(out), Some(inn)) = (out, inn) {
-                let unmatched = crate::transition::why_unmatched(Some(&out), out.length as f64, Some(&inn), crate::transition::MIX_MODE_SECONDS, 0);
-                if unmatched.is_some() {
-                    *cost += 2.5;
-                }
+        let tried = costs.len().min(PLANNED);
+        for i in costs[..tried].iter().map(|c| c.0).chain([last_n]) {
+            ready.entry(i).or_insert_with(|| {
+                songs[i].item.video_id.as_deref().and_then(library::analysis).map(|a| Ready::new(&a))
+            });
+        }
+        for (n, cost) in &mut costs[..tried] {
+            if verified(last, &songs[*n]) {
+                *cost -= VERIFIED;
             }
+        }
+        if let Some(out) = &ready[&last_n] {
+            std::thread::scope(|scope| {
+                for (n, cost) in &mut costs[..tried] {
+                    let Some(inn) = &ready[n] else { continue };
+                    scope.spawn(move || {
+                        if !out.matches(inn) {
+                            *cost += 2.5;
+                        }
+                    });
+                }
+            });
         }
         let Some(&(next, _)) = costs.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else { break };
         *per_artist.entry(songs[next].artist.as_str()).or_insert(0) += 1;
         order.push(next);
+        placed[next] = true;
     }
     order
 }
 
-/// All of `items` in an order that mixes, starting with the first, or with
-/// `rising` the calmest of them, building up. Then the ones with no known
-/// beat, which can't be placed.
-pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
+/// What a mix made by hand takes off a pair's cost.
+const VERIFIED: f32 = 1.6;
+
+/// Whether the mix from one song into another was made by hand: yours, or
+/// the library's.
+fn verified(from: &Song, to: &Song) -> bool {
+    matches!((&from.item.video_id, &to.item.video_id), (Some(a), Some(b)) if library::has_made_mix(a, b))
+}
+
+/// Which song leads to which, of the `pairs` with a mix made by hand: each
+/// song in one pair either way, the pairs listed first winning, never round
+/// in a ring, and none leading to `first`, which starts the list.
+fn links(pairs: &[(usize, usize)], first: Option<usize>) -> HashMap<usize, usize> {
+    let mut links = HashMap::new();
+    let mut led_to: HashSet<usize> = first.into_iter().collect();
+    for &(from, to) in pairs {
+        if links.contains_key(&from) || led_to.contains(&to) {
+            continue;
+        }
+        let mut end = to;
+        while let Some(&next) = links.get(&end) {
+            end = next;
+        }
+        if end != from {
+            links.insert(from, to);
+            led_to.insert(to);
+        }
+    }
+    links
+}
+
+/// The places of `items` in an order that mixes, starting with the first, or
+/// with `rising` the calmest of them, building up; and the places of those
+/// with no known beat, which can't be placed. Songs with a mix made by hand
+/// between them, verified ones above all, are kept together to play it.
+/// Waits for the correction library's mixes.
+pub fn order_places(items: &[Item], rising: bool) -> (Vec<usize>, Vec<usize>) {
     let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
     let feels = library::feels(&ids);
     let feel_of = |i: &Item| i.video_id.as_ref().and_then(|id| feels.get(id)).filter(|f| f.bpm > 0.0).copied();
-    let (known, unknown): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| feel_of(i).is_some());
-    let found = known
-        .into_iter()
-        .filter_map(|item| {
-            let feel = feel_of(&item)?;
-            let artist = history::fold(&first_artist(&item).0);
-            Some((item, feel, 0.0, artist, false))
-        })
-        .collect();
+    // Each known song with its place in `items`, in the same order as `all`.
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
+    for (place, item) in items.iter().enumerate() {
+        match feel_of(item) {
+            Some(feel) => {
+                known.push(place);
+                found.push((item.clone(), feel, 0.0, history::fold(&first_artist(item).0), false));
+            }
+            None => unknown.push(place),
+        }
+    }
     let all = compared(found);
     let mut candidates: Vec<(usize, f32)> = (0..all.len()).map(|n| (n, 0.0)).collect();
     if rising {
@@ -1043,9 +1352,26 @@ pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
         candidates.sort_by(|a, b| all[a.0].energy.total_cmp(&all[b.0].energy));
     }
     let shape = if rising { Shape::Build } else { Shape::Level };
-    let order = chain(&all, &candidates, shape, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None);
-    let mut songs: Vec<Option<Song>> = all.into_iter().map(Some).collect();
-    (order.into_iter().filter_map(|n| songs[n].take()).map(|s| s.item).collect(), unknown)
+    crate::mix_library::fetch_new(&ids);
+    let mut place_of: HashMap<&str, usize> = HashMap::new();
+    for (n, song) in all.iter().enumerate() {
+        place_of.entry(song.item.video_id.as_deref().unwrap_or_default()).or_insert(n);
+    }
+    let pairs: Vec<(usize, usize)> = library::made_mixes(&ids)
+        .iter()
+        .filter_map(|(from, to)| Some((*place_of.get(from.as_str())?, *place_of.get(to.as_str())?)))
+        .collect();
+    let links = links(&pairs, (!rising).then_some(0));
+    let order = linked_chain(&all, &candidates, shape, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None, &links);
+    (order.into_iter().map(|n| known[n]).collect(), unknown)
+}
+
+/// All of `items` in an order that mixes, as `order_places` puts them, then
+/// the ones with no known beat.
+pub fn order_to_mix(items: Vec<Item>, rising: bool) -> (Vec<Item>, Vec<Item>) {
+    let (order, unknown) = order_places(&items, rising);
+    let pick = |places: Vec<usize>| places.into_iter().map(|n| items[n].clone()).collect();
+    (pick(order), pick(unknown))
 }
 
 /// The best by the summary at each step that the planner checks.
@@ -1155,7 +1481,7 @@ fn from_text(text: &str) -> Vec<Mix> {
 /// Keeps `mixes` as the ones in use, in memory and on disk, and their songs
 /// as resting.
 fn keep(day: &str, mixes: Vec<Mix>) -> Vec<Mix> {
-    let _ = crate::store::save(FILE, &json!({ "day": day, "data": to_text(&mixes) }).to_string());
+    crate::store::save_soon(FILE, &json!({ "day": day, "data": to_text(&mixes) }).to_string());
     *MIXES.lock().unwrap_or_else(|e| e.into_inner()) = Some((day.to_string(), mixes.clone()));
     rest_songs(day, &mixes);
     mixes
@@ -1188,7 +1514,7 @@ fn rest_songs(day: &str, mixes: &[Mix]) {
     let mut days = rested_days();
     days.insert(day.into(), mixes.iter().flat_map(|m| m.songs.iter().filter_map(|s| s.video_id.clone())).collect());
     days.retain(|d, _| days_between(d, day).is_some_and(|n| (0..=REST_DAYS).contains(&n)));
-    let _ = crate::store::save(RESTED_FILE, &json!(days).to_string());
+    crate::store::save_soon(RESTED_FILE, &json!(days).to_string());
 }
 
 /// The songs resting on `day`: those of the mixes of the days before it.
@@ -1281,11 +1607,11 @@ fn start_making(client: &Client, day: String, previous: Vec<Mix>, again: bool) {
         if making.is_some() {
             return;
         }
-        *making = Some(Making { part: Part::Music, at: Instant::now(), done: 0, of: 0 });
+        *making = Some(Making::begun());
     }
     let client = client.clone();
     let _ = std::thread::Builder::new().name("tonearm dj".into()).spawn(move || {
-        let made = make(&client, &History::load(), &day, &previous, &resting(&day));
+        let made = make(&client, &day, &previous, &resting(&day));
         finish(&day, made, again);
         // The mixes kept, perhaps another device's: their covers.
         let mixes = current();
@@ -1379,7 +1705,7 @@ pub fn preview(client: &Client) -> Vec<String> {
     let history = History::load();
     let day = today();
     SKIPPED.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let made = make(client, &history, &day, &kept().map(|(_, m)| m).unwrap_or_default(), &resting(&day));
+    let made = make(client, &day, &kept().map(|(_, m)| m).unwrap_or_default(), &resting(&day));
     let known = dj_scenes::known();
     let mut lines: Vec<String> = SKIPPED.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
     for mix in &made {
@@ -1401,19 +1727,49 @@ pub fn preview(client: &Client) -> Vec<String> {
 
 // -------------------------------------------------------------------- pages
 
-/// Whether `id` is one of Tonearm DJ's mixes. They always play mixed.
+/// Whether `id` is one of Tonearm Mixes. They always play mixed.
 pub fn is_dj(id: &str) -> bool {
     id.starts_with(PREFIX)
 }
 
 /// The playlists with mix mode on, as `library::mixed_playlists`, and
-/// Tonearm DJ's mixes, which always mix. Kept apart from the library's so
+/// Tonearm Mixes, which always mix. Kept apart from the library's so
 /// they are never sent to the account as settings.
 pub fn mixed_playlists() -> HashSet<String> {
     let mut all = library::mixed_playlists();
     all.extend((1..=MOST_MIXES).map(|n| format!("{PREFIX}{n:02}")));
     all.insert(format!("{PREFIX}radio"));
+    all.insert(live::ID.into());
     all
+}
+
+/// Whether a playlist mixes as it plays: mix mode on, or a Tonearm mix.
+pub fn is_mixed(id: &str) -> bool {
+    is_dj(id) || library::is_mixed(id)
+}
+
+/// A playlist's line under its name once it mixes, as Spotify words a
+/// mixed playlist: "Playlist • Eli" becomes "Mixed playlist • Eli". None
+/// for anything that isn't a playlist with mix mode on, so every list,
+/// the library and the side menu can say it the same way.
+pub fn mixed_subtitle(item: &crate::innertube::model::Item) -> Option<String> {
+    if item.video_id.is_some() {
+        return None;
+    }
+    let id = item.browse_id.as_deref().or(item.playlist_id.as_deref())?;
+    let playlist = item.kind == crate::innertube::model::Kind::Playlist
+        || id.starts_with("VL")
+        || id.starts_with(crate::spotify::PREFIX)
+        || is_dj(id);
+    if !playlist || !is_mixed(id) {
+        return None;
+    }
+    let line = item.subtitle.trim();
+    Some(match line.strip_prefix("Playlist") {
+        Some(rest) => format!("Mixed playlist{rest}"),
+        None if line.is_empty() => "Mixed playlist".to_string(),
+        None => format!("Mixed playlist • {line}"),
+    })
 }
 
 /// "Wisp, beabadoobee, Clairo and more": the mix's first artists.
@@ -1439,16 +1795,16 @@ pub fn still(mix: &Mix) -> String {
     mix.look.still()
 }
 
-/// The line the page writes above a mix's title: "TONEARM DJ · BEDROOM
-/// POP", or "TONEARM · EVERYTHING" for Tonearm Radio. None for a page
+/// The line the page writes above a mix's title: "TONEARM MIX • BEDROOM
+/// POP", or "TONEARM • EVERYTHING" for Tonearm Radio. None for a page
 /// that isn't a mix of today's.
 pub fn eyebrow(id: &str) -> Option<String> {
     current().into_iter().find(|m| m.id == id).map(|m| eyebrow_of(&m))
 }
 
 fn eyebrow_of(mix: &Mix) -> String {
-    let brand = if mix.label() == "radio" { "TONEARM" } else { "TONEARM DJ" };
-    format!("{brand} · {}", mix.scene.to_uppercase())
+    let brand = if mix.label() == "radio" { "TONEARM" } else { "TONEARM MIX" };
+    format!("{brand} • {}", mix.scene.to_uppercase())
 }
 
 /// A mix's cover and artists today, for a card of it kept from another
@@ -1456,6 +1812,9 @@ fn eyebrow_of(mix: &Mix) -> String {
 pub fn card(id: &str) -> (String, Option<String>) {
     if id == MAKING_ID {
         return (format!("{}radio.png", crate::dj_cover::STILL), None);
+    }
+    if id == live::ID {
+        return (crate::dj_cover::live(), Some(live::card().subtitle));
     }
     match current().iter().find(|m| m.id == id) {
         Some(mix) => (mix.look.cover(), Some(artists(mix))),
@@ -1471,9 +1830,10 @@ fn skipped(pool: &Pool, songs: usize, artists: usize) {
     SKIPPED.lock().unwrap_or_else(|e| e.into_inner()).push(format!("-- no mix: {name}: {songs} songs, {artists} artists"));
 }
 
-/// The Home shelf of the day's mixes, always led by Tonearm DJ's card:
+/// The Home shelf of the day's mixes, always led by Tonearm Mixes' card:
 /// while today's are being made, saying what it's up to (subtitle
 /// [`MAKING_SUBTITLE`]), otherwise the strip counting down to the next.
+/// Then Tonearm DJ's, before the mixes.
 pub fn shelf(mixes: &[Mix]) -> Option<Shelf> {
     let line = making();
     let mut items: Vec<Item> = vec![Item {
@@ -1484,6 +1844,7 @@ pub fn shelf(mixes: &[Mix]) -> Option<Shelf> {
         browse_id: Some(MAKING_ID.into()),
         ..Item::default()
     }];
+    items.push(live::card());
     items.extend(mixes.iter().map(|mix| Item {
         kind: crate::innertube::model::Kind::Playlist,
         title: mix.title.clone(),
@@ -1499,12 +1860,15 @@ pub fn shelf(mixes: &[Mix]) -> Option<Shelf> {
 pub fn page(id: &str) -> Result<Page, String> {
     if id == MAKING_ID {
         let line = making().unwrap_or_else(|| "Today's mixes are ready.".into());
-        return Err(format!("{line} Tonearm DJ is making today's mixes. They'll be on Home in a few minutes."));
+        return Err(format!("{line} They'll be on Home in a few minutes."));
+    }
+    if id == live::ID {
+        return Err(format!("{} picks as it plays, so there's no list to open", live::NAME));
     }
     let mix = current()
         .into_iter()
         .find(|m| m.id == id)
-        .ok_or("Today's Tonearm DJ mixes have changed. Open them again from Home.")?;
+        .ok_or("Today's Tonearm Mixes have changed. Open them again from Home.")?;
     let count = mix.songs.len();
     let header = Header {
         kind: PageKind::Playlist,
@@ -1531,7 +1895,7 @@ pub fn page(id: &str) -> Result<Page, String> {
 mod tests {
     use super::*;
 
-    fn song(n: usize, bpm: f32, key: u8, energy: f32, artist: &str) -> Song {
+    pub(super) fn song(n: usize, bpm: f32, key: u8, energy: f32, artist: &str) -> Song {
         Song {
             item: Item { title: format!("Song {n}"), video_id: Some(format!("v{n}")), ..Item::default() },
             feel: Feel { bpm, steady: true, key: Some(key), key_confidence: 0.8, length: 200.0, fullness: energy, sound: [0.5; 6], intro: [0.5; 3], outro: [0.5; 3], drums: 0.5 },
@@ -1539,6 +1903,7 @@ mod tests {
             liked: 0.5,
             artist: artist.into(),
             new: n % 3 == 0,
+            known: 0.0,
         }
     }
 
@@ -1591,6 +1956,25 @@ mod tests {
     }
 
     #[test]
+    fn songs_with_a_made_mix_stay_together() {
+        // Pairs whose tempos would never put them side by side.
+        let songs: Vec<Song> = (0..20).map(|n| song(n, if n % 2 == 0 { 100.0 } else { 140.0 }, 0, 0.5, &format!("artist {n}"))).collect();
+        let candidates: Vec<(usize, f32)> = (0..20).map(|n| (n, 0.5)).collect();
+        let links = links(&[(4, 7), (7, 10), (3, 16)], Some(0));
+        let order = linked_chain(&songs, &candidates, Shape::Level, usize::MAX, usize::MAX, &mut Dice::new("order", "mix"), None, &links);
+        assert_eq!((order.len(), order[0]), (20, 0));
+        assert_eq!(order.iter().collect::<HashSet<_>>().len(), 20);
+        for (from, to) in [(4, 7), (7, 10), (3, 16)] {
+            assert!(order.windows(2).any(|w| w == [from, to]), "{from} to {to}: {order:?}");
+        }
+    }
+
+    #[test]
+    fn links_keep_one_each_way_and_no_rings() {
+        assert_eq!(links(&[(1, 2), (1, 3), (4, 2), (2, 3), (3, 1), (5, 0), (6, 6)], Some(0)), HashMap::from([(1, 2), (2, 3)]));
+    }
+
+    #[test]
     fn a_build_rises_then_eases_off() {
         let songs: Vec<Song> = (0..40).map(|n| song(n, 120.0, 0, n as f32 / 40.0, &format!("artist {n}"))).collect();
         let candidates: Vec<(usize, f32)> = (0..40).map(|n| (n, 0.5)).collect();
@@ -1620,6 +2004,30 @@ mod tests {
         for (mix, ..) in &mixes {
             assert!(mix.songs.len() >= FEWEST && mix.songs.len() <= LENGTH);
         }
+    }
+
+    #[test]
+    fn gathering_only_ever_fills() {
+        let at = |part, done, of| Making { part, at: Instant::now(), done, of }.gathered();
+        let steps = [at(Part::Music, 0, 0), at(Part::Music, 3, 6), at(Part::Radios, 0, 8), at(Part::Radios, 4, 8), at(Part::Checking, 0, 0), at(Part::Checking, 9, 9)];
+        assert!(steps[0] == 0.0 && steps[5] < 1.0, "{steps:?}");
+        assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+    }
+
+    #[test]
+    fn gathered_songs_survive_text() {
+        let song = |id: &str| Item { title: id.into(), video_id: Some(id.into()), artists: vec![("Wisp".into(), None)], ..Item::default() };
+        let gathered = Gathered {
+            at: 7,
+            songs: vec![(song("a"), 2.5, "wisp".into(), None, 6.0), (song("b"), 0.0, "wisp".into(), Some(0), 0.0)],
+            scenes: vec![scene(&["wisp"])],
+            worth: vec![0],
+            lacking: vec!["b".into()],
+        };
+        let back = Gathered::parse(&gathered.to_json()).unwrap();
+        assert_eq!((back.at, &back.scenes, &back.worth, &back.lacking), (7, &gathered.scenes, &gathered.worth, &gathered.lacking));
+        let rows = |g: &Gathered| g.songs.iter().map(|(i, w, a, s, k)| (i.video_id.clone(), i.artists.clone(), *w, a.clone(), *s, *k)).collect::<Vec<_>>();
+        assert_eq!(rows(&back), rows(&gathered));
     }
 
     #[test]
@@ -1662,5 +2070,28 @@ mod tests {
         assert_eq!(back[0].songs[0].video_id.as_deref(), Some("v1"));
         // The mood mixes of before are dropped.
         assert!(from_text(r#"{"mixes":[{"id":"tonearm:dj:chill","title":"Chill","songs":[{"title":"x","video_id":"v"}]}]}"#).is_empty());
+    }
+
+    /// How long DJ order takes over this profile's first `PROBE_SONGS` (300)
+    /// analysed songs, and the order, to compare two builds.
+    #[test]
+    #[ignore]
+    fn probe_order_places() {
+        let most: usize = std::env::var("PROBE_SONGS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+        let db = rusqlite::Connection::open(crate::store::data_dir().unwrap().join("library.db")).unwrap();
+        let mut query = db.prepare("SELECT video_id FROM analysis ORDER BY video_id LIMIT ?1").unwrap();
+        let items: Vec<Item> = query
+            .query_map([most as i64], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|id| Item { video_id: id.ok(), ..Item::default() })
+            .collect();
+        let began = std::time::Instant::now();
+        let (order, unknown) = order_places(&items, false);
+        println!("{} songs, {} unknown: {:?}", items.len(), unknown.len(), began.elapsed());
+        println!("ORDER {order:?}");
+        let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
+        let made = library::made_mixes(&ids);
+        let kept = order.windows(2).filter(|w| made.contains(&(ids[w[0]].clone(), ids[w[1]].clone()))).count();
+        println!("made mixes between them {}, played {kept}", made.len());
     }
 }

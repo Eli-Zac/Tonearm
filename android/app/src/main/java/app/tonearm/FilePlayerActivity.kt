@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -183,7 +181,7 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
                     if (art != null) {
                         Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     } else {
-                        Icon(Icons.nowPlaying, size = 26.sp, color = Tonearm.dim)
+                        ArtGlyph(Icons.nowPlaying, box = 64.dp, tone = IconTone.Idle)
                     }
                 }
                 Spacer(Modifier.width(14.dp))
@@ -204,19 +202,11 @@ private fun FilePopup(player: ExoPlayer, fileName: String, onClose: () -> Unit) 
                 }
             }
             val fraction = if (duration > 0) position.toFloat() / duration else 0f
-            Slider(
-                value = dragging ?: fraction,
-                onValueChange = { dragging = it },
-                onValueChangeFinished = {
-                    dragging?.let { if (duration > 0) player.seekTo((it * duration).toLong()) }
-                    dragging = null
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = Tonearm.text,
-                    activeTrackColor = Tonearm.text,
-                    inactiveTrackColor = Tonearm.faint,
-                ),
-                modifier = Modifier.padding(top = 8.dp),
+            SeekTrack(
+                dragging ?: fraction,
+                Modifier.padding(top = 8.dp),
+                onDrag = { dragging = it },
+                onSeek = { if (duration > 0) player.seekTo((it * duration).toLong()) },
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 val shown = dragging?.let { (it * duration).toLong() } ?: position

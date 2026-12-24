@@ -331,6 +331,16 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         pending = null
         val songs = built ?: mediaItems.map(::song)
         val start = if (startIndex == C.INDEX_UNSET) 0 else startIndex
+        // Media3's resumption (a headset's Play, the system's controls)
+        // hands back the queue as it already is: carry on with it. Starting
+        // it over shuffled it again and, while controlling another device,
+        // sent that device a new list.
+        if (built == null && start == playback.index.toInt()) {
+            val ids = runCatching { core.queue().map(Song::videoId) }.getOrNull()
+            if (ids == mediaItems.map { it.mediaId }) {
+                return com.google.common.util.concurrent.Futures.immediateVoidFuture()
+            }
+        }
         focus()
         return work { core.setQueue(songs, start.toUInt()) }
     }

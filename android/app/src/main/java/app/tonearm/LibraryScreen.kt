@@ -33,23 +33,14 @@ import uniffi.tonearm_android.Tonearm as Core
 /** Episodes for later: under the Podcasts chip. */
 private const val EPISODES = "VLSE"
 
-/** How Library orders its list, as Spotify's "Sort by". */
-private enum class Sort(val label: String) {
-    /** YouTube Music's own order: what was played or changed last first. */
-    Recents("Recents"),
-    Alphabetical("Alphabetical"),
-    /** By who made it: the artist, or the playlist's maker. */
-    Creator("Creator"),
-}
-
 /** Library's sort and list or grid, kept on the phone between visits. */
 private object LibraryLook {
     private const val PREFS = "library"
     fun sort(context: android.content.Context) =
-        Sort.entries.getOrNull(context.getSharedPreferences(PREFS, 0).getInt("sort", 0)) ?: Sort.Recents
+        context.getSharedPreferences(PREFS, 0).getInt("sort", 0)
     fun grid(context: android.content.Context) = context.getSharedPreferences(PREFS, 0).getBoolean("grid", false)
-    fun save(context: android.content.Context, sort: Sort, grid: Boolean) {
-        context.getSharedPreferences(PREFS, 0).edit().putInt("sort", sort.ordinal).putBoolean("grid", grid).apply()
+    fun save(context: android.content.Context, sort: Int, grid: Boolean) {
+        context.getSharedPreferences(PREFS, 0).edit().putInt("sort", sort).putBoolean("grid", grid).apply()
     }
 }
 
@@ -153,7 +144,9 @@ fun LibraryScreen(
     var error by remember(epoch) { mutableStateOf<String?>(null) }
     var shown by rememberSaveable { mutableStateOf(Shown.All) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    var sort by remember { mutableStateOf(LibraryLook.sort(context)) }
+    // The orders are the core's, the same as on the computer.
+    val orders = remember { core.libraryOrders() }
+    var sort by remember { mutableStateOf(LibraryLook.sort(context).coerceIn(orders.indices)) }
     var grid by remember { mutableStateOf(LibraryLook.grid(context)) }
     LaunchedEffect(sort, grid) { LibraryLook.save(context, sort, grid) }
     val spotifyLinked = remember { core.connections().canvasLinked }
@@ -222,13 +215,7 @@ fun LibraryScreen(
                 Shown.Playlists -> it.kind == ItemKind.PLAYLIST && !it.isPodcast()
                 else -> shown.kind == null || it.kind == shown.kind
             }
-        }.let { list ->
-            when (sort) {
-                Sort.Recents -> list
-                Sort.Alphabetical -> list.sortedBy { it.title.lowercase() }
-                Sort.Creator -> list.sortedBy { it.creator().lowercase() }
-            }
-        }
+        }.let { list -> core.librarySorted(list, sort.toUInt()).map { list[it.toInt()] } }
     }
 
     val state = rememberLazyListState(LibraryStore.index, LibraryStore.offset)
@@ -272,13 +259,13 @@ fun LibraryScreen(
                 Row(
                     Modifier.height(40.dp).clip(Tonearm.iconShape)
                         .clickable {
-                            Choices.open = ChoiceRequest("Sort by", Sort.entries.map { it.label }, sort.ordinal) { sort = Sort.entries[it] }
+                            Choices.open = ChoiceRequest("Sort by", orders, sort) { sort = it }
                         }
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Image(painterResource(R.drawable.ic_sort), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Tonearm.text))
-                    Title(sort.label, size = 14.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
+                    Title(orders[sort], size = 14.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 Box(
@@ -406,11 +393,6 @@ private fun SignInBanner(brand: Color, logo: Int, title: String, line: String, b
 /** Episodes for later, or a saved show. */
 private fun Item.isPodcast() =
     browseId == EPISODES || browseId?.startsWith("MPSP") == true || subtitle.startsWith("Podcast")
-
-/** Who made it, for the Creator order: the artist, else the part of the
- *  line under the title after its kind ("Playlist • Eli" gives "Eli"). */
-private fun Item.creator(): String =
-    artist.ifEmpty { subtitle.split(" • ").getOrNull(1) ?: subtitle }
 
 /** One of the grid's covers, with its title and line under it. Artists
  *  are round, as in the list. */

@@ -2,7 +2,7 @@
 //! links in subtitles that lead to those pages.
 
 use crate::innertube::model::{Header, Item, Page, PageKind};
-use crate::{on_ui, App, PageHeader, Place, Route, Run};
+use crate::{on_ui, App, PageHeader, Place, PlayingFrom, Route, Run};
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 
@@ -28,13 +28,13 @@ fn kind_number(kind: PageKind) -> i32 {
 pub fn guess_kind(route: &Route) -> i32 {
     match route {
         Route::Downloads => 3,
-        Route::Browse { id, .. } if id.starts_with("UC") => 1,
-        Route::Browse { id, .. } if id.starts_with("MPREb_") => 2,
+        Route::Browse { id, .. } if ["UC", BY_NAME, crate::spotify::ARTIST_PAGE].iter().any(|start| id.starts_with(start)) => 1,
+        Route::Browse { id, .. } if id.starts_with("MPREb_") || id.starts_with(crate::spotify::ALBUM_PAGE) => 2,
         Route::Browse { id, .. } if id.starts_with("VL") || id.starts_with("PL") => 3,
         Route::Browse { id, .. } if id.starts_with("MPSP") => 5,
         // Your Spotify library is a grid; the rest are playlists.
         Route::Browse { id, .. } if id == "spotify:library" => 0,
-        Route::Browse { id, .. } if id.starts_with(crate::spotify::PREFIX) => 3,
+        Route::Browse { id, .. } if id.starts_with(crate::spotify::PREFIX) || id.starts_with(crate::list_page::LIKED_BY) => 3,
         _ => 0,
     }
 }
@@ -68,8 +68,38 @@ pub fn header_data(header: &Header, signed_in: bool) -> PageHeader {
         followed: header.subscribed == Some(true),
         can_like: signed_in && header.liked.is_some() && header.playlist_id.is_some(),
         liked: header.liked == Some(true),
+        // An artist's words have their own About further down.
+        description: if artist { "".into() } else { header.about.as_str().into() },
+        // Liked Music is the user's, but songs come into it by liking them.
+        own: header.editable && header.playlist_id.as_deref().is_some_and(|id| id != "LM"),
         ..PageHeader::default()
     }
+}
+
+pub(crate) use tonearm_core::now_panel::BY_NAME;
+
+/// The artists a subtitle links, in the order it names them: the item's
+/// own links, and any other name beside them in the artist part of the
+/// line ("beabadoobee & Brendan Yates", where only the first links),
+/// linked by name.
+fn artist_links(text: &str, item: &Item) -> Vec<(String, String)> {
+    let mut links: Vec<(String, String)> =
+        item.artists.iter().filter_map(|(name, id)| Some((name.trim().to_string(), id.clone()?))).collect();
+    let Some(first) = links.first() else { return links };
+    // The part of the line the linked artists are in.
+    let Some(part) = text.split(" \u{2022} ").find(|p| p.contains(first.0.as_str())) else { return links };
+    let mut names = vec![part.to_string()];
+    for joint in [" & ", ", ", " x ", " X ", " and ", " feat. ", " ft. "] {
+        names = names.iter().flat_map(|n| n.split(joint).map(str::to_string).collect::<Vec<_>>()).collect();
+    }
+    for name in names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        if !links.iter().any(|(linked, _)| linked.eq_ignore_ascii_case(&name) || linked.contains(name.as_str())) {
+            let id = format!("{BY_NAME}{name}");
+            links.push((name, id));
+        }
+    }
+    links.sort_by_key(|(name, _)| part.find(name.as_str()).unwrap_or(usize::MAX));
+    links
 }
 
 /// Cuts a subtitle into runs, so the artist and album names in it can be
@@ -85,8 +115,7 @@ pub fn link_runs(text: &str, item: &Item) -> (Vec<Run>, Vec<Run>) {
             runs.push((s.to_string(), String::new(), false));
         }
     };
-    for (name, id) in &item.artists {
-        let Some(id) = id else { continue };
+    for (name, id) in artist_links(text, item) {
         // Names can carry stray spaces, which would widen the link and its
         // underline past the letters.
         let name = name.trim();
@@ -193,47 +222,93 @@ impl App {
         if id.is_empty() {
             return;
         }
-        self.open(
-            Route::Browse {
-                id: id.to_string(),
-                params: None,
-            },
-            true,
-        );
+        let route = if id == crate::DOWNLOADS_KEY { Route::Downloads } else { Route::Browse { id: id.to_string(), params: None } };
+        self.open(route, true);
+    }
+
+    /// An artist page named by words, not yet found: the page opens at once
+    /// with its skeleton, and is swapped for the artist's own when found.
+    pub(crate) fn open_artist_named(self: &Rc<Self>, generation: u64, link: String) {
+        let (client, http, cookie) = (self.client.clone(), self.http.clone(), self.settings.borrow().spotify_cookie.clone());
+        self.api.run(move || {
+            let found = tonearm_core::now_panel::person_page(&client, &http, &cookie, &link);
+            on_ui(move |app| {
+                if app.page.borrow().generation != generation {
+                    return;
+                }
+                match found {
+                    Ok(id) => {
+                        let route = Route::Browse { id, params: None };
+                        if let Some(last) = app.history.borrow_mut().last_mut() {
+                            *last = route.clone();
+                        }
+                        app.open(route, false);
+                    }
+                    Err(message) => {
+                        app.back();
+                        app.toast_problem(message);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Looks an artist's name up ahead of a click, which then finds it kept.
+    pub(crate) fn prefetch_browse(self: &Rc<Self>, id: &str) {
+        let Some((name, _)) = tonearm_core::now_panel::named(id) else { return };
+        let (client, name) = (self.client.clone(), name.to_string());
+        self.api.run(move || {
+            let _ = tonearm_core::youtube_songs::artist_named(&client, &name);
+        });
     }
 
     /// Follows the artist on this page, or stops. The button flips at once
     /// and flips back if YouTube Music says no.
     pub fn toggle_follow(self: &Rc<Self>) {
-        let (channel, follow, generation) = {
-            let mut page = self.page.borrow_mut();
-            let generation = page.generation;
-            let Some(header) = page.header.as_mut() else { return };
-            let Some(channel) = header.channel_id.clone() else { return };
-            let follow = header.subscribed != Some(true);
-            header.subscribed = Some(follow);
-            (channel, follow, generation)
-        };
-        let mut data = self.ui.get_header();
-        data.followed = follow;
-        self.ui.set_header(data);
+        let wanted = self.page.borrow().header.as_ref().and_then(|header| Some((header.channel_id.clone()?, header.subscribed != Some(true))));
+        if let Some((channel, follow)) = wanted {
+            self.forget_open_page();
+            self.follow(channel, follow);
+        }
+    }
+
+    /// Follows `channel`, or stops, from the artist's page or Now playing's
+    /// About the artist. Both buttons flip at once and flip back if YouTube
+    /// Music says no.
+    pub(crate) fn follow(self: &Rc<Self>, channel: String, follow: bool) {
+        self.show_followed(&channel, follow);
+        crate::forget_library_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.subscribe(&channel, follow);
             on_ui(move |app| {
                 if let Err(message) = result {
                     app.toast(message);
-                    if app.page.borrow().generation == generation {
-                        if let Some(h) = app.page.borrow_mut().header.as_mut() {
-                            h.subscribed = Some(!follow);
-                        }
-                        let mut data = app.ui.get_header();
-                        data.followed = !follow;
-                        app.ui.set_header(data);
-                    }
+                    app.show_followed(&channel, !follow);
                 }
             });
         });
+    }
+
+    /// Shows `channel` followed or not wherever it is up: the open page's
+    /// header and Now playing's About the artist.
+    fn show_followed(&self, channel: &str, follow: bool) {
+        let on_page = {
+            let mut page = self.page.borrow_mut();
+            match page.header.as_mut().filter(|header| header.channel_id.as_deref() == Some(channel)) {
+                Some(header) => {
+                    header.subscribed = Some(follow);
+                    true
+                }
+                None => false,
+            }
+        };
+        if on_page {
+            let mut data = self.ui.get_header();
+            data.followed = follow;
+            self.ui.set_header(data);
+        }
+        self.show_followed_about(channel, follow);
     }
 
     /// Saves the album or playlist on this page to the library, or takes it out.
@@ -250,6 +325,8 @@ impl App {
         let mut data = self.ui.get_header();
         data.liked = like;
         self.ui.set_header(data);
+        crate::forget_library_page();
+        self.forget_open_page();
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.rate_playlist(&playlist, like);
@@ -283,7 +360,7 @@ impl App {
 
     /// Plays what a watch endpoint names, such as an artist's shuffle or
     /// radio, with its params.
-    pub fn play_endpoint(self: &Rc<Self>, endpoint: Item) {
+    pub fn play_endpoint(self: &Rc<Self>, endpoint: Item, from: PlayingFrom) {
         let client = self.client.clone();
         self.api.run(move || {
             let result = client.queue_with(
@@ -292,7 +369,7 @@ impl App {
                 endpoint.params.as_deref(),
             );
             on_ui(move |app| match result {
-                Ok((items, _)) if !items.is_empty() => app.set_queue(items, 0),
+                Ok((items, _)) if !items.is_empty() => app.set_queue_from(items, 0, from),
                 Ok(_) => app.toast("Nothing to play"),
                 Err(message) => app.toast_problem(message),
             });
@@ -432,6 +509,28 @@ mod tests {
             album: Some(("Random Access Memories".into(), "MPREb_1".into())),
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn a_credited_artist_without_a_link_links_by_name() {
+        let item = Item {
+            artists: vec![("beabadoobee".into(), Some("UCbea".into()))],
+            album: Some(("Pylon".into(), "MPREb_p".into())),
+            ..Item::default()
+        };
+        let (runs, _) = link_runs("beabadoobee & Brendan Yates \u{2022} 785K plays \u{2022} Pylon", &item);
+        let links: Vec<(String, String)> =
+            runs.iter().filter(|r| !r.browse.is_empty()).map(|r| (r.text.to_string(), r.browse.to_string())).collect();
+        assert_eq!(
+            links,
+            [
+                ("beabadoobee".to_string(), "UCbea".to_string()),
+                ("Brendan Yates".to_string(), format!("{BY_NAME}Brendan Yates")),
+                ("Pylon".to_string(), "MPREb_p".to_string()),
+            ]
+        );
+        // Both linked already: nothing more.
+        assert_eq!(artist_links("Daft Punk & Pharrell Williams \u{2022} 2:00", &song("")).len(), 2);
     }
 
     #[test]

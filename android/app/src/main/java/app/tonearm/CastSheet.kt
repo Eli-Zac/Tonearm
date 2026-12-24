@@ -26,57 +26,71 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.tonearm_android.CastKind
 import uniffi.tonearm_android.CastState
 import uniffi.tonearm_android.ConnectView
 
-// The desktop's cast icons (`CastIcon` and `CastLine` in ui/app.slint), in a
-// 24 unit box. The icon font has none of them.
-private const val CAST_SHAPE =
-    "M 2 8 L 2 4 L 22 4 L 22 20 L 14 20 L 14 18.5 L 20.5 18.5 L 20.5 5.5 L 3.5 5.5 L 3.5 8 Z M 2 17.8 A 2.2 2.2 0 0 1 4.2 20 L 2 20 Z M 2 13.5 A 6.5 6.5 0 0 1 8.5 20 L 7 20 A 5 5 0 0 0 2 15 Z M 2 9.5 A 10.5 10.5 0 0 1 12.5 20 L 11 20 A 9 9 0 0 0 2 11 Z"
-private const val SPEAKER =
-    "M 8 3 L 16 3 A 2 2 0 0 1 18 5 L 18 19 A 2 2 0 0 1 16 21 L 8 21 A 2 2 0 0 1 6 19 L 6 5 A 2 2 0 0 1 8 3 Z M 9 14.5 A 3 3 0 1 0 15 14.5 A 3 3 0 1 0 9 14.5 M 11 8 A 1 1 0 1 0 13 8 A 1 1 0 1 0 11 8"
-private const val TV =
-    "M 4 4 L 20 4 A 2 2 0 0 1 22 6 L 22 15 A 2 2 0 0 1 20 17 L 4 17 A 2 2 0 0 1 2 15 L 2 6 A 2 2 0 0 1 4 4 Z M 8 21 L 16 21 M 12 17 L 12 21"
-private const val GROUP =
-    "M 4 4 L 9 4 A 1.5 1.5 0 0 1 10.5 5.5 L 10.5 18.5 A 1.5 1.5 0 0 1 9 20 L 4 20 A 1.5 1.5 0 0 1 2.5 18.5 L 2.5 5.5 A 1.5 1.5 0 0 1 4 4 Z M 15 4 L 20 4 A 1.5 1.5 0 0 1 21.5 5.5 L 21.5 18.5 A 1.5 1.5 0 0 1 20 20 L 15 20 A 1.5 1.5 0 0 1 13.5 18.5 L 13.5 5.5 A 1.5 1.5 0 0 1 15 4 Z M 4.5 14 A 2 2 0 1 0 8.5 14 A 2 2 0 1 0 4.5 14 M 15.5 14 A 2 2 0 1 0 19.5 14 A 2 2 0 1 0 15.5 14"
-// A computer on the account, for Tonearm Connect.
-private const val LAPTOP =
-    "M 5 5 L 19 5 A 1 1 0 0 1 20 6 L 20 16 L 4 16 L 4 6 A 1 1 0 0 1 5 5 Z M 2 19 L 22 19"
-// This phone, drawn like the others.
-private const val PHONE =
-    "M 9 3 L 15 3 A 2 2 0 0 1 17 5 L 17 19 A 2 2 0 0 1 15 21 L 9 21 A 2 2 0 0 1 7 19 L 7 5 A 2 2 0 0 1 9 3 Z M 10.5 18 L 13.5 18"
+/**
+ * The devices' icons, the desktop's `DeviceIcons` (ui/app.slint), as
+ * outlines in a 24 unit box. The icon font has none for devices.
+ */
+object DeviceKind {
+    const val SPEAKER = 0
+    const val SCREEN = 1
+    const val GROUP = 2
+    const val COMPUTER = 3
+    const val PHONE = 4
+    const val HEADPHONES = 5
+    /** Playing here: a speaker with a device behind it. */
+    const val HERE = 6
 
-/** The cast button's mark: a screen with the corner waves. */
-@Composable
-fun CastMark(color: Color, modifier: Modifier = Modifier) {
-    val path = remember { PathParser().parsePathString(CAST_SHAPE).toPath() }
-    Canvas(modifier.size(22.dp)) {
-        scale(size.width / 24f, pivot = Offset.Zero) { drawPath(path, color) }
+    fun of(kind: CastKind?): Int = when (kind) {
+        CastKind.SPEAKER -> SPEAKER
+        CastKind.SCREEN -> SCREEN
+        CastKind.GROUP -> GROUP
+        else -> PHONE
+    }
+
+    /** A Tonearm Connect device's kind, as the hub names it. */
+    fun of(kind: String?): Int = if (kind == "computer") COMPUTER else PHONE
+
+    fun shape(kind: Int): String = when (kind) {
+        SPEAKER -> "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 10.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7zM12 6.5h.01"
+        SCREEN -> "M4.5 5h15A1.5 1.5 0 0 1 21 6.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16.5v-10A1.5 1.5 0 0 1 4.5 5zM8.5 21h7"
+        GROUP -> "M4 4h5a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 9 20H4a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 4 4zM15 4h5a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 20 20h-5a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 15 4zM6.5 12a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM17.5 12a2 2 0 1 0 0 4a2 2 0 1 0 0-4z"
+        COMPUTER -> "M5.5 5h13A1.5 1.5 0 0 1 20 6.5V15H4V6.5A1.5 1.5 0 0 1 5.5 5zM2.5 18.5h19"
+        HEADPHONES -> "M3.5 16v-3.5a8.5 8.5 0 0 1 17 0V16M3.5 15.5A1.5 1.5 0 0 1 5 14h1.5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1.5 1.5 0 0 1-1.5-1.5zM20.5 15.5A1.5 1.5 0 0 0 19 14h-1.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1H19a1.5 1.5 0 0 0 1.5-1.5z"
+        HERE -> "M11.5 3h7A1.5 1.5 0 0 1 20 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 19.5v-15A1.5 1.5 0 0 1 11.5 3zM15 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM15 7h.01M7 5.5H5.5A1.5 1.5 0 0 0 4 7v10a1.5 1.5 0 0 0 1.5 1.5H7"
+        else -> "M7.5 2.5h9A1.5 1.5 0 0 1 18 4v16a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V4a1.5 1.5 0 0 1 1.5-1.5zM11 18.5h2"
+    }
+
+    /** Where it plays, for the Devices buttons: the other device, else
+     *  headphones, else this phone's own. */
+    fun playing(cast: CastState?, connect: ConnectView?, output: OutputDevice?): Int {
+        val active = cast?.devices?.getOrNull(cast.active)
+        return when {
+            !connect?.remote.isNullOrEmpty() -> of(connect.remoteKind)
+            active != null -> of(active.kind)
+            output != null -> HEADPHONES
+            else -> HERE
+        }
     }
 }
 
-/** What a device is drawn as; null is a phone. `computer` draws a laptop
- *  instead, for one of the account's computers. */
+/** A device's icon, at its role's size like a glyph and the icon font's line
+ *  weight (1.5 units of 24) unless `weight` says otherwise. */
 @Composable
-private fun DeviceMark(kind: CastKind?, color: Color, computer: Boolean = false) {
-    val path = remember(kind, computer) {
-        PathParser().parsePathString(
-            when {
-                computer -> LAPTOP
-                kind == CastKind.SPEAKER -> SPEAKER
-                kind == CastKind.SCREEN -> TV
-                kind == CastKind.GROUP -> GROUP
-                else -> PHONE
-            },
-        ).toPath()
-    }
-    Canvas(Modifier.size(22.dp)) {
-        scale(size.width / 24f, pivot = Offset.Zero) {
-            drawPath(path, color, style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+fun DeviceIcon(kind: Int, tone: IconTone, role: IconRole = IconRole.Control, weight: Float = 1.5f, modifier: Modifier = Modifier) {
+    val path = remember(kind) { PathParser().parsePathString(DeviceKind.shape(kind)).toPath() }
+    Canvas(modifier.size(role.size)) {
+        val s = this.size.width / 24f
+        scale(s, pivot = Offset.Zero) {
+            drawPath(path, tone.color, style = Stroke(weight, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -89,22 +103,31 @@ fun phoneName(context: Context): String {
 }
 
 /**
- * The Devices sheet, as the desktop's: where the music plays now, the
- * volume while it plays on a device, and the other devices to move it to.
- * Rises from the bottom as an item's menu does.
+ * The Devices sheet, as the desktop's panel: a card with where the music
+ * plays now (the headphones by name when they are on) and a way into a
+ * Party, then every other device to move it to, this phone first. Picking
+ * one closes the sheet; the mini player's line shows the move.
  */
 @Composable
 fun CastSheet(
     cast: CastState?,
     connect: ConnectView?,
+    output: OutputDevice?,
+    inParty: Boolean,
     onPick: (Int) -> Unit,
     onVolume: (Float) -> Unit,
     onConnectPick: (Int) -> Unit,
     onConnectOn: () -> Unit,
+    onSignIn: () -> Unit,
+    onParty: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val devices = cast?.devices.orEmpty()
     val active = cast?.active ?: -1
     val casting = active in devices.indices
+    val remote = connect?.remote.orEmpty()
+    val lines = connect?.devices.orEmpty()
+    val others = lines.size + (if (casting) 1 else 0) + devices.size - (if (casting) 1 else 0)
     Column(
         Modifier
             .fillMaxWidth()
@@ -114,101 +137,123 @@ fun CastSheet(
             .padding(top = 10.dp),
     ) {
         GrabBar(Modifier.align(Alignment.CenterHorizontally))
-        Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState())) {
             Title("Devices", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-            Label("Playing on")
-            val remote = connect?.remote.orEmpty()
-            if (remote.isNotEmpty()) {
-                // Another of the account's devices plays; this phone is its remote.
-                CastLine(remote, "Tonearm Connect", null, true, computer = connect?.remoteKind == "computer") {}
-            } else if (casting) {
-                CastLine(
-                    devices[active].name,
-                    if (cast?.connecting == true) "Connecting…" else "Casting from this phone",
-                    devices[active].kind, true,
-                ) {}
-                Volume(cast?.volume ?: 0f, onVolume)
-            } else {
-                CastLine("This phone", Build.MODEL, null, true) {}
+            // The card: where it plays now.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .clip(Tonearm.panelShape)
+                    .background(Color(0x0DFFFFFF)),
+            ) {
+                val kind = DeviceKind.playing(cast, connect, output)
+                when {
+                    remote.isNotEmpty() -> CastLine(remote, "Tonearm Connect", kind, true, null)
+                    casting -> CastLine(
+                        devices[active].name,
+                        if (cast?.connecting == true) "Connecting…" else "Casting from this phone",
+                        kind, true, null,
+                    )
+                    output != null -> CastLine(output.name, "This phone", kind, true, null)
+                    else -> CastLine("This phone", Build.MODEL, kind, true, null)
+                }
+                if (casting) Volume(cast?.volume ?: 0f, onVolume)
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Dim(if (inParty) "You're in a Party" else "Listen with friends anywhere", 12.sp, modifier = Modifier.weight(1f))
+                    PillButton(if (inParty) "Open Party" else "Start a Party") { onParty() }
+                }
             }
-            // Tonearm Connect: the account's other devices online. Picking
-            // one moves playback there.
-            Label("Tonearm Connect", top = 14.dp)
-            val lines = connect?.devices.orEmpty()
+            Title(
+                if (others == 0) "No other devices found" else "Select a device",
+                size = 16.sp, weight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp),
+            )
+            // While casting, this phone first, right under the one playing.
+            // (While another of the account's devices plays, Tonearm Connect
+            // lists this phone first itself.)
+            if (casting) {
+                CastLine(
+                    "This phone", output?.name ?: Build.MODEL,
+                    if (output != null) DeviceKind.HEADPHONES else DeviceKind.PHONE, false,
+                ) { onPick(-1); onClose() }
+            }
             lines.forEachIndexed { i, line ->
                 CastLine(
                     if (line.here) "This phone" else line.name,
-                    line.line, null, false, computer = line.kind == "computer",
-                ) { onConnectPick(i) }
+                    line.line,
+                    if (line.here && output != null) DeviceKind.HEADPHONES else DeviceKind.of(line.kind),
+                    false,
+                ) { onConnectPick(i); onClose() }
             }
-            if (lines.isEmpty()) {
-                Dim(
-                    when {
-                        connect?.signedIn != true ->
-                            "Sign in to a Tonearm account in Settings to see what your other devices play, control them and move playback between them."
-                        connect?.on != true -> "Tonearm Connect is off on this phone. It plays on its own."
-                        connect?.live != true -> "Connecting…"
-                        else -> "Your other devices show up here while Tonearm is open on them."
-                    },
-                    14.sp, lines = 4,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-                if (connect?.signedIn == true && connect?.on != true) {
-                    Box(Modifier.padding(horizontal = 20.dp)) { PillButton("Turn on") { onConnectOn() } }
-                }
-            }
-            Label("Cast", top = 14.dp)
-            val others = devices.indices.filter { it != active }
-            if (!casting && others.isEmpty()) {
-                Dim(
-                    "Looking for speakers and TVs on your network…", 14.sp, lines = 2,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-            }
-            if (casting) CastLine("This phone", Build.MODEL, null, false) { onPick(-1) }
-            others.forEach { i ->
+            devices.indices.filter { it != active }.forEach { i ->
                 val device = devices[i]
                 CastLine(
                     device.name,
                     if (device.kind == CastKind.GROUP) "Speaker group" else device.model,
-                    device.kind, false,
-                ) { onPick(i) }
+                    DeviceKind.of(device.kind), false,
+                ) { onPick(i); onClose() }
+            }
+            if (!LocalNetwork.allowed) {
+                val context = LocalContext.current
+                CastLine(
+                    "Speakers and TVs", "Allow nearby devices in Android's settings to see them",
+                    DeviceKind.SPEAKER, false,
+                ) { LocalNetwork.openSettings(context) }
+            }
+            // Signed out, or Tonearm Connect off: the account's other devices
+            // as a line of their own, saying what a tap does.
+            if (connect?.signedIn != true || connect.on != true) {
+                val signedIn = connect?.signedIn == true
+                CastLine(
+                    "Your other devices",
+                    if (!signedIn) "Sign in to Tonearm to see and control them"
+                    else "Turn on Tonearm Connect to see and control them",
+                    DeviceKind.PHONE, false,
+                    if (signedIn) onConnectOn else onSignIn,
+                )
+            } else if (others == 0) {
+                // Signed in with nothing to move to: what would make devices show up.
+                Dim(
+                    if (connect.live != true) "Connecting to your other devices…"
+                    else "Open Tonearm on another device signed in to your account, or check that speakers and TVs are on the same Wi-Fi.",
+                    14.sp, lines = 4,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
             }
             Dim(
-                "Devices on the same Wi-Fi as this phone.", 12.sp, lines = 2,
+                "Your devices show up wherever they are. Speakers and TVs show up on the same Wi-Fi.", 12.sp, lines = 2,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 18.dp),
             )
         }
     }
 }
 
-@Composable
-private fun Label(text: String, top: androidx.compose.ui.unit.Dp = 0.dp) {
-    Dim(text, 12.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = top, bottom = 6.dp))
-}
-
-/** A device, or this phone: its mark, name and what it is, with a dot
- *  while it is the one playing. */
+/** A device, or this phone: its icon, name and what it is, with a dot
+ *  while it is the one playing. No `onClick`: only shown, as the one
+ *  playing. */
 @Composable
 private fun CastLine(
     title: String,
     subtitle: String,
-    kind: CastKind?,
+    kind: Int,
     active: Boolean,
-    computer: Boolean = false,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(Tonearm.rowShape)
-            .then(if (active) Modifier else Modifier.clickable(onClick = onClick))
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
             .heightIn(min = 56.dp)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DeviceMark(kind, if (active) Tonearm.accent else Tonearm.dim, computer)
+        DeviceIcon(kind, if (active) IconTone.On else IconTone.Idle, weight = 1.6f)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Title(
                 title, size = 14.sp,
@@ -240,7 +285,7 @@ private fun Volume(level: Float, onChange: (Float) -> Unit) {
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.speakerHigh, size = 20.sp, color = Tonearm.dim)
+        Icon(Icons.speakerHigh, role = IconRole.Control, tone = IconTone.Idle)
         Box(
             Modifier
                 .weight(1f)

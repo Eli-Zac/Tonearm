@@ -24,12 +24,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 /// The web player's queries: your library's playlists, a playlist's
-/// songs, and Liked Songs.
+/// songs, Liked Songs, an artist and an album.
 const LIBRARY: (&str, &str) = ("libraryV3", "973e511ca44261fda7eebac8b653155e7caee3675abb4fb110cc1b8c78b091c3");
 const PLAYLIST: (&str, &str) = ("fetchPlaylist", "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763");
 const LIKED_SONGS: (&str, &str) = ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240");
+const ARTIST: (&str, &str) = ("queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7");
+const ALBUM: (&str, &str) = ("getAlbum", "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f");
 /// Spotify's own Liked Songs picture, the purple heart.
 pub const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
+/// A request to Spotify's servers made as its web player makes it, signed
+/// with `token`.
+pub(crate) fn as_web_player(request: ureq::Request, token: &str) -> ureq::Request {
+    request
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json")
+        .set("App-Platform", "WebPlayer")
+        .set("Origin", "https://open.spotify.com")
+        .set("Referer", "https://open.spotify.com/")
+        .set("User-Agent", USER_AGENT)
+}
+
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 /// The browse ids Spotify pages open with, so they go through the same
 /// routes, history and play buttons as YouTube Music pages.
@@ -50,6 +64,14 @@ pub struct Playlist {
     /// Whether this account may add songs to it and take them out: its
     /// own playlists and ones it collaborates on, not Spotify's mixes.
     pub editable: bool,
+    /// This account made it, so may also rename it. Only a playlist's own
+    /// page says.
+    pub own: bool,
+    /// Its owner, as "spotify:user:…".
+    pub owner_uri: String,
+    /// When Spotify says it was last played, in unix seconds; 0 when it
+    /// doesn't say.
+    pub played_at: i64,
 }
 
 /// A song in a playlist or in Liked Songs.
@@ -134,14 +156,8 @@ fn query(http: &ureq::Agent, token: &str, (name, hash): (&str, &str), variables:
     })
     .to_string();
     let call = || {
-        http.post(PATHFINDER)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Accept", "application/json")
+        as_web_player(http.post(PATHFINDER), token)
             .set("Content-Type", "application/json;charset=UTF-8")
-            .set("App-Platform", "WebPlayer")
-            .set("Origin", "https://open.spotify.com")
-            .set("Referer", "https://open.spotify.com/")
-            .set("User-Agent", USER_AGENT)
             .send_string(&body)
     };
     let mut response = call();
@@ -314,7 +330,7 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
         "folderUri": null,
         "includeFoldersWhenFlattening": false,
     });
-    let mut lists = Vec::new();
+    let mut lists: Vec<Playlist> = Vec::new();
     paged(http, &token, LIBRARY, 50, vars, "/data/me/libraryV3", |_| {}, |_, entry| {
         let item = &entry["item"];
         let data = &item["data"];
@@ -329,6 +345,10 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
         if name.is_empty() || id == DJ {
             return;
         }
+        // One played between two pages moves up, and the next page repeats one.
+        if lists.iter().any(|l| l.id == id) {
+            return;
+        }
         lists.push(Playlist {
             id: id.to_string(),
             name,
@@ -338,9 +358,26 @@ pub fn playlists(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist>, Stri
             about: html_text(&text(data, "/description")),
             // Only a playlist's own page says; see `playlist`.
             editable: false,
+            own: false,
+            owner_uri: text(data, "/ownerV2/data/uri"),
+            played_at: seconds_at(&text(entry, "/playedAt/isoString")),
         });
     })?;
     Ok(lists)
+}
+
+/// A date as Spotify writes it ("2026-12-16T09:43:30Z"), in unix seconds;
+/// 0 when it isn't one.
+fn seconds_at(date: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(date).map_or(0, |at| at.timestamp())
+}
+
+/// When each of your Spotify playlists was last played on Spotify, by
+/// Tonearm's id for it, from the list last fetched.
+pub fn playlists_played() -> Vec<(String, i64)> {
+    let lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    let lists = lists.iter().flat_map(|(_, lists)| lists);
+    lists.filter(|l| l.played_at > 0).map(|l| (playlist_key(&l.id), l.played_at)).collect()
 }
 
 /// Your Liked Songs, newest first.
@@ -355,6 +392,7 @@ pub fn liked(http: &ureq::Agent, cookie: &str) -> Result<Vec<Track>, String> {
         };
         tracks.extend(track_of(&wrapper["data"], &uri));
     })?;
+    with_songs(|songs| songs.insert(LIKED.to_string(), (Instant::now(), tracks.clone())));
     Ok(tracks)
 }
 
@@ -379,6 +417,12 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
                 .pointer("/currentUserCapabilities/canEditItems")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            own: p
+                .pointer("/currentUserCapabilities/canAdministratePermissions")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            owner_uri: text(p, "/ownerV2/data/uri"),
+            played_at: 0,
         });
     };
     paged(http, &token, PLAYLIST, 100, vars, "/data/playlistV2/content", first, |_, entry| {
@@ -395,7 +439,78 @@ pub fn playlist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Playlist,
         }
     })?;
     let head = head.unwrap_or(Playlist { id: id.to_string(), ..Playlist::default() });
+    with_songs(|songs| songs.insert(id.to_string(), (Instant::now(), tracks.clone())));
     Ok((head, tracks))
+}
+
+/// Each playlist's songs as last read, by its id ([`LIKED`] for Liked
+/// Songs), for the ticks in Add to playlist. One changed here is read again.
+static SONGS: Mutex<Option<HashMap<String, (Instant, Vec<Track>)>>> = Mutex::new(None);
+const SONGS_FRESH: Duration = Duration::from_secs(10 * 60);
+
+fn with_songs<T>(f: impl FnOnce(&mut HashMap<String, (Instant, Vec<Track>)>) -> T) -> T {
+    f(SONGS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+fn songs_cached(http: &ureq::Agent, cookie: &str, id: &str) -> Result<Vec<Track>, String> {
+    let kept = with_songs(|songs| songs.get(id).filter(|(at, _)| at.elapsed() < SONGS_FRESH).map(|(_, t)| t.clone()));
+    match kept {
+        Some(tracks) => Ok(tracks),
+        None if id == LIKED => liked(http, cookie),
+        None => playlist(http, cookie, id).map(|(_, tracks)| tracks),
+    }
+}
+
+/// A song's copies in a playlist: every one of the Spotify song it is, or
+/// else the one that is the same song under another id.
+fn copies_of<'a>(tracks: &'a [Track], item: &Item, spotify_id: Option<&str>) -> Vec<&'a Track> {
+    let same: Vec<&Track> = tracks.iter().filter(|t| Some(t.id.as_str()) == spotify_id).collect();
+    if !same.is_empty() {
+        return same;
+    }
+    same_song_in(tracks, item).map(|n| &tracks[n]).into_iter().collect()
+}
+
+/// Calls `found` with Liked Songs and each of the user's own playlists (as
+/// `playlist_key`) that has the song, as they are read, a few at a time.
+pub fn playlists_with(item: &Item, found: impl Fn(String) + Sync) -> Result<(), String> {
+    let mut lists = vec![(LIKED.to_string(), LIKED.to_string())];
+    lists.extend(own_playlist_details()?.into_iter().map(|l| (playlist_key(&l.id), l.id)));
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item).ok().flatten();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some((key, id)) = lists.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    let Ok(tracks) = songs_cached(&http, &cookie, id) else { continue };
+                    if !copies_of(&tracks, item, track.as_ref().map(|t| t.id.as_str())).is_empty() {
+                        found(key.clone());
+                    }
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Takes a song out of a Spotify playlist or Liked Songs, by the song: Add
+/// to playlist's untick. Read afresh first, so it is the place it has now.
+pub fn remove_item(playlist: &str, item: &Item) -> Result<(), String> {
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item)?;
+    let spotify_id = track.as_ref().map(|t| t.id.as_str());
+    if playlist == LIKED {
+        let tracks = liked(&http, &cookie)?;
+        let ids: Vec<String> = copies_of(&tracks, item, spotify_id).iter().map(|t| t.id.clone()).collect();
+        return like_tracks(&http, &cookie, &ids, false);
+    }
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (_, tracks) = self::playlist(&http, &cookie, id)?;
+    let places: Vec<String> = copies_of(&tracks, item, spotify_id).iter().map(|t| t.uid.clone()).collect();
+    remove_tracks(&http, &cookie, id, &places)
 }
 
 /// Spotify's own answer for a playlist's first songs, as it comes, for
@@ -452,6 +567,7 @@ pub fn playlists_cached(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist
 /// Drops the kept playlists, when the account signed in changes.
 pub fn forget_playlists() {
     *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    with_songs(HashMap::clear);
 }
 
 // ------------------------------------------------------------------- edits
@@ -495,6 +611,7 @@ fn track_uris(ids: &[String]) -> Vec<String> {
 
 /// Adds songs, by track id, to the end of a playlist, in order.
 pub fn add_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, ids: &[String]) -> Result<(), String> {
+    with_songs(|songs| songs.remove(playlist_id));
     let token = crate::spotify_token::web_token(http, cookie)?;
     for batch in ids.chunks(100) {
         mutate(
@@ -514,6 +631,7 @@ pub fn add_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, ids: &[St
 
 /// Takes songs out of a playlist, by their places in it (`Track::uid`).
 pub fn remove_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, uids: &[String]) -> Result<(), String> {
+    with_songs(|songs| songs.remove(playlist_id));
     let token = crate::spotify_token::web_token(http, cookie)?;
     for batch in uids.chunks(100) {
         mutate(
@@ -528,6 +646,7 @@ pub fn remove_tracks(http: &ureq::Agent, cookie: &str, playlist_id: &str, uids: 
 
 /// Likes songs, or takes them out of Liked Songs.
 pub fn like_tracks(http: &ureq::Agent, cookie: &str, ids: &[String], like: bool) -> Result<(), String> {
+    with_songs(|songs| songs.remove(LIKED));
     let token = crate::spotify_token::web_token(http, cookie)?;
     for batch in ids.chunks(50) {
         let (op, vars) = if like {
@@ -555,15 +674,8 @@ fn username(http: &ureq::Agent, token: &str) -> Result<String, String> {
 /// bodies carry only what the web player's own encoder writes. `step`
 /// names the change in an error.
 fn playlist_service(http: &ureq::Agent, token: &str, step: &str, path: &str, body: Value) -> Result<Value, String> {
-    let response = http
-        .post(&format!("{PLAYLIST_SERVICE}{path}"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Accept", "application/json")
+    let response = as_web_player(http.post(&format!("{PLAYLIST_SERVICE}{path}")), token)
         .set("Content-Type", "application/json;charset=UTF-8")
-        .set("App-Platform", "WebPlayer")
-        .set("Origin", "https://open.spotify.com")
-        .set("Referer", "https://open.spotify.com/")
-        .set("User-Agent", USER_AGENT)
         .send_string(&body.to_string());
     match response {
         Ok(r) => Ok(r.into_json().unwrap_or(Value::Null)),
@@ -628,6 +740,191 @@ pub fn create_playlist(http: &ureq::Agent, cookie: &str, name: &str) -> Result<S
     )?;
     *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(id)
+}
+
+// ------------------------------------------------- editing your playlists
+//
+// Your own Spotify playlists take the edits a YouTube Music one does: Add
+// to playlist, Remove from playlist, Edit order, and Edit playlist's name,
+// description and Delete. `Client`'s playlist edits pass a Spotify browse
+// id ("spotify:playlist:…") on to these, so both apps edit either kind the
+// same way. The cookie is read from the settings saved on this device.
+
+const MOVE_IN_PLAYLIST: (&str, &str) =
+    ("moveItemsInPlaylist", "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a");
+
+/// The Spotify playlist id in a browse id, when it is one.
+pub fn playlist_id_of(id: &str) -> Option<&str> {
+    id.strip_prefix(PREFIX)?.strip_prefix("playlist:")
+}
+
+fn session() -> Result<(ureq::Agent, String), String> {
+    let cookie = crate::services::Settings::load().spotify_cookie;
+    if cookie.is_empty() {
+        return Err("Connect Spotify in Settings to change your Spotify playlists.".into());
+    }
+    Ok((crate::innertube::agent(Duration::from_secs(15)), cookie))
+}
+
+/// Your account's "spotify:user:…", kept once asked.
+static ME: Mutex<Option<String>> = Mutex::new(None);
+
+fn my_uri(http: &ureq::Agent, token: &str) -> Result<String, String> {
+    if let Some(me) = ME.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(me);
+    }
+    let me = format!("spotify:user:{}", username(http, token)?);
+    *ME.lock().unwrap_or_else(|e| e.into_inner()) = Some(me.clone());
+    Ok(me)
+}
+
+/// The playlists you made, for Add to playlist: name and browse id.
+pub fn own_playlists() -> Result<Vec<(String, String)>, String> {
+    Ok(own_playlist_details()?.into_iter().map(|l| (l.name, playlist_key(&l.id))).collect())
+}
+
+/// The user's own Spotify playlists in full: cover and song count too,
+/// for Add to playlist.
+pub fn own_playlist_details() -> Result<Vec<Playlist>, String> {
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let me = my_uri(&http, &token)?;
+    Ok(playlists_cached(&http, &cookie)?.into_iter().filter(|l| l.owner_uri == me).collect())
+}
+
+/// The id Tonearm uses for Spotify playlist `id`.
+pub fn playlist_key(id: &str) -> String {
+    format!("{PREFIX}playlist:{id}")
+}
+
+/// Adds a YouTube Music song to a Spotify playlist or Liked Songs, as the
+/// Spotify song it is. Gives its place (`Track::uid`), or None when it was
+/// in there already, so not added again, and for Liked Songs, which has no
+/// places.
+pub fn add_song(playlist: &str, item: &Item) -> Result<Option<String>, String> {
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let track = find_on_spotify(&http, &token, item)?
+        .ok_or_else(|| format!("Spotify doesn\u{2019}t have {}", item.title))?;
+    if playlist == LIKED {
+        return like_tracks(&http, &cookie, std::slice::from_ref(&track.id), true).map(|()| None);
+    }
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (head, tracks) = self::playlist(&http, &cookie, id)?;
+    if tracks.iter().any(|t| t.id == track.id) {
+        return Ok(None);
+    }
+    add_tracks(&http, &cookie, id, std::slice::from_ref(&track.id))?;
+    // Added at the end: its place is the last one.
+    let vars = json!({
+        "uri": format!("spotify:playlist:{id}"),
+        "offset": head.count,
+        "limit": 1,
+        "enableWatchFeedEntrypoint": false,
+    });
+    let root = query(&http, &token, PLAYLIST, vars)?;
+    let uid = text(&root, "/data/playlistV2/content/items/0/uid");
+    Ok(Some(uid).filter(|u| !u.is_empty()))
+}
+
+/// Takes the song at `uid` out of a Spotify playlist.
+pub fn remove_song(playlist: &str, uid: &str) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (http, cookie) = session()?;
+    remove_tracks(&http, &cookie, id, &[uid.to_string()])
+}
+
+/// Edit order's Save on a Spotify playlist: the songs' places as the
+/// playlist has them and as they should be. Moves only the songs that
+/// have to, one at a time; says how many moved.
+pub fn reorder(playlist: &str, before: &[String], after: &[String]) -> Result<usize, String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let moves = crate::reorder::moves(before, after);
+    if moves.is_empty() {
+        return Ok(0);
+    }
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    for (song, next) in &moves {
+        let position = match next {
+            Some(next) => json!({ "moveType": "BEFORE_UID", "fromUid": next }),
+            None => json!({ "moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null }),
+        };
+        mutate(
+            &http,
+            &token,
+            MOVE_IN_PLAYLIST,
+            json!({ "playlistUri": format!("spotify:playlist:{id}"), "uids": [song], "newPosition": position }),
+        )?;
+    }
+    Ok(moves.len())
+}
+
+/// Edit playlist's Save on a Spotify playlist: a new name, description or
+/// both. An empty description takes it away.
+pub fn edit_details(playlist: &str, name: Option<&str>, description: Option<&str>) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let mut values = serde_json::Map::new();
+    let mut gone = Vec::new();
+    if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+        values.insert("name".into(), json!(name));
+    }
+    match description {
+        Some("") => gone.push("LIST_DESCRIPTION"),
+        Some(text) => {
+            values.insert("description".into(), json!(text));
+        }
+        None => {}
+    }
+    if values.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    let mut attributes = json!({ "values": values });
+    if !gone.is_empty() {
+        attributes["noValue"] = json!(gone);
+    }
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    playlist_service(
+        &http,
+        &token,
+        "change the playlist",
+        &format!("/playlist/{id}/changes"),
+        json!({
+            "deltas": [{
+                "ops": [{ "kind": "UPDATE_LIST_ATTRIBUTES", "updateListAttributes": { "newAttributes": attributes } }],
+                "info": { "source": { "client": "WEBPLAYER" } },
+            }],
+        }),
+    )?;
+    forget_playlists();
+    Ok(())
+}
+
+/// Edit playlist's Delete on a Spotify playlist: out of your library, as
+/// Spotify's own Delete does.
+pub fn delete(playlist: &str) -> Result<(), String> {
+    let id = playlist_id_of(playlist).ok_or("Not a Spotify playlist")?;
+    let (http, cookie) = session()?;
+    let token = crate::spotify_token::web_token(&http, &cookie)?;
+    let user = username(&http, &token)?;
+    playlist_service(
+        &http,
+        &token,
+        "delete the playlist",
+        &format!("/user/{user}/rootlist/changes"),
+        json!({
+            "deltas": [{
+                "ops": [{
+                    "kind": "REM",
+                    "rem": { "items": [{ "uri": format!("spotify:playlist:{id}") }], "itemsAsKey": true }
+                }],
+                "info": { "source": { "client": "WEBPLAYER" } },
+            }],
+        }),
+    )?;
+    forget_playlists();
+    Ok(())
 }
 
 // --------------------------------------------------------- the other way
@@ -723,8 +1020,107 @@ pub fn find_on_spotify(http: &ureq::Agent, token: &str, item: &Item) -> Result<O
     Ok(found)
 }
 
-/// A title's words without its brackets and " - " part, for a second
-/// search: "Uprising (Live)" is "Uprising".
+/// One person on a song's Credits card, as Spotify lists them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Credit {
+    pub name: String,
+    /// "Main Artist", "Producer", "Composer", in Spotify's order.
+    pub roles: Vec<String>,
+    /// Their Spotify page, which `page` opens.
+    pub page: Option<String>,
+}
+
+const CREDITS_SERVICE: &str = "https://spclient.wg.spotify.com/track-credits-view/v0/experimental";
+
+/// The credits of the Spotify song that is this YouTube Music song. None
+/// when Spotify is not signed in, does not have the song, or says nothing.
+pub fn credits_for(http: &ureq::Agent, cookie: &str, item: &Item) -> Option<Vec<Credit>> {
+    if cookie.is_empty() {
+        return None;
+    }
+    let said = |e: String| eprintln!("spotify credits: {e}");
+    let token = crate::spotify_token::web_token(http, cookie).map_err(said).ok()?;
+    let track = find_on_spotify(http, &token, item).map_err(said).ok()??;
+    let credits = fetch_credits(http, &token, &track.id).map_err(said).ok()?;
+    (!credits.is_empty()).then_some(credits)
+}
+
+fn fetch_credits(http: &ureq::Agent, token: &str, track: &str) -> Result<Vec<Credit>, String> {
+    let url = format!("{CREDITS_SERVICE}/{track}/credits");
+    let call = || {
+        as_web_player(http.get(&url), token).call()
+    };
+    let mut response = call();
+    // A connection Spotify closed while idle fails at once; reading goes again.
+    if matches!(response, Err(ureq::Error::Transport(_))) {
+        response = call();
+    }
+    match response {
+        Ok(r) => Ok(credits_of(&r.into_json().map_err(|e| e.to_string())?)),
+        Err(ureq::Error::Status(401, _)) => {
+            crate::spotify_token::forget_token();
+            Err("Spotify signed Tonearm out. Copy a fresh sp_dc cookie in Settings.".into())
+        }
+        Err(ureq::Error::Status(code, _)) => Err(format!("Spotify's credits answered {code}")),
+        Err(e) => Err(format!("Could not reach Spotify: {e}")),
+    }
+}
+
+/// The people in Spotify's credits, each once with all their roles, the
+/// ones Spotify makes most of first (its performers by their weight).
+fn credits_of(root: &Value) -> Vec<Credit> {
+    let mut people: Vec<(f64, String, Credit)> = Vec::new();
+    for group in ["roleCredits", "extendedCredits"] {
+        for role in root.get(group).and_then(Value::as_array).into_iter().flatten() {
+            let title = role.get("roleTitle").and_then(Value::as_str).unwrap_or_default();
+            for artist in role.get("artists").and_then(Value::as_array).into_iter().flatten() {
+                let name = text(artist, "/name");
+                if name.is_empty() {
+                    continue;
+                }
+                let key = artist.get("uri").and_then(Value::as_str).filter(|u| !u.is_empty()).unwrap_or(&name).to_string();
+                let weight = artist.get("weight").and_then(Value::as_f64).unwrap_or(0.0);
+                let subroles: Vec<String> = artist
+                    .get("subroles")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(title_case)
+                    .collect();
+                // "Producers" with no subrole is "Producer".
+                let roles = if subroles.is_empty() { vec![title.strip_suffix('s').unwrap_or(title).to_string()] } else { subroles };
+                let at = match people.iter().position(|(_, k, _)| *k == key) {
+                    Some(at) => at,
+                    None => {
+                        let page = key.starts_with(ARTIST_PAGE).then(|| key.clone());
+                        people.push((weight, key, Credit { name, page, ..Credit::default() }));
+                        people.len() - 1
+                    }
+                };
+                let (best, _, person) = &mut people[at];
+                *best = best.max(weight);
+                for role in roles.into_iter().filter(|r| !r.is_empty()) {
+                    if !person.roles.contains(&role) {
+                        person.roles.push(role);
+                    }
+                }
+            }
+        }
+    }
+    people.sort_by(|a, b| b.0.total_cmp(&a.0));
+    people.into_iter().map(|(_, _, person)| person).collect()
+}
+
+/// "main artist" as "Main Artist".
+fn title_case(words: &str) -> String {
+    words
+        .split_whitespace()
+        .map(|w| w.chars().next().map(|c| c.to_uppercase().chain(w.chars().skip(1)).collect::<String>()).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Which of `tracks` a YouTube Music song is, if one fits well enough:
 /// the same song in another version or upload still counts as the one
 /// already there, so sync does not bring in a second copy.
@@ -742,6 +1138,8 @@ pub fn same_song_in(tracks: &[Track], item: &Item) -> Option<usize> {
         .map(|(n, _)| n)
 }
 
+/// A title's words without its brackets and " - " part, for a second
+/// search: "Uprising (Live)" is "Uprising".
 fn core_title_words(title: &str) -> String {
     let base = title.split(" - ").next().unwrap_or(title);
     let mut out = String::new();
@@ -822,7 +1220,7 @@ fn card(id: &str, title: &str, subtitle: String, thumb: &str) -> Item {
 }
 
 /// Liked Songs, then your playlists, as cards.
-fn cards(lists: &[Playlist]) -> Vec<Item> {
+pub(crate) fn cards(lists: &[Playlist]) -> Vec<Item> {
     let mut cards = vec![card(LIKED, "Liked Songs", "Playlist • Spotify".into(), LIKED_COVER)];
     for list in lists {
         let subtitle = match list.owner.as_str() {
@@ -832,39 +1230,6 @@ fn cards(lists: &[Playlist]) -> Vec<Item> {
         cards.push(card(&format!("{PREFIX}playlist:{}", list.id), &list.name, subtitle, &list.thumb));
     }
     cards
-}
-
-/// Your Spotify playlists whose names have every word searched for, put
-/// first among the All results so `search_results::group` lists them in
-/// Playlists, as YouTube Music lists your own playlists there.
-pub fn add_to_search(page: &mut Page, lists: &[Playlist], query: &str) {
-    let words: Vec<String> = query.split_whitespace().map(plain).filter(|w| !w.is_empty()).collect();
-    if words.is_empty() {
-        return;
-    }
-    let found: Vec<Item> = cards(lists)
-        .into_iter()
-        .filter(|card| {
-            let name = plain(&card.title);
-            words.iter().all(|w| name.contains(w.as_str()))
-        })
-        .map(|mut card| {
-            card.subtitle = "Playlist • Spotify".into();
-            card
-        })
-        .take(6)
-        .collect();
-    if found.is_empty() {
-        return;
-    }
-    let at = page.shelves.iter().position(|s| s.title != crate::search_results::TOP);
-    match at {
-        Some(n) => {
-            let shelf = &mut page.shelves[n];
-            shelf.items.splice(0..0, found);
-        }
-        None => page.shelves.push(Shelf { items: found, ..Shelf::default() }),
-    }
 }
 
 /// The row of your Spotify playlists over Library, with "Show all".
@@ -946,9 +1311,12 @@ pub fn song_item(track: &Track, found: Option<&Item>) -> Item {
         duration: clock(track.duration_ms),
         video_id: found.and_then(|f| f.video_id.clone()),
         artists,
-        album: found
-            .and_then(|f| f.album.as_ref())
-            .map(|(_, id)| (track.album.clone(), id.clone())),
+        // Spotify's album, linked when the match has one: a video, or a song
+        // not found yet, still shows it in the Album column, not the line.
+        album: match (track.album.is_empty(), found.and_then(|f| f.album.as_ref())) {
+            (true, None) => None,
+            (_, matched) => Some((track.album.clone(), matched.map(|(_, id)| id.clone()).unwrap_or_default())),
+        },
         explicit: track.explicit,
         // A Blend's listeners the song is there for, beside it.
         added_by: pictured(track).map(|l| l.image.clone()).collect(),
@@ -987,8 +1355,133 @@ pub fn is_playlist(id: &str) -> bool {
     id == LIKED || id.starts_with(&format!("{PREFIX}playlist:"))
 }
 
-/// A Spotify page by its browse id: your library as a grid, or a
-/// playlist or Liked Songs with its songs. Songs matched before come back
+/// How the browse ids of an artist's and an album's page start: Spotify's
+/// own names for them.
+pub const ARTIST_PAGE: &str = "spotify:artist:";
+pub const ALBUM_PAGE: &str = "spotify:album:";
+
+/// An artist's page: their popular songs, albums and singles, with the songs
+/// for matching. An error for one Spotify has no music by, as many a writer
+/// is only a name there.
+fn artist(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Track>), String> {
+    static ARTISTS: crate::kept::Kept<(Page, Vec<Track>)> = crate::kept::Kept::new(10);
+    let mut problem = String::new();
+    let read = || {
+        let token = crate::spotify_token::web_token(http, cookie)?;
+        artist_of(&query(http, &token, ARTIST, json!({ "uri": id, "locale": "", "preReleaseV2": false }))?)
+    };
+    let found = ARTISTS.get_or(id, || read().map_err(|e| problem = e).ok());
+    let (mut page, tracks) = found.ok_or(problem)?;
+    match_known(&mut page, &tracks);
+    Ok((page, tracks))
+}
+
+fn artist_of(root: &Value) -> Result<(Page, Vec<Track>), String> {
+    let artist = root.pointer("/data/artistUnion").unwrap_or(&Value::Null);
+    let list = |at: &str| artist.pointer(at).and_then(Value::as_array).into_iter().flatten();
+    let name = text(artist, "/profile/name");
+    let tracks: Vec<Track> =
+        list("/discography/topTracks/items").filter_map(|i| track_of(i.get("track")?, &text(i, "/track/uri"))).collect();
+    let releases = |title: &str, at: &str| Shelf {
+        title: title.into(),
+        carousel: true,
+        items: list(at).filter_map(|i| release(i.pointer("/releases/items/0")?)).collect(),
+        ..Shelf::default()
+    };
+    let popular = Shelf { title: "Popular".into(), items: tracks.iter().map(|t| song_item(t, None)).collect(), ..Shelf::default() };
+    let shelves: Vec<Shelf> = [
+        popular,
+        releases("Albums", "/discography/albums/items"),
+        releases("Singles and EPs", "/discography/singles/items"),
+        releases("Appears on", "/relatedContent/appearsOn/items"),
+    ]
+    .into_iter()
+    .filter(|shelf| !shelf.items.is_empty())
+    .collect();
+    if shelves.is_empty() {
+        return Err(if name.is_empty() { "Spotify has no page for them".into() } else { format!("Spotify has no music by {name}") });
+    }
+    let listeners = match artist.pointer("/stats/monthlyListeners").and_then(Value::as_u64) {
+        Some(1) => "1 monthly listener on Spotify".into(),
+        Some(n) => format!("{} monthly listeners on Spotify", crate::lastfm_stats::thousands(n)),
+        None => String::new(),
+    };
+    // Without a photo of them, the cover of their first song.
+    let photo = source(artist.pointer("/visuals/avatarImage/sources"), 640);
+    let cover = || shelves[0].items[0].thumb.clone();
+    let header = Header {
+        kind: PageKind::Artist,
+        label: "Artist".into(),
+        title: name.clone(),
+        meta: listeners,
+        about: html_text(&text(artist, "/profile/biography/text")),
+        thumb: if photo.is_empty() { cover() } else { photo },
+        ..Header::default()
+    };
+    Ok((Page { title: name, shelves, header: Some(header), ..Page::default() }, tracks))
+}
+
+/// An album or single on an artist's page, as a card.
+fn release(data: &Value) -> Option<Item> {
+    let id = data.get("uri").and_then(Value::as_str).filter(|uri| uri.starts_with(ALBUM_PAGE))?;
+    let year = data.pointer("/date/year").and_then(Value::as_u64).map(|year| format!(" • {year}")).unwrap_or_default();
+    let subtitle = format!("{}{year}", release_kind(data));
+    Some(card(id, &text(data, "/name"), subtitle, &source(data.pointer("/coverArt/sources"), 300)))
+}
+
+/// "Album", "Single" or "EP".
+fn release_kind(data: &Value) -> &'static str {
+    match data.get("type").and_then(Value::as_str) {
+        Some("SINGLE") => "Single",
+        Some("EP") => "EP",
+        _ => "Album",
+    }
+}
+
+/// An album with its songs.
+fn album(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Track>), String> {
+    let token = crate::spotify_token::web_token(http, cookie)?;
+    let mut header = Header::default();
+    let mut tracks = Vec::new();
+    paged(
+        http,
+        &token,
+        ALBUM,
+        50,
+        json!({ "uri": id, "locale": "" }),
+        "/data/albumUnion/tracksV2",
+        |root| header = album_header(root),
+        |_, item| tracks.extend(item.get("track").and_then(|t| track_of(t, &text(t, "/uri")))),
+    )?;
+    header.meta = [header.meta, meta(&tracks)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" • ");
+    // Its songs name neither the album nor its cover.
+    for track in &mut tracks {
+        track.album = header.title.clone();
+        track.thumb = header.thumb.clone();
+    }
+    let items = tracks.iter().map(|t| song_item(t, known(t).flatten().as_ref())).collect();
+    let shelves = vec![Shelf { items, ..Shelf::default() }];
+    Ok((Page { title: header.title.clone(), shelves, header: Some(header), ..Page::default() }, tracks))
+}
+
+fn album_header(root: &Value) -> Header {
+    let album = root.pointer("/data/albumUnion").unwrap_or(&Value::Null);
+    let artists = album.pointer("/artists/items").and_then(Value::as_array).cloned().unwrap_or_default();
+    Header {
+        kind: if release_kind(album) == "Album" { PageKind::Album } else { PageKind::Single },
+        label: release_kind(album).into(),
+        title: text(album, "/name"),
+        byline: artists.iter().map(|a| text(a, "/profile/name")).collect::<Vec<_>>().join(", "),
+        byline_browse_id: artists.first().map(|a| text(a, "/uri")).filter(|uri| uri.starts_with(ARTIST_PAGE)),
+        // The year.
+        meta: text(album, "/date/isoString").chars().take(4).collect(),
+        thumb: source(album.pointer("/coverArt/sources"), 640),
+        ..Header::default()
+    }
+}
+
+/// A Spotify page by its browse id: your library as a grid, an artist, or
+/// an album, a playlist or Liked Songs with its songs. Songs matched before come back
 /// ready to play; the tracks go back too, for matching the rest.
 pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Track>), String> {
     if cookie.is_empty() {
@@ -1007,9 +1500,27 @@ pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Tra
         };
         return Ok((page, Vec::new()));
     }
+    if id.starts_with(ARTIST_PAGE) {
+        return artist(http, cookie, id);
+    }
+    if id.starts_with(ALBUM_PAGE) {
+        return album(http, cookie, id);
+    }
     let (list, tracks) = load(http, cookie, id)?;
-    let items: Vec<Item> = tracks.iter().map(|t| song_item(t, known(t).flatten().as_ref())).collect();
+    // Your own playlist takes the same edits as one on YouTube Music, which
+    // `Client` passes on here: each song's place is its Spotify uid.
+    let own = list.own && id != LIKED;
+    let items: Vec<Item> = tracks
+        .iter()
+        .map(|t| {
+            let mut item = song_item(t, known(t).flatten().as_ref());
+            item.set_video_id = (own && !t.uid.is_empty()).then(|| t.uid.clone());
+            item
+        })
+        .collect();
     let header = Header {
+        playlist_id: own.then(|| id.to_string()),
+        editable: own,
         kind: PageKind::Playlist,
         label: "Spotify playlist".into(),
         title: list.name.clone(),
@@ -1031,6 +1542,20 @@ pub fn page(http: &ureq::Agent, cookie: &str, id: &str) -> Result<(Page, Vec<Tra
         ..Page::default()
     };
     Ok((page, tracks))
+}
+
+/// Puts the matches known by now on a playlist's page made before them.
+pub fn match_known(page: &mut Page, tracks: &[Track]) {
+    let Some(shelf) = page.shelves.first_mut() else { return };
+    for (item, track) in shelf.items.iter_mut().zip(tracks) {
+        if item.video_id.is_none() {
+            if let Some(Some(found)) = known(track) {
+                let place = item.set_video_id.take();
+                *item = song_item(track, Some(&found));
+                item.set_video_id = place;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- matching
@@ -1087,7 +1612,16 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
     with_matches(|map| {
         let entry = map.get(&track.id)?;
         if let Some(item) = entry.get("item") {
-            return Some(Some(Item::from_json(item)));
+            let item = Item::from_json(item);
+            // A match kept from before it was looked for properly: a video,
+            // or a song of another length or name, is searched for once
+            // more, and what that finds is kept.
+            let video = item.subtitle.split(" • ").any(|part| part.trim().ends_with("views"));
+            let stale = entry.get("v").and_then(Value::as_u64) != Some(MATCHING_VERSION);
+            if stale && (video || score(track, &item).is_none_or(|s| s < ENOUGH)) {
+                return None;
+            }
+            return Some(Some(item));
         }
         // A miss from an older way of looking is looked for again: the
         // search may find it now.
@@ -1101,12 +1635,18 @@ pub fn known(track: &Track) -> Option<Option<Item>> {
 
 /// Raised when matching learns to find songs it missed before, so those
 /// misses are retried. 2: videos by the artist count. 3: YouTube's own
-/// search, for songs too new for YouTube Music's.
-const MATCHING_VERSION: u64 = 3;
+/// search, for songs too new for YouTube Music's. 4: an empty answer is a
+/// failed search, so misses it made are looked for again. 5: the same for
+/// misses made while that was being corrected, now logged with their reason.
+/// 6: a video must run the song's length (within a few seconds), so earlier
+/// video matches are checked again. 7: the Songs tab's own search, which
+/// leads with the artist's song, is tried before videos, so misses go again.
+/// 8: the artist's own video may differ from Spotify's length by a few seconds.
+const MATCHING_VERSION: u64 = 8;
 
 fn remember(track: &Track, found: Option<&Item>) {
     let entry = match found {
-        Some(item) => json!({ "item": item.to_json() }),
+        Some(item) => json!({ "item": item.to_json(), "v": MATCHING_VERSION }),
         None => json!({ "none": unix_now(), "v": MATCHING_VERSION }),
     };
     with_matches(|map| {
@@ -1189,6 +1729,12 @@ fn versions(title: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// A search result's length: its own, which a video keeps apart from its
+/// subtitle, or else the subtitle's "Artist • Album • 3:04".
+fn seconds_of(candidate: &Item) -> Option<f32> {
+    Some(candidate.duration_secs()).filter(|s| *s > 0.0).or_else(|| seconds_in(&candidate.subtitle))
+}
+
 /// A search result's length, from its subtitle: "Artist • Album • 3:04".
 fn seconds_in(subtitle: &str) -> Option<f32> {
     subtitle.split(" • ").find_map(|part| {
@@ -1227,7 +1773,7 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
     // Someone else's song of the same name and length is a cover, never
     // the song, so a different artist weighs more than any length can.
     score += if same_artist { 2.0 } else { -3.0 };
-    if let Some(length) = seconds_in(&candidate.subtitle).filter(|_| track.duration_ms > 0) {
+    if let Some(length) = seconds_of(candidate).filter(|_| track.duration_ms > 0) {
         let off = (length - track.duration_secs()).abs();
         score += if off <= 2.5 {
             2.0
@@ -1256,9 +1802,30 @@ fn score(track: &Track, candidate: &Item) -> Option<f32> {
     Some(score)
 }
 
+/// The song of yours that is surely this one: the same title, artist and
+/// length, and no other version. A song before a video of it.
+fn yours(track: &Track, songs: &crate::your_songs::Songs) -> Option<Item> {
+    let credit = track.artists.join(", ");
+    let same: Vec<&Item> = songs
+        .called(&track.title, &credit)
+        .iter()
+        .filter(|item| {
+            crate::song_version::same_artist(&crate::history::artist_of(item), &credit)
+                && seconds_of(item).is_some_and(|s| crate::song_version::same_length(s, track.duration_secs()))
+                && versions(&item.title) == versions(&track.title)
+                && item.explicit == track.explicit
+        })
+        .collect();
+    same.iter().find(|item| !crate::innertube::is_video(item)).or(same.first()).map(|item| (*item).clone())
+}
+
 /// Good enough to play: the title and artist agree, or the title and the
 /// length do.
 const ENOUGH: f32 = 3.5;
+
+/// How far, in seconds, the artist's own video upload may run from Spotify's
+/// length: the same song in another edit.
+const OWN_UPLOAD_SLACK: f32 = 12.0;
 
 /// A search result's plays, from its subtitle: "… • 1.9M plays", or a
 /// video's "… • 182K views".
@@ -1299,31 +1866,90 @@ fn video_title(title: &str, artists: &[String]) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     Songs,
+    /// The search page's Songs tab as the app shows it, which leads with
+    /// the searched artist's own song: a few requests, so only tried when
+    /// the plain Songs search found nothing good.
+    SongsTab,
     Videos,
     /// YouTube's own search, for a song too new for YouTube Music's.
     YouTube,
 }
 
+/// A search's results, tried a second time after a pause when the first
+/// fails or comes back empty. Err once both have, with what went wrong
+/// logged.
+fn searched<E: std::fmt::Display>(
+    what: &str,
+    query: &str,
+    empty_is_an_answer: bool,
+    run: impl Fn() -> Result<Vec<Item>, E>,
+) -> Result<Vec<Item>, ()> {
+    for attempt in 0..2 {
+        match run() {
+            Ok(items) if !items.is_empty() || empty_is_an_answer => return Ok(items),
+            Ok(_) => eprintln!("spotify search ({what}) answered nothing for {query:?}"),
+            Err(error) => eprintln!("spotify search ({what}) failed for {query:?}: {error}"),
+        }
+        if attempt == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    }
+    Err(())
+}
+
 /// The best result for the song with its score. Between results that fit
 /// as well, the one played most wins: the original over a re-upload. An
 /// error when the search itself did not go through.
-fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Result<Option<(f32, Item)>, ()> {
+fn best_of(
+    client: &Client,
+    track: &Track,
+    query: &str,
+    source: Source,
+    trail: &mut Vec<String>,
+) -> Result<Option<(f32, Item)>, ()> {
+    // A search that fails, or answers with nothing at all, was blocked or
+    // throttled, not "not on YouTube Music": a real miss still lists other
+    // songs. It is tried once more after a pause before it counts as failed.
     let items: Vec<Item> = match source {
-        Source::YouTube => crate::youtube_songs::search(client, query).map_err(|_| ())?,
+        // YouTube's own search has nothing for many a song: that is its answer.
+        Source::YouTube => searched("YouTube", query, true, || crate::youtube_songs::search(client, query))?,
+        Source::SongsTab => searched("songs tab", query, false, || {
+            crate::youtube_songs::search_in(client, query, 1).map(|page| page.shelves.into_iter().flat_map(|s| s.items).collect())
+        })?,
         _ => {
             let tab = if source == Source::Videos { 2 } else { 1 };
-            let page = client.search_in(query, tab).map_err(|_| ())?;
-            page.shelves.into_iter().flat_map(|s| s.items).collect()
+            searched(if tab == 1 { "songs" } else { "videos" }, query, false, || {
+                client.search_in(query, tab).map(|page| page.shelves.into_iter().flat_map(|s| s.items).collect())
+            })?
         }
     };
+    // What the search offered first, for the log when nothing fits.
+    for i in items.iter().take(8) {
+        let credit: Vec<&str> = i.artists.iter().map(|(n, _)| n.as_str()).collect();
+        trail.push(format!(
+            "[{}] {:?} credit {credit:?} sub {:?} len {:?} score {:?}",
+            query, i.title, i.subtitle, seconds_of(i), score(track, i)
+        ));
+    }
     let rank = |(s, i): &(f32, Item)| *s as f64 + 0.1 * (1.0 + plays_in(&i.subtitle)).log10();
     Ok(items
         .into_iter()
         .filter(|i| i.video_id.is_some())
         .filter_map(|i| {
             let judged = match source {
-                Source::Songs | Source::YouTube => score(track, &i)?,
-                Source::Videos => {
+                Source::Songs | Source::SongsTab => score(track, &i)?,
+                // A video's sound only stands in for the song when it is the
+                // same recording: the length alone says an intro or a scene
+                // of its own is not.
+                Source::Videos | Source::YouTube => {
+                    // YouTube's clock drops the fraction of a second: so does this.
+                    let (want, have) = (track.duration_secs().floor(), seconds_of(&i).unwrap_or(0.0));
+                    // The artist's own upload can be another edit of the song:
+                    // a wider gap passes for it, never for anyone else's.
+                    let own = i.artists.iter().any(|(n, _)| track.artists.iter().any(|a| plain(a) == plain(n)));
+                    if !crate::song_version::same_length(want, have) && !(own && have > 0.0 && (want - have).abs() <= OWN_UPLOAD_SLACK) {
+                        return None;
+                    }
                     let as_song = Item {
                         title: video_title(&i.title, &track.artists),
                         ..i.clone()
@@ -1336,40 +1962,63 @@ fn best_of(client: &Client, track: &Track, query: &str, source: Source) -> Resul
         .max_by(|a, b| rank(a).total_cmp(&rank(b))))
 }
 
-/// The YouTube Music song that is this Spotify song, searched for by its
-/// title and artist, then by its bare title and all its artists if that
+/// The YouTube Music song that is this Spotify song: the one in your library
+/// when it is there, else searched for by its title and artist, then by its bare title and all its artists if that
 /// finds nothing good. Last of all, a video: some songs are only on
 /// YouTube as the artist's own upload, "Artist - Song (Official Audio)".
 /// The row keeps Spotify's names and cover either way; only the sound
 /// comes from the video. Remembered either way, unless a search failed and
 /// nothing was found: then `known` still says it has not been looked for.
 pub fn find(client: &Client, track: &Track) -> Option<Item> {
+    if let Some(item) = crate::your_songs::kept(client).and_then(|songs| yours(track, &songs)) {
+        remember(track, Some(&item));
+        return Some(item);
+    }
     let artist = track.artists.first().map(String::as_str).unwrap_or("");
     let bare = track.title.split(" - ").next().unwrap_or(&track.title);
     let tries = [
         (format!("{} {artist}", track.title), Source::Songs),
         (format!("{bare} {}", track.artists.join(" ")), Source::Songs),
+        (format!("{bare} {artist}"), Source::SongsTab),
         (format!("{bare} {artist}"), Source::Videos),
         // A song out today plays on YouTube Music before its search knows
         // it; YouTube's search has the artist's upload of it already.
         (format!("{bare} {artist}"), Source::YouTube),
     ];
     let mut best: Option<(f32, Item)> = None;
+    let mut best_is_song = false;
     let mut failed = false;
+    let mut trail = Vec::new();
     for (query, source) in tries {
         if best.as_ref().is_some_and(|(s, _)| *s >= ENOUGH) {
             break;
         }
-        let found = best_of(client, track, &query, source).unwrap_or_else(|()| {
+        let found = best_of(client, track, &query, source, &mut trail).unwrap_or_else(|()| {
             failed = true;
             None
         });
         if found.as_ref().map(|f| f.0) > best.as_ref().map(|b| b.0) {
             best = found;
+            best_is_song = matches!(source, Source::Songs | Source::SongsTab);
         }
     }
+    if best.as_ref().is_none_or(|(s, _)| *s < ENOUGH) {
+        let near = best.as_ref().map_or("nothing".to_string(), |(s, i)| {
+            let credit: Vec<&str> = i.artists.iter().map(|(n, _)| n.as_str()).collect();
+            format!("{} ({s:.1}) credit {credit:?} subtitle {:?} length {:?}", i.title, i.subtitle, seconds_of(i))
+        });
+        eprintln!(
+            "spotify match: none for {} - {:?} {}s: best {near}, a search failed: {failed}; offered: {}",
+            track.title,
+            track.artists,
+            track.duration_secs(),
+            trail.join(" || ")
+        );
+    }
     let found = best.filter(|(s, _)| *s >= ENOUGH).map(|(_, item)| item);
-    if found.is_some() || !failed {
+    // After a failed search, a video found in its place plays now but is not
+    // kept: the song itself, and its likes, are looked for again next time.
+    if !failed || (found.is_some() && best_is_song) {
         remember(track, found.as_ref());
     }
     found
@@ -1562,6 +2211,232 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_artist_page_has_their_songs_and_releases_and_none_is_an_error() {
+        let release = |id: &str, kind: &str| json!({ "releases": { "items": [{
+            "uri": format!("spotify:album:{id}"), "name": id, "type": kind, "date": { "year": 2020 }
+        }] } });
+        let root = json!({ "data": { "artistUnion": {
+            "profile": { "name": "Elliott Kozel" },
+            "stats": { "monthlyListeners": 12345 },
+            "discography": {
+                "topTracks": { "items": [{ "track": { "uri": "spotify:track:t1", "name": "Song", "artists": { "items": [{ "profile": { "name": "Elliott Kozel" } }] }, "duration": { "totalMilliseconds": 60000 } } }] },
+                "albums": { "items": [release("a1", "ALBUM")] },
+                "singles": { "items": [release("s1", "EP")] },
+            },
+        } } });
+        let (page, tracks) = artist_of(&root).unwrap();
+        assert_eq!(page.shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Popular", "Albums", "Singles and EPs"]);
+        assert_eq!((tracks.len(), tracks[0].id.as_str()), (1, "t1"));
+        let single = &page.shelves[2].items[0];
+        assert_eq!((single.browse_id.as_deref(), single.subtitle.as_str()), (Some("spotify:album:s1"), "EP • 2020"));
+        assert_eq!(page.header.unwrap().meta, "12,345 monthly listeners on Spotify");
+
+        let nobody = json!({ "data": { "artistUnion": { "profile": { "name": "Stint" } } } });
+        assert_eq!(artist_of(&nobody).unwrap_err(), "Spotify has no music by Stint");
+    }
+
+    /// Reads an artist's page and their first album from Spotify, signed in
+    /// as this device is: `SPOTIFY_ARTIST=<id> cargo test -p tonearm-core
+    /// --lib live_artist_page -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_artist_page() {
+        let (http, cookie) = session().expect("Spotify connected");
+        let id = std::env::var("SPOTIFY_ARTIST").expect("SPOTIFY_ARTIST is an artist's id");
+        let show = |id: &str| {
+            let (page, tracks) = page(&http, &cookie, id).unwrap();
+            let header = page.header.unwrap();
+            println!("{} | {} | {} | {}, {} songs", header.label, header.title, header.byline, header.meta, tracks.len());
+            for shelf in &page.shelves {
+                println!("  {} ({})", shelf.title, shelf.items.len());
+                shelf.items.iter().take(3).for_each(|i| println!("    {} | {} | {}", i.title, i.subtitle, i.duration));
+            }
+            page.shelves.iter().flat_map(|s| &s.items).find_map(|i| i.browse_id.clone())
+        };
+        if let Some(album) = show(&format!("{ARTIST_PAGE}{id}")) {
+            show(&album);
+        }
+    }
+
+    #[test]
+    fn a_video_is_measured_by_its_own_length_not_its_subtitle() {
+        let video = |duration: &str| Item {
+            title: "Streets".into(),
+            subtitle: "Doja Cat • 400M views".into(),
+            duration: duration.into(),
+            ..Item::default()
+        };
+        // The subtitle of a video has no length; its own field does.
+        assert_eq!(seconds_of(&video("3:46")), Some(226.0));
+        assert_eq!(seconds_of(&video("")), None);
+        // From a song row the subtitle still says it.
+        let song = Item { subtitle: "Doja Cat • Hot Pink • 3:46".into(), ..Item::default() };
+        assert_eq!(seconds_of(&song), Some(226.0));
+        // The same recording or not, as a few seconds or a music video's 20.
+        assert!(crate::song_version::same_length(226.0, 227.5));
+        assert!(!crate::song_version::same_length(226.0, 246.0));
+        assert!(!crate::song_version::same_length(226.0, 0.0));
+    }
+
+    #[test]
+    fn a_video_match_from_before_is_looked_for_again_once() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            title: "Song".into(),
+            artists: vec!["Artist".into()],
+            ..Track::default()
+        };
+        let item = |subtitle: &str| Item { title: "Song".into(), subtitle: subtitle.into(), video_id: Some("v".into()), ..Item::default() };
+        // A video kept by the old way (no version), a song, and a video
+        // kept by this one.
+        with_matches(|map| {
+            map.insert("old-video".into(), json!({ "item": item("Artist • 162M views").to_json() }));
+            map.insert("old-song".into(), json!({ "item": item("Artist • Album • 592M plays").to_json() }));
+            map.insert("new-video".into(), json!({ "item": item("Artist • 162M views").to_json(), "v": MATCHING_VERSION }));
+        });
+        assert!(known(&track("old-video")).is_none());
+        assert!(known(&track("old-song")).is_some());
+        assert!(known(&track("new-video")).is_some());
+
+        // An old song match of another length (a cover, a live cut) is
+        // looked for again; one of the right length stays.
+        let long = Track { id: "old-long".into(), duration_ms: 396_000, ..track("old-long") };
+        let timed = |duration: &str| Item { duration: duration.into(), ..item("Artist • Album • 592M plays") };
+        with_matches(|map| {
+            map.insert("old-long".into(), json!({ "item": timed("5:18").to_json() }));
+            map.insert("old-fits".into(), json!({ "item": timed("6:36").to_json() }));
+        });
+        assert!(known(&long).is_none());
+        assert!(known(&Track { id: "old-fits".into(), ..long }).is_some());
+    }
+
+    #[test]
+    fn your_own_version_of_a_song_wins_only_when_it_is_the_same_song() {
+        let song = |id: &str, title: &str, artist: &str, duration: &str| Item {
+            title: title.into(),
+            subtitle: format!("{artist} • Album"),
+            artists: vec![(artist.into(), None)],
+            duration: duration.into(),
+            video_id: Some(id.into()),
+            ..Item::default()
+        };
+        let track = |title: &str, seconds: u64| Track {
+            title: title.into(),
+            artists: vec!["Wisp".into(), "Another".into()],
+            duration_ms: seconds * 1000,
+            ..Track::default()
+        };
+        let found = |songs: &[Item], track: &Track| {
+            yours(track, &crate::your_songs::Songs::of(0, songs.to_vec())).and_then(|i| i.video_id)
+        };
+        let guide = track("Guide Light", 200);
+        assert_eq!(found(&[song("mine", "Guide Light", "Wisp", "3:21")], &guide).as_deref(), Some("mine"));
+        assert_eq!(found(&[song("mine", "Guide Light (feat. Another)", "Wisp", "3:21")], &guide).as_deref(), Some("mine"));
+        for other in [
+            song("live", "Guide Light (Live)", "Wisp", "3:20"),
+            song("live-video", "Guide Light (Official Live Video)", "Wisp", "3:20"),
+            song("slowed", "Guide Light (Slowed)", "Wisp", "3:20"),
+            song("long", "Guide Light", "Wisp", "3:50"),
+            song("no-length", "Guide Light", "Wisp", ""),
+            song("cover", "Guide Light", "Somebody", "3:20"),
+            Item { explicit: true, ..song("explicit", "Guide Light", "Wisp", "3:20") },
+        ] {
+            assert_eq!(found(&[other], &guide), None);
+        }
+        // The live one you have is the live one asked for.
+        let live = track("Guide Light - Live", 200);
+        assert_eq!(found(&[song("studio", "Guide Light", "Wisp", "3:20")], &live), None);
+        let video = Item { subtitle: "Wisp • 2M views".into(), ..song("video", "Guide Light (Official Video)", "Wisp", "3:20") };
+        assert_eq!(found(&[video.clone(), song("mine", "Guide Light", "Wisp", "3:20")], &guide).as_deref(), Some("mine"));
+        assert_eq!(found(&[video], &guide).as_deref(), Some("video"));
+    }
+
+    #[test]
+    fn a_song_is_found_in_a_playlist_by_its_id_then_by_what_it_is() {
+        let track = |id: &str, uid: &str, title: &str| Track {
+            id: id.into(),
+            uid: uid.into(),
+            title: title.into(),
+            artists: vec!["Foo Fighters".into()],
+            album: "The Colour and the Shape".into(),
+            duration_ms: 250_000,
+            ..Track::default()
+        };
+        let tracks = [track("a", "1", "Everlong"), track("b", "2", "Monkey Wrench"), track("a", "3", "Everlong")];
+        let song = as_result(&tracks[0]);
+        // Every copy of it, and nothing else.
+        let places = |tracks: &[Track], id: &str| copies_of(tracks, &song, Some(id)).iter().map(|t| t.uid.clone()).collect::<Vec<_>>();
+        assert_eq!(places(&tracks, "a"), ["1", "3"]);
+        // Under another id there, it is still the same song.
+        assert_eq!(places(&tracks[..2], "other"), ["1"]);
+        assert!(places(&tracks[1..2], "a").is_empty());
+    }
+
+    /// Changes a real playlist and puts it back: renames it, adds a song,
+    /// moves it to the top, takes it out, then restores the name,
+    /// description and order, whatever failed on the way. Writes to the
+    /// signed in Spotify account, so only by hand:
+    /// `SPOTIFY_EDIT_TEST=<playlist id> cargo test -p tonearm-core --lib
+    /// live_playlist_edits -- --ignored --nocapture`. `SPOTIFY_EDIT_NAME`
+    /// gives the name to restore when an earlier run left it renamed.
+    #[test]
+    #[ignore]
+    fn live_playlist_edits() {
+        let id = std::env::var("SPOTIFY_EDIT_TEST").expect("SPOTIFY_EDIT_TEST names the playlist");
+        let browse = format!("{PREFIX}playlist:{id}");
+        let (http, cookie) = session().expect("Spotify connected");
+        let read = || self::playlist(&http, &cookie, &id);
+        let (before, songs) = read().expect("playlist reads");
+        assert!(before.own, "only a playlist of your own");
+        let name = std::env::var("SPOTIFY_EDIT_NAME").unwrap_or(before.name.clone());
+        let about = if before.about == "checking edits" { String::new() } else { before.about.clone() };
+        let order: Vec<String> = songs.iter().map(|t| t.uid.clone()).collect();
+        println!("before: {:?} {:?}, {} songs", before.name, before.about, songs.len());
+        let mut added = None;
+        let mut run = || -> Result<(), String> {
+            edit_details(&browse, Some("tonearm edit test"), Some("checking edits"))?;
+            let (renamed, _) = read()?;
+            println!("renamed: {:?} {:?}", renamed.name, renamed.about);
+            assert_eq!((renamed.name.as_str(), renamed.about.as_str()), ("tonearm edit test", "checking edits"));
+
+            // A YouTube Music song as it would come, made from Spotify's own.
+            let token = crate::spotify_token::web_token(&http, &cookie)?;
+            let found = search_tracks(&http, &token, "Guide Light Wisp", 5)?;
+            let mut song = as_result(found.first().ok_or("no Guide Light on Spotify")?);
+            song.video_id = Some("tonearm-edit-test".into());
+            let uid = add_song(&browse, &song)?.ok_or("not added")?;
+            added = Some(uid.clone());
+            let (_, songs) = read()?;
+            println!("added: {:?} at {uid}", songs.last().map(|t| &t.title));
+            assert_eq!(songs.last().map(|t| t.uid.as_str()), Some(uid.as_str()));
+            assert_eq!(add_song(&browse, &song)?, None, "not added twice");
+
+            let now: Vec<String> = songs.iter().map(|t| t.uid.clone()).collect();
+            let mut top = vec![uid.clone()];
+            top.extend(now.iter().filter(|u| **u != uid).cloned());
+            println!("moves: {}", reorder(&browse, &now, &top)?);
+            let (_, songs) = read()?;
+            println!("moved: first {:?}", songs.first().map(|t| &t.title));
+            assert_eq!(songs.first().map(|t| t.uid.as_str()), Some(uid.as_str()));
+            Ok(())
+        };
+        let result = run();
+        // Back as it was, whatever happened.
+        if let Some(uid) = &added {
+            remove_song(&browse, uid).expect("remove");
+        }
+        let (_, songs) = read().expect("playlist reads");
+        let left: Vec<String> = songs.iter().map(|t| t.uid.clone()).collect();
+        reorder(&browse, &left, &order).expect("order back");
+        edit_details(&browse, Some(&name), Some(&about)).expect("name back");
+        let (after, songs) = read().expect("playlist reads");
+        println!("after: {:?} {:?}, {} songs", after.name, after.about, songs.len());
+        assert_eq!((after.name.as_str(), after.about.as_str()), (name.as_str(), about.as_str()));
+        assert_eq!(songs.iter().map(|t| t.uid.clone()).collect::<Vec<_>>(), order);
+        result.expect("edits");
+    }
+
+    #[test]
     fn a_blend_says_who_each_song_is_for() {
         let users = r#"{"attributed_users":[{"username":"a","display_name":"Eli","image_url":"https://i.scdn.co/image/eli","description":"Listened to this song"},{"username":"b","display_name":"seidey!","image_url":"https://i.scdn.co/image/seidey","description":"Listened to this artist"}]}"#;
         let entry = json!({ "attributes": [
@@ -1593,7 +2468,7 @@ mod tests {
             ],
             ..Page::default()
         };
-        add_to_search(&mut page, &lists, "wisp BEABADOOBEE");
+        crate::library_search::add_to_search(&mut page, &cards(&lists), "wisp BEABADOOBEE");
         assert_eq!(page.shelves[0].items.len(), 1);
         let found = &page.shelves[1].items[0];
         assert_eq!(found.title, "Beabadoobee + Wisp setlist");
@@ -1717,5 +2592,30 @@ mod tests {
         assert_eq!(seconds_in("Muse • The Resistance • 5:05 • 300M plays"), Some(305.0));
         assert_eq!(seconds_in("Muse • 1:02:03"), Some(3723.0));
         assert_eq!(seconds_in("Muse • The Resistance"), None);
+    }
+
+    #[test]
+    fn credits_list_each_person_once_with_every_role_heaviest_first() {
+        let root = json!({
+            "roleCredits": [
+                { "roleTitle": "Performers", "artists": [
+                    { "uri": "a", "name": "AFROJACK", "subroles": ["main artist"], "weight": 11.0 },
+                    { "uri": "b", "name": "Nayer", "subroles": ["featured artist"], "weight": 9.0 },
+                    { "uri": "c", "name": "Pitbull", "subroles": ["main artist"], "weight": 12.0 } ] },
+                { "roleTitle": "Writers", "artists": [
+                    { "uri": "d", "name": "Armando C. Perez", "subroles": ["composer", "lyricist"], "weight": 8.0 } ] },
+                { "roleTitle": "Producers", "artists": [
+                    { "uri": "a", "name": "AFROJACK", "subroles": ["producer"], "weight": 5.0 },
+                    { "uri": "e", "name": "Someone", "subroles": [], "weight": 4.0 } ] },
+            ],
+            "extendedCredits": [],
+        });
+        let credits = credits_of(&root);
+        let names: Vec<&str> = credits.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Pitbull", "AFROJACK", "Nayer", "Armando C. Perez", "Someone"]);
+        assert_eq!(credits[1].roles, ["Main Artist", "Producer"]);
+        assert_eq!(credits[3].roles, ["Composer", "Lyricist"]);
+        // No subrole: the group's name, one of them.
+        assert_eq!(credits[4].roles, ["Producer"]);
     }
 }

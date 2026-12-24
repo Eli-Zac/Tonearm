@@ -1,0 +1,242 @@
+// Made from assets/icons/icons.json by crates/tonearm-ui/build.rs:
+// change that file, not this one.
+
+// What an icon is for, which sets how big it is drawn.
+export enum IconRole {
+    // a glyph in a line of text: the pin, download and sort marks; ink 12
+    mark,
+    // chips, column headers, menu rows on Windows, a field's glyph, a row's chevron; ink 14.6
+    small,
+    // a button beside or under bigger ones: Now playing's row under the controls (lyrics, sleep timer, device, queue); ink 17 on Android, as Spotify's
+    secondary,
+    // buttons: the player's, a row's, a sheet's or dialog's, play in a disc; ink 16 on Windows, 21 on Android
+    control,
+    // navigation: the phone's tab bar and a page's actions there, the top bar's and the side menu on Windows, search, like beside Now playing's title on Windows; ink 21
+    nav,
+    // a page's own actions, the row beside its play disc: shuffle, Mix, save, download, more; ink 28 on Windows as Spotify's desktop app, the phone's as nav
+    page,
+    // Now playing's skip and mode buttons: as big as the phone's screen allows, the player bar's size on Windows; ink 24 on Android
+    transport,
+    // Now playing's play and pause, bare and bigger than the buttons beside it on the phone; the player bar's on Windows
+    play,
+}
+
+// Each role's size: the icon font's size, which Phosphor inks about 81% of.
+export global IconSize {
+    out property <length> mark: 15px;
+    out property <length> small: 18px;
+    out property <length> secondary: 20px;
+    out property <length> control: 20px;
+    out property <length> nav: 26px;
+    out property <length> page: 35px;
+    out property <length> transport: 20px;
+    out property <length> play: 20px;
+    public pure function of(role: IconRole) -> length {
+        role == IconRole.mark ? self.mark
+            : role == IconRole.small ? self.small
+            : role == IconRole.secondary ? self.secondary
+            : role == IconRole.control ? self.control
+            : role == IconRole.nav ? self.nav
+            : role == IconRole.page ? self.page
+            : role == IconRole.transport ? self.transport
+            : role == IconRole.play ? self.play : 0px
+    }
+}
+
+// Where the fonts draw, as parts of their size: IconBeside places an icon from these.
+export global FontMetrics {
+    out property <float> text-line: 1.2;
+    out property <float> text-ascent: 0.95;
+    out property <float> text-cap-middle: 0.35;
+    out property <float> icon-ascent: 0.9375;
+    out property <float> icon-middle: 0.4375;
+}
+
+// Both apps' base colours: Theme reads these.
+export global Palette {
+    out property <color> bg: #08080a;
+    out property <color> text: #f5f5f7;
+    out property <color> dim: #9c9ca6;
+    out property <color> faint: #ffffff59;
+    out property <color> accent: #ff4f6d;
+    out property <color> white: #ffffff;
+    out property <color> good: #12a150;
+    out property <color> bad: #d93036;
+    out property <color> mix: #7c4dff;
+}
+
+// What an icon is showing, which sets its colour.
+export enum IconTone {
+    // a button or mark at rest; on Windows it lights to strong under the mouse
+    idle,
+    // the main action, the page or tab you are on, an icon beside white words
+    strong,
+    // a mode or panel that is on, a song saved, a device playing
+    on,
+    // not available right now, or a column not sorted by
+    off,
+    // on a cover, picture or video
+    art,
+    // on an accent or light fill: the play disc, a chosen chip, a toast
+    dark,
+    // a toast's mark for something done, such as a like
+    good,
+    // a toast's mark for something that failed
+    bad,
+    // a toast's mark for mix mode
+    mix,
+}
+
+// Each tone's colour.
+export global IconColor {
+    out property <color> idle: Palette.dim;
+    out property <color> strong: Palette.text;
+    out property <color> on: Palette.accent;
+    out property <color> off: Palette.faint;
+    out property <color> art: Palette.white;
+    out property <color> dark: Palette.bg;
+    out property <color> good: Palette.good;
+    out property <color> bad: Palette.bad;
+    out property <color> mix: Palette.mix;
+    public pure function of(tone: IconTone) -> color {
+        tone == IconTone.idle ? self.idle
+            : tone == IconTone.strong ? self.strong
+            : tone == IconTone.on ? self.on
+            : tone == IconTone.off ? self.off
+            : tone == IconTone.art ? self.art
+            : tone == IconTone.dark ? self.dark
+            : tone == IconTone.good ? self.good
+            : tone == IconTone.bad ? self.bad
+            : tone == IconTone.mix ? self.mix : transparent
+    }
+}
+
+// The icon font's glyphs, drawn by `Icon`.
+export global Icons {
+    // fill moved left a little, so the triangle looks centred in a disc
+    out property <string> play: "\u{e3d0}";
+    out property <string> pause: "\u{e39e}";
+    out property <string> prev: "\u{e5a4}";
+    out property <string> next: "\u{e5a6}";
+    // two triangles each way, the transport's skip buttons; moved to look centred
+    out property <string> rewind: "\u{e6a8}";
+    out property <string> fast-forward: "\u{e6a6}";
+    out property <string> shuffle: "\u{e422}";
+    out property <string> repeat: "\u{e3f6}";
+    out property <string> repeat-one: "\u{e3f8}";
+    out property <string> heart: "\u{e2a8}";
+    // pins to Quick access
+    out property <string> pin: "\u{e3e2}";
+    // navigation has both weights, so the page open shows fill
+    out property <string> home: "\u{e2c2}";
+    out property <string> explore: "\u{e1c8}";
+    out property <string> library: "\u{e758}";
+    out property <string> download: "\u{e028}";
+    out property <string> settings: "\u{e270}";
+    // pencil-simple
+    out property <string> edit: "\u{e3b4}";
+    out property <string> search: "\u{e30c}";
+    out property <string> back: "\u{e058}";
+    // a thin chevron: a page's back button. Phosphor inks the chevrons at 69% of the size, against 81% for most icons, so they are grown to read as big as the icons beside them
+    out property <string> left: "\u{e138}";
+    out property <string> right: "\u{e13a}";
+    out property <string> down: "\u{e136}";
+    out property <string> arrow-up: "\u{e08e}";
+    out property <string> arrow-down: "\u{e03e}";
+    out property <string> queue: "\u{e6ac}";
+    out property <string> lyrics: "\u{e75c}";
+    // three dots joined: Share in the transition editor; Phosphor inks it at 88% of the size, against 81% for the undo and redo beside it, so it is shrunk to read as big as them
+    out property <string> share-network: "\u{e408}";
+    // Undo in the transition editor
+    out property <string> arrow-u-up-left: "\u{e08a}";
+    // Redo in the transition editor
+    out property <string> arrow-u-up-right: "\u{e08c}";
+    out property <string> now-playing: "\u{e64c}";
+    out property <string> expand: "\u{e0a6}";
+    out property <string> collapse: "\u{e09e}";
+    out property <string> speaker-high: "\u{e44a}";
+    out property <string> speaker-low: "\u{e44c}";
+    out property <string> muted: "\u{e45c}";
+    out property <string> play-next: "\u{ea1e}";
+    out property <string> add-queue: "\u{e2f8}";
+    out property <string> artist: "\u{e4c2}";
+    out property <string> album: "\u{ecac}";
+    out property <string> radio: "\u{e77e}";
+    out property <string> trash: "\u{e4a6}";
+    out property <string> open: "\u{e092}";
+    // Developer options
+    out property <string> code: "\u{e1bc}";
+    // a puzzle piece: the apps Tonearm plugs into
+    out property <string> connections: "\u{e596}";
+    // the sleep timer
+    out property <string> moon: "\u{e330}";
+    out property <string> sparkle: "\u{e6a2}";
+    // Switch it up, while Tonearm DJ plays
+    out property <string> magic-wand: "\u{e6b6}";
+    // a verified mix, after the words of its chip
+    out property <string> seal-check: "\u{e606}";
+    // fill: saved, as Add to playlist's tick
+    out property <string> check-circle: "\u{e184}";
+    // the choice made, in a menu of choices
+    out property <string> check: "\u{e182}";
+    // Add songs, on a playlist of the user's own
+    out property <string> plus: "\u{e3d4}";
+    // list-bullets: a list page's songs as rows with their art
+    out property <string> view-list: "\u{e2f2}";
+    // three bars: a list page's songs one line each, the top bar's menu
+    out property <string> list: "\u{e2f0}";
+    // upvote in a Party's queue
+    out property <string> arrow-fat-up: "\u{e52e}";
+    // downvote in a Party's queue
+    out property <string> arrow-fat-down: "\u{e518}";
+    // two people: the top bar's Friends
+    out property <string> users: "\u{e4d6}";
+    // three people: a Party
+    out property <string> users-three: "\u{e68e}";
+    // a playlist not ticked in Add to playlist
+    out property <string> circle: "\u{e18a}";
+    // Add to playlist, before the song is saved
+    out property <string> add-circle: "\u{e3d6}";
+    // every close button; Phosphor draws its X at 62% of the size, against 81% for most icons, so it is grown to read as big as the icons beside it
+    out property <string> close: "\u{e4f6}";
+    out property <string> warning-circle: "\u{e4e2}";
+    out property <string> link: "\u{e2e2}";
+    out property <string> undo: "\u{e038}";
+    out property <string> recent: "\u{e1a0}";
+    // a list's own order, in the sort menu
+    out property <string> list-numbers: "\u{e2f6}";
+    // text-aa: sorting by title
+    out property <string> text: "\u{e6ee}";
+    // Tonearm Lab in the sidebar
+    out property <string> flask: "\u{e79e}";
+    // listening stats
+    out property <string> chart: "\u{e150}";
+    // sliders
+    out property <string> equaliser: "\u{e432}";
+    // sorting by duration
+    out property <string> clock: "\u{e19a}";
+    // three solid dots: more
+    out property <string> dots: "\u{e204}";
+    // the Tonearm account's devices
+    out property <string> mobile: "\u{e1e0}";
+    out property <string> desktop: "\u{e560}";
+}
+
+// Marks the icon font has none of: SVG paths, filled even-odd.
+export global Shapes {
+    // a playlist with mix mode on, as Spotify's: a rounded square with two mixer sliders cut out, the left knob low, the right one high; the sliders wind against the square so they cut out under either fill rule (14.81 across)
+    out property <string> mixed: "M 3.405 1.405 L 11.405 1.405 A 2 2 0 0 1 13.405 3.405 L 13.405 11.405 A 2 2 0 0 1 11.405 13.405 L 3.405 13.405 A 2 2 0 0 1 1.405 11.405 L 1.405 3.405 A 2 2 0 0 1 3.405 1.405 Z M 5.005 3.905 L 5.005 7.805 L 4.005 7.805 L 4.005 9.405 L 5.005 9.405 L 5.005 10.905 L 6.005 10.905 L 6.005 9.405 L 7.005 9.405 L 7.005 7.805 L 6.005 7.805 L 6.005 3.905 Z M 8.805 3.905 L 8.805 5.405 L 7.805 5.405 L 7.805 7.005 L 8.805 7.005 L 8.805 10.905 L 9.805 10.905 L 9.805 7.005 L 10.805 7.005 L 10.805 5.405 L 9.805 5.405 L 9.805 3.905 Z";
+    out property <float> mixed-box: 14.81;
+    // the two sliders alone, their tracks at the icon font's line weight (1.5 of 24) as the icons beside it, each running into its tab with a gap under it: a page's Mix button (24 across)
+    out property <string> mix: "M 7 3.75 A 0.75 0.75 0 0 1 8.5 3.75 L 8.5 12 L 7 12 Z M 5 12 L 10.5 12 A 0.75 0.75 0 0 1 11.25 12.75 L 11.25 14.5 A 0.75 0.75 0 0 1 10.5 15.25 L 5 15.25 A 0.75 0.75 0 0 1 4.25 14.5 L 4.25 12.75 A 0.75 0.75 0 0 1 5 12 Z M 7 17.25 L 8.5 17.25 L 8.5 20.25 A 0.75 0.75 0 0 1 7 20.25 Z M 15.5 3.75 A 0.75 0.75 0 0 1 17 3.75 L 17 6.75 L 15.5 6.75 Z M 13.5 6.75 L 19 6.75 A 0.75 0.75 0 0 1 19.75 7.5 L 19.75 9.25 A 0.75 0.75 0 0 1 19 10 L 13.5 10 A 0.75 0.75 0 0 1 12.75 9.25 L 12.75 7.5 A 0.75 0.75 0 0 1 13.5 6.75 Z M 15.5 12 L 17 12 L 17 20.25 A 0.75 0.75 0 0 1 15.5 20.25 Z";
+    out property <float> mix-box: 24;
+    // a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: the side menu folding to the left (24 across)
+    out property <string> fold-left: "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 8.25 3.75 L 9.75 3.75 L 9.75 20.25 L 8.25 20.25 Z M 16.27 8.47 L 17.33 9.53 L 14.86 12 L 17.33 14.47 L 16.27 15.53 L 12.74 12 Z";
+    out property <float> fold-left-box: 24;
+    // a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: the folded side menu opening out (24 across)
+    out property <string> open-left: "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 8.25 3.75 L 9.75 3.75 L 9.75 20.25 L 8.25 20.25 Z M 13.73 8.47 L 17.26 12 L 13.73 15.53 L 12.67 14.47 L 15.14 12 L 12.67 9.53 Z";
+    out property <float> open-left-box: 24;
+    // a rounded panel with one side divided off and a chevron the way it goes, at the icon font's line weight, cut out: Hide Now playing view, its panel going to the right (24 across)
+    out property <string> fold-right: "M 5.25 2.25 L 18.75 2.25 A 3 3 0 0 1 21.75 5.25 L 21.75 18.75 A 3 3 0 0 1 18.75 21.75 L 5.25 21.75 A 3 3 0 0 1 2.25 18.75 L 2.25 5.25 A 3 3 0 0 1 5.25 2.25 Z M 5.25 3.75 A 1.5 1.5 0 0 0 3.75 5.25 L 3.75 18.75 A 1.5 1.5 0 0 0 5.25 20.25 L 18.75 20.25 A 1.5 1.5 0 0 0 20.25 18.75 L 20.25 5.25 A 1.5 1.5 0 0 0 18.75 3.75 Z M 14.25 3.75 L 15.75 3.75 L 15.75 20.25 L 14.25 20.25 Z M 7.73 8.47 L 11.26 12 L 7.73 15.53 L 6.67 14.47 L 9.14 12 L 6.67 9.53 Z";
+    out property <float> fold-right-box: 24;
+}

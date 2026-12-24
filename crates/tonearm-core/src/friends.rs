@@ -10,6 +10,7 @@
 
 use crate::account::{self, Qr};
 use crate::innertube::agent;
+use crate::innertube::model::Item;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -56,35 +57,10 @@ impl Me {
     }
 }
 
-/// The song in a friend's activity.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Song {
-    pub video_id: String,
-    pub title: String,
-    pub artists: Vec<String>,
-    pub art: String,
-    pub duration_ms: Option<u64>,
-}
-
-impl Song {
-    /// As an item to play or show in a list.
-    pub fn to_item(&self) -> crate::innertube::model::Item {
-        crate::innertube::model::Item {
-            kind: crate::innertube::model::Kind::Song,
-            title: self.title.clone(),
-            subtitle: self.artists.join(", "),
-            thumb: self.art.clone(),
-            video_id: Some(self.video_id.clone()),
-            artists: self.artists.iter().map(|a| (a.clone(), None)).collect(),
-            ..Default::default()
-        }
-    }
-}
-
 /// What a friend plays, or last played.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activity {
-    pub song: Song,
+    pub song: Item,
     pub playing: bool,
     /// When it started playing, or stopped (ms since 1970, the server's clock).
     pub at: u64,
@@ -215,19 +191,8 @@ fn party(v: &Value) -> Option<Party> {
 }
 
 fn activity(v: &Value) -> Option<Activity> {
-    let song = &v["song"];
-    let video_id = text(song, "video_id");
-    if video_id.is_empty() {
-        return None;
-    }
     Some(Activity {
-        song: Song {
-            video_id,
-            title: text(song, "title"),
-            artists: song["artists"].as_array().map(|a| a.iter().filter_map(|n| n.as_str()).map(str::to_string).collect()).unwrap_or_default(),
-            art: text(song, "art"),
-            duration_ms: song["duration_ms"].as_u64(),
-        },
+        song: crate::party::song_from(&v["song"])?,
         playing: v["playing"].as_bool().unwrap_or(false),
         at: v["at"].as_u64().unwrap_or(0),
     })
@@ -707,7 +672,7 @@ mod tests {
         let answer = json!({
             "friends": [{
                 "account_id": "a2", "username": "sam", "display_name": "Sam", "picture": "https://x/p.jpg",
-                "activity": { "song": { "video_id": "v1", "title": "Guide Light", "artists": ["Wisp"], "art": "https://x/a.jpg", "duration_ms": 200000 }, "playing": true, "at": 5 },
+                "activity": { "song": { "video_id": "v1", "title": "Guide Light", "artists": ["Wisp"], "artist_ids": ["UCw"], "album": { "name": "Pandora", "id": "MPREb_p" }, "art": "https://x/a.jpg", "duration_ms": 200000 }, "playing": true, "at": 5 },
                 "party": { "code": "K7Q-M4P", "name": "Sam's Party", "link": "https://tonearm.eli-zac.dev/party/K7Q-M4P" }
             }, { "account_id": "a3", "username": "jo", "display_name": "", "activity": null, "party": null }],
             "incoming": [eli()],
@@ -717,10 +682,14 @@ mod tests {
         let list = list_from(&answer);
         assert_eq!(list.friends.len(), 2);
         let sam = &list.friends[0];
-        assert_eq!(sam.activity.as_ref().unwrap().song.artists, vec!["Wisp".to_string()]);
+        // The artist and album keep their pages, so the song's menu links them.
+        let song = &sam.activity.as_ref().unwrap().song;
+        assert_eq!(song.video_id.as_deref(), Some("v1"));
+        assert_eq!(song.subtitle, "Wisp");
+        assert_eq!(song.artists, vec![("Wisp".to_string(), Some("UCw".to_string()))]);
+        assert_eq!(song.album, Some(("Pandora".to_string(), "MPREb_p".to_string())));
         assert!(sam.activity.as_ref().unwrap().playing);
         assert_eq!(sam.party.as_ref().unwrap().code, "K7Q-M4P");
-        assert_eq!(sam.activity.as_ref().unwrap().song.to_item().video_id.as_deref(), Some("v1"));
         // A friend without a display name shows the username.
         assert_eq!(list.friends[1].profile.display_name, "jo");
         assert_eq!(list.friends[1].activity, None);
@@ -815,7 +784,7 @@ mod tests {
 
     #[test]
     fn ago_reads_like_spotify() {
-        let song = Song { video_id: "v".into(), title: String::new(), artists: vec![], art: String::new(), duration_ms: None };
+        let song = Item::default();
         let at = |playing, at| Activity { song: song.clone(), playing, at };
         assert_eq!(ago(&at(true, 0), 10_000_000), "Listening now");
         assert_eq!(ago(&at(false, 0), 30_000), "Just now");

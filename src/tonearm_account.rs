@@ -149,6 +149,7 @@ impl App {
                         app.sync_settings_soon();
                         app.connect_begin();
                         app.friends_begin();
+                        app.assistants_follow();
                     }
                     Err(message) => app.ui.set_tonearm_note(message.into()),
                 }
@@ -226,6 +227,7 @@ impl App {
                     self.apply_services("");
                 }
                 "stealth" => self.show_stealth(),
+                tonearm_core::settings::ASSISTANTS => self.assistants_follow(),
                 "crossfade" => {
                     self.crossfade.set(settings::crossfade());
                     self.ui.set_crossfade_choice(settings::crossfade_choice() as i32);
@@ -256,8 +258,12 @@ impl App {
                     self.show_cast_parts();
                     self.cast_parts_changed();
                 }
+                key if settings::DEV_STATUS.iter().any(|(k, ..)| *k == key) => self.show_dev_status(),
                 "video-lyrics" => {
                     self.ui.set_video_lyrics(settings::video_lyrics());
+                }
+                "cover-pulse" => {
+                    self.ui.set_cover_pulse(settings::cover_pulse());
                 }
                 "music-videos" => {
                     self.ui.set_videos_choice(settings::videos());
@@ -274,7 +280,7 @@ impl App {
                 _ => {}
             }
         }
-        if keys.iter().any(|k| k.starts_with("pin/")) {
+        if keys.iter().any(|k| k.starts_with("pin/") || k == "quick-access-layout") {
             *self.quick_access.borrow_mut() = tonearm_core::quick_access::QuickAccess::load();
             self.show_quick_access();
         }
@@ -336,9 +342,14 @@ impl App {
             if tonearm_core::discord_link::linked() {
                 services.stop_and_wait(Duration::from_secs(3));
             }
+            // Signed out, the AI assistants switch is this computer's own,
+            // kept as the account's was.
+            let assistants = tonearm_core::settings::assistants_on();
             account::sign_out();
+            tonearm_core::settings::set_assistants_on(assistants);
             services.send(services::Event::DiscordLinkChanged);
             on_ui(|app| {
+                app.assistants_follow();
                 app.show_services();
                 app.ui.set_tonearm_note("".into());
                 app.show_tonearm_account();

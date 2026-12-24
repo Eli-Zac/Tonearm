@@ -9,7 +9,7 @@
 //! plays. Every button sends a command.
 
 use crate::party::Own;
-use crate::{App, ConnectDevice};
+use crate::{on_ui, App, ConnectDevice};
 use serde_json::Value;
 use slint::{ModelRc, TimerMode, VecModel};
 use std::rc::Rc;
@@ -17,34 +17,18 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tonearm_core::audio;
 use tonearm_core::connect::HandOff;
-use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
+use tonearm_core::connect_link::{self, Asked, Command, Link, Role, Row, Todo};
 use tonearm_core::innertube::model::Item;
+use tonearm_core::play_status::{self, Now, Viewer};
 use tonearm_core::{account, settings};
-
-thread_local! {
-    /// The song playing's stream quality ("Medium quality · AAC 128 kbps"),
-    /// by video id, noted as its link comes back. For a remote's status line.
-    static STREAM_QUALITY: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// A song's stream link came back: its quality is noted for the status line.
-pub(crate) fn note_stream(video_id: &str, url: &str) {
-    let Some(label) = tonearm_core::resolver::quality(url) else { return };
-    STREAM_QUALITY.with(|q| {
-        let mut q = q.borrow_mut();
-        q.retain(|(id, _)| id != video_id);
-        q.push((video_id.to_string(), label));
-        if q.len() > 8 {
-            q.remove(0);
-        }
-    });
-}
 
 /// The link while signed in and on, with what the desktop keeps beside it.
 pub(crate) struct Linked {
-    link: Link,
+    pub(crate) link: Link,
     /// This computer's own queue and volume, while a remote.
     own: Option<(Own, f32)>,
+    /// The list last sent from here to the device this one controls.
+    asked: Option<Asked>,
     /// The Devices panel's lines as shown.
     rows: Vec<Row>,
 }
@@ -70,17 +54,19 @@ impl App {
         if self.connect.borrow().is_some() || !settings::connect_on() || account::current().is_none() {
             return;
         }
-        let Some(mut link) = Link::start(crate::update::VERSION) else { return };
+        let Some(mut link) = Link::start(crate::update::VERSION, tonearm_core::connect::ASSISTANT_FULL) else { return };
         // A Party joined before connecting becomes the account's.
         if let Some(here) = self.party.borrow().as_ref() {
             link.set_party(Some(here.ticket()));
         }
-        *self.connect.borrow_mut() = Some(Linked { link, own: None, rows: Vec::new() });
+        link.on_event(|| on_ui(|app| app.connect_tick()));
+        *self.connect.borrow_mut() = Some(Linked { link, own: None, asked: None, rows: Vec::new() });
         self.ui.set_connect_live(false);
         let weak = Rc::downgrade(self);
         self.connect_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             if let Some(app) = weak.upgrade() {
-                app.connect_tick();
+                crate::ui_timing::event_over();
+                crate::ui_timing::time("connect", || app.connect_tick());
             }
         });
     }
@@ -163,10 +149,14 @@ impl App {
         );
         let mut state = state;
         if !state.is_null() {
-            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()));
+            let status = self.connect_status(song.and_then(|s| s.video_id.as_deref()), Viewer::Connect);
             if !status.is_empty() {
                 state["status"] = status.into();
             }
+            // A video on screen in the cover's place, for a remote to show
+            // too: the song's entry alone doesn't say (a song picked by hand
+            // plays as its video in full screen).
+            state["video"] = self.ui.get_track_video().into();
             // The user's Last.fm play count, for a remote's Now playing.
             if let Some(plays) = song.and_then(|s| tonearm_core::services::lastfm_plays(&s.title)) {
                 state["lastfm_plays"] = plays.into();
@@ -186,13 +176,10 @@ impl App {
         (state, playing)
     }
 
-    /// The line a remote shows under its seek bar: Buffering while the song
-    /// opens, then the quality it streams at.
-    pub(crate) fn connect_status(&self, video_id: Option<&str>) -> String {
+    /// The line under the seek bar for the song playing here, for `viewer`'s
+    /// screen.
+    pub(crate) fn connect_status(&self, video_id: Option<&str>, viewer: Viewer) -> String {
         let Some(id) = video_id else { return String::new() };
-        if self.ui.get_buffering() {
-            return "Buffering".into();
-        }
         // A mix or Automix crossfade the engine is playing, or has been
         // handed and starts on the old song's next downbeat. Paused, it
         // stays Mixing.
@@ -201,49 +188,24 @@ impl App {
         let counts = |mix: bool| mix || self.mixing().is_mix();
         let handed = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix) && o.started.elapsed() < std::time::Duration::from_millis(2500));
         let shown = self.outgoing.borrow().as_ref().is_some_and(|o| counts(o.mix));
-        if shown && ((length > 0 && elapsed < length) || (length == 0 && handed)) {
-            return "Mixing".into();
-        }
-        let next = self.player.borrow().queue.follows().and_then(|i| self.player.borrow().queue.items().get(i).and_then(|s| s.video_id.clone()));
-        // A mix waiting on either song's analysis (the next one downloads
-        // and is analysed early in the song): which, and what it waits on.
-        if self.mixing().is_mix() && next.is_some() {
-            let player = self.player.borrow();
-            let song = |id: &str| !player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(id) && tonearm_core::innertube::is_video(i));
-            let playing = Some(id).filter(|id| song(id));
-            let next = next.as_deref().filter(|id| song(id));
-            if let Some(line) = tonearm_core::analysis::mix_wait(playing, next) {
-                return line;
-            }
-        }
-        // A song with a lossless file in the library plays from it.
-        if let Some(format) = tonearm_core::local_library::format_for(id).filter(|_| tonearm_core::local_library::file_for(id).is_some()) {
-            return format!("Lossless · {format}");
-        }
-        let streamed = STREAM_QUALITY.with(|q| q.borrow().iter().rev().find(|(at, _)| at == id).map(|(_, label)| label.clone()));
-        // A song the user downloaded plays from the download: said so, with
-        // its quality (a song streamed before plays from the cache, which
-        // counts as streamed).
-        let downloaded = tonearm_core::offline::is_downloaded(id);
-        if streamed.is_some() && !downloaded {
-            return streamed.unwrap_or_default();
-        }
+        let under_way = shown && ((length > 0 && elapsed < length) || (length == 0 && handed) || status.mix_settling());
+        let player = self.player.borrow();
+        let next = player.queue.follows().and_then(|i| player.queue.items().get(i)?.video_id.as_deref());
+        let song = |id: &&str| !player.queue.items().iter().any(|i| i.video_id.as_deref() == Some(*id) && tonearm_core::innertube::is_video(i));
+        let waits = next.filter(|_| self.mixing().is_mix()).map(|next| (Some(id).filter(song), Some(next).filter(song)));
         // Before the song has loaded (just after opening the app, say) the
         // player has no length yet: the queue's for the song then, or the
         // download's quality couldn't be worked out and the mark showed bare.
-        let duration_ms = {
-            let player = self.player.borrow();
-            let listed = player.queue.current().map_or(0.0, |i| i.duration_secs());
-            ((if player.duration > 0.0 { player.duration } else { listed }) * 1000.0) as u64
-        };
-        let quality = tonearm_core::offline::file_quality(id, duration_ms).or(streamed);
-        if !downloaded {
-            return quality.unwrap_or_default();
-        }
-        match quality {
-            Some(quality) => format!("Downloaded · {quality}"),
-            None => "Downloaded".into(),
-        }
+        let listed = player.queue.current().map_or(0.0, |i| i.duration_secs());
+        let seconds = if player.duration > 0.0 { player.duration } else { listed };
+        play_status::line(&Now {
+            video_id: id,
+            loading: self.ui.get_buffering(),
+            mixing: under_way,
+            waits,
+            duration_ms: (seconds * 1000.0) as u64,
+            viewer,
+        })
     }
 
     fn connect_tick(self: &Rc<Self>) {
@@ -273,6 +235,7 @@ impl App {
                 let volume = self.local_volume();
                 if let Some(linked) = self.connect.borrow_mut().as_mut() {
                     linked.own = Some((own, volume));
+                    linked.asked = None;
                 }
                 self.connect_show_remote();
             }
@@ -292,6 +255,7 @@ impl App {
     fn connect_todo(self: &Rc<Self>, todo: Todo) {
         match todo {
             Todo::Command(command) => self.carry_out_command(command),
+            Todo::GetReady(video_id) => self.warm_link(video_id),
             Todo::GiveUp { to_name } => {
                 let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
                 let session = self.current_session().unwrap_or_default();
@@ -328,7 +292,9 @@ impl App {
             Todo::Friends(update) => self.friends_update(update),
             Todo::Party(ticket) => self.party_from_account(ticket),
             Todo::Stealth(on) => self.stealth_follow(on),
+            Todo::SyncSettings => self.sync_settings_soon(),
             Todo::DjMaking => self.dj_making_elsewhere(),
+            Todo::AssistantCall { id, tool, arguments } => self.assistant_call_from_cloud(id, tool, arguments),
         }
     }
 
@@ -363,6 +329,9 @@ impl App {
     /// the functions this computer's own buttons call.
     pub(crate) fn carry_out_command(self: &Rc<Self>, command: Command) {
         let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
+        if matches!(command, Command::Next | Command::Previous | Command::Back | Command::PlayList { .. } | Command::PlayItem { .. }) {
+            self.change_by("another device or a Party guest");
+        }
         match command {
             Command::Play if !playing => self.toggle_play(),
             Command::Pause if playing => self.toggle_play(),
@@ -403,8 +372,14 @@ impl App {
                     self.cycle_repeat();
                 }
             }
-            Command::Add { item, next: true } => self.play_next(item),
-            Command::Add { item, next: false } => self.add_to_queue(item),
+            Command::SwitchVersion => self.switch_version(),
+            // The device that asked says so: nothing pops up here.
+            Command::Add { item, next: true } => {
+                self.put_next(item);
+            }
+            Command::Add { item, next: false } => {
+                self.put_in_queue(item);
+            }
             // Remove from queue on a remote: still that song at that place.
             Command::Remove { item, index } => {
                 let removed = {
@@ -418,17 +393,38 @@ impl App {
                     self.prefetch_next();
                 }
             }
+            // A drag on a remote: still that song at that place.
+            Command::Move { item, from, to } => {
+                let moved = {
+                    let mut player = self.player.borrow_mut();
+                    let (at, to) = (player.queue.index() + 1 + from, player.queue.index() + 1 + to);
+                    let same = player.queue.items().get(at).is_some_and(|i| i.video_id.is_some() && i.video_id == item.video_id);
+                    let fits = to < player.queue.items().len();
+                    if same && fits {
+                        player.queue.move_item(at, to);
+                    }
+                    same && fits
+                };
+                if moved {
+                    self.rebuild_queue_model();
+                    self.prefetch_next();
+                }
+            }
             // A place to start from keeps the list in order, as a
             // transition's play button does here.
-            Command::PlayList { items, index, start_ms, mix, transition } => {
-                let from = if mix || transition.is_some() { CONNECT_MIX_KEY.to_string() } else { String::new() };
+            Command::PlayList { items, index, start_ms, mix, transition, preview } => {
+                tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
+                let from = crate::PlayingFrom::keyed(if mix || transition.is_some() { CONNECT_MIX_KEY } else { "" });
                 // A remote's mix editor previews: its choices, saved or not,
                 // for this pair, until a song outside it comes on.
                 let pair = items.get(index).and_then(|i| i.video_id.clone()).zip(items.get(index + 1).and_then(|i| i.video_id.clone()));
                 *self.previewing.borrow_mut() = transition.zip(pair).map(|(s, (a, b))| (a, b, s));
                 self.forget_plan();
+                self.preview_start.set(preview);
                 self.start_queue(items, index, from, start_ms.is_none(), start_ms.map(|ms| ms as f32 / 1000.0));
             }
+            // The editor that sent a preview closed.
+            Command::EndPreview => self.end_preview(),
             // A song picked on another device: `index` is its place among
             // the next songs, when it came from there. From anywhere else
             // (or when the queue moved meanwhile) it plays next, then now.
@@ -444,7 +440,7 @@ impl App {
                     None if playing_now => {}
                     None if self.player.borrow().queue.items().is_empty() => self.set_queue(vec![item], 0),
                     None => {
-                        self.play_next(item);
+                        self.put_next(item);
                         self.next();
                     }
                 }
@@ -489,6 +485,12 @@ impl App {
         ui.set_connect_remote_kind(kind_of(&remote.kind));
         ui.set_connect_line(remote.line().into());
         let items = remote.songs;
+        if let Some(linked) = self.connect.borrow_mut().as_mut() {
+            let song = items.first().and_then(|i| i.video_id.as_deref());
+            if linked.asked.as_mut().is_some_and(|a| !a.plays(song)) {
+                linked.asked = None;
+            }
+        }
         let (same_song, same_list) = {
             let player = self.player.borrow();
             let id = |i: &Item| i.video_id.clone();
@@ -504,6 +506,7 @@ impl App {
             player.resume_at = None;
         }
         self.rebuild_queue_model();
+        self.show_now();
         if !same_song && !self.player.borrow().queue.items().is_empty() {
             // Come in by a mix on the other device: the mix animation, as it
             // shows it, for what of the mix is left. (Short ones aren't
@@ -517,7 +520,7 @@ impl App {
                 ui.set_fade_art(ui.get_track_art());
                 ui.set_fade_has_art(ui.get_track_has_art());
             }
-            self.show_track(0);
+            self.change_by("showing another device's song").show_track(0);
             if let Some(seconds) = left {
                 self.ui.invoke_begin_crossfade(seconds);
             }
@@ -533,6 +536,7 @@ impl App {
         ui.set_connect_volume(true);
         ui.set_volume(volume);
         self.party_own_back(own);
+        self.show_now();
         let player = self.player.borrow();
         ui.set_shuffle(player.queue.shuffle());
         ui.set_smart_shuffle(player.queue.smart());
@@ -544,6 +548,8 @@ impl App {
     fn connect_take_over(self: &Rc<Self>, hand: HandOff) {
         let server_now = self.connect.borrow().as_ref().map(|l| l.link.server_now());
         let start_ms = hand.start_ms(server_now);
+        let first = hand.session.queue.get(hand.session.index).map_or("", |i| i.title.as_str());
+        tonearm_core::queue_log::note(&format!("moved here from {}", hand.from_name), hand.session.queue.len(), first);
         // A remote's own queue makes way for the one handed over.
         let own = self.connect.borrow_mut().as_mut().and_then(|l| l.own.take());
         let volume = own.as_ref().map_or_else(|| self.local_volume(), |(_, v)| *v);
@@ -559,12 +565,12 @@ impl App {
         session.position = start_ms as f32 / 1000.0;
         session.volume = volume;
         let index = session.index;
-        self.apply_session(session);
+        self.apply_session(session, crate::PlayingFrom::default());
         if let Some(linked) = self.connect.borrow_mut().as_mut() {
             linked.link.took_over(hand.playing);
         }
         if hand.playing {
-            self.play_index(index);
+            self.change_by("moved here").play_index(index);
         }
         if !hand.from_name.is_empty() {
             self.toast(format!("Moved here from {}", hand.from_name));
@@ -579,7 +585,12 @@ impl App {
             let Some(row) = linked.rows.get(index) else { return };
             linked.link.move_to(row)
         };
-        self.toast(told);
+        // A move on its way shows in the strip under the player bar; only
+        // one that can't start says so.
+        if !told.starts_with("Moving") {
+            self.ui.set_moving_to("".into());
+            self.toast(told);
+        }
     }
 
     /// The status line of the device this one controls, as its state says
@@ -587,6 +598,9 @@ impl App {
     pub(crate) fn connect_remote_status(&self) -> Option<String> {
         let connect = self.connect.borrow();
         let remote = connect.as_ref()?.link.remote()?;
+        if remote.mixing() {
+            return Some("Mixing".into());
+        }
         Some(remote.state["status"].as_str().unwrap_or("").to_string())
     }
 
@@ -616,6 +630,14 @@ impl App {
         let connect = self.connect.borrow();
         let songs = &connect.as_ref()?.link.remote()?.songs;
         songs.first().cloned().zip(songs.get(1).cloned())
+    }
+
+    /// While a remote, the card or page the active device's queue came from:
+    /// empty unless it was sent from here.
+    pub(crate) fn connect_from(&self) -> Option<String> {
+        let connect = self.connect.borrow();
+        let linked = connect.as_ref().filter(|l| l.own.is_some())?;
+        Some(linked.asked.as_ref().and_then(Asked::key).unwrap_or_default().to_string())
     }
 
     /// Whether the player shows another device's songs.
@@ -683,7 +705,8 @@ impl App {
 
     /// A song picked from a list while a remote: the list goes with it,
     /// with `start` seconds into the song to start at and whether it mixes.
-    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize, start: Option<f32>, mix: bool) -> bool {
+    /// `from` is the card or page it came from, if any.
+    pub(crate) fn connect_play_list(self: &Rc<Self>, items: &[Item], index: usize, from: &str, start: Option<f32>, mix: bool, preview: bool) -> bool {
         let playable = |i: &&Item| i.video_id.is_some();
         let at = items.iter().take(index).filter(playable).count();
         let songs: Vec<Item> = items.iter().filter(playable).cloned().collect();
@@ -698,7 +721,27 @@ impl App {
                 .filter(|(a, b, _)| songs.get(at).and_then(|i| i.video_id.as_ref()) == Some(a) && next.as_ref() == Some(b))
                 .map(|(_, _, s)| *s)
         };
-        self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix, transition.as_ref()))
+        let sent = self.with_remote(|link| link.remote_play_list(&songs, at, start_ms, mix, transition.as_ref(), preview));
+        if sent && preview {
+            self.preview_on_remote.set(true);
+        }
+        if sent {
+            let song = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
+            let asked = (!from.is_empty() && !preview).then(|| Asked::new(from, &songs, song));
+            if let Some(linked) = self.connect.borrow_mut().as_mut() {
+                linked.asked = asked;
+            }
+            self.show_now();
+        }
+        sent
+    }
+
+    /// The editor closed while its preview plays on the device this one
+    /// controls: that device puts its queue back.
+    pub(crate) fn connect_end_preview(&self) {
+        if self.preview_on_remote.take() {
+            self.with_remote(|link| link.remote_end_preview());
+        }
     }
 
     /// Play next or Add to queue while a remote: into the active device's queue.
@@ -707,6 +750,12 @@ impl App {
     /// Whether this computer is a remote.
     pub(crate) fn connect_remove(&self, index: usize) -> bool {
         self.with_remote(|link| link.remote_remove(index))
+    }
+
+    /// A drag in the queue while a remote: asks the active device to move
+    /// the song too. Whether this computer is a remote.
+    pub(crate) fn connect_move(&self, from: usize, to: usize) -> bool {
+        self.with_remote(|link| link.remote_move(from, to))
     }
 
     pub(crate) fn connect_add(self: &Rc<Self>, item: &Item, next: bool) -> bool {

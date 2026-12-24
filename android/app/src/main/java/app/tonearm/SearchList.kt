@@ -92,7 +92,7 @@ private fun SearchRow(glyph: String, head: String, tail: String, onClick: () -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) {
-            Icon(glyph, color = Tonearm.dim, size = 20.sp)
+            Icon(glyph, tone = IconTone.Idle, role = IconRole.Control)
         }
         Spacer(Modifier.width(12.dp))
         Text(

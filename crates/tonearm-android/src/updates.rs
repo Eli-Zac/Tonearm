@@ -8,7 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tonearm_core::{innertube, releases};
 
-const REPO: &str = "Eli-Zac/tonearm";
+/// The form for reporting a problem, with this build and `version` filled in.
+#[uniffi::export]
+pub fn report_link(version: String) -> String {
+    releases::report_link(&version)
+}
 
 /// The release file that is the phone app: `Tonearm-1.2.3.apk`.
 fn is_apk(name: &str) -> bool {
@@ -39,7 +43,7 @@ impl Tonearm {
     pub fn update_available(&self, current: String) -> Result<Option<Update>, TonearmError> {
         let http = innertube::agent(Duration::from_secs(20));
         // A release with no APK (a desktop-only one) is no update for the phone.
-        let release = match releases::latest_matching(&http, REPO, is_apk) {
+        let release = match releases::latest_matching(&http, releases::REPO, is_apk) {
             Ok(release) => release,
             Err(e) if e.contains("has no installer") => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -69,7 +73,7 @@ impl Tonearm {
         let http = innertube::agent(Duration::from_secs(60));
         DOWNLOADED.store(0, Ordering::Relaxed);
         DOWNLOAD_SIZE.store(0, Ordering::Relaxed);
-        let release = releases::latest_matching(&http, REPO, is_apk)?;
+        let release = releases::latest_matching(&http, releases::REPO, is_apk)?;
         let bytes = releases::download_with_progress(&http, &release, |done, size| {
             DOWNLOADED.store(done, Ordering::Relaxed);
             DOWNLOAD_SIZE.store(size, Ordering::Relaxed);

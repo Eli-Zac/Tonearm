@@ -17,14 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Connections
-import uniffi.tonearm_android.ItemKind
 import uniffi.tonearm_android.LastfmRow
 import uniffi.tonearm_android.LastfmStats
 import uniffi.tonearm_android.Profile
@@ -33,9 +31,6 @@ import uniffi.tonearm_android.Tonearm as Core
 
 /** The profile page's route id, in a tab's stack like any page. */
 const val PROFILE_ROUTE = "tonearm:profile"
-
-/** The desktop's Artists tab in search, by its place among the tabs. */
-private const val ARTISTS_TAB = 3u
 
 /**
  * The profile page, as the desktop's: who is signed in, what the history on
@@ -49,9 +44,9 @@ fun ProfileScreen(
     core: Core,
     actions: Actions,
     onOpenSettings: (String) -> Unit,
+    onOpenListening: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val account = rememberAccount(core)
     val loaded by produceState<Pair<Profile, Connections>?>(null, Prefs.version) {
         value = withContext(Dispatchers.IO) { core.profile() to core.connections() }
@@ -59,25 +54,8 @@ fun ProfileScreen(
     val profile = loaded?.first
     val connections = loaded?.second
 
-    // An artist the history has no page for is looked up, as a search on
-    // the Artists tab, and the first one found opens.
-    fun openArtist(artist: TopArtist) {
-        val id = artist.id
-        if (id != null) {
-            actions.open(id, null, artist.name)
-            return
-        }
-        scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                runCatching {
-                    core.searchTab(artist.name, ARTISTS_TAB).shelves.flatMap { it.items }
-                        .firstOrNull { it.kind == ItemKind.ARTIST && it.browseId != null }
-                }.getOrNull()
-            }
-            if (found != null) actions.open(found.browseId!!, found.params, found.title)
-            else actions.notify("Couldn't find ${artist.name}")
-        }
-    }
+    // An artist the history has no page for is found by name.
+    fun openArtist(artist: TopArtist) = actions.open(artist.id ?: (PERSON + artist.name), null, artist.name)
 
     val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {
@@ -99,8 +77,9 @@ fun ProfileScreen(
                     StatTile(profile?.opened?.toInt(), "Albums and playlists", Modifier.weight(1f))
                 }
                 if (profile != null && profile.songs == 0u && profile.opened == 0u) {
-                    Dim("Nothing yet. What you play and open shows up here. It stays on this phone.", 14.sp, lines = 3)
+                    Dim("Nothing yet. What you play and open shows up here.", 14.sp, lines = 3)
                 }
+                SubpageRow("Listening stats", "Your top songs, artists and albums", icon = Icons.chart, onClick = onOpenListening)
             }
 
             // Artists played most.
@@ -224,6 +203,17 @@ private fun ProfileHeader(account: AccountState, core: Core, onOpenSettings: (St
     }
 }
 
+/** The time some stats are over, as the core's `Period::from_index` numbers
+ *  them. */
+@Composable
+internal fun PeriodChips(period: Int, onPick: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("Week", "Month", "Year", "All time").forEachIndexed { i, label ->
+            Chip(label, selected = period == i) { onPick(i) }
+        }
+    }
+}
+
 /** What Last.fm counted: totals, then top artists, songs and albums over a
  *  period. The lists keep five rows' height while loading, so nothing moves. */
 @Composable
@@ -236,11 +226,7 @@ internal fun LastfmSection(core: Core, user: String, mine: Boolean = true) {
     val stats = result?.getOrNull()
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Title("On Last.fm", size = 22.sp, weight = FontWeight.ExtraBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Week", "Month", "Year", "All time").forEachIndexed { i, label ->
-                Chip(label, selected = period == i) { period = i }
-            }
-        }
+        PeriodChips(period) { period = it }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile(stats?.scrobbles ?: result?.let { "–" }, "Scrobbles, all time", Modifier.weight(1f))
             StatTile(stats?.since?.ifEmpty { "–" } ?: result?.let { "–" }, "On Last.fm since", Modifier.weight(1f))
@@ -265,12 +251,8 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, done: Boolean) {
                 else -> Column {
                     rows.forEachIndexed { i, row ->
                         Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                (i + 1).toString(), modifier = Modifier.width(22.dp), textAlign = TextAlign.End,
-                                color = if (i < 3) Tonearm.accent else Tonearm.dim,
-                                fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1,
-                            )
-                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                            ListPlace(i + 1)
+                            Column(Modifier.weight(1f)) {
                                 Title(row.name, size = 15.sp)
                                 if (row.detail.isNotEmpty()) Dim(row.detail, 13.sp)
                             }
@@ -285,7 +267,7 @@ private fun LastfmTop(title: String, rows: List<LastfmRow>?, done: Boolean) {
 
 /** A count already written out, as "12,345"; a bone until it is known. */
 @Composable
-private fun StatTile(value: String?, label: String, modifier: Modifier = Modifier) {
+internal fun StatTile(value: String?, label: String, modifier: Modifier = Modifier) {
     Column(
         modifier.height(84.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))
             .padding(horizontal = 14.dp).padding(top = 12.dp),
@@ -315,6 +297,16 @@ private fun StatTile(value: Int?, label: String, modifier: Modifier = Modifier) 
     }
 }
 
+/** A place in a top list, the first three in the accent colour. */
+@Composable
+internal fun ListPlace(place: Int) {
+    Text(
+        place.toString(), modifier = Modifier.width(32.dp),
+        color = if (place <= 3) Tonearm.accent else Tonearm.dim,
+        fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1,
+    )
+}
+
 /** One of the top artists: their place, a round picture holder and the name. */
 @Composable
 private fun ArtistRank(rank: Int, artist: TopArtist, onClick: () -> Unit) {
@@ -322,16 +314,12 @@ private fun ArtistRank(rank: Int, artist: TopArtist, onClick: () -> Unit) {
         Modifier.fillMaxWidth().height(48.dp).clip(Tonearm.rowShape).clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            rank.toString(), modifier = Modifier.width(22.dp), textAlign = TextAlign.End,
-            color = if (rank <= 3) Tonearm.accent else Tonearm.dim,
-            fontFamily = Tonearm.font, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1,
-        )
+        ListPlace(rank)
         Box(
-            Modifier.padding(start = 12.dp).size(32.dp).clip(CircleShape).background(Color(0x14FFFFFF)),
+            Modifier.size(32.dp).clip(CircleShape).background(Color(0x14FFFFFF)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.artist, size = 14.sp, color = Tonearm.dim)
+            Icon(Icons.artist, role = IconRole.Mark, tone = IconTone.Idle)
         }
         Title(artist.name, size = 15.sp, modifier = Modifier.weight(1f).padding(start = 12.dp))
     }
@@ -341,8 +329,8 @@ private fun ArtistRank(rank: Int, artist: TopArtist, onClick: () -> Unit) {
 @Composable
 private fun ArtistRankSkeleton(seed: Int) {
     Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.width(22.dp))
-        Bone(Modifier.padding(start = 12.dp).size(32.dp), CircleShape)
+        Spacer(Modifier.width(32.dp))
+        Bone(Modifier.size(32.dp), CircleShape)
         Bone(Modifier.padding(start = 12.dp).fillMaxWidth(0.55f - (seed * 7 % 4) * 0.07f).height(13.dp))
     }
 }

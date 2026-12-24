@@ -11,7 +11,7 @@
 
 use crate::analysis::{Analysis, ANALYZER_VERSION};
 use crate::transition::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Mutex, OnceLock};
 
@@ -58,12 +58,26 @@ const JUDGEMENTS: &str = "CREATE TABLE mix_judgements (
     );
     INSERT INTO mix_judgements SELECT from_id, to_id, settings, edited_at FROM transitions;";
 
+/// One reader or writer at a time, the window included: a slow query here
+/// freezes it, so a long wait says who waited and who held it.
+#[track_caller]
 fn db() -> std::sync::MutexGuard<'static, Option<Connection>> {
+    static HELD_BY: Mutex<Option<&'static std::panic::Location<'static>>> = Mutex::new(None);
     static DB: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
     let lock = DB.get_or_init(|| {
         Mutex::new(open().map_err(|e| eprintln!("library: {e}")).ok())
     });
-    lock.lock().unwrap_or_else(|e| e.into_inner())
+    let caller = std::panic::Location::caller();
+    let holder = || HELD_BY.lock().unwrap_or_else(|e| e.into_inner());
+    let (before, asked) = (*holder(), std::time::Instant::now());
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let waited = asked.elapsed();
+    if waited > std::time::Duration::from_millis(100) {
+        let line = |at: Option<&std::panic::Location>| at.map_or(0, |at| at.line());
+        eprintln!("library: line {} waited {waited:?} for line {}", caller.line(), line(before));
+    }
+    *holder() = Some(caller);
+    guard
 }
 
 fn open() -> Result<Connection, String> {
@@ -101,7 +115,151 @@ fn migrate(db: &mut Connection) -> Result<(), String> {
         tx.execute_batch(JUDGEMENTS).map_err(e)?;
         tx.commit().map_err(e)?;
     }
+    db.execute_batch(SUNG).map_err(e)?;
+    db.execute_batch(LIBRARY_MIXES).map_err(e)?;
+    db.execute_batch(PAGES_PLAYED).map_err(e)?;
+    db.execute_batch(ANALYSIS_BY_TIME).map_err(e)?;
     Ok(())
+}
+
+/// Lets `analyses_after` read only what it returns. Without it, it read
+/// every analysis, beats and waveforms too, every few minutes, and the
+/// window froze waiting. Made outside `MIGRATIONS`, as `JUDGEMENTS` is.
+const ANALYSIS_BY_TIME: &str =
+    "CREATE INDEX IF NOT EXISTS analysis_by_time ON analysis (analyzed_at, video_id, analyzer_version);";
+
+/// The correction library's mixes (docs/automix-plan.md, step 2): pairs a
+/// developer fixed, as last fetched for their old song. Made outside
+/// `MIGRATIONS`, as `JUDGEMENTS` is.
+const LIBRARY_MIXES: &str = "CREATE TABLE IF NOT EXISTS library_mixes (
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        settings TEXT NOT NULL,
+        PRIMARY KEY (from_id, to_id)
+    );";
+
+/// The correction library's mix from one song into another, if it has one.
+pub fn library_mix(from: &str, to: &str) -> Option<Settings> {
+    let guard = db();
+    let text: String = guard
+        .as_ref()?
+        .query_row(
+            "SELECT settings FROM library_mixes WHERE from_id = ?1 AND to_id = ?2",
+            params![from, to],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    Settings::from_json(&text)
+}
+
+/// Whether the correction library has a mix from one song into another:
+/// the pair is verified.
+pub fn has_library_mix(from: &str, to: &str) -> bool {
+    let guard = db();
+    guard.as_ref().is_some_and(|db| {
+        db.query_row("SELECT 1 FROM library_mixes WHERE from_id = ?1 AND to_id = ?2", params![from, to], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    })
+}
+
+/// Puts one pair's mix in the library as kept here, or takes it out with
+/// none: a developer's change to what is verified, shown without waiting
+/// for the next fetch.
+pub fn set_library_mix(from: &str, to: &str, settings_json: Option<&str>) {
+    let guard = db();
+    let Some(db) = guard.as_ref() else { return };
+    let _ = match settings_json {
+        Some(json) => db.execute(
+            "INSERT OR REPLACE INTO library_mixes (from_id, to_id, settings) VALUES (?1, ?2, ?3)",
+            params![from, to, json],
+        ),
+        None => db.execute("DELETE FROM library_mixes WHERE from_id = ?1 AND to_id = ?2", params![from, to]),
+    };
+}
+
+/// The mix that plays from one song into another: the listener's own saved
+/// one, else the correction library's. None leaves it to Auto.
+pub fn played_mix(from: &str, to: &str) -> Option<Settings> {
+    transition(from, to).or_else(|| library_mix(from, to))
+}
+
+/// Whether the mix from one song into another was made by hand: the
+/// listener's own saved one, or the correction library's.
+pub fn has_made_mix(from: &str, to: &str) -> bool {
+    has_library_mix(from, to) || transition(from, to).is_some()
+}
+
+/// The pairs of `ids` with a mix made by hand, the correction library's
+/// first, then the listener's own.
+pub fn made_mixes(ids: &[String]) -> Vec<(String, String)> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else { return Vec::new() };
+    let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut pairs = Vec::new();
+    for table in ["library_mixes", "transitions"] {
+        let Ok(mut query) = db.prepare(&format!("SELECT from_id, to_id FROM {table} ORDER BY from_id, to_id")) else { continue };
+        let Ok(rows) = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) else { continue };
+        pairs.extend(rows.flatten().filter(|(from, to)| ids.contains(from.as_str()) && ids.contains(to.as_str())));
+    }
+    pairs
+}
+
+/// Keeps the library's mixes out of `from_ids` as just fetched, `mixes`
+/// being (from, to, settings JSON): those songs' older rows go, so a mix
+/// taken out of the library stops playing.
+pub fn keep_library_mixes(from_ids: &[String], mixes: &[(String, String, String)]) {
+    let mut guard = db();
+    let Some(db) = guard.as_mut() else { return };
+    let Ok(tx) = db.transaction() else { return };
+    for id in from_ids {
+        let _ = tx.execute("DELETE FROM library_mixes WHERE from_id = ?1", params![id]);
+    }
+    for (from, to, settings) in mixes {
+        if from_ids.contains(from) {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO library_mixes (from_id, to_id, settings) VALUES (?1, ?2, ?3)",
+                params![from, to, settings],
+            );
+        }
+    }
+    let _ = tx.commit();
+}
+
+/// When someone sings in each song, from its synced lyrics, kept so a mix
+/// is planned the same before its lyrics are fetched again as after. Made
+/// outside `MIGRATIONS`, as `JUDGEMENTS` is.
+const SUNG: &str = "CREATE TABLE IF NOT EXISTS sung (
+        video_id TEXT PRIMARY KEY,
+        spans BLOB NOT NULL,
+        learned_at INTEGER NOT NULL
+    );";
+
+/// When someone sings in `video_id`, as last learned from its lyrics.
+pub fn sung(video_id: &str) -> Option<Vec<(f64, f64)>> {
+    let guard = db();
+    let db = guard.as_ref()?;
+    let blob: Vec<u8> = db
+        .query_row("SELECT spans FROM sung WHERE video_id = ?1", params![video_id], |row| row.get(0))
+        .optional()
+        .ok()??;
+    let values = blob_to_floats(&blob);
+    Some(values.chunks_exact(2).map(|p| (p[0] as f64, p[1] as f64)).collect())
+}
+
+/// Keeps when someone sings in `video_id`.
+pub fn save_sung(video_id: &str, spans: &[(f64, f64)]) {
+    let guard = db();
+    let Some(db) = guard.as_ref() else { return };
+    let values: Vec<f32> = spans.iter().flat_map(|&(a, b)| [a as f32, b as f32]).collect();
+    let _ = db.execute(
+        "INSERT OR REPLACE INTO sung (video_id, spans, learned_at) VALUES (?1, ?2, ?3)",
+        params![video_id, floats_to_blob(&values), now()],
+    );
 }
 
 fn now() -> i64 {
@@ -167,6 +325,14 @@ pub fn forget_analyses() -> usize {
     db().as_ref().and_then(|db| db.execute("DELETE FROM analysis", []).ok()).unwrap_or(0)
 }
 
+/// Drops one song's saved analysis, as when it turns out to be of other
+/// audio than the song plays, so it is worked out again.
+pub fn forget_analysis(video_id: &str) {
+    if let Some(db) = db().as_ref() {
+        let _ = db.execute("DELETE FROM analysis WHERE video_id = ?1", params![video_id]);
+    }
+}
+
 /// Whether a song has an analysis from the current analyzer, or a newer one.
 pub fn has_analysis(video_id: &str) -> bool {
     let guard = db();
@@ -197,6 +363,10 @@ pub fn analysis_version(video_id: &str) -> Option<u32> {
         .flatten()
 }
 
+const ANALYSES_AFTER: &str = "SELECT video_id, analyzed_at FROM analysis
+    WHERE analyzer_version >= ?1 AND (analyzed_at, video_id) > (?2, ?3)
+    ORDER BY analyzed_at, video_id LIMIT ?4";
+
 /// Analyses from `version` on made after `after` (analyzed_at seconds,
 /// then video id), oldest first, at most `limit`: for sharing through the
 /// account the ones made before it did.
@@ -205,11 +375,7 @@ pub fn analyses_after(version: u32, after: (i64, &str), limit: usize) -> Vec<(St
     let Some(db) = guard.as_ref() else {
         return Vec::new();
     };
-    let Ok(mut query) = db.prepare(
-        "SELECT video_id, analyzed_at FROM analysis
-         WHERE analyzer_version >= ?1 AND (analyzed_at > ?2 OR (analyzed_at = ?2 AND video_id > ?3))
-         ORDER BY analyzed_at, video_id LIMIT ?4",
-    ) else {
+    let Ok(mut query) = db.prepare(ANALYSES_AFTER) else {
         return Vec::new();
     };
     query
@@ -269,6 +435,40 @@ pub struct Summary {
     pub key_confidence: f32,
 }
 
+impl Summary {
+    /// The tempo and key as rows and the player show them: "129", or "~129"
+    /// when the tempo wanders, and the key's Camelot name only when the
+    /// finder is sure of it.
+    pub fn shown(&self) -> (String, String) {
+        let bpm = match (self.bpm > 0.0, self.steady) {
+            (true, true) => format!("{:.0}", self.bpm),
+            (true, false) => format!("~{:.0}", self.bpm),
+            _ => String::new(),
+        };
+        (bpm, self.key.filter(|_| self.key_confidence >= 0.4).map(crate::analysis::camelot).unwrap_or_default())
+    }
+
+    /// The tempo and key as heard while a mix changes the song: its tempo
+    /// times `tempo` to a tenth, as a mix moves it by less than a beat a
+    /// minute, and its key moved by `pitch` to the nearest semitone.
+    pub fn heard(&self, tempo: f64, pitch: f64) -> (String, String) {
+        let semitones = (12.0 * pitch.log2()).round() as i32;
+        let key = self.key.map(|key| {
+            let (tonic, minor) = (key % 12, key >= 12);
+            (tonic as i32 + semitones).rem_euclid(12) as u8 + if minor { 12 } else { 0 }
+        });
+        let (_, key) = Summary { key, ..*self }.shown();
+        let bpm = if self.bpm > 0.0 { heard_tempo(self.bpm as f64 * tempo) } else { String::new() };
+        (bpm, key)
+    }
+}
+
+/// A tempo heard during a mix, to a tenth. It is the tempo at that moment,
+/// so it has no "~" even for a song whose tempo wanders.
+pub fn heard_tempo(bpm: f64) -> String {
+    format!("{bpm:.1}")
+}
+
 /// The tempo and key of each of `video_ids` that has an analysis.
 pub fn summaries(video_ids: &[String]) -> HashMap<String, Summary> {
     let mut found = HashMap::new();
@@ -302,7 +502,7 @@ pub fn summaries(video_ids: &[String]) -> HashMap<String, Summary> {
     found
 }
 
-/// What Tonearm DJ picks songs by: tempo, key and how driving a song is.
+/// What Tonearm Mixes picks songs by: tempo, key and how driving a song is.
 #[derive(Clone, Copy, Debug)]
 pub struct Feel {
     pub bpm: f32,
@@ -478,8 +678,78 @@ pub fn mix_judgements() -> Vec<(String, String, String)> {
         .unwrap_or_default()
 }
 
+/// `settings` with the analyzer versions of the two songs' analyses noted
+/// on its fix, if it has one that doesn't say yet.
+fn with_versions(from: &str, to: &str, mut settings: Settings) -> Settings {
+    if let Some(fixed) = settings.fixed.as_mut().filter(|f| f.versions == (0, 0)) {
+        fixed.versions = (analysis_version(from).unwrap_or(0), analysis_version(to).unwrap_or(0));
+    }
+    settings
+}
+
+/// How long mixes run with the crossfade setting as it is, as the mix
+/// editor plans them.
+fn mix_seconds() -> f64 {
+    crate::next_song::mix_length(crate::settings::crossfade())
+}
+
+/// Fixes each beat matched mix saved before mixes kept exact times at the
+/// song times it played at then (`transition::freeze`), once both its songs
+/// are analysed here; until then it plays as before. When it was saved and
+/// what it was judged stay as they were. The account gets the fix with the
+/// next settings sync.
+pub fn freeze_saved_mixes() {
+    let mut froze = false;
+    for (from, to, text) in transitions() {
+        let Some(settings) = Settings::from_json(&text).filter(Settings::to_freeze) else {
+            continue;
+        };
+        let (Some(out), Some(inn)) = (analysis(&from), analysis(&to)) else {
+            continue;
+        };
+        let frozen = crate::transition::freeze(settings, &out, out.length as f64, &inn, mix_seconds());
+        if frozen.fixed.is_none() {
+            continue;
+        }
+        let frozen = with_versions(&from, &to, frozen);
+        let guard = db();
+        let Some(db) = guard.as_ref() else {
+            return;
+        };
+        // Only over the mix it was worked out from, not one saved since.
+        match db.execute(
+            "UPDATE transitions SET settings = ?3 WHERE from_id = ?1 AND to_id = ?2 AND settings = ?4",
+            params![from, to, frozen.to_json(), text],
+        ) {
+            Ok(n) => froze |= n > 0,
+            Err(e) => eprintln!("library: {e}"),
+        }
+    }
+    if froze {
+        crate::next_song::replan();
+    }
+}
+
+/// Saves a transition picked in the mix editor or by an assistant as it was
+/// heard: at the exact song times it plays at now (`transition::kept`), as
+/// the editor plans it. None goes back to Auto.
+pub fn keep_transition(from: &str, to: &str, settings: Option<Settings>) {
+    let settings = settings.map(|s| match (analysis(from), analysis(to)) {
+        (Some(out), Some(inn)) => {
+            let voices = crate::transition::Voices::of(from, to);
+            crate::transition::kept(s, &out, out.length as f64, &inn, mix_seconds(), Some(&voices))
+        }
+        _ => s,
+    });
+    if let Some(s) = settings.as_ref() {
+        crate::mix_lessons::fixed(from, to, s);
+    }
+    set_transition(from, to, settings);
+}
+
 /// Saves a transition chosen by hand, or with None goes back to Auto.
 pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
+    let settings = settings.map(|s| with_versions(from, to, s));
     let guard = db();
     let Some(db) = guard.as_ref() else {
         return;
@@ -513,6 +783,62 @@ pub fn set_transition(from: &str, to: &str, settings: Option<Settings>) {
     crate::next_song::replan();
 }
 
+/// When each playlist, album and artist was last played (`list_order`), by
+/// its id without "VL", in unix
+/// seconds. Made outside `MIGRATIONS`, as `JUDGEMENTS` is.
+const PAGES_PLAYED: &str = "CREATE TABLE IF NOT EXISTS pages_played (
+        page_id TEXT PRIMARY KEY,
+        played_at INTEGER NOT NULL
+    );";
+/// How many are remembered, the latest ones: each is a key in
+/// the account's settings too, which has room for only so many.
+const PLAYED_KEPT: i64 = 300;
+
+pub fn pages_played() -> std::collections::HashMap<String, i64> {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return Default::default();
+    };
+    let Ok(mut query) = db.prepare("SELECT page_id, played_at FROM pages_played") else {
+        return Default::default();
+    };
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+/// Notes a page as played at `at`, now when None. A later play
+/// already noted stays.
+pub fn set_page_played(page_id: &str, at: Option<i64>) {
+    let guard = db();
+    let Some(db) = guard.as_ref() else {
+        return;
+    };
+    let done = db
+        .execute(
+            "INSERT INTO pages_played (page_id, played_at) VALUES (?1, ?2)
+             ON CONFLICT (page_id) DO UPDATE SET played_at = MAX(played_at, excluded.played_at)",
+            params![page_id, at.unwrap_or_else(now)],
+        )
+        .and_then(|_| {
+            db.execute(
+                "DELETE FROM pages_played WHERE page_id NOT IN
+                   (SELECT page_id FROM pages_played ORDER BY played_at DESC LIMIT ?1)",
+                params![PLAYED_KEPT],
+            )
+        });
+    if let Err(e) = done {
+        eprintln!("library: {e}");
+    }
+}
+
+pub fn forget_page_played(page_id: &str) {
+    if let Some(db) = db().as_ref() {
+        let _ = db.execute("DELETE FROM pages_played WHERE page_id = ?1", params![page_id]);
+    }
+}
+
 /// The playlists with mix mode on.
 pub fn mixed_playlists() -> std::collections::HashSet<String> {
     let guard = db();
@@ -528,7 +854,46 @@ pub fn mixed_playlists() -> std::collections::HashSet<String> {
         .unwrap_or_default()
 }
 
+/// The playlists with mix mode on, read once and kept until one changes,
+/// for [`is_mixed`] to answer every row of a page without the database.
+fn mixed_kept() -> &'static std::sync::Mutex<Option<std::collections::HashSet<String>>> {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Option<std::collections::HashSet<String>>>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(Default::default)
+}
+
+/// Whether a playlist has mix mode on, by any form of its id: its page
+/// ("VLPL…"), the playlist ("PL…"), or a Spotify playlist's. The setting
+/// syncs with the account, so this is the same on every device signed in.
+pub fn is_mixed(id: &str) -> bool {
+    let bare = id.strip_prefix("VL").unwrap_or(id);
+    let mut kept = mixed_kept().lock().unwrap();
+    let set = kept.get_or_insert_with(mixed_playlists);
+    set.contains(bare) || set.contains(&format!("VL{bare}"))
+}
+
+/// Mix mode on or off for a playlist in [`is_mixed`]'s answers at once,
+/// before [`set_playlist_mix`] has written it, so rows drawn meanwhile
+/// already say so.
+pub fn note_mixed(playlist_id: &str, on: bool) {
+    let bare = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    if let Some(set) = mixed_kept().lock().unwrap().as_mut() {
+        if on {
+            set.insert(playlist_id.to_string());
+        } else {
+            set.remove(bare);
+            set.remove(&format!("VL{bare}"));
+        }
+    }
+}
+
 pub fn set_playlist_mix(playlist_id: &str, on: bool) {
+    write_playlist_mix(playlist_id, on);
+    // Read afresh next time, now the database has it: cleared any earlier,
+    // a read in between kept the old answer.
+    *mixed_kept().lock().unwrap() = None;
+}
+
+fn write_playlist_mix(playlist_id: &str, on: bool) {
     let guard = db();
     let Some(db) = guard.as_ref() else {
         return;
@@ -558,12 +923,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_mix_moves_the_heard_tempo_and_key() {
+        // A minor (8A) at 128.
+        let song = Summary { bpm: 128.0, steady: true, key: Some(21), key_confidence: 0.9 };
+        assert_eq!(song.heard(1.0, 1.0), ("128.0".to_string(), "8A".to_string()));
+        // A semitone up is seven steps round the wheel.
+        let up = 2f64.powf(1.0 / 12.0);
+        assert_eq!(song.heard(up, up), ("135.6".to_string(), "3A".to_string()));
+        assert_eq!(song.heard(up, 1.0), ("135.6".to_string(), "8A".to_string()));
+        let wanders = Summary { steady: false, ..song };
+        assert_eq!(wanders.heard(1.0, 1.0).0, "128.0");
+    }
+
+    #[test]
     fn migrations_run_once_and_in_order() {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         migrate(&mut db).unwrap();
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
+    }
+
+    /// The backlog query runs every few minutes while the window waits for
+    /// the database: it must never read the analyses themselves.
+    #[test]
+    fn the_backlog_is_read_from_its_index() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        let plan: String = db
+            .query_row(&format!("EXPLAIN QUERY PLAN {ANALYSES_AFTER}"), params![1, 0, "", 50], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX analysis_by_time"), "{plan}");
     }
 
     #[test]

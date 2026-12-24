@@ -1,8 +1,9 @@
 name: Mac build
 
-# Builds Tonearm for a Mac with Apple silicon and keeps it as the run's
-# artifacts: Tonearm.app in a ZIP, and the same in a DMG. Runs on every push
-# to the mac branch, or by hand from the Actions tab.
+# Builds Tonearm for a Mac with Apple silicon: Tonearm.app in a ZIP, and the
+# same in a DMG. A version tag's go on the release the desktop workflow
+# (release.yml) creates for it. A push to the mac branch, or a run by hand from
+# the Actions tab, keeps them as the run's artifacts alone.
 #
 # The app is signed ad hoc, not by a developer account, so the first time it
 # opens macOS asks for it to be allowed in System Settings, Privacy &
@@ -11,9 +12,14 @@ on:
   workflow_dispatch:
   push:
     branches: [mac]
+    tags: ["v*"]
 
 permissions:
-  contents: read
+  contents: write
+
+env:
+  PROFILE: ${{ github.ref_type == 'tag' && 'release' || 'fast' }}
+  RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
   build:
@@ -32,10 +38,21 @@ jobs:
       - name: Build
         env:
           CARGO_INCREMENTAL: "0"
+          # Embedded in the app, which goes by the package's version without it.
+          TAG: ${{ env.RELEASE }}
           TONEARM_DISCORD_APP: ${{ secrets.TONEARM_DISCORD_APP }}
           TONEARM_LASTFM_KEY: ${{ secrets.TONEARM_LASTFM_KEY }}
           TONEARM_LASTFM_SECRET: ${{ secrets.TONEARM_LASTFM_SECRET }}
-        run: cargo build --profile fast --locked
+        # Skia's ready-made library is downloaded during the build, and its
+        # server sometimes answers 504: try again, keeping what compiled.
+        run: |
+          if [ -n "$TAG" ]; then export TONEARM_VERSION="$TAG"; fi
+          for attempt in 1 2 3; do
+            cargo build --profile "$PROFILE" --locked && exit 0
+            echo "::warning::Build attempt $attempt failed; trying again in a minute"
+            sleep 60
+          done
+          exit 1
 
       # Opens the app for a minute on the runner's desktop, signed out with a
       # fresh profile, and keeps what it was doing: CPU over time, a sample
@@ -45,7 +62,7 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p measure
-          TONEARM_PROFILE="$RUNNER_TEMP/profile" ./target/fast/tonearm > measure/output.txt 2>&1 &
+          TONEARM_PROFILE="$RUNNER_TEMP/profile" "./target/$PROFILE/tonearm" > measure/output.txt 2>&1 &
           APP=$!
           sleep 30
           screencapture -x measure/screen.png || true
@@ -68,7 +85,7 @@ jobs:
           VERSION=$(grep -m1 '^version = "' Cargo.toml | cut -d '"' -f2)
           APP=dist/Tonearm.app
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/fast/tonearm "$APP/Contents/MacOS/tonearm"
+          cp "target/$PROFILE/tonearm" "$APP/Contents/MacOS/tonearm"
           # The icon, at every size macOS asks for.
           mkdir -p icon.iconset
           for size in 16 32 128 256 512; do
@@ -104,3 +121,20 @@ jobs:
           name: Tonearm-${{ env.VERSION }}-mac-dmg
           path: dist/Tonearm-${{ env.VERSION }}-mac.dmg
           retention-days: 30
+
+      # The desktop workflow makes the release itself; wait for it to exist.
+      - name: Attach both to the release
+        if: ${{ env.RELEASE != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 60); do
+            if gh release view "$RELEASE" > /dev/null 2>&1; then
+              gh release upload "$RELEASE" "dist/Tonearm-$VERSION-mac.dmg" "dist/Tonearm-$VERSION-mac.zip" --clobber
+              exit 0
+            fi
+            echo "Waiting for the release $RELEASE to exist ($i/60)..."
+            sleep 30
+          done
+          echo "::error::No release for $RELEASE appeared in 30 minutes."
+          exit 1

@@ -13,11 +13,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInVertically
@@ -31,6 +33,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -53,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
@@ -87,15 +92,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.graphics.StrokeCap
 import uniffi.tonearm_android.DjHeader
+import uniffi.tonearm_android.Episode
 import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.pow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import uniffi.tonearm_android.Header
-import uniffi.tonearm_android.SongVote
-import uniffi.tonearm_android.VoteMine
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.ItemKind
 import uniffi.tonearm_android.Link
@@ -117,6 +123,8 @@ interface Actions {
     fun playList(items: List<Item>, index: Int)
     /** A song on a playlist page, retaining that playlist as queue source. */
     fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) = playList(items, index)
+    /** The list playing was sorted: the queue takes its songs' new order. */
+    fun followOrder(items: List<Item>) {}
     /** A Spotify playlist: from a row, or with none from its start. */
     fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {}
     fun spotifyMatches(id: String, seen: UInt): SpotifyMatches? = null
@@ -156,7 +164,7 @@ interface Actions {
     /** An album's moving cover as a local file, when it has one and
      *  Settings shows moving covers. Blocks. */
     fun albumMotion(album: String, artist: String, firstSong: String): String? = null
-    /** Whether Settings lets covers move: Tonearm DJ's strips drift when it does. */
+    /** Whether Settings lets covers move: Tonearm Mixes' strips drift when it does. */
     fun animatedCovers(): Boolean = true
     /** Saves an album or playlist to the library, or takes it out. */
     fun setSaved(playlistId: String, save: Boolean, title: String) {}
@@ -171,7 +179,7 @@ interface Actions {
     fun editMix(from: Item, to: Item) {}
     /** Plays the transition from one song into the next, from just before
      *  it starts, as the desktop's play button beside the chip does. */
-    fun previewMix(from: Item, to: Item) {}
+    fun previewMix(from: Item, to: Item, rest: List<Item>) {}
     /** Follows an artist, or stops. */
     fun follow(channelId: String, follow: Boolean, name: String) {}
     /** Tells the user something, in a toast. */
@@ -191,15 +199,30 @@ interface Actions {
     /** An album, artist or playlist page was opened from a card or row:
      *  the history remembers it for the profile. */
     fun opened(item: Item) {}
-    /** Up (`up` true) or down on a collaborative playlist's song. Blocks;
-     *  gives the vote as it now stands, throws when it isn't taken. */
-    fun vote(vote: SongVote, up: Boolean): SongVote = vote
-    /** The vote as it shows at once when pressed. */
-    fun votePressed(vote: SongVote, up: Boolean): SongVote = vote
     /** A collaborative playlist's member avatars: its Collaborate sheet. */
     fun collaborate(playlistId: String, title: String) {}
     /** Edit playlist, for the user's own playlist: its page's pen button. */
     fun editPlaylist(header: Header) {}
+}
+
+/** These actions for the results under a search box: anything played,
+ *  opened or given its menu there first puts the keyboard away (`putAway`),
+ *  as Search's results and a page's search do. */
+fun Actions.puttingAway(putAway: () -> Unit): Actions {
+    val actions = this
+    return object : Actions by actions {
+        override fun open(id: String, params: String?, title: String) { putAway(); actions.open(id, params, title) }
+        override fun playList(items: List<Item>, index: Int) { putAway(); actions.playList(items, index) }
+        override fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) {
+            putAway()
+            actions.playListFromPlaylist(items, index, playlistId)
+        }
+        override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) { putAway(); actions.spotifyPlay(id, index, shuffle) }
+        override fun playRadio(item: Item) { putAway(); actions.playRadio(item) }
+        override fun playItem(item: Item) { putAway(); actions.playItem(item) }
+        override fun playWatch(item: Item) { putAway(); actions.playWatch(item) }
+        override fun menu(item: Item) { putAway(); actions.menu(item) }
+    }
 }
 
 /** A tap on a card or row that isn't a song in a list. */
@@ -255,16 +278,17 @@ fun Art(url: String?, size: Dp, shape: Shape = Tonearm.artShape(size), modifier:
     }
 }
 
-/** What a row says under its title: the artist and album for a song,
- *  YouTube Music's own line for the rest. On the All search tab it starts
- *  with what kind of thing it is, unless the line says so already. */
-fun Item.line(showAlbum: Boolean = true): String {
+/** What a row says under its title: the artist for a song (a phone row
+ *  has no room for the album too), YouTube Music's own line for the rest.
+ *  On the All search tab it starts with what kind of thing it is, unless
+ *  the line says so already. */
+fun Item.line(): String {
     val base = if (wide) {
         // A video in search results: who put it up and how many have
         // watched it, as YouTube Music says. Its length is at the right.
         subtitle.split(" • ").filterNot { it.matches(Regex("\\d+(:\\d\\d)+")) }.joinToString(" • ")
     } else if (kind == ItemKind.SONG && artist.isNotEmpty()) {
-        listOf(artist, if (showAlbum) album else "").filter { it.isNotEmpty() }.joinToString(" • ")
+        artist
     } else {
         subtitle
     }
@@ -282,7 +306,7 @@ fun Item.round(): Boolean = kind == ItemKind.ARTIST
 fun Item.popularLine(): String {
     val plays = subtitle.split(" • ").filter { it.contains(Regex("\\b(plays?|views?)\\b", RegexOption.IGNORE_CASE)) }
     val parts = listOf(album).filter { it.isNotEmpty() } + plays
-    return if (parts.isEmpty()) line(showAlbum = true) else parts.joinToString(" • ")
+    return if (parts.isEmpty()) line() else parts.joinToString(" • ")
 }
 
 /** How song rows write the line under their title, where a list wants its
@@ -356,125 +380,131 @@ fun Countdown(releaseAt: Long) {
     }
 }
 
-/** Now playing's top line for a play started on the page `id` titled
- *  `title`, as Spotify writes it: "PLAYING FROM ALBUM" over its name. */
-fun playingFromPage(id: String, title: String): uniffi.tonearm_android.PlayingFrom? {
-    if (title.isBlank()) return null
-    val label = when {
-        id.startsWith("MPREb") || id.startsWith("OLAK") -> "PLAYING FROM ALBUM"
-        id.startsWith("UC") || id.startsWith("MPLAUC") -> "PLAYING FROM ARTIST"
-        id.startsWith("VL") || id.startsWith("PL") || id.startsWith("RD") ||
-            id.startsWith("spotify:") || id == "LM" -> "PLAYING FROM PLAYLIST"
-        else -> "PLAYING FROM"
-    }
-    return uniffi.tonearm_android.PlayingFrom(label, title)
-}
-
-/** Now playing's top line for a card played on its own: the album,
- *  artist or playlist, or a song's radio. */
-fun playingFromItem(item: Item): uniffi.tonearm_android.PlayingFrom? {
-    if (item.title.isBlank()) return null
-    val label = when (item.kind) {
-        ItemKind.ALBUM -> "PLAYING FROM ALBUM"
-        ItemKind.ARTIST -> "PLAYING FROM ARTIST"
-        ItemKind.PLAYLIST -> "PLAYING FROM PLAYLIST"
-        ItemKind.SONG -> return uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "${item.title} Radio")
-        else -> if (item.videoId != null) {
-            return uniffi.tonearm_android.PlayingFrom("PLAYING FROM RADIO", "${item.title} Radio")
-        } else "PLAYING FROM"
-    }
-    return uniffi.tonearm_android.PlayingFrom(label, item.title)
-}
-
-/** Now playing's top line for a search's results. */
-fun playingFromSearch(words: String) =
-    uniffi.tonearm_android.PlayingFrom("PLAYING FROM SEARCH", "“$words” in Search")
-
 // ------------------------------------------------------------------ rows
+
+/**
+ * A row of a list: art, then a title over one dim line, then whatever the
+ * list adds at its end. The one layout every list's rows share, as the
+ * desktop's `ArtRow`: [ItemRow] builds on it, and so do the queue's and the
+ * friends' rows. [lineStart] goes before the line's words (marks, the E),
+ * [under] below the line (a friend's Party line), [end] after the words.
+ */
+@Composable
+fun ArtRow(
+    title: String,
+    line: String,
+    art: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    /** What is playing: its title in the accent colour. */
+    current: Boolean = false,
+    lineStart: @Composable RowScope.() -> Unit = {},
+    under: @Composable ColumnScope.() -> Unit = {},
+    end: @Composable RowScope.() -> Unit = {},
+) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        art()
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Title(title, color = if (current) Tonearm.accent else Tonearm.text)
+            if (line.isNotEmpty()) {
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    lineStart()
+                    Dim(line)
+                }
+            }
+            under()
+        }
+        end()
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ItemRow(
-    item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)? = null, rank: Int = 0, showAlbum: Boolean = true,
-    /** On a collaborative playlist with voting on: casts votes. */
-    voting: Actions? = null,
+    item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)? = null, rank: Int = 0,
     /** A playlist's song, laid out as Spotify's: the download mark and E
      *  in the line under the title, who added it (or who a Blend or Taste
      *  match has it for) at the right, then ⋮ opening [onMenu]. */
     onMenu: (() -> Unit)? = null,
 ) {
     if (onMenu != null) {
-        PlaylistSongRow(item, playing, onClick, onPlay, onMenu, rank, showAlbum, voting)
+        PlaylistSongRow(item, playing, onClick, onPlay, onMenu, rank)
         return
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
+    ArtRow(
+        item.title,
+        LocalSongLine.current?.invoke(item) ?: item.line(),
+        art = {
+            if (rank > 0) Rank(rank, item.trend, playing)
+            ItemArt(item, playing)
+        },
+        modifier = Modifier
             .combinedClickable(onClick = onClick, onLongClick = onPlay)
             // A song not out yet: greyed, as Apple Music's pre-release
             // tracks.
             .graphicsLayer { alpha = if (item.unreleased) 0.4f else 1f }
             .padding(horizontal = 16.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (rank > 0) Rank(rank, item.trend, playing)
-        // A video in search results keeps its own 16:9 shape.
-        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
-            playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // On a collaborative playlist: who added it, as YouTube
-                // Music's small avatar before the line.
-                item.addedBy.firstOrNull()?.let {
-                    Art(it, 16.dp, CircleShape, Modifier.padding(end = 6.dp))
-                }
-                if (item.explicit) Explicit()
-                Dim(LocalSongLine.current?.invoke(item) ?: item.line(showAlbum))
+        current = playing,
+        lineStart = {
+            // On a collaborative playlist: who added it, as YouTube
+            // Music's small avatar before the line.
+            item.addedBy.firstOrNull()?.let {
+                Art(it, 16.dp, CircleShape, Modifier.padding(end = 6.dp))
             }
-        }
-        // A song's download slot, kept whether or not it is saved, as the
-        // desktop's rows: saved, downloading, or empty.
-        item.videoId?.let { DownloadMark(it) }
-        val vote = item.vote
-        if (vote != null && voting != null) {
-            VoteArrows(vote, voting)
-        } else if (item.duration.isNotEmpty()) {
-            Dim(item.duration, 13.sp, modifier = Modifier.padding(start = 8.dp))
-        }
-    }
+            ItemMarks(item)
+        },
+        end = {
+            // A song's download slot, kept whether or not it is saved, as the
+            // desktop's rows: saved, downloading, or empty.
+            item.videoId?.let { DownloadMark(it) }
+            if (item.duration.isNotEmpty()) {
+                Dim(item.duration, 13.sp, modifier = Modifier.padding(start = 8.dp))
+            }
+        },
+    )
 }
 
-/** A playlist's song as Spotify lays it out (see [ItemRow]'s `onMenu`). */
+/** An item's art in a row: round for an artist, 16:9 for a video in
+ *  search, with the bars over it while its song plays. */
+@Composable
+internal fun ItemArt(item: Item, playing: Boolean) {
+    PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
+        playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
+}
+
+/** The marks before an item's line: mixed, then explicit. */
+@Composable
+private fun ItemMarks(item: Item) {
+    if (item.mixed) MixedMark()
+    if (item.explicit) Explicit()
+}
+
+/** A playlist's song as Spotify lays it out (see [ItemRow]'s `onMenu`),
+ *  its length after the artists. A collaborative playlist's votes are in
+ *  its menu (`VoteEntries`), where they take no room from the title. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistSongRow(
     item: Item, playing: Boolean, onClick: () -> Unit, onPlay: (() -> Unit)?, onMenu: () -> Unit,
-    rank: Int, showAlbum: Boolean, voting: Actions?,
+    rank: Int,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
+    ArtRow(
+        item.title,
+        listOf(LocalSongLine.current?.invoke(item) ?: item.line(), item.duration).filter { it.isNotEmpty() }.joinToString(" • "),
+        art = {
+            if (rank > 0) Rank(rank, item.trend, playing)
+            ItemArt(item, playing)
+        },
+        modifier = Modifier
             .combinedClickable(onClick = onClick, onLongClick = onPlay)
             .graphicsLayer { alpha = if (item.unreleased) 0.4f else 1f }
             .padding(start = 16.dp, top = 7.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        current = playing,
+        lineStart = {
+            item.videoId?.let { InlineDownloadMark(it) }
+            ItemMarks(item)
+        },
     ) {
-        if (rank > 0) Rank(rank, item.trend, playing)
-        PlayingArt(item.thumb, 50.dp, if (item.round()) CircleShape else Tonearm.artShape(50.dp),
-            playing = playing && item.videoId != null, width = if (item.wide) 89.dp else 50.dp)
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Title(item.title, color = if (playing) Tonearm.accent else Tonearm.text)
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                item.videoId?.let { InlineDownloadMark(it) }
-                if (item.explicit) Explicit()
-                Dim(LocalSongLine.current?.invoke(item) ?: item.line(showAlbum))
-            }
-        }
-        val vote = item.vote
-        if (vote != null && voting != null) {
-            VoteArrows(vote, voting)
-        } else if (item.addedBy.isNotEmpty()) {
+        if (item.addedBy.isNotEmpty()) {
             // The faces open who they are, as Spotify's card.
             var showPeople by remember { mutableStateOf(false) }
             AvatarStack(
@@ -489,10 +519,68 @@ private fun PlaylistSongRow(
             contentAlignment = Alignment.Center,
         ) {
             // Spotify's ⋮: the three dots stood upright.
-            Icon(Icons.dots, size = 20.sp, color = Tonearm.dim, filled = true, modifier = Modifier.rotate(90f))
+            Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
         }
         Spacer(Modifier.width(4.dp))
     }
+}
+
+/** A podcast's episode on its show's page, as Spotify lays one out: its
+ *  picture and title, two lines of its description, its date and length,
+ *  then ⋮, download, Add to playlist and play along the bottom, parted
+ *  from the next by a line. */
+@Composable
+fun EpisodeRow(item: Item, episode: Episode, actions: Actions, onClick: () -> Unit) {
+    val playing = item.videoId != null && item.videoId == actions.playing
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PlayingArt(item.thumb, 63.dp, Tonearm.artShape(63.dp), playing = playing, width = 112.dp)
+            Title(
+                item.title, color = if (playing) Tonearm.accent else Tonearm.text, lines = 2,
+                modifier = Modifier.weight(1f).padding(start = 14.dp),
+            )
+        }
+        if (episode.about.isNotEmpty()) Dim(episode.about, lines = 2, modifier = Modifier.padding(top = 10.dp))
+        if (episode.line.isNotEmpty()) {
+            Text(episode.line, color = Tonearm.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            EpisodeButton({ actions.menu(item) }) {
+                Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
+            }
+            item.videoId?.let { id ->
+                val downloads = LocalDownloads.current
+                val saved = downloads.isSaved(id)
+                EpisodeButton({ if (saved) actions.removeDownloads(listOf(id)) else actions.download(listOf(item)) }) {
+                    val busy = downloads.busy[id]
+                    when {
+                        saved -> Icon(Icons.download, role = IconRole.Control, filled = true, tone = IconTone.On)
+                        busy != null -> DownloadRing(busy, 20.dp)
+                        else -> Icon(Icons.download, role = IconRole.Control, tone = IconTone.Idle)
+                    }
+                }
+                EpisodeButton({ SaveTo.open = item }) { SaveCircle(false, tone = IconTone.Idle) }
+            }
+            Spacer(Modifier.width(8.dp))
+            if (playing) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(Tonearm.text).clickable { actions.togglePlay() },
+                    contentAlignment = Alignment.Center,
+                ) { PlayingBars(actions.playingNow, color = Tonearm.bg) }
+            } else {
+                RoundButton(Icons.play, size = 44.dp, onClick = onClick)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
+    }
+}
+
+/** One of an episode row's buttons, a thumb's size. */
+@Composable
+private fun EpisodeButton(onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Box(Modifier.size(44.dp).clip(Tonearm.iconShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) { icon() }
 }
 
 /** Who a playlist's song is from, as Spotify's card over a dimmed page:
@@ -560,7 +648,7 @@ private fun InlineDownloadMark(videoId: String) {
     val busy = downloads.busy[videoId]
     when {
         downloads.isSaved(videoId) -> Box(Modifier.padding(end = 6.dp)) {
-            Icon(Icons.download, size = 15.sp, filled = true, color = Tonearm.accent)
+            Icon(Icons.download, role = IconRole.Mark, filled = true, tone = IconTone.On)
         }
         busy != null -> Box(Modifier.padding(end = 6.dp)) { DownloadRing(busy, 14.dp) }
     }
@@ -578,69 +666,6 @@ fun AvatarStack(urls: List<String>, size: androidx.compose.ui.unit.Dp, modifier:
                 Modifier.offset(x = step * index).size(size).clip(CircleShape).background(Tonearm.bg).padding(1.5.dp),
             ) {
                 Art(url, size - 3.dp, CircleShape)
-            }
-        }
-    }
-}
-
-/**
- * A collaborative playlist song's vote, as YouTube Music's: an up arrow,
- * the count, a down arrow; the one cast is filled. A press shows at once
- * and is put back if YouTube Music doesn't take it.
- */
-@Composable
-private fun VoteArrows(given: SongVote, actions: Actions) {
-    var vote by remember(given) { mutableStateOf(given) }
-    val scope = rememberCoroutineScope()
-    fun press(up: Boolean) {
-        val before = vote
-        vote = actions.votePressed(before, up)
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { actions.vote(before, up) }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                vote = before
-                actions.notify(e.message ?: "Couldn't vote")
-            }
-        }
-    }
-    Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        VoteArrow(up = true, cast = vote.mine == VoteMine.UP) { press(true) }
-        Text(
-            vote.votes.toString(), modifier = Modifier.widthIn(min = 18.dp), color = Tonearm.text,
-            fontFamily = Tonearm.font, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1,
-        )
-        VoteArrow(up = false, cast = vote.mine == VoteMine.DOWN) { press(false) }
-    }
-}
-
-@Composable
-private fun VoteArrow(up: Boolean, cast: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(14.dp, 14.dp)) {
-            // A fat arrow: a head and a stem.
-            val w = size.width
-            val h = size.height
-            val path = Path().apply {
-                if (up) {
-                    moveTo(w / 2, 0f); lineTo(w, h * 0.55f); lineTo(w * 0.7f, h * 0.55f)
-                    lineTo(w * 0.7f, h); lineTo(w * 0.3f, h); lineTo(w * 0.3f, h * 0.55f); lineTo(0f, h * 0.55f)
-                } else {
-                    moveTo(w / 2, h); lineTo(w, h * 0.45f); lineTo(w * 0.7f, h * 0.45f)
-                    lineTo(w * 0.7f, 0f); lineTo(w * 0.3f, 0f); lineTo(w * 0.3f, h * 0.45f); lineTo(0f, h * 0.45f)
-                }
-                close()
-            }
-            if (cast) {
-                drawPath(path, Tonearm.text)
-            } else {
-                drawPath(path, Color(0xB3FFFFFF), style = androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx(),
-                    join = androidx.compose.ui.graphics.StrokeJoin.Round))
             }
         }
     }
@@ -726,7 +751,7 @@ fun GridRow(item: Item, playing: Boolean, onClick: () -> Unit, onMenu: () -> Uni
         ) {
             // The three dots stood upright, as YouTube Music's ⋮. Only the
             // filled icon font has them.
-            Icon(Icons.dots, size = 20.sp, color = Tonearm.dim, filled = true, modifier = Modifier.rotate(90f))
+            Icon(Icons.dots, role = IconRole.Control, tone = IconTone.Idle, filled = true, modifier = Modifier.rotate(90f))
         }
     }
 }
@@ -758,7 +783,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Title(item.title, size = 18.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
-                if (!song) Icon(Icons.right, size = 16.sp, modifier = Modifier.padding(start = 6.dp))
+                if (!song) Icon(Icons.right, role = IconRole.Small, modifier = Modifier.padding(start = 6.dp))
             }
             Spacer(Modifier.height(2.dp))
             Text(
@@ -787,7 +812,7 @@ fun FeatureCard(item: Item, size: Dp, actions: Actions) {
                     .background(Color(0xCC08080A)).clickable { actions.playItem(item) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.play, size = 22.sp, filled = true)
+                Icon(Icons.play, role = IconRole.Control, filled = true)
             }
         }
     }
@@ -799,7 +824,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
     val artHeight = if (wide) width * 9f / 16f else width
     Column(
         Modifier.width(width).combinedClickable(
-            // Tonearm DJ's card while it makes the mixes has nothing to open yet.
+            // Tonearm Mixes' card while it makes the mixes has nothing to open yet.
             onClick = { if (item.browseId != DJ_MAKING) actions.tap(item) },
             // Its menu, on a long press, as the desktop's right click.
             onLongClick = { if (item.browseId != DJ_MAKING) actions.menu(item) },
@@ -821,10 +846,12 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(Color(0xCC08080A))
-                        .clickable { actions.playItem(item) },
+                        .clickable {
+                            if (isPlayingList(item.browseId, item.playlistId)) actions.togglePlay() else actions.playItem(item)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.play, size = 18.sp, filled = true)
+                    PlaySign(playFace(item.browseId, item.playlistId), IconTone.Art, IconRole.Small)
                 }
             }
         }
@@ -832,7 +859,7 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         // One line, cut short: a shelf is as tall as its tallest card on
         // screen, so a title wrapping to two would make it jump as that
         // card scrolled into view.
-        // Tonearm DJ's card while it makes today's mixes says what it is
+        // Tonearm Mixes' card while it makes today's mixes says what it is
         // up to, a line that changes every few seconds.
         val title = if (item.browseId == DJ_MAKING) {
             val line by produceState(item.title) {
@@ -845,17 +872,22 @@ fun ItemCard(item: Item, width: Dp, wide: Boolean, actions: Actions) {
         } else item.title
         Title(title, size = 14.sp, lines = 1,
             modifier = if (item.round()) Modifier.fillMaxWidth() else Modifier)
-        Dim(item.line(), 13.sp, lines = 1)
+        // A mixed playlist: the mark before its own line, as in rows, the
+        // words "Mixed playlist" taking too much room on a card.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (item.mixed) MixedMark()
+            Dim(if (item.mixed) item.copy(subtitle = item.cardLine).line() else item.line(), 13.sp, lines = 1)
+        }
     }
 }
 
-/** The browse id of Tonearm DJ's card while today's mixes are being made. */
+/** The browse id of Tonearm Mixes' card while today's mixes are being made. */
 const val DJ_MAKING = "tonearm:dj:making"
 /** The card's subtitle while today's mixes are made (`dj::MAKING_SUBTITLE`); the
  *  strip otherwise. */
 const val DJ_MAKING_NOW = "Making today's mixes"
 
-/** Today's Tonearm DJ row, once made while Home showed the card for them:
+/** Today's Tonearm Mixes row, once made while Home showed the card for them:
  *  swapped in where the card was. Home sets it; a Home showing the card
  *  again (a new day) clears it. */
 object DjFresh {
@@ -887,7 +919,9 @@ private fun CardRow(items: List<Item>, actions: Actions) {
 fun SongPages(items: List<Item>, actions: Actions, onTap: (Item) -> Unit) {
     val pages = remember(items) { items.chunked(4) }
     var tallest by remember(items) { mutableIntStateOf(0) }
-    val state = rememberPagerState { pages.size }
+    // Not saved with the page: come back to on its last column, often a song
+    // or two, the row looked as if the rest had gone.
+    val state = remember(items) { PagerState { pages.size } }
     val peek = 40.dp
     val column = LocalConfiguration.current.screenWidthDp.dp - peek
     HorizontalPager(
@@ -953,7 +987,7 @@ fun ShowAllArrow(onClick: () -> Unit) {
     Box(
         Modifier.size(40.dp).clip(Tonearm.iconShape).clickable(onClick = onClick).semantics { contentDescription = "Show all" },
         contentAlignment = Alignment.Center,
-    ) { Icon(Icons.right, size = 22.sp) }
+    ) { Icon(Icons.right, role = IconRole.Control) }
 }
 
 /** "Play all" outlined, beside a section's title. */
@@ -1005,13 +1039,18 @@ fun PopularSongs(shelf: Shelf, actions: Actions) {
 fun LazyListScope.shelf(
     shelf: Shelf,
     actions: Actions,
-    onAlbum: Boolean = false,
     mixing: Boolean = false,
-    mixRows: Map<String, MixRow> = emptyMap(),
+    /** By the pair they are for, as a song can be in a list twice. */
+    mixRows: Map<Pair<String, String?>, MixRow> = emptyMap(),
+    /** The song after the shelf's last, when the list runs on in another. */
+    follows: String? = null,
     playlistId: String? = null,
     mixItems: Map<String, Item> = emptyMap(),
     /** The page's id, when it is a Spotify playlist. */
     spotifyId: String? = null,
+    /** That playlist's songs in its own order, by which a row's song is
+     *  played: the list shown can be sorted or searched. */
+    spotifySongs: List<Item> = emptyList(),
     /** One of the user's own playlists: a song row swiped left asks to
      *  take it out. */
     onRemove: ((Item) -> Unit)? = null,
@@ -1020,7 +1059,7 @@ fun LazyListScope.shelf(
     /** The page's only shelf: its cards wrap down the page. */
     wrap: Boolean = false,
 ) {
-    // Tonearm DJ making today's mixes: a card of its own across the page,
+    // Tonearm Mixes making today's mixes: a card of its own across the page,
     // nothing to tap, above the mixes there were.
     val making = shelf.items.firstOrNull { it.browseId == DJ_MAKING }
     if (making != null) {
@@ -1091,8 +1130,7 @@ fun LazyListScope.shelf(
             // this row's top margin to its cover: drawn over the row, as
             // the row's own background hides the line drawn above it.
             val prev = shelf.items.getOrNull(i - 1)?.videoId
-            val joinAbove = mixing && item.videoId != null && prev != null &&
-                mixRows[prev].let { it == null || it.toVideoId != null }
+            val joinAbove = mixing && item.videoId != null && prev != null
             Column(
                 Modifier.drawWithContent {
                     drawContent()
@@ -1102,6 +1140,11 @@ fun LazyListScope.shelf(
                     }
                 },
             ) {
+                val episode = item.episode
+                if (episode != null) {
+                    EpisodeRow(item, episode, actions) { actions.playList(shelf.items, i) }
+                    return@Column
+                }
                 // A Spotify song not matched yet has no menu to offer.
                 val viewOnly = item.videoId == null && item.browseId == null && item.playlistId == null
                 // A song swipes right into the queue, and on the user's
@@ -1117,8 +1160,8 @@ fun LazyListScope.shelf(
                     onClick = {
                         if (item.unreleased) {
                             actions.notify("${item.title} isn't out yet")
-                        } else if (spotifyId != null) {
-                            actions.spotifyPlay(spotifyId, i, false)
+                        } else if (spotifyId != null && (playlistId == null || item.videoId == null)) {
+                            actions.spotifyPlay(spotifyId, spotifySongs.indexOf(item), false)
                         } else if (item.videoId != null) {
                             if (playlistId != null) actions.playListFromPlaylist(shelf.items, i, playlistId)
                             else actions.playList(shelf.items, i)
@@ -1127,9 +1170,6 @@ fun LazyListScope.shelf(
                     // A long press: its menu.
                     onPlay = if (viewOnly) null else ({ actions.menu(item) }),
                     rank = if (shelf.ranked) i + 1 else 0,
-                    // An album's own page needs no album name on every row.
-                    showAlbum = !onAlbum,
-                    voting = actions,
                     // A playlist's songs as Spotify lays them out, ⋮ and all.
                     onMenu = when {
                         playlistId == null && spotifyId == null && !people -> null
@@ -1139,14 +1179,19 @@ fun LazyListScope.shelf(
                 )
                 }
                 if (mixing && item.videoId != null) {
+                    val following = (i + 1..shelf.items.lastIndex).firstNotNullOfOrNull { shelf.items[it].videoId } ?: follows
                     MixRowLine(
-                        mixRows[item.videoId],
+                        mixRows[item.videoId to following],
                         starting = actions.mixStarting == item.videoId,
                         onPreview = { row ->
                             row.toVideoId?.let { next ->
                                 val from = mixItems[row.fromVideoId]
                                 val to = mixItems[next]
-                                if (from != null && to != null) actions.previewMix(from, to)
+                                if (from != null && to != null) {
+                                    // The list plays on after the pair, as it does on the Windows build.
+                                    val after = shelf.items.drop(i + 1).filter { it.videoId != null }.drop(1)
+                                    actions.previewMix(from, to, after)
+                                }
                             }
                         },
                     ) { row ->
@@ -1247,10 +1292,19 @@ class PinnedHeader {
     /** The page's menu, at the top right beside the pen (a playlist or
      *  album; an artist's stays in its row of buttons). */
     var menu by mutableStateOf<(() -> Unit)?>(null)
+    /** The list's search (`FindScreen`), first at the top right, on a
+     *  page with a list of songs. */
+    var search by mutableStateOf<(() -> Unit)?>(null)
+    /** The list's Sort by, after the search. */
+    var sort by mutableStateOf<(() -> Unit)?>(null)
+    /** The order picked is still being worked out: Sort by spins. */
+    var sorting by mutableStateOf(false)
     /** Whether the page is saved, as its Save button has it now, for the
      *  menu to offer the right way. */
     var saved by mutableStateOf<Boolean?>(null)
     var mixed by mutableStateOf(false)
+    /** The page's ids, for the play button's sign (`playFace`). */
+    var ids by mutableStateOf(emptyList<String?>())
     /** The bar's bottom edge, once it is laid out. */
     var barBottom by mutableFloatStateOf(0f)
     /** The play button's place in the bar. */
@@ -1312,10 +1366,85 @@ fun PinnedBar(pin: PinnedHeader) {
                     translationY = top + (pin.slotTop - top) * t - origin.y
                 },
             ) {
-                PlayDisc(mixed = pin.mixed, size = 56.dp, onClick = play)
+                PlayDisc(mixed = pin.mixed, size = 56.dp, face = playFace(*pin.ids.toTypedArray()), onClick = play)
             }
         }
-        if (pin.edit != null || pin.menu != null) CornerButtons(pin, fade)
+        if (pin.search != null || pin.sort != null || pin.edit != null || pin.menu != null) CornerButtons(pin, fade)
+    }
+}
+
+/**
+ * A list page's search, a screen over the page laid out as Search's: the
+ * box pinned at the top, taking the keyboard, and the page's songs fading
+ * under it, in the page's sort, leaving out those missing any word typed
+ * (in the title, artists or album, as the desktop's search in the page).
+ * Back, or the arrow beside the box, closes it. `rows` draws the songs
+ * left as the page draws its own, with `actions` that put the keyboard away.
+ */
+@Composable
+private fun FindScreen(
+    songs: Shelf,
+    hint: String,
+    actions: Actions,
+    rows: LazyListScope.(Shelf, Actions) -> Unit,
+    onClose: () -> Unit,
+) {
+    var find by remember { mutableStateOf("") }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    // Each song's words in lowercase, read once.
+    val words = remember(songs) { songs.items.map { "${it.title} ${it.subtitle} ${it.album}".lowercase() } }
+    val found = remember(songs, find) {
+        val wanted = find.lowercase().split(' ').filter { it.isNotBlank() }
+        if (wanted.isEmpty()) songs
+        else songs.copy(items = songs.items.filterIndexed { i, _ -> wanted.all { it in words[i] } })
+    }
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    val list = rememberLazyListState()
+    Box(
+        Modifier.fillMaxSize().background(Tonearm.bg)
+            // Nothing under it takes a touch.
+            .clickable(interactionSource = null, indication = null) {},
+    ) {
+        PinnedHeaderPage("find", list, header = {
+            // Back, centred on the box beside it.
+            Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CornerIcon(Icons.left, onClose)
+                Box(Modifier.weight(1f)) {
+                    SearchBox(find, { find = it }, onFocus = {}, hint = hint, focus = true, onSearch = { keyboard?.hide() })
+                }
+            }
+        }) {
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
+            val tapped = remember(actions) { actions.puttingAway { keyboard?.hide(); focus.clearFocus() } }
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = list,
+                    contentPadding = PaddingValues(bottom = 24.dp + LocalUnderPlayer.current),
+                ) {
+                    item(contentType = "top") { PinnedSpace() }
+                    rows(found, tapped)
+                }
+                if (found.items.isEmpty()) NoResults("No songs for “${find.trim()}”", "Check the spelling, or try other words.")
+            }
+        }
+    }
+}
+
+/** Said in the middle of a page when a search finds nothing: what was
+ *  searched for, then what to try. */
+@Composable
+fun BoxScope.NoResults(title: String, line: String) {
+    Column(
+        Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            title, color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 20.sp,
+            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(line, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -1361,19 +1490,29 @@ object OwnPlaylists {
  *  last items scroll clear of it. */
 val LocalUnderPlayer = androidx.compose.runtime.compositionLocalOf { 0.dp }
 
-/** A page's big play button: what it plays. */
-fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Actions): (() -> Unit)? {
+/** A page's big play button: what it plays. `sorted`, the songs play in
+ *  the order they are shown in, not the list's own. */
+fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Actions, sorted: Boolean = false): (() -> Unit)? {
     val spotify = pageId?.takeIf { it.startsWith("spotify:") }
-    return when {
+    val ordered = (spotify ?: header.playlistId)?.takeIf { (sorted || header.mixLocked) && songs.isNotEmpty() }
+    val start: () -> Unit = when {
+        // A Tonearm mix is Tonearm's own, not a YouTube Music
+        // playlist: its songs, in the order they mix.
+        ordered != null -> { { actions.playListFromPlaylist(songs, 0, ordered) } }
         spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
         header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
-        // A Tonearm DJ mix is Tonearm's own, not a YouTube Music
-        // playlist: its songs, in the order they mix.
-        header.mixLocked && songs.isNotEmpty() -> { { actions.playListFromPlaylist(songs, 0, header.playlistId!!) } }
         header.playlistId != null -> { { actions.playItem(playlistItem(header.playlistId!!, header.title)) } }
         songs.isNotEmpty() -> { { actions.playList(songs, 0) } }
-        else -> null
+        else -> return null
     }
+    return { if (isPlayingList(pageId, header.playlistId)) actions.togglePlay() else start() }
+}
+
+/** The line between a sheet's parts: under its title, and over its buttons
+ *  where a list scrolls between the two. */
+@Composable
+fun SheetLine(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(1.dp).background(Tonearm.line))
 }
 
 /** A sheet's grab bar: 36 by 4, round at the ends. The one every sheet
@@ -1392,9 +1531,10 @@ private fun Modifier.cornerSurface() =
 
 /** One icon in a top corner's surface, 40dp square. */
 @Composable
-private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false) {
+private fun CornerIcon(glyph: String, onClick: () -> Unit, filled: Boolean = false, busy: Boolean = false) {
     Box(Modifier.size(40.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(glyph, size = 20.sp, filled = filled)
+        if (busy) CircularProgressIndicator(color = Tonearm.text, strokeWidth = 2.dp, modifier = Modifier.size(IconRole.Nav.size * 0.8f))
+        else Icon(glyph, role = IconRole.Nav, filled = filled)
     }
 }
 
@@ -1405,8 +1545,8 @@ fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifi
 }
 
 /** The page's buttons at the top right, grouped in one pill of the back
- *  button's look: Edit playlist's pen on the user's own playlist, then the
- *  page's menu at the end. They fade out over the last 48dp before the play
+ *  button's look: the list's search and Sort by, Edit playlist's pen on the
+ *  user's own playlist, then the page's menu at the end. They fade out over the last 48dp before the play
  *  button reaches the bar, whose right end that button then takes, and
  *  come back the same way. */
 @Composable
@@ -1426,6 +1566,8 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
             Modifier.align(Alignment.TopEnd).graphicsLayer { alpha = shown }.cornerSurface(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            pin.search?.let { CornerIcon(Icons.search, it) }
+            pin.sort?.let { CornerIcon(Icons.viewList, it, busy = pin.sorting) }
             pin.edit?.let { CornerIcon(Icons.edit, it) }
             pin.menu?.let { CornerIcon(Icons.dots, it, filled = true) }
         }
@@ -1485,6 +1627,8 @@ fun PageHeader(
     pageParams: String? = null,
     /** Told where the title and play button are, for `PinnedBar`. */
     pin: PinnedHeader? = null,
+    /** What the play button does; no button without it. */
+    play: (() -> Unit)? = null,
 ) {
     if (pin != null) {
         // Scrolled out of the list: both are above the top.
@@ -1501,7 +1645,7 @@ fun PageHeader(
         // or an album or playlist's square cover, whole.
         // An album's moving cover, where Apple Music has one and Settings
         // allows it, plays over the still once its first frame is drawn.
-        val album = !header.banner && header.label in setOf("Album", "EP", "Single")
+        val album = !header.banner && header.label in ALBUM_LABELS
         var motion by remember(header.title, header.byline) { mutableStateOf<String?>(null) }
         if (album) {
             LaunchedEffect(header.title, header.byline) {
@@ -1558,7 +1702,6 @@ fun PageHeader(
         // A Spotify playlist's play and shuffle match what they need, so
         // they are there before any song is matched.
         val spotify = pageId?.takeIf { it.startsWith("spotify:") }
-        val play = pagePlay(header, songs, pageId, actions)
         val shuffle: (() -> Unit)? = when {
             spotify != null -> { { actions.spotifyPlay(spotify, null, true) } }
             header.banner -> null
@@ -1590,7 +1733,7 @@ fun PageHeader(
             val playlist = header.playlistId
             val isSaved = saved
             if (!header.banner && playlist != null && isSaved != null) {
-                HeroIcon(Icons.heart, filled = isSaved, color = if (isSaved) Tonearm.accent else null) {
+                SaveButton(isSaved) {
                     saved = !isSaved
                     actions.setSaved(playlist, !isSaved, header.title)
                 }
@@ -1638,7 +1781,7 @@ fun PageHeader(
             }
             Spacer(Modifier.weight(1f))
             shuffle?.let { HeroIcon(Icons.shuffle, onClick = it) }
-            // A Tonearm DJ mix always mixes: no button to turn it off.
+            // A Tonearm mix always mixes: no button to turn it off.
             if (canMix && !header.mixLocked) {
                 if (mixing == null) {
                     Bone(Modifier.padding(end = 4.dp).size(48.dp), CircleShape)
@@ -1661,7 +1804,7 @@ fun PageHeader(
                         // Gone once it is pinned in the bar, not seen twice.
                         .graphicsLayer { alpha = if (pin?.playPinned == true) 0f else 1f },
                 ) {
-                    PlayDisc(mixed = mixing == true, size = 56.dp, onClick = it)
+                    PlayDisc(mixed = mixing == true, size = 56.dp, face = playFace(pageId, header.playlistId), onClick = it)
                 }
             }
         }
@@ -1699,13 +1842,40 @@ fun MemberStack(avatars: List<String>, onClick: () -> Unit) {
 
 /** An icon on its own in the row under a page's title, as the desktop's
  *  `HeroIcon`: soft white, 28 tall, in a 48dp touch target. */
+/** Add to playlist's mark in a 48 dp button, as the desktop's `SaveButton`:
+ *  a plus in a ring, or a tick in a filled circle once saved, with a small
+ *  bounce when pressed. Now playing's opens Add to playlist; a page's saves
+ *  it to the library straight away. */
 @Composable
-fun HeroIcon(glyph: String, filled: Boolean = false, color: Color? = null, onClick: () -> Unit) {
+fun SaveButton(saved: Boolean, onClick: () -> Unit) {
+    val scale = remember { androidx.compose.animation.core.Animatable(1f) }
+    var pressed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pressed) {
+        if (pressed > 0) {
+            scale.snapTo(0.8f)
+            scale.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 600f))
+        }
+    }
+    Box(
+        Modifier.size(48.dp).clip(Tonearm.iconShape).clickable {
+            pressed++
+            onClick()
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }) {
+            SaveCircle(saved, IconRole.Page, tone = IconTone.Idle)
+        }
+    }
+}
+
+@Composable
+fun HeroIcon(glyph: String, filled: Boolean = false, tone: IconTone = IconTone.Idle, onClick: () -> Unit) {
     Box(
         Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, size = 26.sp, filled = filled, color = color ?: Color(0xB3FFFFFF))
+        Icon(glyph, role = IconRole.Page, filled = filled, tone = tone)
     }
 }
 
@@ -1719,20 +1889,7 @@ private fun MixButton(mixing: Boolean, onClick: () -> Unit) {
         ),
         contentAlignment = Alignment.Center,
     ) {
-        SlidersMark(if (mixing) Tonearm.accent else Color(0xB3FFFFFF))
-    }
-}
-
-@Composable
-private fun SlidersMark(color: Color) {
-    Canvas(Modifier.size(18.dp)) {
-        val stroke = 1.5.dp.toPx()
-        val centers = listOf(size.width * 0.18f, size.width * 0.5f, size.width * 0.82f)
-        val knobs = listOf(size.height * 0.35f, size.height * 0.68f, size.height * 0.46f)
-        centers.forEachIndexed { index, x ->
-            drawLine(color, Offset(x, size.height * 0.08f), Offset(x, size.height * 0.92f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-            drawLine(color, Offset(x - stroke * 1.5f, knobs[index]), Offset(x + stroke * 1.5f, knobs[index]), stroke * 1.4f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-        }
+        MixedMark(Modifier, IconRole.Page, tone = if (mixing) IconTone.On else IconTone.Idle, sliders = true)
     }
 }
 
@@ -1764,7 +1921,7 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                     if (starting) {
                         CircularProgressIndicator(color = Tonearm.text, strokeWidth = 1.5.dp, modifier = Modifier.size(13.dp))
                     } else {
-                        Icon(Icons.play, size = 13.sp, filled = true, color = Tonearm.text)
+                        Icon(Icons.play, role = IconRole.Mark, filled = true, tone = IconTone.Strong)
                     }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -1779,10 +1936,20 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                         .padding(start = 10.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (row.transition == "Auto") Icon(Icons.sparkle, size = 13.sp, color = Tonearm.accent)
+                    if (row.transition == "Auto") Icon(Icons.sparkle, role = IconRole.Mark, tone = IconTone.On)
                     else WaveMark(Tonearm.text)
                     Spacer(Modifier.width(6.dp))
                     Title(row.transition, size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.text)
+                    // A mix the correction library has for the pair: a bullet,
+                    // then the seal and its word in the accent.
+                    if (row.verified) {
+                        Bullet(13.sp)
+                        // A step up from the mark before the label, which fills
+                        // its size, as the seal's glyph does not.
+                        Icon(Icons.sealCheck, role = IconRole.Small, filled = true, tone = IconTone.On)
+                        Spacer(Modifier.width(6.dp))
+                        Title("Verified", size = 13.sp, weight = FontWeight.SemiBold, color = Tonearm.accent)
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -1805,27 +1972,49 @@ private fun MixRowLine(row: MixRow?, starting: Boolean, onPreview: (MixRow) -> U
                 Dim(row.bpm, 12.sp, modifier = Modifier.widthIn(min = 28.dp))
                 Spacer(Modifier.width(10.dp))
                 if (row.key.isNotEmpty()) {
-                    Box(
-                        Modifier.clip(Tonearm.tagShape)
-                            .background(Color(row.keyColor.toInt()))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    ) {
-                        Title(row.key, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
-                    }
+                    KeyChip(row.key, row.keyColor)
                 } else Spacer(Modifier.width(26.dp))
             }
         }
     }
 }
 
-private val albumLabels = setOf("Album", "EP", "Single")
+/** A word or two in a small filled chip. */
+@Composable
+fun Tag(text: String, fill: Color, modifier: Modifier = Modifier) {
+    Box(modifier.clip(Tonearm.tagShape).background(fill).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Title(text, size = 11.sp, color = Color(0xFF101014), weight = FontWeight.Bold)
+    }
+}
+
+/** A [Tag] whose words change while it shows: it grows or shrinks to the new
+ *  ones as they take the old ones' place. */
+@Composable
+fun LiveTag(text: String, fill: Color, modifier: Modifier = Modifier) {
+    AnimatedContent(
+        text,
+        modifier.clip(Tonearm.tagShape).background(fill),
+        transitionSpec = {
+            fadeIn(tween(160, delayMillis = 120)).togetherWith(fadeOut(tween(120)))
+                .using(SizeTransform(clip = true) { _, _ -> tween(280) })
+        },
+        label = "tag",
+    ) { Tag(it, Color.Transparent) }
+}
+
+/** A song's key on the Camelot wheel, as its coloured chip: a playlist's
+ *  rows, the queue and the mix editor draw it from here. */
+@Composable
+fun KeyChip(key: String, color: UInt) = Tag(key, Color(color.toInt()))
+
+val ALBUM_LABELS = setOf("Album", "EP", "Single")
 
 /** The page itself as an item, for its menu: the same lines a long press
  *  on its card gives. `saved` is the page's save state as it is now. */
 fun Header.asItem(saved: Boolean?, pageId: String? = null, pageParams: String? = null): Item = Item(
     kind = when {
         banner -> ItemKind.ARTIST
-        label in albumLabels -> ItemKind.ALBUM
+        label in ALBUM_LABELS -> ItemKind.ALBUM
         else -> ItemKind.PLAYLIST
     },
     title = title, subtitle = listOf(label, byline).filter { it.isNotEmpty() }.joinToString(" • "),
@@ -1874,7 +2063,7 @@ fun HeaderArt(url: String, banner: Boolean, motion: String? = null, over: @Compo
 }
 
 /**
- * A Tonearm DJ mix's art (docs/tonearm-dj.md, "The cover: strips"): its
+ * A Tonearm mix's art (docs/tonearm-dj.md, "The cover: strips"): its
  * three strips side by side over the scene's deep colour, each drifting up
  * and down without ever pausing, all the same way at the same pace, each a
  * beat behind the one before (7 s each way, 1.6 s apart, started part way
@@ -1948,8 +2137,8 @@ fun DjHeaderArt(dj: DjHeader, still: String, actions: Actions, over: @Composable
     }
 }
 
-/** The line above a Tonearm DJ mix's title: the Tonearm bars, then
- *  "TONEARM DJ · BEDROOM POP" in small spaced capitals. */
+/** The line above a Tonearm mix's title: the Tonearm bars, then
+ *  "TONEARM MIX • BEDROOM POP" in small spaced capitals. */
 @Composable
 fun DjEyebrow(text: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -1986,6 +2175,76 @@ fun playlistItem(playlistId: String, title: String) = Item(
  *  over its art in lists and the queue. Set by the app as it changes. */
 object PlayState {
     var running by mutableStateOf(false)
+    /** The card or page the queue playing came from (`PlayingFrom.key`):
+     *  its play button pauses rather than starting it over. */
+    var from by mutableStateOf("")
+    /** The card or page just asked to play, until it is heard: its play
+     *  button spins meanwhile. */
+    var starting by mutableStateOf("")
+}
+
+/** A card's or page's id as `PlayingFrom.key` keeps it: without "VL". */
+fun listKey(id: String?): String = id?.removePrefix("VL").orEmpty()
+
+/** Whether the queue playing came from the card or page with these ids. */
+fun isPlayingList(vararg ids: String?): Boolean =
+    PlayState.from.isNotEmpty() && ids.any { listKey(it) == PlayState.from }
+
+/** The sign on a card's or page's play button (`PlaySign`): spinning while
+ *  it starts, pause while its list plays, otherwise play. */
+fun playFace(vararg ids: String?): Int = when {
+    PlayState.starting.isNotEmpty() && ids.any { listKey(it) == PlayState.starting } -> 1
+    PlayState.running && isPlayingList(*ids) -> 3
+    else -> 0
+}
+
+/**
+ * Every play button's sign, as the desktop's `PlayFace`: 0 play, 1 a
+ * spinner while what it plays starts, 3 pause while it plays. Each change
+ * grows and fades in.
+ */
+@Composable
+fun PlaySign(face: Int, tone: IconTone, role: IconRole = IconRole.Control) {
+    androidx.compose.animation.AnimatedContent(
+        face,
+        transitionSpec = {
+            (androidx.compose.animation.fadeIn(tween(150)) + androidx.compose.animation.scaleIn(tween(150), 0.6f))
+                .togetherWith(androidx.compose.animation.fadeOut(tween(100)))
+        },
+        label = "play sign",
+    ) { f ->
+        Box(Modifier.size(role.size), contentAlignment = Alignment.Center) {
+            when (f) {
+                1 -> CircularProgressIndicator(color = tone.color, strokeWidth = 2.dp, modifier = Modifier.size(role.size * 0.8f))
+                3 -> Icon(Icons.pause, role = role, filled = true, tone = tone)
+                else -> Icon(Icons.play, role = role, filled = true, tone = tone)
+            }
+        }
+    }
+}
+
+/** The mark of a playlist with mix mode on, as the desktop's `MixedMark`
+ *  and Spotify's: a rounded square with two mixer sliders cut out, the
+ *  left knob low, the right one high. Grey before a row's line; the page's
+ *  Mix button draws the two sliders alone, bigger, lit while on. */
+@Composable
+fun MixedMark(
+    modifier: Modifier = Modifier.padding(end = 5.dp),
+    role: IconRole = IconRole.Mark,
+    tone: IconTone = IconTone.Idle,
+    /** The two sliders alone, with no square: the page's Mix button. */
+    sliders: Boolean = false,
+) {
+    val mark = remember(sliders) {
+        androidx.compose.ui.graphics.vector.PathParser()
+            .parsePathString(if (sliders) Shapes.mix else Shapes.mixed)
+            .toPath()
+            .apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd }
+    }
+    val box = if (sliders) Shapes.mixBox else Shapes.mixedBox
+    Canvas(modifier.size(role.size)) {
+        scale(size.width / box, pivot = Offset.Zero) { drawPath(mark, tone.color) }
+    }
 }
 
 /** A row's art, with the playing song's moving bars over it (still while
@@ -2090,7 +2349,7 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, size = (size.value * 0.42f).sp, filled = true, color = if (accent) Tonearm.text else Tonearm.bg)
+        Icon(glyph, role = IconRole.Control, filled = true, tone = IconTone.Dark)
     }
 }
 
@@ -2101,12 +2360,17 @@ fun RoundButton(glyph: String, accent: Boolean = false, size: Dp = 52.dp, onClic
  * silver rim. The two fade into each other as mix mode turns on or off.
  */
 @Composable
-fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
+fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, face: Int = 0, onClick: () -> Unit) {
     val level by animateFloatAsState(if (mixed) 1f else 0f, tween(300, easing = FastOutSlowInEasing), label = "mix")
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         if (level < 0.99f) {
-            Box(Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.ModulateAlpha; alpha = 1f - level }) {
-                RoundButton(Icons.play, accent = true, size = size, onClick = onClick)
+            Box(
+                Modifier.size(size)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.ModulateAlpha; alpha = 1f - level }
+                    .clip(CircleShape).background(Tonearm.accent).clickable(onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlaySign(face, IconTone.Dark)
             }
         }
         if (level > 0.01f) {
@@ -2158,7 +2422,7 @@ fun PlayDisc(mixed: Boolean, size: Dp = 56.dp, onClick: () -> Unit) {
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.play, size = (size.value * 0.46f).sp, filled = true, color = Color.White)
+                PlaySign(face, IconTone.Art)
             }
         }
     }
@@ -2318,32 +2582,93 @@ val CHIP_RADIUS = 8.dp // = Tonearm.chipShape's
 fun PillButton(
     text: String,
     primary: Boolean = false,
+    /** A soft red, or with [primary], a dialog's last word on it, a solid one. */
     danger: Boolean = false,
     modifier: Modifier = Modifier,
+    small: Boolean = false,
+    /** Over a picture: the see-through grey of the buttons on a video. */
+    overPicture: Boolean = false,
+    /** Drawn before the label, 16 dp. */
+    icon: (@Composable () -> Unit)? = null,
+    /** 48 dp with bigger words, as the one button at the foot of a page. */
+    tall: Boolean = false,
+    /** Greyed and not pressable, as Continue before a sign in is done. */
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     val background = when {
+        !enabled -> Color(0x0AFFFFFF)
+        primary && danger -> if (pressed) Color(0xFFC8102A) else Color(0xFFE91429)
         primary -> if (pressed) Color.White else Color(0xFFF0F0F3)
         danger -> if (pressed) Color(0x33FF4F6D) else Color(0x1AFF4F6D)
+        overPicture -> if (pressed) Color(0xB3747474) else Color(0x995C5C5C)
         else -> if (pressed) Color(0x24FFFFFF) else Color(0x14FFFFFF)
     }
-    Box(
-        modifier.height(36.dp).clip(Tonearm.iconShape).background(background)
-            .clickable(interactionSource = press, indication = null, onClick = onClick)
-            .padding(horizontal = 18.dp),
-        contentAlignment = Alignment.Center,
+    Row(
+        modifier.height(if (small) 30.dp else if (tall) 48.dp else 36.dp).clip(Tonearm.iconShape).background(background)
+            .clickable(enabled = enabled, interactionSource = press, indication = null, onClick = onClick)
+            .padding(horizontal = if (small) 12.dp else 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        // Centred when the button is made wider than its words.
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
+        icon?.invoke()
         Text(
             text,
             color = when {
+                !enabled -> Tonearm.faint
+                primary && danger -> Color.White
                 primary -> Color(0xFF08080A)
                 danger -> Color(0xFFFF8095)
                 else -> Tonearm.text
             },
-            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1,
+            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = if (small) 13.sp else if (tall) 16.sp else 14.sp, maxLines = 1,
         )
+    }
+}
+
+/** Undo and Redo, as every editor has them (the mix editor, Edit order),
+ *  greyed when there is nothing to go back or forward to. [step] is told
+ *  which way: back for Undo. */
+@Composable
+fun UndoRedo(canUndo: Boolean, canRedo: Boolean, step: (back: Boolean) -> Unit) {
+    for ((back, can) in listOf(true to canUndo, false to canRedo)) {
+        Box(
+            Modifier.size(36.dp).clip(Tonearm.iconShape).clickable(enabled = can) { step(back) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (back) Icons.arrowUUpLeft else Icons.arrowUUpRight,
+                role = IconRole.Control,
+                tone = IconTone.Idle,
+                modifier = Modifier.alpha(if (can) 1f else 0.35f),
+            )
+        }
+    }
+}
+
+/** Developer accounts: how the Auto mix just heard was, in one tap
+ *  (docs/automix-plan.md, step 3). Shown in Now playing, in place of its
+ *  panel buttons, for 20 seconds after the mix ends. */
+@Composable
+fun RateMixStrip(core: uniffi.tonearm_android.Tonearm, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    fun rate(key: String?) {
+        onDone()
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.rateMix(key) } }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf("good" to "Good mix", "early" to "Early", "late" to "Late", "beats" to "Beats off").forEach { (key, label) ->
+            PillButton(label, small = true) { rate(key) }
+        }
+        Spacer(Modifier.weight(1f))
+        CloseButton({ rate(null) }, tone = IconTone.Idle)
     }
 }
 
@@ -2417,8 +2742,10 @@ object PageCache {
 }
 
 /** The songs listed down a page, for its play button. */
-fun Page.songs(): List<Item> =
-    shelves.filter { it.layout == ShelfLayout.LIST }.flatMap { it.items }.filter { it.videoId != null }
+fun Page.songs(): List<Item> = shelves.songs()
+
+private fun List<Shelf>.songs(): List<Item> =
+    filter { it.layout == ShelfLayout.LIST }.flatMap { it.items }.filter { it.videoId != null }
 
 /**
  * A page of shelves, loaded with `load`, with more shelves loaded as it is
@@ -2453,6 +2780,11 @@ fun PageView(
     /** The list's scroll, when the page sits under a header of the
      *  screen's own (Search's box and tabs) that fades it. */
     listState: LazyListState? = null,
+    /** Said in the middle of the page when it loads with nothing on it:
+     *  a search that found nothing. */
+    empty: String? = null,
+    /** Back, as a button at the top left: a page opened from another. */
+    onBack: (() -> Unit)? = null,
 ) {
     var scrolled by remember(key) { mutableStateOf(false) }
     var shown by remember(key) { mutableStateOf<Page?>(null, referentialEqualityPolicy()) }
@@ -2460,18 +2792,37 @@ fun PageView(
     // header knows where the page is from its first frame: coming back to a
     // tab scrolled down, it was clear for a frame over the page.
     val list = listState ?: remember(key) { PageCache.get(key).let { LazyListState(it?.index ?: 0, it?.offset ?: 0) } }
+    // The list's search, drawn over the whole page, its back button too.
+    val find = remember(key) { PageFind() }
     if (pinned != null) {
         PinnedHeaderPage(pinnedKey(key), list, header = { pinned(shown) }, behind = behind?.let { b -> { b(shown) } }) {
-            PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, { shown = it }) { scrolled = it }
+            PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
         }
         return
     }
     Box(Modifier.fillMaxSize()) {
-        PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, { shown = it }) { scrolled = it }
+        PageViewBody(key, load, more, actions, top, topWhileLoading, skeleton, pageId, pageParams, list, find, { shown = it }) { scrolled = it }
+        if (empty != null && shown?.shelves?.all { it.items.isEmpty() } == true) {
+            NoResults(empty, "Check the spelling, or try another tab.")
+        }
         // A page with a bar (`PinnedBar`) fades under it instead: the strip
         // stays clear, never cutting to dark over the art.
         if (underStatusBar) StatusBar(scrolled && shown?.header == null)
+        onBack?.let { CornerButton(Icons.left, it) }
+        val songs = find.songs
+        if (find.open && songs != null) FindScreen(songs, find.hint, actions, find.rows) { find.open = false }
     }
+}
+
+/** A list page's search screen (`FindScreen`): whether it is open, and
+ *  what it searches, kept up to date by the page as it changes. */
+class PageFind {
+    var open by mutableStateOf(false)
+    /** The page's songs, in its sort. */
+    var songs by mutableStateOf<Shelf?>(null)
+    var hint = ""
+    /** Draws songs found as the page draws its own, with the actions given. */
+    var rows: LazyListScope.(Shelf, Actions) -> Unit = { _, _ -> }
 }
 
 /** One measured height for all of a tab's pages (Home and its chips). */
@@ -2491,6 +2842,8 @@ private fun PageViewBody(
     pageParams: String?,
     /** Where the page is scrolled to. */
     state: LazyListState,
+    /** The list's search, which the page fills. */
+    find: PageFind,
     /** The page once loaded, for a pinned header. */
     onPage: (Page?) -> Unit,
     /** Whether the list is scrolled off its top, as it changes. */
@@ -2555,13 +2908,14 @@ private fun PageViewBody(
                 if (topWhileLoading) item(key = "top") { top?.invoke(null) }
                 item(key = "skeleton") { PageSkeletonView(skeleton, long = true) }
             }
-            // One of the user's own playlists: its pen's place, so the pen
-            // comes in where something already was.
+            // The buttons' place at the top right (search, Sort by and the
+            // menu, and on one of the user's own playlists the pen before
+            // the menu), so they come in where something already was.
             val own = pageId != null && OwnPlaylists.has(pageId)
             if (own || skeleton == PageSkeleton.Detail) {
                 Bone(
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)
-                        .size(width = if (own) 80.dp else 40.dp, height = 40.dp),
+                        .size(width = if (own) 160.dp else 120.dp, height = 40.dp),
                     Tonearm.iconShape,
                 )
             }
@@ -2573,17 +2927,63 @@ private fun PageViewBody(
             }
             val header = shown.header
             val playlistId = header?.playlistId
+            // A playlist or album's songs can be sorted and searched, as on
+            // the desktop: Sort by from the top right, and the search on a
+            // screen of its own (`FindScreen`).
+            val findable = header != null && !header.banner
+            var sortPick by remember(key) { mutableIntStateOf(0) }
+            val sortNames = remember(header?.label) { uniffi.tonearm_android.songSorts(header?.label in ALBUM_LABELS) }
+            // The track list: the page's first list of songs.
+            val tracks = shown.shelves.indexOfFirst { it.layout == ShelfLayout.LIST }
+            // The track list in the sort picked, by the shared core's rules,
+            // sorted again only when the list or the sort changes. The order
+            // that mixes best reads every song's analysis, so it is worked
+            // out off the main thread once all the list is here, the list as
+            // it was until it is.
+            val sortsByMix = remember(sortPick) { uniffi.tonearm_android.songSortIsMix(sortPick.toUInt()) }
+            val sortedNow = remember(shown, sortPick, tracks) {
+                val items = shown.shelves.getOrNull(tracks)?.items.orEmpty()
+                if (sortPick == 0 || sortsByMix) items
+                else uniffi.tonearm_android.songSortOrder(items, sortPick.toUInt()).map { items[it.toInt()] }
+            }
+            // Each try at the next shelves; a failed one is tried again a
+            // few times, then left to Try again at the end of the list.
+            var moreAttempt by remember(key) { mutableIntStateOf(0) }
+            var moreFailures by remember(key) { mutableIntStateOf(0) }
+            val moreStuck = moreFailures >= MORE_RETRIES
+            val whole = shown.continuation == null || moreStuck
+            // The songs sorted so, and the page they were sorted for.
+            val sortedByMix by produceState<Pair<Page, List<Item>>?>(null, shown, sortPick, tracks, whole) {
+                val items = shown.shelves.getOrNull(tracks)?.items.orEmpty()
+                if (!sortsByMix) value = null
+                else if (whole) value = shown to withContext(Dispatchers.Default) {
+                    uniffi.tonearm_android.songSortOrder(items, sortPick.toUInt()).map { items[it.toInt()] }
+                }
+            }
+            val sorting = sortsByMix && sortedByMix?.first !== shown
+            val sorted = sortedByMix?.second?.takeIf { sortsByMix } ?: sortedNow
+            // The page's shelves as shown: the track list sorted.
+            val listed = remember(shown, sorted, sortPick, tracks) {
+                if (tracks < 0 || sortPick == 0) shown.shelves
+                else shown.shelves.mapIndexed { i, shelf -> if (i == tracks) shelf.copy(items = sorted) else shelf }
+            }
             // Any playlist can mix, as on the desktop: Replay Mix too, not
             // only the user's own.
             // A Spotify playlist mixes too: its mix mode is kept under its
             // page id ("spotify:..."), as a YouTube Music one's under its id.
-            val spotifyPage = pageId?.takeIf { it.startsWith("spotify:") && header != null }
+            val spotifyPage = pageId?.takeIf { it.startsWith("spotify:") && header != null && header.label != "Artist" }
             val mixId = playlistId ?: spotifyPage
             val canMix = (header?.canMix == true || spotifyPage != null) && mixId != null
-            // Tonearm DJ's mixes always mix.
+            // Tonearm Mixes always mix.
             val mixLocked = header?.mixLocked == true
-            // The user's own YouTube Music playlist: songs can come out.
-            val canRemove = header?.editable == true && playlistId != null && !(pageId?.startsWith("spotify:") ?: false)
+            // A playlist's songs play from it, and a Tonearm mix's, so
+            // they mix.
+            val sourcePlaylist = playlistId?.takeIf { header.label == "Playlist" || mixLocked }
+            // Sorted, a Spotify playlist's songs play as they are shown too.
+            val sortedPlaylist = sourcePlaylist ?: spotifyPage.takeIf { sortPick != 0 }
+            val spotifySongs = if (pageId?.startsWith("spotify:") == true) shown.shelves.getOrNull(tracks)?.items.orEmpty() else emptyList()
+            // The user's own playlist, on YouTube Music or Spotify: songs can come out.
+            val canRemove = header?.editable == true && playlistId != null
             var removing by remember(key) { mutableStateOf<Item?>(null) }
             // Edit order, from the page's menu: on this page, its song rows
             // with handles and a bar over the list. Null when not editing.
@@ -2643,9 +3043,11 @@ private fun PageViewBody(
             val scope = rememberCoroutineScope()
             var mixing by remember(key, mixId) { mutableStateOf<Boolean?>(if (canMix) null else false) }
             var mixRefresh by remember(key) { mutableIntStateOf(0) }
-            var mixRows by remember(key) { mutableStateOf<Map<String, MixRow>>(emptyMap()) }
+            var mixRows by remember(key) { mutableStateOf<Map<Pair<String, String?>, MixRow>>(emptyMap()) }
             val songs = remember(shown) { shown.songs() }
             val songIds = remember(songs) { songs.mapNotNull { it.videoId } }
+            // In the order shown, which is the order they play and mix in.
+            val mixSongs = remember(listed) { listed.songs().filter { it.videoId != null } }
             // A song added to this playlist from anywhere shows at once at
             // the end of its list, where YouTube Music puts it. Not while
             // more of the list is to load: it comes with the rest.
@@ -2672,7 +3074,7 @@ private fun PageViewBody(
                     false
                 }
             }
-            LaunchedEffect(canMix, mixId, mixing, songIds, mixRefresh, MixSaves.count) {
+            LaunchedEffect(canMix, mixId, mixing, mixSongs, mixRefresh, MixSaves.count) {
                 if (!canMix || mixing != true) {
                     mixRows = emptyMap()
                     return@LaunchedEffect
@@ -2685,8 +3087,8 @@ private fun PageViewBody(
                     val version = withContext(Dispatchers.IO) { actions.analysisVersion() }
                     if (version != seen) {
                         seen = version
-                        val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, songs.filter { it.videoId != null }) }
-                        mixRows = rows.associateBy { it.fromVideoId }
+                        val rows = withContext(Dispatchers.IO) { actions.mixRows(mixId, mixSongs) }
+                        mixRows = rows.associateBy { it.fromVideoId to it.toVideoId }
                     }
                     delay(500)
                 }
@@ -2724,15 +3126,15 @@ private fun PageViewBody(
                     if (matches != null) {
                         seen = matches.done
                         page = page?.let { p ->
-                            p.copy(shelves = p.shelves.take(1).map { it.copy(items = matches.items) })
+                            p.copy(shelves = p.shelves.mapIndexed { i, shelf -> if (i == 0) shelf.copy(items = matches.items) else shelf })
                         }
                         if (matches.left > 0u) searched = true
                         else {
                             val missing = matches.missing.toInt()
                             if (searched && missing > 0) {
                                 actions.notify(
-                                    if (missing == 1) "1 song from this playlist isn't on YouTube Music"
-                                    else "$missing songs from this playlist aren't on YouTube Music"
+                                    if (missing == 1) "1 song here isn't on YouTube Music"
+                                    else "$missing songs here aren't on YouTube Music"
                                 )
                             }
                             break
@@ -2748,11 +3150,6 @@ private fun PageViewBody(
                     last >= state.layoutInfo.totalItemsCount - 3
                 }
             }
-            // Each try at the next shelves; a failed one is tried again a
-            // few times, then left to Try again at the end of the list.
-            var moreAttempt by remember(key) { mutableIntStateOf(0) }
-            var moreFailures by remember(key) { mutableIntStateOf(0) }
-            val moreStuck = moreFailures >= MORE_RETRIES
             // One loader for the page's life, watching for the end. It sees a
             // load through even while the list scrolls on, then looks again,
             // so a long playlist loads page after page to its last song.
@@ -2814,21 +3211,66 @@ private fun PageViewBody(
                     }
                 }
             }
+            // Play pressed while the order is worked out: starts once it is,
+            // unless something else was played or it took too long.
+            var playSorted by remember(key) { mutableStateOf(false) }
+            // A sort just picked: the queue follows once it is worked out for
+            // the whole list, if it plays from here.
+            var queueFollows by remember(key) { mutableStateOf(false) }
+            LaunchedEffect(queueFollows, sorting, whole, sorted) {
+                if (!queueFollows || sorting || !whole) return@LaunchedEffect
+                queueFollows = false
+                if (isPlayingList(pageId, playlistId)) actions.followOrder(listed.songs())
+            }
+            val play = shown.header?.let { h ->
+                val start = pagePlay(h, listed.songs(), pageId, actions, sorted = sortPick != 0)
+                LaunchedEffect(playSorted, sorting) {
+                    if (!playSorted || sorting) return@LaunchedEffect
+                    playSorted = false
+                    if (PlayState.starting == listKey(pageId)) start?.invoke()
+                }
+                if (start == null || !sorting || isPlayingList(pageId, h.playlistId)) start
+                else ({
+                    PlayState.starting = listKey(pageId)
+                    playSorted = true
+                })
+            }
             // What the bar shows comes from the page, whether or not its
             // header is drawn.
             shown.header?.let { h ->
-                val songs = shown.songs()
                 SideEffect {
                     pin.title = h.title
-                    val play = pagePlay(h, songs, pageId, actions)
                     pin.play = play
+                    pin.sorting = sorting
                     pin.mixed = mixing == true
+                    pin.ids = listOf(pageId, h.playlistId)
                     if (play == null) pin.playTop = Float.NEGATIVE_INFINITY
                     val own = h.editable && h.playlistId != null && !h.banner
                     pin.edit = if (own) {
                         { actions.editPlaylist(h) }
                     } else null
                     if (own) h.playlistId?.let { OwnPlaylists.add(it) }
+                    pin.search = if (findable) ({ find.open = true }) else null
+                    pin.sort = if (findable) {
+                        {
+                            // Each sort has an icon of what it sorts by, as on the desktop,
+                            // and the order that mixes best the Mix mark.
+                            val marks = sortNames.indices.associateWith { i ->
+                                if (uniffi.tonearm_android.songSortIsMix(i.toUInt())) Icons.sparkle
+                                else when (sortNames[i]) {
+                                    "Title" -> Icons.text
+                                    "Artist" -> Icons.artist
+                                    "Album" -> Icons.album
+                                    "Duration" -> Icons.clock
+                                    else -> Icons.listNumbers
+                                }
+                            }
+                            Choices.open = ChoiceRequest("Sort by", sortNames, sortPick, marks) {
+                                sortPick = it
+                                queueFollows = true
+                            }
+                        }
+                    } else null
                     // A Spotify playlist has no menu; an artist's is in its row.
                     pin.menu = if (!h.banner && pageId?.startsWith("spotify:") != true) {
                         { actions.menu(h.asItem(pin.saved, pageId, pageParams)) }
@@ -2883,7 +3325,7 @@ private fun PageViewBody(
                         amount = { if (pin.barBottom > 0f) (pin.barBottom + barFade - pin.titleBottom) / barFade else 0f },
                     ),
                 state = state,
-                userScrollEnabled = edit == null || edit.from < 0,
+                userScrollEnabled = (edit == null || edit.drag.from < 0) && !QuickAccess.holding,
                 // Room under the last song for Edit order's bar.
                 contentPadding = PaddingValues(bottom = (if (edit != null) 96.dp else 24.dp) + LocalUnderPlayer.current),
             ) {
@@ -2909,12 +3351,10 @@ private fun PageViewBody(
                             pageId = pageId,
                             pageParams = pageParams,
                             pin = pin,
+                            play = play,
                         )
                     }
                 }
-                val onAlbum = shown.header?.label in setOf("Album", "EP", "Single")
-                // A Tonearm DJ mix's songs play from it, so they mix.
-                val sourcePlaylist = playlistId?.takeIf { shown.header?.label == "Playlist" || mixLocked }
                 // A page that is one row of cards, as "Show all" opens:
                 // the cards wrap down the page, as the desktop's do.
                 // Any such page: one shelf, and what scrolling loads under it
@@ -2925,15 +3365,17 @@ private fun PageViewBody(
                 // Edit order: the songs, in their new order, take the place
                 // of the playlist's lists of songs.
                 var orderShown = false
-                shown.shelves.forEach {
-                    if (edit != null && it.layout == ShelfLayout.LIST) {
+                listed.forEachIndexed { n, part ->
+                    if (edit != null && part.layout == ShelfLayout.LIST) {
                         if (!orderShown) orderRows(edit, orderRowPx)
                         orderShown = true
-                        return@forEach
+                        return@forEachIndexed
                     }
-                    shelf(it, actions, onAlbum, mixing == true, mixRows, sourcePlaylist, mixItems, spotifyId,
+                    val follows = listed.asSequence().drop(n + 1).filter { later -> later.layout == ShelfLayout.LIST }
+                        .flatMap { later -> later.items }.firstNotNullOfOrNull { song -> song.videoId }
+                    shelf(part, actions, mixing == true, mixRows, follows, sortedPlaylist, mixItems, spotifyId, spotifySongs,
                         onRemove = if (canRemove) ({ removing = it }) else null,
-                        artist = shown.header?.label == "Artist", wrap = wrap)
+                        artist = shown.header?.label == "Artist" && spotifyId == null, wrap = wrap)
                 }
                 // The next shelves on their way: rows of bones, as the
                 // desktop shows under a list still loading.
@@ -3036,6 +3478,14 @@ private fun PageViewBody(
             }
             }
             if (shown.header != null) PinnedBar(pin)
+            val searched = if (findable) listed.getOrNull(tracks) else null
+            SideEffect {
+                find.songs = searched
+                find.hint = if (header?.label in ALBUM_LABELS) "Search in album" else "Search in playlist"
+                find.rows = { songs, tapped ->
+                    shelf(songs, tapped, playlistId = sortedPlaylist, spotifyId = spotifyId, spotifySongs = spotifySongs)
+                }
+            }
             if (discardAsk) {
                 ConfirmDialog(
                     title = "Discard the new order?",
@@ -3084,6 +3534,33 @@ private fun PageViewBody(
 fun Loading(modifier: Modifier = Modifier.fillMaxSize()) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(color = Tonearm.accent, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+    }
+}
+
+/** The Tonearm logo's five bars (as `logo_tonearm`), each breathing a little
+ *  after the one before it, so a wave runs along them: a loader for a black
+ *  page, such as fullscreen video before its picture is drawn. */
+@Composable
+fun LogoLoader(modifier: Modifier = Modifier, width: Dp = 56.dp) {
+    val phase by rememberInfiniteTransition(label = "logo loader").animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(1400, easing = LinearEasing)),
+        label = "phase",
+    )
+    // The logo's own units: bars 8 wide, 12 apart, 56 across, 64 tall.
+    val rest = floatArrayOf(12f, 30f, 48f, 30f, 12f)
+    Canvas(modifier.size(width, width * 64f / 56f)) {
+        val unit = size.width / 56f
+        for (i in rest.indices) {
+            val wave = 0.5f + 0.5f * kotlin.math.sin(2f * Math.PI.toFloat() * (phase - i * 0.12f))
+            val height = rest[i] * (0.7f + 0.5f * wave) * unit
+            drawRoundRect(
+                Color.White,
+                topLeft = Offset(i * 12f * unit, (size.height - height) / 2f),
+                size = androidx.compose.ui.geometry.Size(8f * unit, height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * unit),
+            )
+        }
     }
 }
 
@@ -3183,5 +3660,103 @@ private fun WaveMark(color: Color) {
             val half = size.height * h / 2
             drawLine(color, Offset(x, size.height / 2 - half), Offset(x, size.height / 2 + half), bar, StrokeCap.Round)
         }
+    }
+}
+
+/**
+ * A text field's own text, kept in step with `value`: what is typed goes
+ * to `onChange`, and a value changed from outside (cleared, filled in)
+ * comes into the field.
+ */
+@Composable
+internal fun rememberFieldText(value: String, onChange: (String) -> Unit): androidx.compose.foundation.text.input.TextFieldState {
+    val state = androidx.compose.foundation.text.input.rememberTextFieldState(value)
+    val changed by rememberUpdatedState(onChange)
+    val latest by rememberUpdatedState(value)
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { if (it != latest) changed(it) }
+    }
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) state.edit { replace(0, length, value) }
+    }
+    return state
+}
+
+/** Parts one thing from the next on a line, as a title and its artist are. */
+@Composable
+fun Bullet(size: androidx.compose.ui.unit.TextUnit) {
+    Spacer(Modifier.width(6.dp))
+    Dim("\u2022", size)
+    Spacer(Modifier.width(6.dp))
+}
+
+/** Text whose characters roll up or down to their new ones as it changes,
+ *  as a counter's digits turn. Counted from the right, so the units stay
+ *  the units when a number gains a digit. */
+@Composable
+fun RollingText(text: String, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
+    Row {
+        val chars = text.toList()
+        chars.forEachIndexed { index, char ->
+            androidx.compose.runtime.key(chars.size - index) {
+                AnimatedContent(
+                    targetState = char,
+                    transitionSpec = {
+                        val up = targetState > initialState
+                        val roll = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
+                        val fade = tween<Float>(200)
+                        (slideInVertically(roll) { if (up) it else -it } + fadeIn(fade)) togetherWith
+                            (slideOutVertically(roll) { if (up) -it else it } + fadeOut(fade)) using
+                            SizeTransform(clip = true)
+                    },
+                    label = "roll",
+                ) { shown ->
+                    Text(shown.toString(), color = color, fontFamily = Tonearm.font, fontSize = size, fontWeight = weight, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** A number whose digits turn as an odometer's do. Each wheel eases to
+ *  where the number puts it, and shows at most one turn of a long way:
+ *  a jump of many steps rolls its last ten and settles, never a blur. */
+@Composable
+fun Odometer(value: Float, decimals: Int, color: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight) {
+    val style = androidx.compose.ui.text.TextStyle(
+        color = color,
+        fontFamily = Tonearm.font,
+        fontSize = size,
+        fontWeight = weight,
+    )
+    // In steps of the last digit: 120.4 is 1204 tenths.
+    val steps = kotlin.math.round(value * 10f.pow(decimals)).toLong()
+    val whole = maxOf(1, value.toInt().toString().length)
+    Row {
+        for (place in whole - 1 downTo -decimals) {
+            if (place == -1) Text(".", style = style)
+            var turns = steps
+            repeat(place + decimals) { turns /= 10 }
+            // A new digit in front gets a wheel of its own.
+            androidx.compose.runtime.key(place) { OdometerWheel(turns, style) }
+        }
+    }
+}
+
+/** One wheel of an [Odometer], at `turns` steps: its digit is the last. */
+@Composable
+private fun OdometerWheel(turns: Long, style: androidx.compose.ui.text.TextStyle) {
+    val target = turns.toFloat()
+    val eased by animateFloatAsState(target, tween(450, easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 1f, 0.68f, 1f)), label = "wheel")
+    // Read while drawing, so only the wheel's layer redraws.
+    val pos = { eased.coerceIn(target - 10f, target + 10f) }
+    val digit = { (kotlin.math.floor(pos()).toLong() % 10 + 10) % 10 }
+    val along = { pos() - kotlin.math.floor(pos()) }
+    Box(Modifier.clipToBounds().animateContentSize(tween(200))) {
+        // Even room while it turns, so what follows holds still, then its own.
+        Text(if (eased == target) "${digit()}" else "0", style = style, modifier = Modifier.graphicsLayer { alpha = 0f })
+        val face = Modifier.matchParentSize()
+        Text("${digit()}", style = style, modifier = face.graphicsLayer { translationY = -along() * size.height }.wrapContentWidth(unbounded = true))
+        Text("${(digit() + 1) % 10}", style = style, modifier = face.graphicsLayer { translationY = (1f - along()) * size.height }.wrapContentWidth(unbounded = true))
     }
 }

@@ -28,12 +28,16 @@ impl Tonearm {
     /// Whether the playing song is a music video, without reading the whole
     /// queue over.
     pub fn playing_is_video(&self) -> bool {
-        self.queue.lock().unwrap().current().is_some_and(|s| s.is_video)
+        self.now_playing().is_some_and(|s| s.is_video) || self.connect_remote_video()
     }
 
     /// Plays the playing song's other version in its place in the queue,
     /// from where it is now. Nothing when none was found.
     pub fn switch_version(&self) -> Result<(), TonearmError> {
+        // A remote asks the device playing, which knows where it is.
+        if self.connect_remote("switch_version", serde_json::json!({})) {
+            return Ok(());
+        }
         let (index, song) = {
             let queue = self.queue.lock().unwrap();
             (queue.index(), queue.current().cloned())

@@ -12,7 +12,7 @@ pub enum Kind {
     Other,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub kind: Kind,
     pub title: String,
@@ -55,6 +55,50 @@ pub struct Item {
     /// Why it was picked for you, as YouTube Music's app words it under a
     /// daily discover card: "Sounds like Rendezvous by Don Toliver".
     pub because: String,
+    /// A podcast episode on its show's page, drawn as Spotify draws one:
+    /// its description under the title, then its date and length.
+    pub episode: bool,
+    /// The episode's description, on one line (the rows cut it to two).
+    pub about: String,
+}
+
+impl Item {
+    /// YouTube Music's count of its plays, as its line has it: "10M plays".
+    pub fn plays(&self) -> Option<&str> {
+        self.subtitle.split(" \u{2022} ").map(str::trim).find(|part| part.ends_with(" plays"))
+    }
+
+    /// Its line without the count of its plays, for a list that shows that
+    /// in a column of its own.
+    pub fn line_without_plays(&self) -> String {
+        let parts: Vec<&str> = self.subtitle.split(" \u{2022} ").filter(|part| !part.trim().ends_with(" plays")).collect();
+        parts.join(" \u{2022} ")
+    }
+
+    /// Its artists as every song line shows them, YouTube Music's way:
+    /// "Selena Gomez, benny blanco & The Marías". Empty when none are named.
+    pub fn artist_line(&self) -> String {
+        match self.artists.as_slice() {
+            [] => String::new(),
+            [(only, _)] => only.clone(),
+            [rest @ .., (last, _)] => {
+                let rest: Vec<&str> = rest.iter().map(|(name, _)| name.as_str()).collect();
+                format!("{} & {last}", rest.join(", "))
+            }
+        }
+    }
+
+    /// An episode's line under its description: "1.9K views • Aug 31,
+    /// 2019 • 44 min".
+    pub fn episode_line(&self) -> String {
+        self.subtitle
+            .split(" • ")
+            .filter(|p| *p != "Episode")
+            .chain(Some(self.duration.as_str()))
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" • ")
+    }
 }
 
 /// A song's vote on a collaborative playlist: its count, how this user
@@ -124,14 +168,7 @@ pub enum Trend {
 
 impl Item {
     pub fn duration_secs(&self) -> f32 {
-        let mut total = 0u32;
-        for part in self.duration.split(':') {
-            match part.trim().parse::<u32>() {
-                Ok(n) => total = total * 60 + n,
-                Err(_) => return 0.0,
-            }
-        }
-        total as f32
+        crate::words::clock_parse(&self.duration).unwrap_or(0) as f32
     }
 
     /// The artist and album links as JSON, for the files that keep items.
@@ -241,12 +278,12 @@ pub enum PageKind {
     Other,
 }
 
-/// A Tonearm DJ mix's header (docs/tonearm-dj.md, "The cover: strips"):
+/// A Tonearm mix's header (docs/tonearm-dj.md, "The cover: strips"):
 /// the line above the title, the number on the art, and the art's three
 /// strips, which the page slides up and down over the deep colour.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DjHeader {
-    /// "TONEARM DJ · BEDROOM POP".
+    /// "TONEARM MIX • BEDROOM POP".
     pub eyebrow: String,
     /// "01", or "Radio".
     pub number: String,
@@ -305,7 +342,7 @@ pub struct Header {
     /// A release not out yet: when it comes out here, in milliseconds
     /// since 1970, which the page counts down to (see `upcoming`).
     pub release_at: Option<i64>,
-    /// Some for a Tonearm DJ mix.
+    /// Some for a Tonearm mix.
     pub dj: Option<DjHeader>,
 }
 

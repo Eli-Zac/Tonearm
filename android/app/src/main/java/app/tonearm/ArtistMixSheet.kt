@@ -162,7 +162,7 @@ private fun TopBar(
         when {
             adjusting -> {
                 Box(Modifier.size(48.dp).clip(Tonearm.iconShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
-                    Icon(Icons.back, size = 24.sp)
+                    Icon(Icons.back, role = IconRole.Nav)
                 }
                 Title("Adjust", size = 28.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 12.dp))
             }

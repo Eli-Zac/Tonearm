@@ -38,7 +38,7 @@ fn decayed(score: f64, at: u64, now: u64) -> f64 {
 }
 
 /// An item as it was kept, with a cover that is still there. One kept as a
-/// file goes when its download is removed, and a Tonearm DJ mix's is drawn
+/// file goes when its download is removed, and a Tonearm mix's is drawn
 /// anew each day and the old one dropped.
 fn with_cover(mut item: Item) -> Item {
     if let Some(id) = item.browse_id.as_deref().filter(|id| crate::dj::is_dj(id)) {
@@ -221,6 +221,11 @@ impl History {
         self.entries.len() != before
     }
 
+    /// The name of the page or card with this key, once visited.
+    pub fn title(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|entry| entry.item.title.as_str())
+    }
+
     /// A page was opened: its entry takes the name, cover and song count
     /// the page shows now, without counting as another visit. True when
     /// anything changed, so the history is saved.
@@ -281,6 +286,16 @@ impl History {
             .collect();
         entries.sort_by(|a, b| b.at.cmp(&a.at));
         entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
+    }
+
+    /// Each playlist, album and artist page's id, and when it was last
+    /// played or opened.
+    pub fn pages_at(&self) -> Vec<(String, u64)> {
+        self.entries
+            .values()
+            .filter(|e| e.item.video_id.is_none())
+            .filter_map(|e| Some((e.item.browse_id.clone().or_else(|| e.item.playlist_id.clone())?, e.at)))
+            .collect()
     }
 
     /// Songs played in the last `days`, newest first.
@@ -359,14 +374,21 @@ impl History {
         (songs, self.artists.len(), self.entries.len() - songs)
     }
 
+    /// How many listens of a song still count: each fades with time, and one
+    /// left early is a quarter of one.
+    pub fn listens(&self, song: &Item) -> f64 {
+        self.own(song, now())
+    }
+
+    fn own(&self, item: &Item, now: u64) -> f64 {
+        key_of(item).and_then(|k| self.entries.get(&k)).map_or(0.0, |e| decayed(e.score, e.at, now))
+    }
+
     /// How much an item from YouTube Music matches your taste: its own
     /// score if you have played or opened it, plus part of its artist's.
     pub fn affinity(&self, item: &Item) -> f64 {
         let now = now();
-        let own = key_of(item)
-            .and_then(|k| self.entries.get(&k))
-            .map(|e| decayed(e.score, e.at, now))
-            .unwrap_or(0.0);
+        let own = self.own(item, now);
         let artist = artist_of(item);
         let by = if artist.is_empty() {
             0.0
@@ -465,9 +487,15 @@ pub fn tailor_results(history: &History, query: &str, page: &mut Page, first: bo
     if !first {
         return;
     }
-    // A title match on something you play often, roughly: the title
-    // starts with what you typed and you have listened a few times.
-    let Some((best, rank)) = history.matches(query, 1).into_iter().next() else {
+    // Something you play often whose title starts with what you typed.
+    // A word further in isn't enough: "you" took the top result for a
+    // much-played song with "you" in the middle of its name.
+    let words: Vec<String> = fold(query).split_whitespace().map(str::to_string).collect();
+    let Some((best, rank)) = history
+        .matches(query, 8)
+        .into_iter()
+        .find(|(item, _)| match_quality(&words, item) == Some(3.0))
+    else {
         return;
     };
     if rank < 4.5 {
@@ -534,6 +562,25 @@ mod tests {
         let mut items = vec![song("1", "A", "Stranger"), song("2", "B", "Loved")];
         rerank(&h, &mut items);
         assert_eq!(items[0].title, "B");
+    }
+
+    #[test]
+    fn only_a_title_starting_with_the_search_takes_the_top_result() {
+        let mut h = History::default();
+        for _ in 0..30 {
+            h.record(&song("a", "if you wanna party", "Fcukers"), 1.0);
+        }
+        let theirs = song("b", "You", "Don Toliver");
+        let page = |h: &History, query: &str| {
+            let mut page = Page {
+                shelves: vec![Shelf { title: "Top result".into(), items: vec![theirs.clone()], ..Default::default() }],
+                ..Default::default()
+            };
+            tailor_results(h, query, &mut page, true);
+            page.shelves[0].items[0].title.clone()
+        };
+        assert_eq!(page(&h, "you"), "You");
+        assert_eq!(page(&h, "if you"), "if you wanna party");
     }
 
     #[test]

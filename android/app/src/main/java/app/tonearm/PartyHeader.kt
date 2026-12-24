@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -26,9 +25,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -131,8 +130,8 @@ class PartyUi {
     var members by mutableStateOf(false)
     var menu by mutableStateOf(false)
     var code by mutableStateOf("")
-    /** The queue's Party button was pressed: Start a Party or Join a Party,
-     *  over the queue (PartyChooser). */
+    /** The Party button in the queue or Devices was pressed: Start a Party
+     *  or Join a Party (PartyChooser). */
     var chooser by mutableStateOf(false)
     /** The Party's sheet: the invite, the members and the rest, opened
      *  from the Party button at the top of the queue (PartySheet). */
@@ -235,7 +234,7 @@ fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
             Title(p.name, size = 16.sp, weight = FontWeight.Bold)
             Dim(partyLine(p), 13.sp)
         }
-        Icon(Icons.right, size = 18.sp, color = Tonearm.dim)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 
@@ -261,7 +260,7 @@ private fun PartyFaces(p: PartyView, ring: Color) {
  */
 @Composable
 fun PartySheet(core: Core, ui: PartyUi) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val scope = ui.scope
     val p = ui.party ?: return
     // A new opening starts on the Party, not where the last one was left.
@@ -341,7 +340,7 @@ fun PartySheet(core: Core, ui: PartyUi) {
                     // Just the icon, as the queue's Party button.
                     Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = true }, // round: settings
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.settings, size = 22.sp) }
+                ) { Icon(Icons.settings, role = IconRole.Control) }
                 Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier.height(36.dp).clip(Tonearm.iconShape).background(Tonearm.hover)
@@ -358,14 +357,14 @@ fun PartySheet(core: Core, ui: PartyUi) {
                     InviteCard(
                         p,
                         qr = remember(p.code) { core.partyQr(p.code) },
-                        onCopy = { clipboard.setText(AnnotatedString(p.link)) },
+                        onCopy = { scope.launch { clipboard.setClipEntry(android.content.ClipData.newPlainText("Party link", p.link).toClipEntry()) } },
                         onClose = { ui.invite = false },
                     )
                     // Friends to invite straight to the Party (docs/friends.md).
                     if (p.host) InviteFriends(core)
                 }
             }
-            PartyLabel("Members · ${partyLine(p)}", top = 14.dp)
+            PartyLabel("Members • ${partyLine(p)}", top = 14.dp)
             p.members.forEach { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -407,7 +406,7 @@ private fun PartySettings(core: Core, ui: PartyUi, p: PartyView) {
         Box(
             Modifier.size(40.dp).clip(Tonearm.iconShape).clickable { ui.settings = false }, // round: the back arrow
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.back, size = 20.sp) }
+        ) { Icon(Icons.back, role = IconRole.Nav) }
         Title("Party settings", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
     }
     val row = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
@@ -482,7 +481,7 @@ private fun InviteCard(p: PartyView, qr: QrMatrix?, onCopy: () -> Unit, onClose:
                 Spacer(Modifier.height(4.dp))
                 Dim("Copy and share the link, or ask them to scan the QR code with their phone's camera.", 13.sp, lines = 3)
             }
-            CloseButton(onClose, color = Tonearm.dim)
+            CloseButton(onClose, tone = IconTone.Idle)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -546,14 +545,13 @@ private fun CodeBox(value: String, onChange: (String) -> Unit, modifier: Modifie
     ) {
         if (value.isEmpty()) Dim("Party code or link", 14.sp)
         BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
+            rememberFieldText(value, onChange),
+            Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
             textStyle = TextStyle(color = Tonearm.text, fontFamily = Tonearm.font, fontSize = 14.sp),
             cursorBrush = SolidColor(Tonearm.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { onDone() }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            onKeyboardAction = { onDone() },
         )
     }
 }
@@ -628,8 +626,8 @@ fun PartyJoinSheet(look: PartyLook, busy: Boolean, onJoin: (here: Boolean, onErr
 }
 
 /**
- * The queue's Party button opens this: Start a Party, or Join a Party with
- * a code, a link or a QR scan. Styled as the join sheet (PartyJoinSheet),
+ * The Party button in the queue or Devices opens this: Start a Party, or Join
+ * a Party with a code, a link or a QR scan. Styled as the join sheet (PartyJoinSheet),
  * which takes over once a code is found. Keep it like the desktop's.
  */
 @Composable
@@ -754,7 +752,7 @@ private fun PartyChoiceRow(icon: Int, title: String, subtitle: String, onPick: (
             Text(title, color = Tonearm.text, fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Text(subtitle, color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 12.sp)
         }
-        Icon(Icons.right, size = 18.sp, color = Tonearm.dim)
+        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 

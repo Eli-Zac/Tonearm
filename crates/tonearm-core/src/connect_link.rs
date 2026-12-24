@@ -26,13 +26,16 @@ use crate::party::{self, Clock, Pacer, Ticket};
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Something for the app to do, from the hub.
 #[derive(Debug)]
 pub enum Todo {
     /// Another device asks this one, as its own buttons would.
     Command(Command),
+    /// Playback is about to move here: the app gets this song's stream, so
+    /// it has it by the [`Todo::TakeOver`].
+    GetReady(String),
     /// Playback moves to another device: the app pauses and answers with
     /// [`Link::give_up`].
     GiveUp { to_name: String },
@@ -60,8 +63,14 @@ pub enum Todo {
     /// or it already was when this one came online): the app follows, as
     /// [`crate::stealth::follow`].
     Stealth(bool),
-    /// Another device began making Tonearm DJ's mixes: Home shows the card.
+    /// Another device changed synced settings (Quick access, mixes and the
+    /// rest): the app syncs now rather than at its next turn.
+    SyncSettings,
+    /// Another device began making Tonearm Mixes: Home shows the card.
     DjMaking,
+    /// An AI assistant's tool call through the cloud, for the desktop to
+    /// carry out and answer with [`Link::assistant_reply`].
+    AssistantCall { id: String, tool: String, arguments: Value },
 }
 
 /// The account's seat in a Party, as the hub keeps it.
@@ -139,18 +148,33 @@ pub enum Command {
     /// list keeps its order (a transition's play button); with `mix` it plays
     /// mixed, as a playlist with mix mode on. With `transition`, a mix
     /// editor's preview: the picked song runs into the one after it with
-    /// these choices, saved or not, as the editor that sent it shows.
-    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings> },
+    /// these choices, saved or not, as the editor that sent it shows. With
+    /// `preview` the list is only a preview: the device sets its own queue
+    /// aside for it, to put back on [`Command::EndPreview`] (a device too old
+    /// to read it takes the list as its queue, as before).
+    PlayList { items: Vec<Item>, index: usize, start_ms: Option<u64>, mix: bool, transition: Option<Settings>, preview: bool },
+    /// The editor that sent a preview closed: the queue set aside for it
+    /// comes back.
+    EndPreview,
     Add { item: Item, next: bool },
     /// Remove from queue: the song at `index` among the next songs, taken
     /// out when it is still that song there.
     Remove { item: Item, index: usize },
+    /// A remote dragged a song in the queue: the song at `from` among the
+    /// next songs goes to `to`, when it is still that song there.
+    Move { item: Item, from: usize, to: usize },
+    /// Switch to video, or to audio: the playing song swapped for its other
+    /// version from where it is, found by the device playing it.
+    SwitchVersion,
 }
 
 impl Command {
     /// A command from one of the account's own devices. Only they may send
     /// a list to take the queue's place, so a Party reads with `parse`.
     fn from_device(name: &str, args: &Value) -> Option<Command> {
+        if name == "switch_version" {
+            return Some(Command::SwitchVersion);
+        }
         if name == "play_item" {
             if let Some(list) = list_from(args) {
                 return Some(list);
@@ -174,8 +198,14 @@ impl Command {
                 item: party::song_from(&args["item"])?,
                 index: args["index"].as_u64().map(|i| i as usize),
             },
+            "end_preview" => Command::EndPreview,
             "add" => Command::Add { item: party::song_from(&args["item"])?, next: args["next"].as_bool().unwrap_or(false) },
             "remove" => Command::Remove { item: party::song_from(&args["item"])?, index: args["index"].as_u64()? as usize },
+            "move" => Command::Move {
+                item: party::song_from(&args["item"])?,
+                from: args["from"].as_u64()? as usize,
+                to: args["to"].as_u64()? as usize,
+            },
             _ => return None,
         })
     }
@@ -190,7 +220,8 @@ fn list_from(args: &Value) -> Option<Command> {
     let start_ms = args["start_ms"].as_u64();
     let mix = args["mix"].as_bool().unwrap_or(false);
     let transition = args["transition"].as_str().and_then(Settings::from_json);
-    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition })
+    let preview = args["preview"].as_bool().unwrap_or(false);
+    (items.get(at)?.video_id == picked.video_id).then_some(Command::PlayList { items, index: at, start_ms, mix, transition, preview })
 }
 
 /// The most of a list that is sent: the hub takes messages up to 64 KB.
@@ -285,6 +316,64 @@ pub struct Remote {
     /// a back shown at once then still has a song before it, so the
     /// player's pages don't lose one and redraw.
     earlier: Vec<Item>,
+}
+
+impl Remote {
+    /// Whether the active device is mixing now, as its own state times it:
+    /// out of its song (from `mix_ms` to `mix_end_ms`) or into it
+    /// (`mix_in_ms` long, `mix_in_elapsed_ms` in when it said), run on by
+    /// this device's clock. It shows Mixing from that, so the active device
+    /// needn't send a state as each mix starts and ends.
+    pub fn mixing(&self) -> bool {
+        let Some(clock) = &self.clock else { return false };
+        let at = clock.position_ms();
+        let out = match (self.state["mix_ms"].as_u64(), self.state["mix_end_ms"].as_u64()) {
+            (Some(from), Some(to)) => at >= from && at < to,
+            _ => false,
+        };
+        let length = self.state["mix_in_ms"].as_u64().unwrap_or(0);
+        let said = self.state["mix_in_elapsed_ms"].as_u64().unwrap_or(0);
+        let since = self.state["position_ms"].as_u64().map_or(0, |p| at.saturating_sub(p));
+        out || (length > 0 && said + since < length)
+    }
+}
+
+/// The list a remote last sent to the active device, so the play button it
+/// came from knows when it is heard there and pauses it after. Works from the
+/// songs alone, as the device doesn't say where its queue came from.
+pub struct Asked {
+    key: String,
+    songs: HashSet<String>,
+    /// The device's song when last looked at.
+    song: Option<String>,
+    on: bool,
+}
+
+impl Asked {
+    /// `key` is the card or page the list came from, `song` what the device
+    /// played as it was sent.
+    pub fn new(key: &str, items: &[Item], song: Option<String>) -> Self {
+        let songs: HashSet<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
+        let on = song.as_ref().is_some_and(|s| songs.contains(s));
+        Asked { key: key.to_string(), songs, song, on }
+    }
+
+    /// The device's song now. False once it has gone on to something else.
+    pub fn plays(&mut self, song: Option<&str>) -> bool {
+        if self.song.as_deref() == song {
+            return true;
+        }
+        self.song = song.map(str::to_string);
+        // The first song after asking is the list's, even under another id
+        // (a video played as its song).
+        let was_on = std::mem::replace(&mut self.on, true);
+        !was_on || song.is_some_and(|s| self.songs.contains(s))
+    }
+
+    /// The key, once the list is what the device plays.
+    pub fn key(&self) -> Option<&str> {
+        self.on.then_some(self.key.as_str())
+    }
 }
 
 fn same_song(a: Option<&Item>, b: Option<&Item>) -> bool {
@@ -412,18 +501,11 @@ pub struct Row {
 
 /// What a device plays, for its line in the Devices panel.
 pub fn playing_line(state: Option<&Value>) -> String {
-    let Some(state) = state else { return "Not playing".into() };
-    let song = &state["song"];
-    let title = song["title"].as_str().unwrap_or_default();
-    if title.is_empty() {
-        return "Not playing".into();
-    }
-    let by = song["subtitle"].as_str().unwrap_or_default();
-    let what = if by.is_empty() { title.to_string() } else { format!("{title} · {by}") };
+    let Some((state, song)) = state.and_then(|s| Some((s, party::playing_song(s)?))) else { return "Not playing".into() };
     if state["playing"].as_bool().unwrap_or(false) {
-        what
+        song
     } else {
-        format!("Paused · {what}")
+        format!("Paused • {song}")
     }
 }
 
@@ -462,7 +544,7 @@ pub struct Link {
     /// set while the hub couldn't hear (sent once welcomed, as the Party).
     stealth: bool,
     stealth_unsent: bool,
-    /// This device's making of Tonearm DJ's mixes as last sent, and when.
+    /// This device's making of Tonearm Mixes as last sent, and when.
     dj_sent: Option<(u8, u32, u32)>,
     dj_sent_at: std::time::Instant,
     /// A skip sent as a remote and shown at once: the song it went to, and
@@ -479,9 +561,10 @@ pub struct Link {
 const SKIP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Link {
-    /// Connects as this device. None when it isn't signed in.
-    pub fn start(version: &str) -> Option<Link> {
-        Some(Link::with(Connect::start(version, true)?))
+    /// Connects as this device. None when it isn't signed in. `assistant`
+    /// as [`Connect::start`] takes it.
+    pub fn start(version: &str, assistant: &str) -> Option<Link> {
+        Some(Link::with(Connect::start(version, true, assistant)?))
     }
 
     fn with(live: Connect) -> Link {
@@ -519,6 +602,17 @@ impl Link {
         self.live.send_library(library);
     }
 
+    /// Calls `wake` from another thread when [`Link::events`] has something
+    /// new, for the app to beat then rather than at its next turn.
+    pub fn on_event(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.live.on_event(wake);
+    }
+
+    /// See [`Connect::assistant_reply`].
+    pub fn assistant_reply(&self, id: &str, reply: Result<(String, Value), String>) {
+        self.live.assistant_reply(id, reply);
+    }
+
     pub fn set_party(&mut self, ticket: Option<&Ticket>) {
         let seat = ticket.map(|t| Seat { ticket: t.clone(), device: self.you.clone() });
         if self.party == seat {
@@ -554,7 +648,7 @@ impl Link {
         }
     }
 
-    /// Another device's making of Tonearm DJ's mixes, unless this one is
+    /// Another device's making of Tonearm Mixes, unless this one is
     /// making them itself.
     fn dj_from_hub(&mut self, making: Option<(u8, u32, u32)>, todo: &mut Vec<Todo>) {
         if crate::dj::own_progress().is_some() {
@@ -565,7 +659,7 @@ impl Link {
         }
     }
 
-    /// This device's making of Tonearm DJ's mixes, told to the others: each
+    /// This device's making of Tonearm Mixes, told to the others: each
     /// new part at once, counts at most once a second, and the end.
     fn send_dj(&mut self) {
         if !self.live_now {
@@ -669,6 +763,11 @@ impl Link {
                 }
                 Event::Party(party) => self.party_from_hub(seat_from(&party), &mut todo),
                 Event::Stealth(on) => self.stealth_from_hub(on, &mut todo),
+                Event::Settings { from } => {
+                    if from != self.you {
+                        todo.push(Todo::SyncSettings);
+                    }
+                }
                 Event::Dj(making) => self.dj_from_hub(making, &mut todo),
                 Event::Devices(devices) => {
                     self.states.retain(|id, _| devices.iter().any(|d| &d.id == id));
@@ -689,6 +788,7 @@ impl Link {
                         todo.extend(Command::from_device(&command, &args).map(Todo::Command));
                     }
                 }
+                Event::GetReady { video_id } => todo.push(Todo::GetReady(video_id)),
                 Event::GiveUp { to_name, .. } => todo.push(Todo::GiveUp { to_name }),
                 Event::TakeOver(hand) => todo.push(Todo::TakeOver(hand)),
                 Event::TakeOverCancelled => todo.push(Todo::TakeOverCancelled),
@@ -701,14 +801,17 @@ impl Link {
                     todo.push(Todo::Released);
                 }
                 Event::CarryOn => todo.push(Todo::CarryOn { play: self.giving_up.take() == Some(true) }),
+                // The server's own limits say nothing the user can act on.
+                Event::Refused(message) if message == "slow down" || message == "message too large" => {
+                    crate::audio::note(&format!("Tonearm Connect refused a message: {message}"));
+                }
                 Event::Refused(message) => {
-                    let mut letters = message.chars();
-                    let message = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or(message);
-                    todo.push(Todo::Refused(message));
+                    todo.push(Todo::Refused(crate::account::sentence(&message)));
                 }
                 Event::Reconnecting => self.live_now = false,
                 Event::SignedOut => todo.push(Todo::SignedOut),
                 Event::Friends(update) => todo.push(Todo::Friends(update)),
+                Event::AssistantCall { id, tool, arguments } => todo.push(Todo::AssistantCall { id, tool, arguments }),
             }
         }
         todo
@@ -927,6 +1030,26 @@ impl Link {
         self.remote_command("remove", json!({ "item": party::song_json(&item), "index": index - 1 }))
     }
 
+    /// A drag in the queue while a remote: the song at `from` in
+    /// [`Remote::songs`] goes to `to` (neither 0, the one playing) in the view
+    /// at once, and the active device is asked to move it too.
+    pub fn remote_move(&mut self, from: usize, to: usize) -> bool {
+        let Some(remote) = self.remote.as_mut() else { return false };
+        let len = remote.songs.len();
+        if from == 0 || to == 0 || from >= len || to >= len || from == to {
+            return true;
+        }
+        let item = remote.songs.remove(from);
+        remote.songs.insert(to, item.clone());
+        if let Some(next) = remote.state["next"].as_array_mut() {
+            if from - 1 < next.len() && to - 1 < next.len() {
+                let song = next.remove(from - 1);
+                next.insert(to - 1, song);
+            }
+        }
+        self.remote_command("move", json!({ "item": party::song_json(&item), "from": from - 1, "to": to - 1 }))
+    }
+
     /// A remote's play/pause button: the opposite of what the active device does.
     pub fn remote_toggle(&mut self) -> bool {
         let Some(playing) = self.remote.as_ref().map(Remote::playing) else { return false };
@@ -968,6 +1091,7 @@ impl Link {
         start_ms: Option<u64>,
         mix: bool,
         transition: Option<&Settings>,
+        preview: bool,
     ) -> bool {
         let Some(item) = items.get(index) else { return self.remote.is_some() };
         if items.len() == 1 && start_ms.is_none() && !mix && transition.is_none() {
@@ -984,7 +1108,16 @@ impl Link {
         if let Some(settings) = transition {
             args["transition"] = json!(settings.to_json());
         }
+        if preview {
+            args["preview"] = json!(true);
+        }
         self.remote_command("play_item", args)
+    }
+
+    /// The editor that started a preview on the active device closed: it puts
+    /// its queue back. True when there is a device to tell.
+    pub fn remote_end_preview(&mut self) -> bool {
+        self.remote_command("end_preview", json!({}))
     }
 
     /// Play next or Add to queue while a remote: what to tell the user, or
@@ -1058,7 +1191,7 @@ impl Link {
         let Some(since) = self.since else { return };
         self.held_saved = Some(std::time::Instant::now());
         let until = self.paused_at.unwrap_or(now);
-        let _ = crate::store::save(HOLD_KEY, &json!({ "since": since, "until": until }).to_string());
+        crate::store::save_soon(HOLD_KEY, &json!({ "since": since, "until": until }).to_string());
     }
 }
 
@@ -1087,6 +1220,9 @@ mod tests {
         assert!(matches!(Command::parse("seek", &json!({"ms": 5000})), Some(Command::Seek(5000))));
         assert!(matches!(Command::parse("volume", &json!({"level": 2.0})), Some(Command::Volume(v)) if v == 1.0));
         assert!(matches!(Command::parse("repeat", &json!({"mode": 2})), Some(Command::Repeat(Repeat::One))));
+        // Only the account's own devices switch the version, not a Party.
+        assert!(matches!(Command::from_device("switch_version", &json!({})), Some(Command::SwitchVersion)));
+        assert!(Command::parse("switch_version", &json!({})).is_none());
         assert!(Command::parse("shuffle", &json!({})).is_none());
         let item = json!({"item": {"video_id": "abc", "title": "Guide light"}, "index": 2});
         let Some(Command::PlayItem { item, index }) = Command::parse("play_item", &item) else { panic!() };
@@ -1111,10 +1247,28 @@ mod tests {
     }
 
     #[test]
+    fn a_list_sent_is_playing_once_its_song_is() {
+        let items: Vec<Item> = ["a", "b"].iter().map(|id| Item { video_id: Some(id.to_string()), ..Item::default() }).collect();
+        let asked = |song: &str| Asked::new("list", &items, Some(song.to_string()));
+        // The song before it plays on until the device has the list.
+        let mut list = asked("old");
+        assert!(list.plays(Some("old")) && list.key().is_none());
+        assert!(list.plays(Some("a")) && list.key() == Some("list"));
+        assert!(list.plays(Some("b")));
+        // Something else was picked there.
+        assert!(!list.plays(Some("other")));
+        // A video the device plays as its song is still the list.
+        let mut swapped = asked("old");
+        assert!(swapped.plays(Some("a as a song")) && swapped.key() == Some("list"));
+        // A song of the list already playing: no song change to wait for.
+        assert_eq!(asked("a").key(), Some("list"));
+    }
+
+    #[test]
     fn only_a_device_may_send_a_list() {
         let args = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}, {"video_id": "b"}], "at": 1});
-        let Some(Command::PlayList { items, index, start_ms, mix, transition }) = Command::from_device("play_item", &args) else { panic!() };
-        assert_eq!((items.len(), index, start_ms, mix, transition), (2, 1, None, false, None));
+        let Some(Command::PlayList { items, index, start_ms, mix, transition, preview }) = Command::from_device("play_item", &args) else { panic!() };
+        assert_eq!((items.len(), index, start_ms, mix, transition, preview), (2, 1, None, false, None, false));
         // A transition's play button: from a place in the song, mixed.
         let mut from_place = args.clone();
         from_place["start_ms"] = json!(184_500);
@@ -1126,6 +1280,11 @@ mod tests {
         from_place["transition"] = json!(edited.to_json());
         let Some(Command::PlayList { transition, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
         assert_eq!(transition, Some(edited));
+        // Marked as only a preview, it says so, and the end of one parses.
+        from_place["preview"] = json!(true);
+        let Some(Command::PlayList { preview, .. }) = Command::from_device("play_item", &from_place) else { panic!() };
+        assert!(preview);
+        assert!(matches!(Command::parse("end_preview", &json!({})), Some(Command::EndPreview)));
         assert!(matches!(Command::parse("play_item", &args), Some(Command::PlayItem { .. })));
         // A list that doesn't hold the song where it says is left alone.
         let wrong = json!({"item": {"video_id": "b"}, "list": [{"video_id": "a"}], "at": 0});
@@ -1221,7 +1380,7 @@ mod tests {
     #[test]
     fn lines_say_what_a_device_plays() {
         assert_eq!(playing_line(None), "Not playing");
-        let s = json!({"song": {"title": "Guide light", "subtitle": "Wisp"}, "playing": false});
-        assert_eq!(playing_line(Some(&s)), "Paused · Guide light · Wisp");
+        let s = json!({"song": {"video_id": "v", "title": "Guide light", "subtitle": "Wisp"}, "playing": false});
+        assert_eq!(playing_line(Some(&s)), "Paused • Guide light • Wisp");
     }
 }

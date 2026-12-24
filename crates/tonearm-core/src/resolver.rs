@@ -21,11 +21,22 @@ pub struct Stream {
     pub headers: Vec<(String, String)>,
 }
 
-/// What a stream link plays, from YouTube's format number (`itag`) in it:
-/// "High quality · Opus 160 kbps". None for a link without one.
+/// How the apps word a quality: "Quality: High Opus 160 kbps".
+pub(crate) fn quality_label(level: &str, format: &str) -> String {
+    format!("Quality: {level} {format}")
+}
+
+/// What a stream link plays, worded. None for a link that doesn't say.
 pub fn quality(url: &str) -> Option<String> {
+    let (level, format) = format_of(url)?;
+    Some(quality_label(level, format))
+}
+
+/// How good a stream link's format is and its name, from YouTube's format
+/// number (`itag`) in it.
+pub(crate) fn format_of(url: &str) -> Option<(&'static str, &'static str)> {
     let itag: u32 = url.split(['?', '&']).find_map(|p| p.strip_prefix("itag="))?.parse().ok()?;
-    let (level, format) = match itag {
+    Some(match itag {
         774 => ("High", "Opus 256 kbps"),
         141 => ("High", "AAC 256 kbps"),
         251 => ("High", "Opus 160 kbps"),
@@ -38,19 +49,21 @@ pub fn quality(url: &str) -> Option<String> {
         // A video's own sound (a music video's single-file stream).
         18 => ("Normal", "AAC 96 kbps"),
         _ => return None,
-    };
-    Some(format!("{level} quality · {format}"))
+    })
 }
 
-/// A stream link's rate in kbps, from its label.
+/// A stream link's rate in kbps, from its format's name.
 pub fn kbps(url: &str) -> Option<u64> {
-    let label = quality(url)?;
-    label.rsplit(' ').nth(1)?.parse().ok()
+    format_of(url)?.1.rsplit(' ').nth(1)?.parse().ok()
 }
 
 /// The tallest music video picture asked for: plenty for the cover's place,
 /// and light on data.
 pub const VIDEO_HEIGHT: u32 = 720;
+
+/// The tallest picture over the whole screen: 1080 lines, the tallest
+/// YouTube gives as H.264, which both builds play.
+pub const FULLSCREEN_HEIGHT: u32 = 1080;
 
 pub trait Resolver: Send + Sync {
     fn resolve(&self, video_id: &str) -> Result<Stream, String>;
@@ -61,6 +74,19 @@ pub trait Resolver: Send + Sync {
     /// Windows' own MP4 reader opens. Blocks.
     fn resolve_video(&self, _video_id: &str, _plain: bool) -> Result<Stream, String> {
         Err("No video here".into())
+    }
+
+    /// As `resolve_video`'s picture alone, up to `max_height` lines: taller
+    /// for fullscreen. Blocks.
+    fn resolve_video_up_to(&self, video_id: &str, _max_height: u32) -> Result<Stream, String> {
+        self.resolve_video(video_id, false)
+    }
+
+    /// Another link to the very file `stale` is a link to, which YouTube
+    /// stopped serving partway: the client that gave `stale` goes last.
+    /// Blocks.
+    fn resolve_same(&self, _video_id: &str, _stale: &str) -> Result<Stream, String> {
+        Err("No other link here".into())
     }
 
     /// Gets a track ready ahead of time. Blocks, so run it on a worker.
@@ -94,7 +120,82 @@ pub fn default() -> Option<Box<dyn Resolver>> {
         return Some(Box::new(Fixed(url)));
     }
     forget_yt_dlp();
-    Some(Box::new(Cached::new(Box::new(Native::new()))))
+    let cached = std::sync::Arc::new(Cached::new(Box::new(Native::new())));
+    *LIVE.lock().unwrap() = std::sync::Arc::downgrade(&cached);
+    Some(Box::new(cached))
+}
+
+impl<T: Resolver + ?Sized> Resolver for std::sync::Arc<T> {
+    fn resolve(&self, video_id: &str) -> Result<Stream, String> {
+        (**self).resolve(video_id)
+    }
+    fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
+        (**self).resolve_video(video_id, plain)
+    }
+    fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
+        (**self).resolve_video_up_to(video_id, max_height)
+    }
+    fn resolve_same(&self, video_id: &str, stale: &str) -> Result<Stream, String> {
+        (**self).resolve_same(video_id, stale)
+    }
+    fn prefetch(&self, video_id: &str) {
+        (**self).prefetch(video_id)
+    }
+    fn set_cookie(&self, cookie: Option<String>) {
+        (**self).set_cookie(cookie)
+    }
+    fn forget(&self, video_id: &str) {
+        (**self).forget(video_id)
+    }
+}
+
+/// The app's resolver, for a download to get a fresh link from.
+static LIVE: Mutex<std::sync::Weak<Cached>> = Mutex::new(std::sync::Weak::new());
+
+/// The song each audio link handed out lately is for, newest last.
+static LINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn handed_out(url: &str, video_id: &str) {
+    let mut links = LINKS.lock().unwrap();
+    if links.iter().any(|(u, _)| u == url) {
+        return;
+    }
+    if links.len() >= 64 {
+        links.remove(0);
+    }
+    links.push((url.to_string(), video_id.to_string()));
+}
+
+/// A fresh link to the same file as `url`, after YouTube stopped serving
+/// `url` partway (see [`Resolver::resolve_same`]). None when no client has
+/// that file: the song then has to be opened afresh. Blocks.
+pub fn relink(url: &str) -> Option<Stream> {
+    let id = LINKS.lock().unwrap().iter().rev().find(|(u, _)| u == url).map(|(_, id)| id.clone())?;
+    let resolver = LIVE.lock().unwrap().upgrade()?;
+    match resolver.resolve_same(&id, url) {
+        Ok(fresh) => Some(fresh).filter(|fresh| fresh.url != url),
+        Err(e) => {
+            crate::audio::note(&format!("stream for {id}: no other link to the same file: {e}"));
+            None
+        }
+    }
+}
+
+/// A link for the song `url` was handed out for, whatever file it is to,
+/// once no client has the one `url` was to. Blocks.
+pub fn afresh(url: &str) -> Option<Stream> {
+    let id = LINKS.lock().unwrap().iter().rev().find(|(u, _)| u == url).map(|(_, id)| id.clone())?;
+    let resolver = LIVE.lock().unwrap().upgrade()?;
+    resolver.resolve(&id).ok().filter(|fresh| fresh.url != url)
+}
+
+/// Makes `resolver` the app's, for a test, for as long as what it gives back
+/// is kept.
+#[cfg(test)]
+pub(crate) fn make_live(resolver: Box<dyn Resolver>) -> std::sync::Arc<impl Resolver> {
+    let cached = std::sync::Arc::new(Cached::new(resolver));
+    *LIVE.lock().unwrap() = std::sync::Arc::downgrade(&cached);
+    cached
 }
 
 /// Deletes what the yt-dlp fallback of older versions kept in the local
@@ -169,13 +270,29 @@ impl Resolver for Native {
     fn resolve(&self, video_id: &str) -> Result<Stream, String> {
         match self.attempt(video_id, Want::Audio) {
             Ok(stream) => Ok(stream),
-            Err(miss) => Err(format!("Cannot play this track: {miss}")),
+            Err(miss) => Err(miss.in_words().to_string()),
         }
     }
 
     fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
-        let want = if plain { Want::Plain } else { Want::Video { max_height: VIDEO_HEIGHT } };
-        self.attempt(video_id, want).map_err(|miss| format!("No video for this track: {miss}"))
+        if !plain {
+            return self.resolve_video_up_to(video_id, VIDEO_HEIGHT);
+        }
+        self.attempt(video_id, Want::Plain).map_err(|miss| format!("No video for this track: {miss}"))
+    }
+
+    fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
+        self.attempt(video_id, Want::Video { max_height }).map_err(|miss| format!("No video for this track: {miss}"))
+    }
+
+    fn resolve_same(&self, video_id: &str, stale: &str) -> Result<Stream, String> {
+        crate::innertube::player::url_refused(video_id, stale);
+        let want = Want::file_of(stale).ok_or("the link doesn't say which file it is")?;
+        self.attempt(video_id, want).map_err(|miss| miss.to_string())
+    }
+
+    fn forget(&self, video_id: &str) {
+        crate::innertube::player::link_refused(video_id);
     }
 
     fn set_cookie(&self, cookie: Option<String>) {
@@ -279,7 +396,16 @@ fn fingerprint(cookie: &str) -> u64 {
 
 impl Resolver for Cached {
     fn resolve(&self, video_id: &str) -> Result<Stream, String> {
-        self.fetch(video_id)
+        let stream = self.fetch(video_id)?;
+        handed_out(&stream.url, video_id);
+        Ok(stream)
+    }
+
+    fn resolve_same(&self, video_id: &str, stale: &str) -> Result<Stream, String> {
+        self.state.lock().unwrap().ready.retain(|_, (stream, _)| stream.url != stale);
+        let stream = self.inner.resolve_same(video_id, stale)?;
+        handed_out(&stream.url, video_id);
+        Ok(stream)
     }
 
     fn prefetch(&self, video_id: &str) {
@@ -287,8 +413,15 @@ impl Resolver for Cached {
     }
 
     fn resolve_video(&self, video_id: &str, plain: bool) -> Result<Stream, String> {
-        let key = format!("{}:{video_id}", if plain { "plain" } else { "video" });
-        self.fetch_as(&key, video_id, |id| self.inner.resolve_video(id, plain))
+        if !plain {
+            return self.resolve_video_up_to(video_id, VIDEO_HEIGHT);
+        }
+        self.fetch_as(&format!("plain:{video_id}"), video_id, |id| self.inner.resolve_video(id, true))
+    }
+
+    fn resolve_video_up_to(&self, video_id: &str, max_height: u32) -> Result<Stream, String> {
+        let key = format!("video{max_height}:{video_id}");
+        self.fetch_as(&key, video_id, |id| self.inner.resolve_video_up_to(id, max_height))
     }
 
     fn set_cookie(&self, cookie: Option<String>) {
@@ -309,6 +442,8 @@ impl Resolver for Cached {
         state.ready.retain(|key, _| key.strip_prefix("audio").and_then(|k| k.split_once(':')).map_or(true, |(_, id)| id != video_id));
         state.ready.remove(&format!("video:{video_id}"));
         state.ready.remove(&format!("plain:{video_id}"));
+        drop(state);
+        self.inner.forget(video_id);
     }
 }
 

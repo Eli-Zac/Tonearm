@@ -27,7 +27,7 @@ pub fn crossfade_choice() -> usize {
 pub fn set_crossfade_choice(choice: i32) -> u32 {
     let seconds = CROSSFADE_CHOICES.get(choice.max(0) as usize).copied().unwrap_or(0);
     keep_crossfade();
-    let _ = store::save("crossfade", &seconds.to_string());
+    store::save_soon("crossfade", &seconds.to_string());
     keep_crossfade();
     seconds
 }
@@ -38,7 +38,7 @@ pub fn set_crossfade_choice(choice: i32) -> u32 {
 pub(crate) fn keep_crossfade() {
     let seconds = crossfade();
     if seconds > 0 {
-        let _ = store::save("crossfade-last", &seconds.to_string());
+        store::save_soon("crossfade-last", &seconds.to_string());
     }
 }
 
@@ -55,12 +55,12 @@ pub fn crossfade_last_choice() -> usize {
 /// Whether a song changed by hand (skip, previous, picking another to play)
 /// crossfades with the length above rather than cutting. Off when not saved.
 pub fn crossfade_manual() -> bool {
-    store::load("crossfade-manual").is_some_and(|text| text.trim() == "1")
+    store::load_switch("crossfade-manual", false)
 }
 
 /// Saves whether songs changed by hand crossfade.
 pub fn set_crossfade_manual(on: bool) {
-    let _ = store::save("crossfade-manual", if on { "1" } else { "0" });
+    store::save_switch("crossfade-manual", on);
 }
 
 /// The crossfade modes. Basic fades the same way every time; Automix mixes
@@ -100,24 +100,57 @@ pub fn set_crossfade_type(choice: usize) -> u32 {
 
 /// Whether the crossfade mode is Automix. Basic when not saved.
 pub fn crossfade_automix() -> bool {
-    store::load("crossfade-mode").is_some_and(|text| text.trim() == "1")
+    store::load_switch("crossfade-mode", false)
 }
 
 /// Saves the crossfade mode: Automix when `on`, else Basic.
 pub fn set_crossfade_automix(on: bool) {
-    let _ = store::save("crossfade-mode", if on { "1" } else { "0" });
+    store::save_switch("crossfade-mode", on);
 }
 
 /// Whether this device takes part in Tonearm Connect while signed in to a
 /// Tonearm account. On until turned off. This device's alone: it doesn't
 /// sync, so two devices can be used separately.
 pub fn connect_on() -> bool {
-    store::load("connect").is_none_or(|text| text.trim() != "0")
+    store::load_switch("connect", true)
 }
 
 /// Saves whether this device takes part in Tonearm Connect.
 pub fn set_connect_on(on: bool) {
-    let _ = store::save("connect", if on { "1" } else { "0" });
+    store::save_switch("connect", on);
+}
+
+/// The account's AI assistants switch, which syncs (docs/assistants-cloud.md).
+pub const ASSISTANTS: &str = "assistants";
+/// A computer's own switch, kept for the local MCP server signed out.
+const ASSISTANTS_HERE: &str = "mcp-on";
+
+/// Whether AI assistants may control Tonearm: the account's switch when
+/// signed in to a Tonearm account, this device's own when not. Off until
+/// turned on.
+pub fn assistants_on() -> bool {
+    let key = if crate::account::token().is_some() { ASSISTANTS } else { ASSISTANTS_HERE };
+    store::load_switch(key, false)
+}
+
+/// Turns AI assistants on or off: for every device of the account when
+/// signed in (the next sync sends it), for this one alone when not.
+pub fn set_assistants_on(on: bool) {
+    if crate::account::token().is_some() {
+        store::save_switch(ASSISTANTS, on);
+    }
+    // Kept as well, so signing out leaves the switch as it was.
+    store::save_switch(ASSISTANTS_HERE, on);
+}
+
+/// After a sync: an account with no switch yet starts on when this device
+/// had its own on before the switch was the account's. True if it did.
+pub(crate) fn adopt_assistants_switch() -> bool {
+    let had = store::load_switch(ASSISTANTS_HERE, false);
+    if !had || store::load(ASSISTANTS).is_some() {
+        return false;
+    }
+    store::save(ASSISTANTS, "1").is_ok()
 }
 
 /// What the TV shows when casting to Tonearm's receiver: lyrics, album
@@ -127,13 +160,13 @@ pub const CAST_KEYS: [&str; 4] = ["cast-lyrics", "cast-cover", "cast-titles", "c
 
 /// Whether a part of the cast screen (one of `CAST_KEYS`) shows.
 pub fn cast_part(key: &str) -> bool {
-    store::load(key).is_none_or(|text| text.trim() != "0")
+    store::load_switch(key, true)
 }
 
 /// Saves whether a part of the cast screen shows.
 pub fn set_cast_part(key: &str, on: bool) {
     if CAST_KEYS.contains(&key) {
-        let _ = store::save(key, if on { "1" } else { "0" });
+        store::save_switch(key, on);
     }
 }
 
@@ -154,7 +187,7 @@ pub fn levelling() -> i32 {
 /// Saves a levelling choice, giving it back in range.
 pub fn set_levelling(choice: i32) -> i32 {
     let choice = choice.clamp(0, LEVELLING.len() as i32 - 1);
-    let _ = store::save("levelling", &choice.to_string());
+    store::save_soon("levelling", &choice.to_string());
     choice
 }
 
@@ -204,7 +237,7 @@ pub fn translate() -> usize {
 /// Saves a language choice, giving it back in range.
 pub fn set_translate(choice: i32) -> usize {
     let index = (choice.max(0) as usize).min(TRANSLATE_CHOICES.len() - 1);
-    let _ = store::save("translate", TRANSLATE_CHOICES[index]);
+    store::save_soon("translate", TRANSLATE_CHOICES[index]);
     index
 }
 
@@ -226,7 +259,7 @@ pub fn cover_choices() -> (i32, i32) {
 }
 
 pub fn save_cover_choices(choices: (i32, i32)) {
-    let _ = store::save("cover-choices", &format!("{},{}", choices.0, choices.1));
+    store::save_soon("cover-choices", &format!("{},{}", choices.0, choices.1));
 }
 
 /// Music videos in the cover's place, in Settings: off, only on Wi-Fi (on
@@ -248,19 +281,51 @@ pub fn videos() -> i32 {
 /// Saves the music videos choice, giving it back in range.
 pub fn set_videos(choice: i32) -> i32 {
     let choice = choice.clamp(VIDEOS_OFF, VIDEOS_ALWAYS);
-    let _ = store::save("music-videos", &choice.to_string());
+    store::save_soon("music-videos", &choice.to_string());
     choice
 }
 
 /// Whether a fullscreen music video shows the sung line of the lyrics
 /// along its bottom. On unless turned off.
 pub fn video_lyrics() -> bool {
-    store::load("video-lyrics").is_none_or(|text| text.trim() != "0")
+    store::load_switch("video-lyrics", true)
 }
 
 /// Saves whether a fullscreen music video shows the lyrics.
 pub fn set_video_lyrics(on: bool) {
-    let _ = store::save("video-lyrics", if on { "1" } else { "0" });
+    store::save_switch("video-lyrics", on);
+}
+
+/// Whether a fullscreen music video shows the song's cover, title and
+/// artist above its controls. On unless turned off.
+pub fn video_info() -> bool {
+    store::load_switch("video-info", true)
+}
+
+/// Saves whether a fullscreen music video shows the song's cover and names.
+pub fn set_video_info(on: bool) {
+    store::save_switch("video-info", on);
+}
+
+/// Whether the full screen cover pulses with the bass. Off unless turned on.
+pub fn cover_pulse() -> bool {
+    store::load_switch("cover-pulse", false)
+}
+
+/// Saves whether the full screen cover pulses with the bass.
+pub fn set_cover_pulse(on: bool) {
+    store::save_switch("cover-pulse", on);
+}
+
+/// Whether list pages show their songs in the Compact view, a line each,
+/// rather than the List, with their art.
+pub fn list_compact() -> bool {
+    store::load_switch("list-compact", false)
+}
+
+/// Saves the view list pages show their songs in.
+pub fn set_list_compact(on: bool) {
+    store::save_switch("list-compact", on);
 }
 
 /// Whether to show a music video now, under `choice`, on a connection that
@@ -300,7 +365,7 @@ pub fn quality(metered: bool) -> i32 {
 /// Saves a playback quality choice, giving it back in range.
 pub fn set_quality(metered: bool, choice: i32) -> i32 {
     let choice = choice.clamp(QUALITY_LOW, QUALITY_ALWAYS_HIGH);
-    let _ = store::save(quality_key(metered), &choice.to_string());
+    store::save_soon(quality_key(metered), &choice.to_string());
     choice
 }
 
@@ -327,7 +392,7 @@ pub fn download_quality() -> i32 {
 /// Saves the download quality, giving it back in range.
 pub fn set_download_quality(choice: i32) -> i32 {
     let choice = choice.clamp(QUALITY_LOW, QUALITY_HIGH);
-    let _ = store::save("quality-download", &choice.to_string());
+    store::save_soon("quality-download", &choice.to_string());
     choice
 }
 
@@ -399,5 +464,55 @@ mod tests {
         // Normal never lifts; Loud lifts at most 4 dB.
         assert_eq!(levelling_gain(2, Some(-30.0)), 1.0);
         assert!((levelling_gain(3, Some(-30.0)) - 10f32.powf(4.0 / 20.0)).abs() < 1e-6);
+    }
+}
+
+/// What Developer options can add to the status line under the seek bar
+/// (`play_status`). Each is off until turned on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DevStatus {
+    Source,
+    Errors,
+    Switches,
+    Progress,
+}
+
+/// Each switch's key, title and what it says under it, in `DevStatus`' and
+/// the page's order.
+pub const DEV_STATUS: [(&str, &str, &str); 4] = [
+    ("dev-status-source", "Source", "Where the song plays from: the YouTube source selected, your downloads or the cache."),
+    ("dev-status-errors", "Mid-stream errors", "What went wrong when a stream fails partway through a song, and where."),
+    (
+        "dev-status-switches",
+        "Always show source switches",
+        "Shows a change of source even when you can't hear it, and what it changed from.",
+    ),
+    ("dev-status-progress", "Download progress", "How much of the song has loaded, and of the next song while it downloads."),
+];
+
+/// Read several times a second, so kept here once read.
+static DEV_STATUS_ON: std::sync::Mutex<Option<[bool; 4]>> = std::sync::Mutex::new(None);
+
+pub fn dev_status_all() -> [bool; 4] {
+    let mut known = DEV_STATUS_ON.lock().unwrap_or_else(|e| e.into_inner());
+    *known.get_or_insert_with(|| DEV_STATUS.map(|(key, ..)| store::load_switch(key, false)))
+}
+
+pub fn dev_status(which: DevStatus) -> bool {
+    dev_status_all()[which as usize]
+}
+
+/// Saves one of the switches, by its place in `DEV_STATUS`.
+pub fn set_dev_status(index: usize, on: bool) {
+    if let Some((key, ..)) = DEV_STATUS.get(index) {
+        store::save_switch(key, on);
+        reread(key);
+    }
+}
+
+/// A setting was saved, here or by a sync: what is kept of it goes.
+pub(crate) fn reread(key: &str) {
+    if DEV_STATUS.iter().any(|(k, ..)| *k == key) {
+        *DEV_STATUS_ON.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

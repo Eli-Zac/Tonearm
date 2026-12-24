@@ -86,6 +86,8 @@ object Updater {
 
     /** Looks for a newer release. Quiet when it can't reach GitHub. */
     fun check(core: Core, context: Context, quiet: Boolean = true) {
+        // Google Play updates its own build.
+        if (!BuildConfig.SELF_UPDATES) return
         if (state is State.Checking || state is State.Downloading || state is State.Installing) return
         state = State.Checking
         upToDate = false

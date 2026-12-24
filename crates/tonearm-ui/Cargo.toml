@@ -11,3 +11,4 @@ slint = { version = "1.18", default-features = false, features = ["std", "compat
 
 [build-dependencies]
 slint-build = "1.18"
+serde_json = { version = "1", features = ["preserve_order"] }

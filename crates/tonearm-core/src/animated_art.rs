@@ -31,7 +31,7 @@ const WEB_PLAYER: &str = "https://music.apple.com/us/browse";
 const CATALOG: &str = "https://amp-api.music.apple.com/v1/catalog/us/albums";
 const CATALOG_SEARCH: &str = "https://amp-api.music.apple.com/v1/catalog/us/search";
 /// The largest side we take. The cover is shown no bigger than this.
-const MAX_SIDE: u32 = 1000;
+pub const MAX_SIDE: u32 = 1000;
 /// The clip is decoded at this width, or its own when smaller: a little
 /// over the largest the window draws the cover, about 600 pixels. Each frame
 /// is copied to the window, so a bigger one costs time for nothing.

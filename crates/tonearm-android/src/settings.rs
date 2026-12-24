@@ -35,7 +35,7 @@ pub fn mesh_backdrop() -> bool {
     if known != 0 {
         return known == 2;
     }
-    let mesh = tonearm_core::store::load("backdrop-style").is_some_and(|text| text.trim() == "1");
+    let mesh = tonearm_core::store::load_switch("backdrop-style", false);
     MESH.store(if mesh { 2 } else { 1 }, Ordering::Relaxed);
     mesh
 }
@@ -225,8 +225,21 @@ impl Tonearm {
     pub fn music_video(&self, video_id: String) -> Option<VideoStream> {
         // Only a music video's own entry: a song's video is its cover,
         // still, in the video's shape.
-        self.now_playing().filter(|s| s.video_id == video_id && s.is_video)?;
-        let stream = self.resolver.resolve_video(&video_id, false).ok()?;
+        self.now_playing().filter(|s| s.video_id == video_id && (s.is_video || self.connect_remote_video()))?;
+        self.video_stream(&video_id, tonearm_core::resolver::VIDEO_HEIGHT)
+    }
+
+    /// The playing music video's picture up to 1080 lines, for fullscreen.
+    /// None when no music video plays. Blocks on the network.
+    pub fn music_video_full(&self) -> Option<VideoStream> {
+        let song = self.now_playing().filter(|s| s.is_video || self.connect_remote_video())?;
+        self.video_stream(&song.video_id, tonearm_core::resolver::FULLSCREEN_HEIGHT)
+    }
+}
+
+impl Tonearm {
+    fn video_stream(&self, video_id: &str, max_height: u32) -> Option<VideoStream> {
+        let stream = self.resolver.resolve_video_up_to(video_id, max_height).ok()?;
         let user_agent = stream
             .headers
             .iter()
@@ -235,7 +248,10 @@ impl Tonearm {
             .unwrap_or_default();
         Some(VideoStream { url: stream.url, user_agent })
     }
+}
 
+#[uniffi::export]
+impl Tonearm {
     // ---------------------------------------------------------- cast screen
 
     /// Whether a part of the cast screen shows: 0 lyrics, 1 album cover,
@@ -263,7 +279,7 @@ impl Tonearm {
     pub fn set_backdrop_style(&self, choice: u32) {
         let mesh = choice == 1;
         MESH.store(if mesh { 2 } else { 1 }, Ordering::Relaxed);
-        let _ = tonearm_core::store::save("backdrop-style", if mesh { "1" } else { "0" });
+        tonearm_core::store::save_switch("backdrop-style", mesh);
     }
 
     /// What Now Playing shows for the cover: the desktop's choice for
@@ -300,6 +316,16 @@ impl Tonearm {
         core::set_video_lyrics(on);
     }
 
+    /// Whether the full screen cover pulses with the bass. Synced with the
+    /// account, as on the desktop.
+    pub fn cover_pulse(&self) -> bool {
+        core::cover_pulse()
+    }
+
+    pub fn set_cover_pulse(&self, on: bool) {
+        core::set_cover_pulse(on);
+    }
+
     // ------------------------------------------------- storage and history
 
     pub fn cache_choices(&self) -> Choices {
@@ -315,7 +341,7 @@ impl Tonearm {
         offline::set_cache_limit_mb(offline::choice_mb(choice as i32));
     }
 
-    /// The storage line, as the desktop's: "Cache 120 MB of 1 GB ·
+    /// The storage line, as the desktop's: "Cache 120 MB of 1 GB •
     /// Downloads 0 MB".
     pub fn storage_note(&self) -> String {
         offline::storage_note()
@@ -330,11 +356,23 @@ impl Tonearm {
     pub fn clear_history(&self) {
         self.taste.lock().unwrap().clear();
         history::History::delete_file();
+        tonearm_core::listening::clear();
         *self.recent.lock().unwrap() = Some(Vec::new());
         suggest::save_recent("");
     }
 
     // --------------------------------------------------------- connections
+
+    /// The account's AI assistants switch (docs/assistants-cloud.md): with
+    /// no Windows computer online, assistants use this phone's basic controls.
+    pub fn assistants_on(&self) -> bool {
+        tonearm_core::settings::assistants_on()
+    }
+
+    /// Then Kotlin syncs settings, so the account takes it up.
+    pub fn set_assistants_on(&self, on: bool) {
+        tonearm_core::settings::set_assistants_on(on);
+    }
 
     pub fn connections(&self) -> Connections {
         let s = self.service_settings.lock().unwrap();
@@ -544,7 +582,59 @@ impl Tonearm {
         self.forget_spotify();
         self.apply_services();
     }
+
+    /// The setup screen's pages still due (docs/onboarding.md), as numbers:
+    /// 0 Welcome, 1 the Tonearm account, 2 YouTube Music, 3 Spotify, 4 the
+    /// mix choices, 5 done. Empty when the phone is ready.
+    pub fn onboarding_steps(&self) -> Vec<u32> {
+        use tonearm_core::onboarding::{steps, State};
+        let state = State {
+            account: tonearm_core::account::current().is_some(),
+            youtube: self.signed_in(),
+            spotify: !self.service_settings.lock().unwrap().spotify_cookie.is_empty(),
+        };
+        steps(state).into_iter().map(|step| ONBOARDING.iter().position(|s| *s == step).unwrap_or(0) as u32).collect()
+    }
+
+    /// The page Back goes to from `now`, if any. Going back to the account's
+    /// page asks for one again.
+    pub fn onboarding_back(&self, now: u32) -> Option<u32> {
+        let before = self.onboarding_before(now)?;
+        if ONBOARDING[before as usize] == tonearm_core::onboarding::Step::Account {
+            tonearm_core::onboarding::set_without_account(false);
+        }
+        Some(before)
+    }
+
+    /// The page Back would go to from `now`, going nowhere.
+    pub fn onboarding_before(&self, now: u32) -> Option<u32> {
+        let steps: Vec<_> = self.onboarding_steps().into_iter().map(|s| ONBOARDING[s as usize]).collect();
+        let before = tonearm_core::onboarding::before(*ONBOARDING.get(now as usize)?, &steps)?;
+        ONBOARDING.iter().position(|s| *s == before).map(|at| at as u32)
+    }
+
+    /// Continue without an account.
+    pub fn onboarding_without_account(&self) {
+        tonearm_core::onboarding::set_without_account(true);
+    }
+
+    /// Notes Spotify (3) or the mix choices (4) as done.
+    pub fn onboarding_finish(&self, step: u32) {
+        if let Some(step) = ONBOARDING.get(step as usize) {
+            tonearm_core::onboarding::finish(*step);
+        }
+    }
+
+    pub fn spotify_linked(&self) -> bool {
+        !self.service_settings.lock().unwrap().spotify_cookie.is_empty()
+    }
 }
+
+/// The setup screen's pages, by the numbers the app knows them by.
+const ONBOARDING: [tonearm_core::onboarding::Step; 6] = {
+    use tonearm_core::onboarding::Step::*;
+    [Welcome, Account, YouTube, Spotify, Setup, Finished]
+};
 
 impl Tonearm {
     /// Saves the services' settings and hands them to the services thread.

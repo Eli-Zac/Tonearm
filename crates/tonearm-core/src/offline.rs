@@ -47,6 +47,7 @@ pub const CACHE_CHOICES: [u64; 5] = [0, 512, 1024, 2048, 5120];
 
 const AUDIO: &str = "m4a";
 const COVER: &str = "jpg";
+const VOICE: &str = "voice";
 const COVER_PX: u32 = 544;
 
 struct Saved {
@@ -70,6 +71,11 @@ struct State {
     /// How far each running download has got, from 0 to 1.
     progress: HashMap<String, f32>,
     cache_mb: Option<u64>,
+    /// Songs being fetched ahead, each with what stops it.
+    ahead: HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Songs the player is streaming whole, to keep (`streaming`), each
+    /// with how many streams of it are running.
+    streaming: HashMap<String, usize>,
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -111,6 +117,10 @@ fn cache_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(cache_dir()?.join(format!("{video_id}.{AUDIO}"))))?
 }
 
+fn voice_file(video_id: &str) -> Option<PathBuf> {
+    safe(video_id).then(|| Some(cache_dir()?.join(format!("{video_id}.{VOICE}"))))?
+}
+
 fn download_file(video_id: &str) -> Option<PathBuf> {
     safe(video_id).then(|| Some(downloads_dir()?.join(format!("{video_id}.{AUDIO}"))))?
 }
@@ -131,7 +141,8 @@ fn now() -> u64 {
 fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     let folder = path.parent().ok_or("No local data folder")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    let partial = path.with_extension("part");
+    let mut partial = path.clone().into_os_string();
+    partial.push(".part");
     std::fs::write(&partial, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&partial, path).map_err(|e| e.to_string())
 }
@@ -141,6 +152,13 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
 /// The file to play instead of streaming: a download, or a cached copy.
 /// A cache hit counts as a play, so it is the last to be evicted.
 pub fn local_file(video_id: &str) -> Option<PathBuf> {
+    let path = file_here(video_id)?;
+    crate::play_status::plays_saved(video_id);
+    Some(path)
+}
+
+/// As `local_file`, for something other than playing the song.
+pub fn file_here(video_id: &str) -> Option<PathBuf> {
     // A lossless file of the song, in the folder picked, comes first.
     if let Some(path) = crate::local_library::file_for(video_id) {
         return Some(path);
@@ -151,10 +169,15 @@ pub fn local_file(video_id: &str) -> Option<PathBuf> {
         }
     }
     let path = cache_file(video_id).filter(|p| p.is_file())?;
-    if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+    touch(&path);
+    Some(path)
+}
+
+/// Marks a cached file as just used, so it is among the last to go.
+fn touch(path: &PathBuf) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
     }
-    Some(path)
 }
 
 /// The download or cached copy of a song, to read without counting it as
@@ -166,7 +189,7 @@ pub fn saved_file(video_id: &str) -> Option<PathBuf> {
 }
 
 /// The quality of a song's download or cached copy, from the file's size
-/// over the song's length: "Normal quality · AAC 128 kbps". Both are AAC
+/// over the song's length: "Quality: Normal AAC 128 kbps". Both are AAC
 /// (an M4A), at one of YouTube's few AAC rates. None with no whole file on
 /// the phone, or its length unknown. Doesn't count as a play.
 pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
@@ -182,7 +205,13 @@ pub fn file_quality(video_id: &str, duration_ms: u64) -> Option<String> {
         128 => "Normal",
         _ => "Low",
     };
-    Some(format!("{level} quality · AAC {rate} kbps"))
+    Some(crate::resolver::quality_label(level, &format!("AAC {rate} kbps")))
+}
+
+/// Whether the song is the user's to keep here: downloaded, or a file in
+/// their lossless folder. A cached copy fetched ahead is not.
+pub fn is_kept(video_id: &str) -> bool {
+    is_downloaded(video_id) || crate::local_library::file_for(video_id).is_some()
 }
 
 pub fn is_downloaded(video_id: &str) -> bool {
@@ -198,9 +227,45 @@ pub fn is_downloading(video_id: &str) -> bool {
     state().busy.contains(video_id)
 }
 
+/// Whether a song's audio is on its way here: downloading, fetched ahead,
+/// or streaming whole for the player.
+pub fn coming_in(video_id: &str) -> bool {
+    let state = state();
+    state.busy.contains(video_id) || state.streaming.contains_key(video_id)
+}
+
+/// Marks `video_id` as streaming whole for the player until the guard
+/// goes, for `coming_in`.
+pub fn streaming(video_id: &str) -> Streaming {
+    *state().streaming.entry(video_id.to_string()).or_default() += 1;
+    Streaming(video_id.to_string())
+}
+
+pub struct Streaming(String);
+
+impl Drop for Streaming {
+    fn drop(&mut self) {
+        let mut state = state();
+        if let Some(count) = state.streaming.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                state.streaming.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// The video ids of every downloaded song, in no order. Reads no files.
 pub fn downloaded_ids() -> Vec<String> {
     state().downloads.keys().cloned().collect()
+}
+
+/// The web link of a download's cover, for another device: the cover file
+/// the download plays with is only on this one.
+pub fn web_thumb(video_id: &str) -> Option<String> {
+    let state = state();
+    let thumb = &state.downloads.get(video_id)?.item.thumb;
+    thumb.starts_with("http").then(|| thumb.clone())
 }
 
 /// Songs queued to download or downloading, in the order asked.
@@ -286,7 +351,7 @@ pub fn set_cache_limit_mb(mb: u64) {
     // The last size the cache had, for turning it on again.
     let kept = if mb > 0 { mb } else { cache_limit_mb() };
     if kept > 0 {
-        let _ = crate::store::save("cache-last", &kept.to_string());
+        crate::store::save_soon("cache-last", &kept.to_string());
     }
     state().cache_mb = Some(mb);
     if let Some(path) = limit_file() {
@@ -364,10 +429,43 @@ fn listing(folder: Option<PathBuf>, extension: &str) -> Vec<(PathBuf, u64, Syste
     files
 }
 
+/// The song whose cached copy or download `path` is. None for a file of the
+/// user's own.
+pub(crate) fn song_of(path: &std::path::Path) -> Option<String> {
+    let ours = [cache_dir(), downloads_dir()].into_iter().flatten().any(|dir| path.parent() == Some(&dir));
+    ours.then(|| Some(path.file_stem()?.to_str()?.to_string()))?
+}
+
+/// Where a song's singing is, as `karaoke` kept it.
+pub(crate) fn voice_map(video_id: &str) -> Option<Vec<u8>> {
+    let path = voice_file(video_id)?;
+    let bytes = std::fs::read(&path).ok()?;
+    touch(&path);
+    Some(bytes)
+}
+
+pub(crate) fn keep_voice_map(video_id: &str, bytes: &[u8]) {
+    if cache_limit_mb() == 0 {
+        return;
+    }
+    if voice_file(video_id).is_some_and(|path| write_atomic(&path, bytes).is_ok()) {
+        trim_cache();
+    }
+}
+
+/// Everything in the cache, the songs and where their singing is, the least
+/// recently played first.
+fn cached() -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut files = listing(cache_dir(), AUDIO);
+    files.extend(listing(cache_dir(), VOICE));
+    files.sort_by_key(|f| f.2);
+    files
+}
+
 /// Drops the least recently played tracks until the cache fits its limit.
 fn trim_cache() {
     let limit = cache_limit_mb() * 1024 * 1024;
-    let files = listing(cache_dir(), AUDIO);
+    let files = cached();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     for (path, size, _) in files {
         if total <= limit {
@@ -380,7 +478,7 @@ fn trim_cache() {
 }
 
 pub fn clear_cache() {
-    for (path, _, _) in listing(cache_dir(), AUDIO) {
+    for (path, _, _) in cached() {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -389,7 +487,7 @@ pub fn clear_cache() {
 pub fn usage() -> (u64, u64) {
     let sum = |folder, ext| listing(folder, ext).iter().map(|f| f.1).sum::<u64>();
     (
-        sum(cache_dir(), AUDIO),
+        cached().iter().map(|f| f.1).sum(),
         sum(downloads_dir(), AUDIO) + sum(downloads_dir(), COVER),
     )
 }
@@ -813,22 +911,43 @@ pub fn fetch_ahead(resolver: &dyn Resolver, video_id: &str) {
     if cache_limit_mb() == 0 || has_local(video_id) {
         return;
     }
-    if !state().busy.insert(video_id.to_string()) {
-        return;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut state = state();
+        if !state.busy.insert(video_id.to_string()) {
+            return;
+        }
+        state.ahead.insert(video_id.to_string(), stop.clone());
     }
+    let stopped = || stop.load(std::sync::atomic::Ordering::SeqCst);
     if let Ok(stream) = resolver.resolve(video_id) {
-        if let Ok(bytes) = crate::audio::fetch_all(&stream.url, &stream.headers) {
-            store_cache(video_id, &bytes);
+        if !stopped() {
+            if let Ok(bytes) = crate::audio::fetch_all_until(&stream.url, &stream.headers, stop.clone()) {
+                store_cache(video_id, &bytes);
+            }
         }
     }
-    state().busy.remove(video_id);
+    let mut state = state();
+    state.busy.remove(video_id);
+    state.ahead.remove(video_id);
+}
+
+/// Stops fetching ahead every song but `keep`: one taken out of the queue,
+/// or moved back, no longer holds a worker or the connection up for the
+/// song that is next now.
+pub fn keep_ahead(keep: &[&str]) {
+    for (id, stop) in &state().ahead {
+        if !keep.contains(&id.as_str()) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// The storage line in Settings.
 pub fn storage_note() -> String {
     let (cache, saved) = usage();
     format!(
-        "Cache {} of {} · Downloads {}",
+        "Cache {} of {} • Downloads {}",
         size_text(cache),
         match cache_limit_mb() {
             0 => "off".to_string(),

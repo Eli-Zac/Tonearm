@@ -77,7 +77,7 @@ class CoverPlayer(player: Player, private val context: Context, private val work
     /** The device the music plays on while this phone is its remote: the
      *  Tonearm Connect device, or the Cast device. Null while it plays here. */
     private fun elsewhere(): String? {
-        val core = (context.applicationContext as TonearmApp).core
+        val core = context.tonearmCore
         val playback = core.playback()
         if (playback.connect && playback.party.startsWith("Playing on ")) return playback.party.removePrefix("Playing on ")
         if (core.casting()) {

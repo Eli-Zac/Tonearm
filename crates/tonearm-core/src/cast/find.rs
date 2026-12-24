@@ -117,8 +117,12 @@ fn device(txt: &[(String, String)], ip: std::net::IpAddr, port: u16) -> Option<D
 mod platform {
     use super::Device;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::cell::UnsafeCell;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
-    use std::sync::Mutex;
+    use std::sync::{Arc, LazyLock, Mutex};
+    use std::time::{Duration, Instant};
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::NetworkManagement::Dns::*;
 
@@ -142,6 +146,7 @@ mod platform {
 
     impl Search {
         pub fn start(sink: Sender<Device>) -> Result<Search, String> {
+            give_up_on_slow();
             *SINK.lock().unwrap() = Some(sink);
             let name = wide(SERVICE);
             let mut cancel = Box::<DNS_SERVICE_CANCEL>::default();
@@ -186,11 +191,17 @@ mod platform {
             let mut record = records;
             while !record.is_null() {
                 let r = &*record;
-                // A time to live of zero is a device saying goodbye. It is
-                // forgotten when it stops answering.
-                if r.wType == DNS_TYPE_PTR.0 && r.dwTtl > 0 {
+                if r.wType == DNS_TYPE_PTR.0 {
                     if let Ok(name) = r.Data.PTR.pNameHost.to_string() {
-                        resolve(&name);
+                        // A time to live of zero is a device saying goodbye.
+                        // The list forgets it when it stops answering.
+                        if r.dwTtl == 0 {
+                            KNOWN.lock().unwrap().remove(&name);
+                        } else if let Some(device) = known(&name) {
+                            tell(device);
+                        } else {
+                            resolve(&name);
+                        }
                     }
                 }
                 record = r.pNext;
@@ -199,27 +210,94 @@ mod platform {
         DnsFree(Some(records as *const _), DnsFreeRecordList);
     }
 
-    /// A resolve in flight. Freed by its callback, which always runs once.
-    struct Resolving {
-        name: Vec<u16>,
-        cancel: DNS_SERVICE_CANCEL,
+    /// How long a device's address and name are good for. Asking again at
+    /// every answer, several a search, piled up threads here and in the DNS
+    /// service: hundreds an hour on one computer.
+    const KEPT: Duration = Duration::from_secs(5 * 60);
+
+    /// The devices resolved lately, by their service's instance name.
+    static KNOWN: LazyLock<Mutex<HashMap<String, (Device, Instant)>>> = LazyLock::new(Mutex::default);
+
+    fn known(name: &str) -> Option<Device> {
+        KNOWN.lock().unwrap().get(name).filter(|(_, when)| when.elapsed() < KEPT).map(|(device, _)| device.clone())
     }
 
+    fn tell(device: Device) {
+        if let Some(sink) = SINK.lock().unwrap().as_ref() {
+            let _ = sink.send(device);
+        }
+    }
+
+    /// How long a resolve may wait for its device before it is cancelled.
+    /// One never answered otherwise stays open for good, holding a thread
+    /// here and work in the DNS service: one an answer, every 15 s, until
+    /// hundreds kept a core of that service busy.
+    const RESOLVE_GIVE_UP: Duration = Duration::from_secs(10);
+
+    /// A resolve in flight. The callback, which always runs once (cancelled
+    /// too), holds one share; `IN_FLIGHT` the other until it has.
+    struct Resolving {
+        name: String,
+        wide: UnsafeCell<Vec<u16>>,
+        cancel: UnsafeCell<DNS_SERVICE_CANCEL>,
+        started: Instant,
+        done: AtomicBool,
+    }
+    // Only the system touches the cells, after it has been handed them.
+    unsafe impl Send for Resolving {}
+    unsafe impl Sync for Resolving {}
+
+    /// The resolves in flight: one at a time for each device's name.
+    static IN_FLIGHT: Mutex<Vec<Arc<Resolving>>> = Mutex::new(Vec::new());
+
     fn resolve(name: &str) {
-        let pending = Box::into_raw(Box::new(Resolving {
-            name: wide(name),
-            cancel: DNS_SERVICE_CANCEL::default(),
-        }));
+        give_up_on_slow();
+        let pending = Arc::new(Resolving {
+            name: name.to_string(),
+            wide: UnsafeCell::new(wide(name)),
+            cancel: UnsafeCell::new(DNS_SERVICE_CANCEL::default()),
+            started: Instant::now(),
+            done: AtomicBool::new(false),
+        });
+        {
+            let mut flying = IN_FLIGHT.lock().unwrap();
+            if flying.iter().any(|r| r.name == name) {
+                return;
+            }
+            flying.push(pending.clone());
+        }
+        let context = Arc::into_raw(pending.clone());
         unsafe {
             let request = DNS_SERVICE_RESOLVE_REQUEST {
                 Version: DNS_QUERY_REQUEST_VERSION1.0,
                 InterfaceIndex: 0,
-                QueryName: PWSTR((*pending).name.as_mut_ptr()),
+                QueryName: PWSTR((*pending.wide.get()).as_mut_ptr()),
                 pResolveCompletionCallback: Some(resolved),
-                pQueryContext: pending as *mut _,
+                pQueryContext: context as *mut _,
             };
-            if DnsServiceResolve(&request, &mut (*pending).cancel) != DNS_REQUEST_PENDING {
-                drop(Box::from_raw(pending));
+            if DnsServiceResolve(&request, pending.cancel.get()) != DNS_REQUEST_PENDING {
+                // No callback will come: take back its share.
+                drop(Arc::from_raw(context));
+                IN_FLIGHT.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &pending));
+            }
+        }
+    }
+
+    /// Cancels the resolves that have waited too long. Their callbacks
+    /// then run, cancelled, and let them go.
+    fn give_up_on_slow() {
+        let slow: Vec<Arc<Resolving>> = IN_FLIGHT
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.started.elapsed() >= RESOLVE_GIVE_UP)
+            .cloned()
+            .collect();
+        for r in slow {
+            if !r.done.swap(true, Ordering::SeqCst) {
+                unsafe {
+                    let _ = DnsServiceResolveCancel(r.cancel.get());
+                }
             }
         }
     }
@@ -229,7 +307,9 @@ mod platform {
         context: *const core::ffi::c_void,
         instance: *const DNS_SERVICE_INSTANCE,
     ) {
-        drop(Box::from_raw(context as *mut Resolving));
+        let done = Arc::from_raw(context as *const Resolving);
+        done.done.store(true, Ordering::SeqCst);
+        IN_FLIGHT.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &done));
         if instance.is_null() {
             return;
         }
@@ -250,12 +330,41 @@ mod platform {
             // Stored as the address's four bytes in order.
             let ip = IpAddr::V4(Ipv4Addr::from((*i.ip4Address).to_ne_bytes()));
             if let Some(device) = super::device(&txt, ip, i.wPort) {
-                if let Some(sink) = SINK.lock().unwrap().as_ref() {
-                    let _ = sink.send(device);
-                }
+                KNOWN.lock().unwrap().insert(done.name.clone(), (device.clone(), Instant::now()));
+                tell(device);
             }
         }
         DnsServiceFreeInstance(instance);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// What searching over and over leaves behind: `PROBE_TIMES` searches of
+    /// `PROBE_FOR` ms each, then half a minute without any.
+    #[test]
+    #[ignore]
+    fn probe_search() {
+        let var = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let threads = || {
+            let me = std::process::id();
+            let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(Get-Process -Id {me}).Threads.Count")]).output();
+            out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+        };
+        println!("threads before {}", threads());
+        let mut heard = 0;
+        for _ in 0..var("PROBE_TIMES", 25) {
+            let (tx, rx) = mpsc::channel();
+            let search = platform::Search::start(tx);
+            std::thread::sleep(Duration::from_millis(var("PROBE_FOR", 1000)));
+            drop(search);
+            heard += rx.try_iter().count();
+        }
+        println!("heard {heard}, threads after {}", threads());
+        std::thread::sleep(Duration::from_secs(30));
+        println!("threads half a minute later {}", threads());
     }
 }
 

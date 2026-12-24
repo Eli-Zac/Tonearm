@@ -7,10 +7,11 @@
 //!
 //! The installer is named after its version, `Tonearm-1.2.3-setup.exe`. 0.6.0
 //! looked for a plain `tonearm-setup.exe`, which is still taken when a
-//! release has no versioned one.
+//! release has no versioned one. On a Mac it is the DMG, `Tonearm-1.2.3-mac.dmg`,
+//! which opens as the app closes, for the new one to be dragged over the old.
 
 pub use crate::releases::Release;
-use crate::releases::{download_with_progress, latest_matching, newer};
+use crate::releases::{download_with_progress, latest_matching, newer, REPO};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,11 +22,12 @@ pub const VERSION: &str = match option_env!("TONEARM_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const REPO: &str = "Eli-Zac/tonearm";
-
 /// Whether a release file is the installer.
 fn is_installer(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
+    if cfg!(target_os = "macos") {
+        return name.starts_with("tonearm-") && name.ends_with("-mac.dmg");
+    }
     (name.starts_with("tonearm-") && name.ends_with("-setup.exe")) || name == "tonearm-setup.exe"
 }
 
@@ -40,10 +42,6 @@ pub fn check(http: &ureq::Agent) -> Result<Option<Release>, String> {
 /// The latest release when it is newer than `current`. A preview of the
 /// new-version dialog passes `0.0.0`, so the latest release always shows.
 pub fn check_as(http: &ureq::Agent, current: &str) -> Result<Option<Release>, String> {
-    // Releases hold the Windows installer alone so far.
-    if cfg!(not(windows)) {
-        return Ok(None);
-    }
     let release = latest_matching(http, REPO, is_installer)?;
     Ok(newer(&release.version, current).then_some(release))
 }
@@ -105,7 +103,7 @@ fn unlink(line: &str) -> String {
 
 /// Where the downloaded installer waits to be run.
 fn installer_path() -> PathBuf {
-    std::env::temp_dir().join("tonearm-setup.exe")
+    std::env::temp_dir().join(if cfg!(target_os = "macos") { "Tonearm.dmg" } else { "tonearm-setup.exe" })
 }
 
 fn paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
@@ -138,6 +136,9 @@ pub fn relaunch_if_updated() {
     if !RESTART.load(Ordering::SeqCst) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(installer_path()).spawn();
+    #[cfg(not(target_os = "macos"))]
     let _ = std::process::Command::new(installer_path())
         .args(["/S", "/relaunch"])
         .spawn();

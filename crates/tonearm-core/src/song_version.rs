@@ -19,6 +19,12 @@ use std::sync::{Mutex, OnceLock};
 /// How far apart, in seconds, the video's and the song's lengths may be.
 pub const LENGTH_SLACK: f32 = 3.0;
 
+/// Whether two lengths, in seconds, are one recording's: both known, and
+/// within `LENGTH_SLACK`.
+pub fn same_length(a: f32, b: f32) -> bool {
+    a > 0.0 && b > 0.0 && (a - b).abs() <= LENGTH_SLACK
+}
+
 /// Whether the connection is paid by the amount, as the app last said.
 static METERED: AtomicBool = AtomicBool::new(false);
 
@@ -159,6 +165,15 @@ const NOISE: [&str; 13] = [
     "official", "video", "lyric", "audio", "visualizer", "visualiser", "hd", "4k", "mv", "m/v", "clip", "hq", "explicit",
 ];
 
+/// Whether an upload's title says it is the song over a still picture
+/// ("Audio", "Lyric Video", "Visualizer"), not a music video.
+pub fn is_still_upload(title: &str) -> bool {
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "audio" | "lyric" | "lyrics" | "visualizer" | "visualiser"))
+}
+
 /// A title as both a video and its song would have it: brackets that only
 /// describe the upload and any "feat." part gone, a leading "Artist - "
 /// gone, in lower case with only letters, digits and single spaces.
@@ -239,7 +254,7 @@ const EDITION: [&str; 16] = [
 
 /// A title with its edition-only brackets gone and "&" read as "and", for
 /// matching a file's tags to a song.
-fn edition_free(title: &str, artist: &str) -> String {
+pub(crate) fn edition_free(title: &str, artist: &str) -> String {
     let mut kept = String::new();
     let mut rest = title;
     while let Some(open) = rest.find(['(', '[']) {
@@ -305,6 +320,15 @@ mod tests {
         // Tags list artists with semicolons.
         assert!(same_artist("Ariana Grande; Big Sean", "Ariana Grande"));
         assert!(same_artist("Ariana Grande; Big Sean", "Ariana Grande & Big Sean"));
+    }
+
+    #[test]
+    fn audio_and_lyric_uploads_are_not_music_videos() {
+        assert!(is_still_upload("Wisp - Guide Light (Official Audio)"));
+        assert!(is_still_upload("Song [Lyric Video]"));
+        assert!(is_still_upload("Song (Visualizer)"));
+        assert!(!is_still_upload("Wisp - Guide Light (Official Video)"));
+        assert!(!is_still_upload("Audioslave"));
     }
 
     #[test]

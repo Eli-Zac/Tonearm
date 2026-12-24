@@ -144,8 +144,8 @@ fun SwipeRow(
                     Icon(
                         if (right) Icons.addQueue else Icons.trash,
                         // Outline only: the filled font lacks these glyphs.
-                        size = 26.sp,
-                        color = Tonearm.bg,
+                        role = IconRole.Nav,
+                        tone = IconTone.Dark,
                         modifier = Modifier.graphicsLayer {
                             val s = 0.7f + 0.3f * grow + if (reached) 0.2f else 0f
                             scaleX = s

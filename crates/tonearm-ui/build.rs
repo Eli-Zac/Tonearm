@@ -1,8 +1,261 @@
 fn main() {
+    write_icons("../../assets/icons/icons.json", "../../ui/icons.slint");
+    check_icons("../../ui/app.slint");
     check_page_edge("../../ui/app.slint");
+    check_list_edges("../../ui/app.slint");
+    check_overlays("../../ui/app.slint");
     check_settings_rows("../../ui/app.slint");
+    check_centred("../../ui/app.slint");
+    check_hover_fades("../../ui/app.slint");
+    check_scrollers("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
+}
+
+/// Writes ui/icons.slint from the icon list both apps share: the glyphs,
+/// each role's size on Windows, and the marks drawn as paths. Written only
+/// when it changes, so an unchanged list rebuilds nothing.
+fn write_icons(source: &str, out: &str) {
+    println!("cargo:rerun-if-changed={source}");
+    let text = std::fs::read_to_string(source).expect("assets/icons/icons.json");
+    let json: serde_json::Value = serde_json::from_str(&text).expect("assets/icons/icons.json is not JSON");
+    let mut s = String::from(
+        "// Made from assets/icons/icons.json by crates/tonearm-ui/build.rs:\n// change that file, not this one.\n\n",
+    );
+    let sizes = json["sizes"].as_object().expect("icons.json: sizes");
+    let roles: Vec<&String> = sizes.keys().filter(|k| *k != "about").collect();
+    s += "// What an icon is for, which sets how big it is drawn.\nexport enum IconRole {\n";
+    for role in &roles {
+        s += &format!("    // {}\n    {role},\n", sizes[*role]["use"].as_str().unwrap_or_default());
+    }
+    s += "}\n\n// Each role's size: the icon font's size, which Phosphor inks about 81% of.\nexport global IconSize {\n";
+    for role in &roles {
+        let px = sizes[*role]["windows"].as_f64().unwrap_or_else(|| panic!("icons.json: {role} has no windows size"));
+        s += &format!("    out property <length> {role}: {px}px;\n");
+    }
+    let pick: Vec<String> = roles.iter().map(|r| format!("role == IconRole.{r} ? self.{r}")).collect();
+    s += &format!("    public pure function of(role: IconRole) -> length {{\n        {} : 0px\n    }}\n}}\n\n", pick.join("\n            : "));
+    let m = &json["metrics"];
+    let num = |font: &str, key: &str| m[font][key].as_f64().unwrap_or_else(|| panic!("icons.json: metrics.{font}.{key}"));
+    s += &format!(
+        "// Where the fonts draw, as parts of their size: IconBeside places an icon from these.\n\
+         export global FontMetrics {{\n\
+         \x20   out property <float> text-line: {lh};\n\
+         \x20   out property <float> text-ascent: {ta};\n\
+         \x20   out property <float> text-cap-middle: {cap};\n\
+         \x20   out property <float> icon-ascent: {ia};\n\
+         \x20   out property <float> icon-middle: {mid};\n}}\n\n",
+        lh = num("text", "ascent") + num("text", "descent"),
+        ta = num("text", "ascent"),
+        cap = num("text", "cap") / 2.0,
+        mid = num("icon", "middle"),
+        ia = num("icon", "ascent"),
+    );
+    s += "// Both apps' base colours: Theme reads these.\nexport global Palette {\n";
+    for (name, value) in json["palette"].as_object().expect("icons.json: palette") {
+        if let Some(hex) = value.as_str() {
+            s += &format!("    out property <color> {name}: {hex};\n");
+        }
+    }
+    let tones = json["tones"].as_object().expect("icons.json: tones");
+    let names: Vec<&String> = tones.keys().filter(|k| *k != "about").collect();
+    s += "}\n\n// What an icon is showing, which sets its colour.\nexport enum IconTone {\n";
+    for tone in &names {
+        s += &format!("    // {}\n    {tone},\n", tones[*tone]["use"].as_str().unwrap_or_default());
+    }
+    s += "}\n\n// Each tone's colour.\nexport global IconColor {\n";
+    for tone in &names {
+        let colour = tones[*tone]["color"].as_str().unwrap_or_else(|| panic!("icons.json: {tone} has no color"));
+        assert!(json["palette"][colour].is_string(), "icons.json: {tone}'s colour {colour} is not in the palette");
+        s += &format!("    out property <color> {tone}: Palette.{colour};\n");
+    }
+    let pick: Vec<String> = names.iter().map(|t| format!("tone == IconTone.{t} ? self.{t}")).collect();
+    s += &format!("    public pure function of(tone: IconTone) -> color {{\n        {} : transparent\n    }}\n}}\n\n", pick.join("\n            : "));
+    s += "// The icon font's glyphs, drawn by `Icon`.\nexport global Icons {\n";
+    for glyph in json["glyphs"].as_array().expect("icons.json: glyphs") {
+        let name = glyph["name"].as_str().expect("icons.json: a glyph has no name");
+        if let Some(note) = glyph["note"].as_str() {
+            s += &format!("    // {note}\n");
+        }
+        let code = glyph["code"].as_str().expect("icons.json: a glyph has no code");
+        s += &format!("    out property <string> {name}: \"\\u{{{code}}}\";\n");
+    }
+    s += "}\n\n// Marks the icon font has none of: SVG paths, filled even-odd.\nexport global Shapes {\n";
+    for (name, shape) in json["shapes"].as_object().expect("icons.json: shapes") {
+        if name == "about" {
+            continue;
+        }
+        let box_ = shape["box"].as_f64().expect("icons.json: a shape has no box");
+        s += &format!("    // {} ({box_} across)\n", shape["note"].as_str().unwrap_or_default());
+        s += &format!("    out property <string> {name}: \"{}\";\n", shape["path"].as_str().expect("icons.json: a shape has no path"));
+        s += &format!("    out property <float> {name}-box: {box_};\n");
+    }
+    s += "}\n";
+    if std::fs::read_to_string(out).ok().map(|o| o.replace("\r\n", "\n")) != Some(s.clone()) {
+        std::fs::write(out, s).expect("ui/icons.slint");
+    }
+}
+
+/// Stops the build when an icon is drawn at a size or in a colour of its
+/// own. Every glyph goes through `Icon`, the one element that sets the icon
+/// font, at the size of its `role` and the colour of its `tone`
+/// (assets/icons/icons.json), so the same icon looks the same everywhere.
+fn check_icons(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut wrong = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.contains("\"Phosphor") && !line.trim_start().starts_with("font-family: root.fill ? \"Phosphor-Fill\"") {
+            wrong.push(format!("  ui/app.slint:{}: the icon font set outside Icon", i + 1));
+        }
+        // An icon element (not a component built on one) sets no size or
+        // colour: `Icon {`, `name := ArtGlyph {` or `if …: SaveMark {`.
+        let t = line.trim_start();
+        let element = ["Icon {", "ArtGlyph {", "SaveMark {", "IconBeside {"].iter().any(|kind| {
+            t.strip_suffix(kind).is_some_and(|head| head.is_empty() || head.ends_with(": ") || head.ends_with(":= "))
+        });
+        if element {
+            let indent = line.len() - t.len() + 4;
+            let mut depth = 1i32;
+            for (j, l) in lines.iter().enumerate().skip(i + 1) {
+                let lt = l.trim_start();
+                let own = ["font-size:", "font-family:", "color:"].iter().any(|p| lt.starts_with(p));
+                if depth == 1 && l.len() - lt.len() == indent && own {
+                    wrong.push(format!("  ui/app.slint:{}: {lt}", j + 1));
+                }
+                depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                if depth <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        panic!("icons take their size from a role and their colour from a tone, never their own (assets/icons/icons.json):\n{}", wrong.join("\n"));
+    }
+}
+
+/// Stops the build when an `Overlay` is missing from `overlay-open` (one
+/// left out could not be scrolled up: the page under it took the scroll),
+/// leaves the two edges every overlay keeps, or opens from a button without
+/// growing out of it.
+fn check_overlays(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let start = text.find("property <bool> overlay-open:").expect("ui/app.slint has no overlay-open");
+    let open = &text[start..start + text[start..].find(';').expect("overlay-open has no end")];
+    let listed: Vec<&str> = open.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c))).collect();
+    let missing: Vec<String> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.ends_with("Overlay {"))
+        .filter_map(|(i, l)| {
+            let (condition, _) = l.trim_start().strip_prefix("if ")?.split_once(':')?;
+            let open = match condition.strip_suffix("-pop.shown") {
+                Some(name) => format!("root.{name}-open"),
+                None => condition.to_string(),
+            };
+            (!listed.contains(&open.as_str())).then(|| format!("  line {}: {open}", i + 1))
+        })
+        .collect();
+    if !missing.is_empty() {
+        panic!("overlays missing from overlay-open in ui/app.slint:\n{}", missing.join("\n"));
+    }
+    // Every overlay on the same two edges (Edge.overlay for its boxes,
+    // Edge.overlay-text for its words): no edge of its own, and no words
+    // loose in its content, which would sit on the boxes' edge.
+    let lines: Vec<&str> = text.lines().collect();
+    let mut wrong = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let is_use = line.ends_with("Overlay {") && line.trim_start().starts_with("if ");
+        if !is_use {
+            i += 1;
+            continue;
+        }
+        let mut depth = 1i32;
+        let mut j = i + 1;
+        while depth > 0 && j < lines.len() {
+            let inner = lines[j].trim_start();
+            if depth == 1 {
+                if inner.starts_with("anchored: ") && !line.contains("-pop.shown") {
+                    wrong.push(format!("  ui/app.slint:{}: opens from a button without a Pop to grow out of it by", j + 1));
+                }
+                if inner.starts_with("inset: ") && inner != "inset: 0px;" {
+                    wrong.push(format!("  ui/app.slint:{}: an edge of its own ({inner})", j + 1));
+                }
+                // `Text {`, `if …: Text {` or `for …: Text {` straight in the content.
+                let element = inner.rsplit(": ").next().unwrap_or(inner);
+                if element == "Text {" || inner == "Text {" {
+                    wrong.push(format!("  ui/app.slint:{}: loose words; put them in OverlayWords", j + 1));
+                }
+            }
+            depth += lines[j].matches('{').count() as i32 - lines[j].matches('}').count() as i32;
+            j += 1;
+        }
+        i = j;
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "overlays keep to Edge.overlay for boxes and Edge.overlay-text for words (CLAUDE.md, UI):\n{}",
+            wrong.join("\n")
+        );
+    }
+}
+
+/// Stops the build when a scroll area is not a `Scroller`: a mouse held down
+/// would scroll it, rather than drag what is under it.
+fn check_scrollers(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let raw: Vec<String> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_end().ends_with("Flickable {") && !line.starts_with("component Scroller "))
+        .map(|(i, line)| format!("  ui/app.slint:{}: {}", i + 1, line.trim()))
+        .collect();
+    assert!(raw.is_empty(), "use Scroller for a scroll area, not Flickable:\n{}", raw.join("\n"));
+}
+
+/// Stops the build when a scrolling list places itself by hand. Its rows end
+/// beside its scroll thumb, so a list given its own `x` or width ran its rows
+/// under the thumb; it takes them from the `Edge` global, or says on the line
+/// why it has an edge of its own (`// own edge`).
+fn check_list_edges(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut wrong = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let opens = line.trim_end().ends_with("ListView {") || line.trim_end().ends_with("Scroller {");
+        if !opens || line.trim_start().starts_with("//") {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len() + 4;
+        let mut depth = 1i32;
+        for (j, l) in lines.iter().enumerate().skip(i + 1) {
+            if depth == 1 && l.len() > indent && l.as_bytes()[indent] != b' ' {
+                let rest = l.trim();
+                let place = rest.starts_with("x: ") || rest.starts_with("width: ");
+                let by_hand = place
+                    && rest.contains("px")
+                    && !rest.contains("Edge.")
+                    && !rest.contains("// own edge")
+                    && rest != "x: 0px;";
+                if by_hand {
+                    wrong.push(format!("ui/app.slint:{}: {rest}", j + 1));
+                }
+            }
+            depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+            if depth <= 0 {
+                break;
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "scrolling lists placed by hand; take x and width from the Edge global, or mark the line `// own edge`:\n{}",
+            wrong.join("\n")
+        );
+    }
 }
 
 /// Stops the build when a page row places itself by hand. Every row in the
@@ -67,7 +320,7 @@ fn check_settings_rows(path: &str) {
     let lines: Vec<&str> = text.lines().collect();
     let first = lines
         .iter()
-        .position(|l| l.contains("root.settings-page == 0: settings-flick := Flickable {"))
+        .position(|l| l.contains("root.settings-page == 0: settings-flick := Scroller {"))
         .expect("ui/app.slint: Settings' first page not found; has it moved?");
     let indent = lines[first].len() - lines[first].trim_start().len();
     // The page ends at the closing brace at its own indent.
@@ -87,6 +340,210 @@ fn check_settings_rows(path: &str) {
     if !wrong.is_empty() {
         panic!(
             "Settings' first page shows each page's name alone: use SettingsPageRow, with no subtitle (CLAUDE.md, UI).\n{}",
+            wrong.join("\n")
+        );
+    }
+}
+
+/// Stops the build when a colour changes with the mouse (hover, press) and
+/// does not ease: every hover fades over `Fade.hover`, so none lights up
+/// instantly beside another that fades. The element takes an
+/// `animate <property> { duration: Fade.hover; }`; one meant to snap says
+/// `// instant` on its line.
+fn check_hover_fades(path: &str) {
+    const PROPS: [&str; 6] = ["background", "color", "border-color", "stroke", "fill", "opacity"];
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let code = |i: usize| lines[i].split("//").next().unwrap_or("");
+    let braces = |i: usize| code(i).matches('{').count() as i32 - code(i).matches('}').count() as i32;
+    // A colour taken from a tone follows whatever sets the tone, the mouse
+    // among it: fixed to one tone (`IconColor.of(IconTone.on)`) it does not.
+    let mouse = |expr: &str| {
+        (expr.contains("IconColor.of(") && !expr.contains("IconColor.of(IconTone."))
+            || expr.contains("has-hover")
+            || expr.contains("hovered")
+            || expr.contains(".pressed")
+            || expr.match_indices(".lit").any(|(at, m)| !expr[at + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-'))
+    };
+    let mut wrong = Vec::new();
+    for i in 0..lines.len() {
+        let t = code(i).trim_start();
+        let Some(prop) = PROPS.iter().find(|p| t.strip_prefix(**p).is_some_and(|rest| rest.starts_with(':'))) else {
+            continue;
+        };
+        if lines[i].contains("// instant") {
+            continue;
+        }
+        // The binding runs to its semicolon.
+        let mut expr = t.to_string();
+        let mut last = i;
+        while !expr.contains(';') && last + 1 < lines.len() && !code(last + 1).contains('}') {
+            last += 1;
+            expr.push_str(code(last));
+        }
+        if !mouse(&expr) {
+            continue;
+        }
+        // The element it is in, from its opening line to its closing one.
+        let mut depth = 0;
+        let mut start = i;
+        while start > 0 {
+            depth += -braces(start);
+            if depth < 0 {
+                break;
+            }
+            start -= 1;
+        }
+        let mut depth = 0;
+        let mut end = start;
+        while end < lines.len() {
+            depth += braces(end);
+            if depth <= 0 && end > start {
+                break;
+            }
+            end += 1;
+        }
+        let eases = (start..=end.min(lines.len() - 1)).any(|k| {
+            let s = code(k).trim_start();
+            s.strip_prefix("animate ")
+                .and_then(|rest| rest.split('{').next())
+                .is_some_and(|names| names.split(',').any(|n| n.trim() == *prop))
+        });
+        if !eases {
+            wrong.push(format!("  ui/app.slint:{}: {}", i + 1, t.trim_end()));
+        }
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "a colour changes with the mouse and does not ease; add `animate <property> {{ duration: Fade.hover; }}` (or `// instant`):\n{}",
+            wrong.join("\n")
+        );
+    }
+}
+
+/// Stops the build when an element is sized but not placed: given a width
+/// and no `x`, or a height and no `y`, outside a layout, Slint centres it in
+/// its parent, which is easy to miss (an underline drawn in the middle of
+/// its column, a page's colour starting halfway down its header). One meant
+/// to be centred says so with `// centred` on its size line; any other
+/// takes its place.
+fn check_centred(path: &str) {
+    struct Element {
+        name: String,
+        line: usize,
+        // Placed by its parent's layout, and laying out its own children.
+        laid_out: bool,
+        lays_out: bool,
+        sized: Vec<(&'static str, usize)>,
+        placed: Vec<&'static str>,
+    }
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let lines: Vec<&str> = text.lines().collect();
+    let code = |l: &str| l.split("//").next().unwrap_or("").to_string();
+    let declaration = |t: &str| {
+        let t = t.strip_prefix("export ").unwrap_or(t);
+        ["component ", "global ", "struct ", "enum "].iter().any(|d| t.starts_with(d))
+    };
+    // The element an opening line starts: `Name {`, `id := Name {`,
+    // `if cond: Name {` or `for x in y: Name {`.
+    let element = |l: &str| -> Option<String> {
+        let t = code(l);
+        let t = t.trim().strip_suffix('{')?.trim_end();
+        let name = t.rsplit([':', ' ']).next()?;
+        let ok = name.chars().next()?.is_ascii_uppercase() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        ok.then(|| name.to_string())
+    };
+    // Layouts, and the components that lay out their children: built on
+    // a layout, or with `@children` straight in one.
+    let mut layouts: Vec<String> =
+        ["HorizontalLayout", "VerticalLayout", "GridLayout", "FlexboxLayout", "Row", "ListView"].iter().map(|s| s.to_string()).collect();
+    let mut current: Option<String> = None;
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for l in &lines {
+        let t = l.trim();
+        if declaration(t) {
+            let t = t.strip_prefix("export ").unwrap_or(t);
+            if let Some(rest) = t.strip_prefix("component ") {
+                let mut words = rest.split_whitespace();
+                let name = words.next().unwrap_or("").to_string();
+                let base = words.nth(1).unwrap_or("").to_string();
+                if layouts.contains(&base) {
+                    layouts.push(name.clone());
+                }
+                current = Some(name);
+                open.clear();
+            }
+            continue;
+        }
+        let indent = l.len() - l.trim_start().len();
+        if let Some(name) = element(l) {
+            open.retain(|(d, _)| *d < indent);
+            open.push((indent, name));
+        }
+        if t == "@children" {
+            let holder = open.iter().rev().find(|(d, _)| *d < indent).map(|(_, n)| n.clone());
+            if let (Some(component), Some(holder)) = (&current, holder) {
+                if layouts.contains(&holder) && !layouts.contains(component) {
+                    layouts.push(component.clone());
+                }
+            }
+        }
+    }
+    let mut stack: Vec<Option<Element>> = Vec::new();
+    let mut wrong = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let c = code(l);
+        let t = c.trim();
+        if declaration(t) {
+            // The component's own children: laid out if it is a layout.
+            let base = t.split_whitespace().skip_while(|w| *w != "inherits").nth(1).unwrap_or("");
+            let lays_out = layouts.iter().any(|n| n == base) || !t.contains("component ");
+            stack.push(Some(Element { name: base.to_string(), line: i + 1, laid_out: true, lays_out, sized: Vec::new(), placed: Vec::new() }));
+            continue;
+        }
+        if let Some(name) = element(l) {
+            let laid_out = stack.iter().rev().find_map(|e| e.as_ref()).is_none_or(|p| p.lays_out);
+            let lays_out = layouts.contains(&name);
+            stack.push(Some(Element { name, line: i + 1, laid_out, lays_out, sized: Vec::new(), placed: Vec::new() }));
+            continue;
+        }
+        if let Some(Some(e)) = stack.last_mut() {
+            for (axis, place) in [("width", "x"), ("height", "y")] {
+                if let Some(value) = t.strip_prefix(axis).and_then(|r| r.strip_prefix(':')) {
+                    let full = ["100%", "parent.width", "parent.height", "root.width", "root.height"]
+                        .iter()
+                        .any(|f| value.trim().trim_end_matches(';').trim() == *f || value.trim().starts_with("100%"));
+                    if !full && !l.contains("// centred") {
+                        e.sized.push((axis, i + 1));
+                    }
+                }
+                if t.starts_with(&format!("{place}:")) {
+                    e.placed.push(place);
+                }
+            }
+        }
+        // Braces of callbacks and property bodies, not elements.
+        for _ in 0..c.matches('{').count() {
+            stack.push(None);
+        }
+        for _ in 0..c.matches('}').count() {
+            match stack.pop() {
+                Some(Some(e)) if !e.laid_out => {
+                    for (axis, at) in &e.sized {
+                        let place = if *axis == "width" { "x" } else { "y" };
+                        if !e.placed.contains(&place) {
+                            wrong.push(format!("  ui/app.slint:{at}: {} ({}) has a {axis} and no {place}", e.name, e.line));
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        panic!(
+            "sized but not placed, so Slint centres them: give each its x or y, or mark one meant to be centred `// centred`:\n{}",
             wrong.join("\n")
         );
     }

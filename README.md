@@ -2,10 +2,11 @@
 
 A native client for YouTube Music on Windows and Android, written in Rust.
 
-Tonearm has no web view and no browser engine. The desktop app draws its own
-UI with [Slint](https://slint.dev) and Skia, the phone app is Kotlin and
-Jetpack Compose, and both run the same Rust core that talks to YouTube Music
-over plain HTTPS, so they start fast and stay small in memory.
+Tonearm's interface uses no web view and no browser engine. The desktop app
+draws its own UI with [Slint](https://slint.dev) and Skia, the phone app is
+Kotlin and Jetpack Compose, and both run the same Rust core that talks to
+YouTube Music over plain HTTPS. Only the Google and Spotify sign in pages
+open in a web view.
 
 **Website: [tonearm.eli-zac.dev](https://tonearm.eli-zac.dev)**
 
@@ -24,8 +25,19 @@ over plain HTTPS, so they start fast and stay small in memory.
 * Your library, liked songs and playlists, once you sign in
 * A queue you can drag to reorder, radio, smart shuffle, and autoplay when
   the queue runs out
-* Crossfade, which can also apply when you skip or pick another song,
-  volume levelling and a sleep timer
+* Automix, which lines up the tempo, key and bars of two songs, and a mix
+  editor for making a transition yourself, taking a song's singing out of it if
+  you like, and sharing it as a link
+* Crossfade, volume levelling, an equaliser and a sleep timer
+* Vocals: turn a song's singing down, or off, as it plays
+* Tonearm DJ, which picks and mixes songs as it goes, and Tonearm Mixes, made
+  for you each day
+* Listening stats: your top songs, artists and albums, over a week or all time
+* Party: friends join with a code or QR and add songs to one queue, from
+  Tonearm or a browser
+* Tonearm Connect: see what your other devices play, control them, and move
+  the music between them
+* Friends, and what they are listening to
 * Casting to Chromecasts, Google TVs, Nest speakers and speaker groups,
   with mixes and crossfades intact
 * Synced lyrics, timed by the syllable where the source allows, with duet
@@ -38,10 +50,13 @@ over plain HTTPS, so they start fast and stay small in memory.
   taskbar preview
 * Closes to the tray and keeps playing, if you want it to
 * Discord Rich Presence and Last.fm scrobbling
+* Your Spotify playlists in Library, and playlist sync between Spotify and
+  YouTube Music
 * Claude and other AI assistants can play music, change the queue, make
   playlists and mix songs together, if you let them
-* A phone app for Android, with Android Auto and Galaxy Watch controls
-* A Tonearm account: your settings and pins follow you from computer to
+* A phone app for Android, with Android Auto and Galaxy Watch controls, and
+  naming a song playing nearby
+* A Tonearm account, so your settings and pins follow you from computer to
   phone
 * In-app updates, on the computer and the phone
 
@@ -51,8 +66,8 @@ over plain HTTPS, so they start fast and stay small in memory.
 |---|---|
 | ![An artist page with a banner and a numbered list of popular songs](assets/screenshots/artist.webp) | ![Home, with the Now playing panel and its lyrics at the side](assets/screenshots/home.webp) |
 | Artist pages | Home and the Now playing panel |
-| ![Search suggestions with songs and artists as you type](assets/screenshots/search.webp) | ![Settings: accounts, playback, customization and storage](assets/screenshots/settings.webp) |
-| Search as you type | Settings |
+| ![Search results for an artist, with the top result and songs](assets/screenshots/search.webp) | ![Settings, with a row for each page](assets/screenshots/settings.webp) |
+| Search | Settings |
 
 Tonearm is young. Expect rough edges, and please report what breaks.
 
@@ -73,7 +88,7 @@ first time. Pick "More info", then "Run anyway".
 Download `Tonearm-<version>.apk` from the
 [latest release](../../releases/latest) and open it. Android 8 or later.
 Your browser or file manager asks to allow installing apps from it, the
-first time only. Sign in to YouTube Music inside the app. The phone app
+first time only. The phone app
 checks for a newer release at start and installs it from Settings.
 
 ### Updates
@@ -85,21 +100,28 @@ closes Tonearm, installs the update and starts it again.
 
 ## Sign in
 
-Tonearm cannot show Google's sign in page, because that needs a browser.
-It uses your browser's session instead.
+Setup asks for two sign ins the first time Tonearm opens, on the computer
+and the phone alike:
 
-1. Sign in to music.youtube.com in your browser.
-2. Open the developer tools and pick the Network tab.
-3. Click any request to music.youtube.com.
-4. Copy the value of the `Cookie` request header.
-5. Paste it into Settings in Tonearm.
+1. **Your Tonearm account.** Enter your email address and the code sent to
+   it, or pair with a device that is already signed in. You can continue
+   without one: Tonearm DJ, Tonearm Connect, friends and starting a Party
+   need it, and you can sign in later in Settings.
+2. **YouTube Music.** Google's own sign in page opens in a window, which
+   closes by itself once you are signed in.
+
+Spotify is offered after that, and you can skip it.
+
+If the Google window doesn't work on your computer, open your account page
+and choose "Advanced: paste a cookie instead", which has the steps.
 
 > [!WARNING]
 > That cookie gives full access to your Google account. Never share it or
 > paste it anywhere else.
 
-Tonearm encrypts the cookie with Windows DPAPI, so only your Windows
-account can read it, and sends it only to music.youtube.com.
+On Windows, Tonearm encrypts the YouTube Music sign in with DPAPI, so only
+your Windows account can read it. On a Mac it is locked with a key kept in the
+Keychain. On Android it is in the app's private storage. It is never sent to Tonearm's server.
 
 ## How playback works
 
@@ -136,8 +158,7 @@ which shows each song's cover, title, artist and progress. It is Cast app
 `79497171`, served from `https://tonearm-cast.eli-zac.dev/` by a Cloudflare
 Worker (`cd receiver && npx wrangler deploy` to update it). A build uses it
 unless `TONEARM_CAST_APP` (in `keys.env` or the environment) names another id.
-Until the app is published, only devices registered in the Cast developer
-console can open it; any other device falls back to Google's receiver.
+Devices that can't open it fall back to Google's receiver.
 
 To test casting without a TV, `python receiver/fake-cast/fake_cast.py`
 (Windows) advertises a pretend Cast device with a screen on the network and
@@ -151,76 +172,103 @@ one that has the track.
 1. lrc.red, syllable timed
 2. BetterLyrics, syllable timed
 3. LRCLIB, line timed
-4. YouTube Music's own lyrics, plain text
+4. The captions a video's uploader wrote, line timed
+5. YouTube Music's own lyrics, plain text
 
 ## Discord, Last.fm and Spotify
 
 Open Settings, then Connections. Each service has its own card.
 
 Release builds carry Tonearm's own Discord application and Last.fm keys,
-so you only press Connect. Discord needs no sign in. Last.fm opens a page
-in your browser where you approve Tonearm.
+so you only press Connect. Last.fm opens a page in your browser where you
+approve Tonearm.
 
-On Android, Discord is under Settings, Connections. It uses Discord's Social
-SDK, so the Discord app must be installed and signed in on the phone. The
-SDK is Discord's own and is not in this repository (its open source notices
-are, in `android/app/libs`). To build the phone app, download Discord's
-Social SDK for Android and put `discord_partner_sdk.aar` in
-`android/app/libs`.
+Discord can show what you play in two ways: through the Discord app on the
+same device, or linked to your Tonearm account, which works from any of your
+devices with no Discord app open.
 
-Spotify is optional, and needs a client ID and client secret of your own
-from developer.spotify.com. With them, Tonearm looks each track up on
-Spotify and reports Spotify's title, artist and album to Last.fm and
-Discord. Without a sure match it reports the YouTube Music names. Canvas
-clips also need a Spotify web sign in, which Connections explains.
+Spotify is optional, and free accounts work. Sign in from its card and your
+Spotify playlists show in Library, playlists can sync both ways, Canvas
+clips play in place of the cover, and Discord and Last.fm get Spotify's
+names for each song. It is Spotify's web player sign in, so it can stop
+working when Spotify changes its web player; sign in again then.
 
 A track scrobbles after it has played for half its length or four minutes,
 as Last.fm asks.
 
 ## AI assistants
 
-Tonearm on Windows is an MCP server, so Claude and other assistants that
+Tonearm is an MCP server, so Claude and other assistants that
 support MCP can control it: search, play, change the queue, like, and make
 or add to playlists. They can tell you a song's tempo, key and credits, put
 songs in an order that mixes well, and make the transition between two
 songs for you to hear. In apps that show MCP Apps, such as Claude Desktop,
-answers come with cards: a player, song lists, mixes. No tool deletes
+answers from the computer come with cards: a player, song lists, mixes. No tool deletes
 songs or playlists, and a transition you made is only replaced if you ask.
 
-Open Settings, Connections, AI assistants and turn it on. Add puts Tonearm in
-Claude Desktop, and there is a command to copy for Claude Code and a setup
-for other apps. It works while Tonearm is open. Assistants connect on your
-computer only, with a key only your Windows account can read. What they
-look up, such as your queue or listening history, goes to the assistant.
+Open Settings, Connections, AI assistants and turn it on. An assistant can
+connect in two ways:
+
+* **Through your Tonearm account.** Copy the address into the assistant and
+  sign in. It reaches whichever of your devices is open, with the basic
+  controls on the phone when no computer is. Settings lists what is
+  connected, with a Disconnect button.
+* **On your computer only.** Add puts Tonearm in Claude Desktop, and there is
+  a command for Claude Code and a setup for other apps. It works while
+  Tonearm is open, with a key only your Windows account can read.
+
+What an assistant looks up, such as your queue or listening history, goes to
+that assistant.
 
 ## Your data
 
-Everything stays on your computer, unless you make a Tonearm account.
+Tonearm's server (`api.tonearm.eli-zac.dev`, a Cloudflare Worker in
+`server/`) never gets your YouTube Music or Spotify sign in, or your music
+files. For your account it keeps:
 
-A Tonearm account is optional. With one, Tonearm's server
-(`api.tonearm.eli-zac.dev`, a Cloudflare Worker in `server/`) keeps your
-email address, the list of your signed-in devices (name, kind and model),
-and the settings and pins that sync between them. It never gets your
-YouTube Music sign in, your listening history or your music. Without an
-account nothing is sent to it.
+* your email address, and your signed-in devices (name, kind and model)
+* the settings, pins and saved transitions that sync between them, and when
+  you last played a playlist, album or artist
+* what each device is playing, for Tonearm Connect, and your latest song,
+  which friends see unless you turn that off, start a private session or
+  use stealth mode
+* the day's Tonearm Mixes
+* the plays behind your listening stats, so every device shows the same ones
+* your profile and friends, if you use them, and your Last.fm username
+* your Discord link, if you make one, with its tokens encrypted
+* the assistants you connect
+* transitions you share, for 30 days, and mixes you report or rate
 
-* Settings, the sign in cookie and service keys are in
-  `%APPDATA%\tonearm`, all encrypted with DPAPI.
+The computer also sends the tempo, key, beats and waveform it works out for
+a song, and any device where the singing is in a song you turned the vocals
+down on, so nobody else's has to. No sound can be got out of either. The
+server notes which account sent it, to remove bad data, and never shows that.
+
+On your own devices:
+
+* Settings, the sign ins and service keys are in `%APPDATA%\tonearm` on
+  Windows, all encrypted with DPAPI.
 * Offline songs, the song cache and Canvas clips are in
   `%LOCALAPPDATA%\tonearm`.
-* Listening history is kept encrypted on this computer, only to put what
-  you play first in search. Settings can clear it.
+* Without a Tonearm account, your listening history stays on the device.
+  Settings can clear it, on the device and the account.
+* On Android, all of it is in the app's private storage.
 
-Tonearm talks to YouTube Music, the lyric services above, GitHub (for
-updates), and Discord, Last.fm and Spotify only when you connect
-them. Uninstalling keeps your data, in case you come back. Delete the two
-folders above to remove it.
+Tonearm also talks to YouTube Music, the lyric services above, Apple Music
+(for animated covers), GitHub (for updates), and Discord, Last.fm and
+Spotify when you connect them. Naming a song playing nearby sends a
+fingerprint of the sound to Shazam, not the recording.
+
+Uninstalling on Windows keeps your data, in case you come back. Delete the
+two folders above to remove it.
 
 ## Build
 
 You need Windows and a recent stable Rust. The phone app also needs the
 Android SDK and NDK, `cargo-ndk` and JDK 21: run `android\build-rust.ps1`
-for the core, then `gradlew installDebug` in `android/`.
+for the core, then `gradlew installDebug` in `android/`. Discord's Social
+SDK is not in this repository: download it for Android and put
+`discord_partner_sdk.aar` in `android/app/libs`.
 
 ```bash
 cargo build --release
@@ -234,10 +282,10 @@ To build the installer as well, install [NSIS](https://nsis.sourceforge.io)
 and run this from the repository root.
 
 ```bash
-makensis -DVERSION=0.6.0 installer/tonearm.nsi
+makensis -DVERSION=0.31.1 installer/tonearm.nsi
 ```
 
-It writes `Tonearm-0.6.0-setup.exe` next to `Cargo.toml`.
+It writes `Tonearm-0.31.1-setup.exe` next to `Cargo.toml`.
 
 ### Service keys
 
@@ -253,17 +301,26 @@ TONEARM_LASTFM_SECRET=the shared secret that comes with it
 
 A build without them works too. Connections then asks for your own keys.
 
+To sign the Android build with a key of your own, add it to the same file:
+
+```
+TONEARM_KEYSTORE=full path to the keystore
+TONEARM_KEYSTORE_PASSWORD=its password
+TONEARM_KEY_ALIAS=the key's alias
+TONEARM_KEY_PASSWORD=the key's password
+```
+
 ### Releases
 
-Push a version tag such as `v0.11.0`. Two workflows run. Release builds
+Push a version tag such as `v0.31.1`. Two workflows run. Release builds
 the Windows app and its installer and creates the GitHub release, reading
 the three keys above from the repository secrets. Android release builds the
 phone app and attaches `Tonearm-<version>.apk` to that release. It needs
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
 and `ANDROID_KEY_PASSWORD`, the release key's details. A manual run of
 Android release with publish off builds the APK as an artifact without
-touching a release. The landing page in `site/` deploys with
-`cd site && npx wrangler deploy`.
+touching a release. The landing page in `site/` deploys by itself when a
+change to it reaches `main`.
 
 ## Layout
 
@@ -311,7 +368,7 @@ Tonearm is free software under the GNU General Public License, version 3.
 See [LICENSE](LICENSE).
 
 Tonearm uses Slint under its GPLv3 licence. Bar starts are found with the
-Beat This! model, under the MIT licence, run through ONNX Runtime; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The icons are from
+Beat This! model and singing with Spleeter's, both under the MIT licence, run
+through ONNX Runtime; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The icons are from
 [Phosphor](https://phosphoricons.com), under the MIT licence in
 `ui/icons-LICENSE.txt`.

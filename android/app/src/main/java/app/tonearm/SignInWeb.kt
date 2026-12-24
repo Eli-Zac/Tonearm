@@ -211,6 +211,6 @@ private fun BackButtonInline(onBack: () -> Unit) {
                 .background(androidx.compose.ui.graphics.Color(0x14FFFFFF))
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.back, size = 20.sp) }
+        ) { Icon(Icons.back, role = IconRole.Nav) }
     }
 }

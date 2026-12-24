@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 37
         // A release build gets both from the tag (see .github/workflows/android.yml):
-        // -PversionName=0.15.0 -PversionCode=1500.
+        // -PversionName=0.15.0 -PversionCode=150000.
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "0.15.0"
         // The core is built for these two. Discord's SDK also carries 32-bit
@@ -24,24 +24,35 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
+        // Whether the app updates itself from GitHub (Updater.kt).
+        buildConfigField("boolean", "SELF_UPDATES", "true")
     }
 
-    // The release key lives in the environment, never in the repository:
-    // the release workflow sets these from its secrets.
-    val releaseKey = System.getenv("TONEARM_KEYSTORE")?.takeIf { it.isNotBlank() }
+    // The release key is never in the repository: the release workflow sets
+    // these from its secrets, and a computer of ours has them in keys.env,
+    // which git ignores (as tonearm-core's build.rs reads it).
+    val keysFile = rootProject.file("../keys.env")
+    val keys = if (keysFile.exists()) {
+        keysFile.readLines().filter { "=" in it }.associate { it.substringBefore("=").trim() to it.substringAfter("=").trim() }
+    } else {
+        emptyMap()
+    }
+    val secret = { name: String -> (System.getenv(name) ?: keys[name])?.takeIf { it.isNotBlank() } }
+    val releaseKey = secret("TONEARM_KEYSTORE")
     if (releaseKey != null) {
         signingConfigs {
             create("release") {
                 storeFile = file(releaseKey)
-                storePassword = System.getenv("TONEARM_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("TONEARM_KEY_ALIAS")
-                keyPassword = System.getenv("TONEARM_KEY_PASSWORD")
+                storePassword = secret("TONEARM_KEYSTORE_PASSWORD")
+                keyAlias = secret("TONEARM_KEY_ALIAS")
+                keyPassword = secret("TONEARM_KEY_PASSWORD")
             }
         }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Lint's check before a release build trips on the activity-result
@@ -57,6 +68,14 @@ android {
         getByName("release") {
             isMinifyEnabled = false
             if (releaseKey != null) signingConfig = signingConfigs.getByName("release")
+        }
+        // The release for Google Play: `gradlew bundlePlay`. Play updates it
+        // and forbids apps updating themselves, so the updater is off and
+        // src/play/AndroidManifest.xml drops its permission.
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "SELF_UPDATES", "false")
         }
         // As fast as a release (not debuggable, so ART compiles Compose
         // fully), but signed with the debug key so it installs over the
@@ -80,6 +99,135 @@ android {
     }
 }
 
+// Releases carry the core for arm64 only, so the other libraries' x86_64
+// halves would only make them bigger, and have Play offer the app to devices
+// it can't run on.
+androidComponents {
+    for (type in listOf("release", "play")) {
+        onVariants(selector().withBuildType(type)) {
+            it.packaging.jniLibs.excludes.add("**/x86_64/**")
+        }
+    }
+    onVariants {
+        // ONNX Runtime's Java side, which the core doesn't go through.
+        it.packaging.jniLibs.excludes.add("**/libonnxruntime4j_jni.so")
+    }
+    onVariants {
+        it.sources.kotlin?.addGeneratedSourceDirectory(generateIcons, GenerateIcons::outputDir)
+    }
+}
+
+/**
+ * Writes IconTable.kt from assets/icons/icons.json, the icon list both apps
+ * share (the Windows build makes ui/icons.slint from it): the glyphs, each
+ * role's size on Android, and the marks drawn as paths.
+ */
+abstract class GenerateIcons : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        @Suppress("UNCHECKED_CAST")
+        val json = groovy.json.JsonSlurper().parse(source.get().asFile) as Map<String, Any?>
+        fun camel(name: String) =
+            name.split('-').mapIndexed { i, w -> if (i == 0) w else w.replaceFirstChar { it.uppercase() } }.joinToString("")
+        val out = StringBuilder()
+        out.appendLine("// Made from assets/icons/icons.json by the generateIcons task in")
+        out.appendLine("// app/build.gradle.kts: change that file, not this one.")
+        out.appendLine("package app.tonearm\n")
+        out.appendLine("import androidx.compose.ui.graphics.Color")
+        out.appendLine("import androidx.compose.ui.text.font.Font")
+        out.appendLine("import androidx.compose.ui.text.font.FontFamily")
+        out.appendLine("import androidx.compose.ui.unit.Dp")
+        out.appendLine("import androidx.compose.ui.unit.dp\n")
+        out.appendLine("/** What an icon is for, which sets how big it is drawn: the icon font's")
+        out.appendLine(" *  size, which Phosphor inks about 81% of. */")
+        out.appendLine("enum class IconRole(val size: Dp) {")
+        @Suppress("UNCHECKED_CAST")
+        val sizes = (json["sizes"] as Map<String, Any?>).filterKeys { it != "about" } as Map<String, Map<String, Any?>>
+        for ((role, size) in sizes) {
+            out.appendLine("    /** ${size["use"]} */")
+            out.appendLine("    ${role.replaceFirstChar { it.uppercase() }}(${size["android"]}.dp),")
+        }
+        out.appendLine("}\n")
+        @Suppress("UNCHECKED_CAST")
+        val palette = (json["palette"] as Map<String, Any?>).filterKeys { it != "about" } as Map<String, String>
+        fun argb(hex: String): String {
+            val h = hex.removePrefix("#")
+            val rgb = h.take(6).uppercase()
+            val alpha = if (h.length == 8) h.substring(6).uppercase() else "FF"
+            return "Color(0x$alpha$rgb)"
+        }
+        out.appendLine("/** Both apps' base colours: Tonearm reads these. */")
+        out.appendLine("object Palette {")
+        for ((name, hex) in palette) out.appendLine("    val $name = ${argb(hex)}")
+        out.appendLine("}\n")
+        out.appendLine("/** What an icon is showing, which sets its colour. */")
+        out.appendLine("enum class IconTone(val color: Color) {")
+        @Suppress("UNCHECKED_CAST")
+        val tones = (json["tones"] as Map<String, Any?>).filterKeys { it != "about" } as Map<String, Map<String, Any?>>
+        for ((tone, spec) in tones) {
+            val colour = spec["color"] as String
+            if (colour !in palette) throw GradleException("icons.json: $tone's colour $colour is not in the palette")
+            out.appendLine("    /** ${spec["use"]} */")
+            out.appendLine("    ${tone.replaceFirstChar { it.uppercase() }}(Palette.$colour),")
+        }
+        out.appendLine("}\n")
+        out.appendLine("/** The icon font's glyphs, drawn by `Icon`. */")
+        out.appendLine("object Icons {")
+        out.appendLine("    val regular = FontFamily(Font(R.font.phosphor))")
+        out.appendLine("    val fill = FontFamily(Font(R.font.phosphor_fill))")
+        @Suppress("UNCHECKED_CAST")
+        for (glyph in json["glyphs"] as List<Map<String, Any?>>) {
+            glyph["note"]?.let { out.appendLine("    /** $it */") }
+            out.appendLine("    const val ${camel(glyph["name"] as String)} = \"\\u${glyph["code"]}\"")
+        }
+        out.appendLine("}\n")
+        out.appendLine("/** Marks the icon font has none of: SVG paths, filled even-odd, each in a")
+        out.appendLine(" *  box `…Box` units across, drawn at a role's size like a glyph. */")
+        out.appendLine("object Shapes {")
+        @Suppress("UNCHECKED_CAST")
+        for ((name, shape) in (json["shapes"] as Map<String, Any?>).filterKeys { it != "about" } as Map<String, Map<String, Any?>>) {
+            out.appendLine("    /** ${shape["note"]} */")
+            out.appendLine("    const val ${camel(name)} = \"${shape["path"]}\"")
+            out.appendLine("    const val ${camel(name)}Box = ${shape["box"]}f")
+        }
+        out.appendLine("}")
+        val file = outputDir.get().asFile.resolve("app/tonearm/IconTable.kt")
+        file.parentFile.mkdirs()
+        file.writeText(out.toString())
+    }
+}
+
+val generateIcons = tasks.register<GenerateIcons>("generateIcons") {
+    source.set(rootProject.file("../assets/icons/icons.json"))
+}
+
+// Every glyph goes through Icon in Theme.kt, the one place the icon font is
+// set, at its role's size; the font used anywhere else stops the build.
+val checkIcons = tasks.register("checkIcons") {
+    val sources = fileTree("src/main/java") { include("**/*.kt") }
+    inputs.files(sources)
+    doLast {
+        val found = sources.files.filter { it.name != "Theme.kt" }.flatMap { file ->
+            file.readLines().withIndex()
+                .filter { (_, line) -> "Icons.regular" in line || "Icons.fill" in line || "R.font.phosphor" in line }
+                .map { (i, line) -> "${file.name}:${i + 1}: ${line.trim()}" }
+        }
+        if (found.isNotEmpty()) {
+            throw GradleException(
+                "Icons are drawn with Icon (Theme.kt), at a role's size from assets/icons/icons.json:\n" + found.joinToString("\n"),
+            )
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkIcons) }
+
 dependencies {
     val compose = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(compose)
@@ -102,6 +250,8 @@ dependencies {
     implementation("androidx.media3:media3-ui-compose:1.11.1")
     // UniFFI's Kotlin calls into Rust through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // Runs the Singing slider's model: the core loads its libonnxruntime.so.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
     implementation("io.coil-kt.coil3:coil-compose:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     // Scans a pairing QR code in Google's own scanner screen, so Tonearm
@@ -115,7 +265,7 @@ dependencies {
 // Every corner shape lives in Theme.kt (Tonearm.iconShape, panelShape and
 // the rest), so buttons can't drift apart: a shape written anywhere else
 // stops the build, naming where.
-val checkShapes by tasks.registering {
+val checkShapes = tasks.register("checkShapes") {
     val sources = fileTree("src/main/java") { include("**/*.kt") }
     inputs.files(sources)
     doLast {
@@ -136,7 +286,7 @@ tasks.named("preBuild") { dependsOn(checkShapes) }
 // Settings' first page (RootPage in SettingsScreen.kt) shows each page's
 // name alone: its rows are SettingsPageRow, which has no subtitle, and a
 // subtitle or any other row there stops the build.
-val checkSettingsRows by tasks.registering {
+val checkSettingsRows = tasks.register("checkSettingsRows") {
     val source = file("src/main/java/app/tonearm/SettingsScreen.kt")
     inputs.file(source)
     doLast {

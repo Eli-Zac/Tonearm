@@ -6,7 +6,7 @@
 //! which the phone shares.
 
 use crate::innertube::model::{Header, Item, Kind, PageKind};
-use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry};
+use crate::{quick_access, on_ui, shuffled, App, Icons, MenuEntry, PlayingFrom};
 use tonearm_core::menu::{self as core_menu, artist_songs, collection_songs, is_collection};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -50,21 +50,19 @@ pub enum Action {
     ShareTransition,
     /// Opens the report sheet for the last mix heard.
     ReportMix,
+    /// Copies a link to the playlist, to paste and share.
+    Share(String),
     /// Opens the editor on the mix from the song playing into the next.
     EditNextMix,
     /// Fetches an album or playlist, then plays or downloads its songs.
     Collection(Item, Then),
     /// Fetches an artist page and plays its shuffle, or its radio.
-    Artist(String, bool),
+    Artist(String, bool, PlayingFrom),
     /// A watch endpoint, such as the shuffle on the artist page open now.
     Endpoint(Item),
     PlayPage(bool),
-    /// Lists the user's playlists in the menu, to add a song to one.
+    /// Opens Add to playlist for a song.
     AddToPlaylist(Item),
-    /// Adds a song to a playlist: playlist id, its title, the song.
-    IntoPlaylist(String, String, Item),
-    /// Asks for a name, then makes a playlist, with this song in it.
-    NewPlaylist(Option<Item>),
     /// Takes a song out of the playlist on this page.
     OutOfPlaylist(String, Item),
     /// Takes the song at this place in the queue out of it, if it is
@@ -87,6 +85,17 @@ pub enum Action {
     /// Pins an album, artist or playlist to the side menu's Quick access,
     /// or unpins it.
     Pin(Item),
+    /// Turns the menu into the places a pin can go: Quick access and its
+    /// folders. Nothing pins until one is picked.
+    PinPlaces(Item),
+    /// Pins into a folder (None: in none), or moves the pin there.
+    PinTo(Item, Option<String>),
+    /// Asks a name, then pins into a new folder of that name.
+    NewPinFolder(Item),
+    /// Asks a new name for a Quick access folder.
+    RenamePinFolder(String),
+    /// Takes a Quick access folder away, keeping its pins.
+    RemovePinFolder(String),
     /// Copies a Spotify playlist into YouTube Music: its browse id and name.
     CopyToYouTube(String, String),
     /// Pairs a playlist with one on the other service and syncs them: a
@@ -104,12 +113,24 @@ pub enum Action {
     /// One of the hero's buttons, folded into the dots menu for want of
     /// room: 1 shuffle, 2 mix, 3 follow, 4 save, 5 download.
     Hero(u8),
+    /// Sorts the list on the page by a column (`PageState.sort`'s).
+    Sort(i32),
+    /// Shows list pages in the Compact view (true) or the List.
+    View(bool),
+    /// A sleep timer choice, as `tonearm_core::sleep::OPTIONS` numbers them.
+    Sleep(i32),
+    /// A heading or a greyed line, which does nothing.
+    Inert,
 }
 
 /// What the name prompt is asking for.
 pub enum Prompt {
     /// Yes to delete this playlist, with its title.
     Delete(String, String),
+    /// A name for a new Quick access folder, to pin this into.
+    NewFolder(Item),
+    /// A new name for this Quick access folder.
+    RenameFolder(String),
 }
 
 /// Where a right click came from, as the window numbers it.
@@ -120,6 +141,16 @@ const PAGE: i32 = 3;
 const QUICK_ACCESS: i32 = 4;
 const SUGGESTION: i32 = 5;
 const MIX_BAND: i32 = 6;
+/// The sort button at the right of a list page's actions.
+const SORT: i32 = 7;
+/// The player's sleep timer button.
+const SLEEP: i32 = 8;
+/// A row on Listening stats.
+const LISTENING: i32 = 9;
+/// A card under the profile's Played lately.
+const PLAYED: i32 = 10;
+/// A song in Tonearm Lab's lists.
+const LAB: i32 = 11;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -132,8 +163,32 @@ impl Lines<'_> {
         self.entries.push(MenuEntry {
             label: label.into(),
             icon,
+            ..MenuEntry::default()
         });
         self.actions.push(action);
+    }
+
+    /// A group's name over the lines after it.
+    fn heading(&mut self, label: &str) {
+        self.entries.push(MenuEntry {
+            label: label.into(),
+            heading: true,
+            ..MenuEntry::default()
+        });
+        self.actions.push(Action::Inert);
+    }
+
+    /// One of a group of choices: `chosen` the one in force, `greyed` one
+    /// not open now, which does nothing.
+    fn choice(&mut self, label: &str, icon: slint::SharedString, chosen: bool, greyed: bool, action: Action) {
+        self.entries.push(MenuEntry {
+            label: label.into(),
+            icon,
+            chosen,
+            greyed,
+            ..MenuEntry::default()
+        });
+        self.actions.push(if greyed { Action::Inert } else { action });
     }
 
     /// The window's glyph for one of the core's line icons.
@@ -154,11 +209,34 @@ impl Lines<'_> {
             I::Open => icons.get_open(),
             I::Library => icons.get_library(),
             I::Report => icons.get_warning_circle(),
+            I::Link => icons.get_link(),
         }
     }
 }
 
 impl App {
+    /// What a row or card stands for, by where it is (`source`) and its id
+    /// there. None for one that is not an item, as a folder or a typed search.
+    pub(crate) fn item_at(&self, source: i32, id: usize) -> Option<Item> {
+        match source {
+            PAGE_ITEM => self.page.borrow().items.get(id).cloned(),
+            QUEUE_ITEM => self.player.borrow().queue.items().get(id).cloned(),
+            PLAYING => self.player.borrow().queue.current().cloned(),
+            QUICK_ACCESS => match self.pinned_row(id)? {
+                crate::Shown::Pin(index) => self.quick_access.borrow().items().get(index).cloned(),
+                crate::Shown::Folder(_) => None,
+            },
+            SUGGESTION => match self.suggest.borrow().picks.get(id)? {
+                crate::Pick::Item(item) => Some(item.clone()),
+                _ => None,
+            },
+            LISTENING => self.listening_item(id),
+            PLAYED => self.profile.borrow().played.get(id).cloned(),
+            LAB => self.lab_item(id),
+            _ => None,
+        }
+    }
+
     /// Fills the menu for what was right clicked. Leaves it empty when the
     /// item offers nothing, and the window then shows no menu.
     pub fn item_menu(self: &Rc<Self>, source: i32, id: i32) {
@@ -170,8 +248,7 @@ impl App {
         let id = id.max(0) as usize;
         match source {
             PAGE_ITEM => {
-                let item = self.page.borrow().items.get(id).cloned();
-                if let Some(item) = item {
+                if let Some(item) = self.item_at(source, id) {
                     self.item_lines(&mut lines, &item, false);
                     // A song on the user's own playlist can come out of it.
                     let own = self
@@ -188,12 +265,8 @@ impl App {
                 }
             }
             QUEUE_ITEM | PLAYING => {
-                let (item, playing) = {
-                    let player = self.player.borrow();
-                    let index = if source == PLAYING { player.queue.index() } else { id };
-                    (player.queue.items().get(index).cloned(), index == player.queue.index())
-                };
-                if let Some(item) = item {
+                let playing = source == PLAYING || id == self.player.borrow().queue.index();
+                if let Some(item) = self.item_at(source, id) {
                     // A song up next: first of all, it can go, as on the
                     // phone. Not the one playing, and not for a Party
                     // guest, whose queue is the host's.
@@ -208,17 +281,13 @@ impl App {
             // An entry in the side menu's Quick access: the same lines as
             // its card, ending with Unpin.
             QUICK_ACCESS => {
-                let item = self.quick_access.borrow().items().get(id).cloned();
-                if let Some(item) = item {
+                if let Some(item) = self.item_at(source, id) {
                     self.item_lines(&mut lines, &item, false);
-                }
-            }
-            // A song, album or artist under the search box. Typed and
-            // recent searches are only text, and offer nothing.
-            SUGGESTION => {
-                let pick = self.suggest.borrow().picks.get(id).cloned();
-                if let Some(crate::Pick::Item(item)) = pick {
-                    self.item_lines(&mut lines, &item, false);
+                } else if let Some(crate::Shown::Folder(name)) = self.pinned_row(id) {
+                    // A folder: Rename and Delete only.
+                    let (edit, trash) = (lines.icons.get_edit(), lines.icons.get_trash());
+                    lines.glyph("Rename folder", edit, Action::RenamePinFolder(name.clone()));
+                    lines.glyph("Delete folder", trash, Action::RemovePinFolder(name));
                 }
             }
             // The seek bar's band over the mix into the next song.
@@ -226,6 +295,14 @@ impl App {
                 let edit = lines.icons.get_edit();
                 lines.glyph("Edit transition", edit, Action::EditNextMix);
             }
+            // Typed and recent searches are only text, and offer nothing.
+            SUGGESTION | LISTENING | PLAYED => {
+                if let Some(item) = self.item_at(source, id) {
+                    self.item_lines(&mut lines, &item, false);
+                }
+            }
+            SORT => self.sort_lines(&mut lines),
+            SLEEP => self.sleep_lines(&mut lines),
             _ => {}
         }
         let Lines { entries, actions, .. } = lines;
@@ -252,14 +329,15 @@ impl App {
                 core_menu::Action::Browse(id) => Action::Browse(id),
                 core_menu::Action::FindAlbum => Action::FindAlbum(item.clone()),
                 core_menu::Action::SongRadio => Action::Radio(item.clone()),
-                core_menu::Action::ArtistRadio(id) => Action::Artist(id, false),
-                core_menu::Action::ArtistShuffle(id) => Action::Artist(id, true),
+                core_menu::Action::ArtistRadio(id) => Action::Artist(id.clone(), false, PlayingFrom::artist(item, &id, false)),
+                core_menu::Action::ArtistShuffle(id) => Action::Artist(id.clone(), true, PlayingFrom::artist(item, &id, true)),
                 core_menu::Action::ToggleDownload => Action::ToggleDownload(item.clone()),
                 core_menu::Action::SaveToFile => Action::SaveToFile(item.clone()),
                 core_menu::Action::Like => Action::Like(item.clone()),
                 core_menu::Action::LikePlaying => Action::LikePlaying,
                 core_menu::Action::ShareTransition => Action::ShareTransition,
                 core_menu::Action::ReportMix => Action::ReportMix,
+                core_menu::Action::Share(link) => Action::Share(link),
                 core_menu::Action::AddToPlaylist => Action::AddToPlaylist(item.clone()),
                 core_menu::Action::Play => Action::Collection(item.clone(), Then::Play),
                 core_menu::Action::Shuffle => Action::Collection(item.clone(), Then::Shuffle),
@@ -349,12 +427,44 @@ impl App {
             return;
         }
         let label = if self.quick_access.borrow().contains(item) {
-            "Unpin from Quick access"
+            "Move in Quick access"
         } else {
             "Pin to Quick access"
         };
         let pin = lines.icons.get_pin();
-        lines.glyph(label, pin, Action::Pin(item.clone()));
+        lines.glyph(label, pin, Action::PinPlaces(item.clone()));
+    }
+
+    /// The menu turned into where a pin can go, as Add to playlist turns
+    /// it into the playlists: Quick access, each folder, a new folder, and
+    /// Unpin when pinned. A tick marks where it is now.
+    fn pin_places(self: &Rc<Self>, item: Item) {
+        let (pinned, here, folders) = {
+            let pins = self.quick_access.borrow();
+            (pins.contains(&item), pins.folder_of(&item).map(str::to_string), pins.folder_names())
+        };
+        let mut lines = Lines {
+            icons: self.ui.global::<Icons>(),
+            entries: Vec::new(),
+            actions: Vec::new(),
+        };
+        let (pin, library, check) = (lines.icons.get_pin(), lines.icons.get_library(), lines.icons.get_check_circle());
+        let top = if pinned && here.is_none() { check.clone() } else { pin };
+        lines.glyph("Quick access (no folder)", top, Action::PinTo(item.clone(), None));
+        for folder in folders {
+            let icon = if here.as_deref() == Some(folder.as_str()) { check.clone() } else { library.clone() };
+            lines.glyph(folder.clone(), icon, Action::PinTo(item.clone(), Some(folder)));
+        }
+        let edit = lines.icons.get_edit();
+        lines.glyph("New folder…", edit, Action::NewPinFolder(item.clone()));
+        if pinned {
+            let trash = lines.icons.get_trash();
+            lines.glyph("Unpin", trash, Action::Pin(item));
+        }
+        let Lines { entries, actions, .. } = lines;
+        *self.menu.borrow_mut() = actions;
+        self.ui.set_menu_entries(ModelRc::new(VecModel::from(entries)));
+        self.ui.invoke_reopen_menu();
     }
 
     /// The album, artist or playlist the open page is, as a pin.
@@ -412,10 +522,60 @@ impl App {
                 lines.glyph("Edit order", edit, Action::EditOrder);
             }
         }
+        let link = core_menu::playlist_link(&open)
+            .or_else(|| header.playlist_id.as_deref().and_then(|list| core_menu::playlist_link(&format!("VL{list}"))));
+        if let Some(link) = link.filter(|_| header.kind == PageKind::Playlist || crate::spotify::is_playlist(&open)) {
+            let icon = lines.icons.get_link();
+            lines.glyph("Share", icon, Action::Share(link));
+        }
         self.copy_line(lines, &open, &header.title);
         self.sync_lines(lines, &open, &header.title);
         if let Some(item) = self.page_pin(&header) {
             self.pin_line(lines, &item);
+        }
+    }
+
+    /// The list's sorts, then its views. Each sort has an icon of what it
+    /// sorts by; the order that mixes best has the Mix mark.
+    fn sort_lines(&self, lines: &mut Lines) {
+        let (column, _) = self.page.borrow().sort;
+        let locked = self.sort_locked();
+        let album = self.on_album();
+        lines.heading("Sort by");
+        for (sort, _) in tonearm_core::song_sort::SORTS {
+            let name = tonearm_core::song_sort::name(sort, album);
+            let icon = match sort {
+                tonearm_core::song_sort::MIX => lines.icons.get_sparkle(),
+                1 => lines.icons.get_text(),
+                6 => lines.icons.get_artist(),
+                2 => lines.icons.get_album(),
+                5 => lines.icons.get_clock(),
+                _ => lines.icons.get_list_numbers(),
+            };
+            lines.choice(name, icon, sort == column, locked && sort != column, Action::Sort(sort));
+        }
+        lines.heading("View as");
+        let compact = tonearm_core::settings::list_compact();
+        let (list, rows) = (lines.icons.get_view_list(), lines.icons.get_list());
+        lines.choice("List", list, !compact, false, Action::View(false));
+        lines.choice("Compact", rows, compact, false, Action::View(true));
+    }
+
+    /// The sleep timer's choices, the one running marked, under the time
+    /// it has left.
+    fn sleep_lines(&self, lines: &mut Lines) {
+        let left = self.ui.get_sleep_text();
+        let chosen = self.ui.get_sleep_choice();
+        // "End of song" says itself in its own line.
+        let timed = chosen > 0 && chosen as usize != tonearm_core::sleep::END_OF_SONG;
+        if timed {
+            lines.heading(&format!("Sleep timer \u{b7} {left}"));
+        } else {
+            lines.heading("Sleep timer");
+        }
+        for (choice, name) in tonearm_core::sleep::OPTIONS.iter().enumerate() {
+            let choice = choice as i32;
+            lines.choice(name, "".into(), choice == chosen, false, Action::Sleep(choice));
         }
     }
 
@@ -469,6 +629,9 @@ impl App {
 
     /// Opens the page shown now again, so it shows what just changed.
     pub(crate) fn reload_page(self: &Rc<Self>) {
+        // Something in it changed: it and Library are asked for afresh.
+        crate::forget_library_page();
+        self.forget_open_page();
         let current = self.history.borrow().last().cloned();
         if let Some(route) = current {
             self.open(route, false);
@@ -514,34 +677,28 @@ impl App {
             Action::LikePlaying => self.toggle_like(),
             Action::ShareTransition => self.share_playing_transition(),
             Action::ReportMix => self.open_mix_report(),
+            Action::Share(link) => {
+                if crate::party::copy_text(&link) {
+                    self.toast("Link copied");
+                } else {
+                    self.toast(link);
+                }
+            }
             Action::EditNextMix => self.edit_next_mix(),
             Action::Collection(item, then) => self.collection(item, then),
-            Action::Artist(id, shuffle) => self.artist_mix(id, shuffle),
-            Action::Endpoint(endpoint) => self.play_endpoint(endpoint),
+            Action::Artist(id, shuffle, from) => self.artist_mix(id, shuffle, from),
+            Action::Endpoint(endpoint) => self.play_endpoint(endpoint, PlayingFrom::radio(&self.ui.get_header().title)),
             Action::PlayPage(shuffle) => self.play_page(shuffle),
-            Action::AddToPlaylist(item) => self.playlist_menu(item),
-            Action::IntoPlaylist(playlist, title, item) => {
-                let Some(video_id) = item.video_id.clone() else { return };
-                let client = self.client.clone();
-                self.api.run(move || {
-                    let result = client.add_to_playlist_placed(&playlist, &video_id);
-                    on_ui(move |app| match result {
-                        Ok(set_video_id) => {
-                            app.toast_icon(crate::ToastIcon::Playlist, format!("Added {} to {title}", item.title));
-                            app.sync_soon(&playlist);
-                            // Shows at once on the playlist, if it is open.
-                            app.added_to_playlist(&playlist, item, set_video_id);
-                        }
-                        Err(message) => app.toast_problem(message),
-                    });
-                });
+            // Every Add to playlist opens the one picker.
+            Action::AddToPlaylist(item) => {
+                self.ui.set_save_anchored(false);
+                self.save_to_open(item);
             }
-            Action::NewPlaylist(item) => self.ask_new_playlist(item),
             Action::OutOfQueue(at, item) => self.remove_from_queue(at, &item),
             Action::OutOfPlaylist(playlist, item) => {
-                let (Some(video_id), Some(set)) = (item.video_id.clone(), item.set_video_id.clone()) else {
-                    return;
-                };
+                // A Spotify song's place is enough; it may not be matched yet.
+                let Some(set) = item.set_video_id.clone() else { return };
+                let video_id = item.video_id.clone().unwrap_or_default();
                 let client = self.client.clone();
                 self.api.run(move || {
                     let result = client.remove_from_playlist(&playlist, &video_id, &set);
@@ -572,6 +729,8 @@ impl App {
                                     move |app| app.run_action(Action::Library(playlist.clone(), true, title2.clone())),
                                 );
                             }
+                            crate::forget_library_page();
+                            crate::page_keep::changed();
                             if app.on_library_page() {
                                 app.reload_page();
                             }
@@ -591,6 +750,8 @@ impl App {
                             } else {
                                 format!("Stopped following {name}")
                             });
+                            crate::forget_library_page();
+                            crate::page_keep::changed();
                             if !follow && app.on_library_page() {
                                 app.reload_page();
                             }
@@ -600,6 +761,10 @@ impl App {
                 });
             }
             Action::EditPlaylist => self.edit_playlist_show(),
+            Action::Sort(column) => self.pick_sort(column),
+            Action::View(compact) => self.set_list_view(compact),
+            Action::Sleep(choice) => self.set_sleep(choice),
+            Action::Inert => {}
             Action::EditPlaylistOf(id) => self.edit_playlist_of(id),
             Action::FindAlbum(item) => {
                 // Home's cards and search rows name no album: the song's
@@ -615,6 +780,13 @@ impl App {
             }
             Action::EditOrder => self.reorder_open(),
             Action::Pin(item) => self.toggle_pin(&item),
+            Action::PinPlaces(item) => self.pin_places(item),
+            Action::PinTo(item, folder) => self.pin_to(&item, folder.as_deref()),
+            Action::NewPinFolder(item) => self.ask(Prompt::NewFolder(item), "New folder", "Pin", "", false),
+            Action::RenamePinFolder(name) => {
+                self.ask(Prompt::RenameFolder(name.clone()), "Rename folder", "Rename", &name, false)
+            }
+            Action::RemovePinFolder(name) => self.remove_pin_folder(&name),
             Action::CopyToYouTube(id, title) => self.copy_spotify(id, title),
             Action::StartSync(id, title) => self.start_sync(id, title),
             Action::SyncNow(key) => self.sync_pair(key, false),
@@ -634,40 +806,6 @@ impl App {
             Action::RemoveHeld(key) => self.settle_held(key, true),
             Action::KeepHeld(key) => self.settle_held(key, false),
         }
-    }
-
-    /// Fetches the user's playlists, then opens the menu again listing
-    /// them, with a line for a new one first.
-    fn playlist_menu(self: &Rc<Self>, item: Item) {
-        let client = self.client.clone();
-        self.api.run(move || {
-            let result = client.my_playlists();
-            on_ui(move |app| {
-                let playlists = match result {
-                    Ok(playlists) => playlists,
-                    Err(message) => {
-                        app.toast(message);
-                        return;
-                    }
-                };
-                let mut lines = Lines {
-                    icons: app.ui.global::<Icons>(),
-                    entries: Vec::new(),
-                    actions: Vec::new(),
-                };
-                let library = lines.icons.get_library();
-                lines.glyph("New playlist", library.clone(), Action::NewPlaylist(Some(item.clone())));
-                // The menu grows down the window, so keep it to a screenful.
-                for (title, id) in playlists.into_iter().take(14) {
-                    let action = Action::IntoPlaylist(id, title.clone(), item.clone());
-                    lines.glyph(title, library.clone(), action);
-                }
-                let Lines { entries, actions, .. } = lines;
-                *app.menu.borrow_mut() = actions;
-                app.ui.set_menu_entries(ModelRc::new(VecModel::from(entries)));
-                app.ui.invoke_reopen_menu();
-            });
-        });
     }
 
     /// New playlist, as YouTube Music asks: title, visibility, Collaborate.
@@ -695,7 +833,6 @@ impl App {
     /// The prompt was answered: `text` is the name typed, if it asked one.
     pub fn prompt_done(self: &Rc<Self>, text: String) {
         let Some(prompt) = self.prompt.borrow_mut().take() else { return };
-        let _ = text;
         let client = self.client.clone();
         match prompt {
             Prompt::Delete(playlist, title) => {
@@ -707,6 +844,8 @@ impl App {
                         Ok(()) => {
                             app.toast_icon(crate::ToastIcon::Removed, format!("Deleted {title}"));
                             app.forget_page(&playlist);
+                            crate::forget_library_page();
+                            app.forget_open_page();
                             if app.history.borrow().len() > 1 {
                                 app.back();
                             } else {
@@ -717,6 +856,12 @@ impl App {
                     });
                 });
             }
+            Prompt::NewFolder(item) => {
+                if !text.trim().is_empty() {
+                    self.pin_to(&item, Some(text.trim()));
+                }
+            }
+            Prompt::RenameFolder(from) => self.rename_pin_folder(&from, &text),
         }
     }
 
@@ -725,13 +870,14 @@ impl App {
         if let Then::Download = then {
             self.toast(format!("Getting the songs of {}", item.title));
         }
+        let from = PlayingFrom::item(&item);
         let client = self.client.clone();
         self.api.run(move || {
             let result = collection_songs(&client, &item);
             on_ui(move |app| match result {
                 Ok(songs) if !songs.is_empty() => match then {
-                    Then::Play => app.set_queue(songs, 0),
-                    Then::Shuffle => app.set_queue(shuffled(songs), 0),
+                    Then::Play => app.set_queue_from(songs, 0, from),
+                    Then::Shuffle => app.set_queue_from(shuffled(songs), 0, from),
                     Then::Download => app.download_items(songs),
                 },
                 Ok(_) => app.toast("There are no songs in it"),
@@ -742,12 +888,12 @@ impl App {
 
     /// Plays an artist's shuffle or radio, as their page offers it. Falls
     /// back to the top songs when the page has neither.
-    fn artist_mix(self: &Rc<Self>, id: String, shuffle: bool) {
+    fn artist_mix(self: &Rc<Self>, id: String, shuffle: bool, from: PlayingFrom) {
         let client = self.client.clone();
         self.api.run(move || {
             let result = artist_songs(&client, &id, shuffle);
             on_ui(move |app| match result {
-                Ok(items) if !items.is_empty() => app.set_queue(items, 0),
+                Ok(items) if !items.is_empty() => app.set_queue_from(items, 0, from),
                 Ok(_) => app.toast("Nothing to play"),
                 Err(message) => app.toast_problem(message),
             });
@@ -757,53 +903,71 @@ impl App {
     /// Puts a song right after the one playing. A song already in the
     /// queue moves there instead of showing twice.
     pub fn play_next(self: &Rc<Self>, item: Item) {
-        let Some(video_id) = item.video_id.clone() else {
-            return;
-        };
+        if let Some((icon, told)) = self.put_next(item) {
+            self.toast_told(icon, told);
+        }
+    }
+
+    /// As `play_next`, giving what to say about it instead of saying it:
+    /// nothing is said here when another device asked, as it says so there.
+    pub(crate) fn put_next(self: &Rc<Self>, item: Item) -> Option<(Option<crate::ToastIcon>, String)> {
+        let video_id = item.video_id.clone()?;
         if self.party_guest_add(&item, true) || self.connect_add(&item, true) {
-            return;
+            return None;
         }
         if self.player.borrow().queue.items().is_empty() {
             self.set_queue(vec![item], 0);
-            return;
+            return None;
         }
         let title = item.title.clone();
         // First of the songs queued by hand; a copy further on moves up.
         let added = self.player.borrow_mut().queue.play_next(item, |i| crate::same_song(i, &video_id));
         match added {
-            tonearm_core::queue::Added::Playing => return self.toast("That is playing now"),
+            tonearm_core::queue::Added::Playing => return Some((None, "That is playing now".into())),
             // Already next (now as one queued by hand): moving it would
             // rebuild the queue for nothing.
-            tonearm_core::queue::Added::AlreadyNext => return self.toast(format!("{title} already plays next")),
+            tonearm_core::queue::Added::AlreadyNext => return Some((None, format!("{title} already plays next"))),
             _ => {}
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast_icon(crate::ToastIcon::PlayNext, format!("{title} plays next"));
+        Some((Some(crate::ToastIcon::PlayNext), format!("{title} plays next")))
+    }
+
+    fn toast_told(self: &Rc<Self>, icon: Option<crate::ToastIcon>, told: String) {
+        match icon {
+            Some(icon) => self.toast_icon(icon, told),
+            None => self.toast(told),
+        }
     }
 
     /// Add to queue, as on Spotify: after the songs queued by hand, ahead
     /// of the rest of the list. A song further on in the list moves up
     /// into them; one queued by hand already stays where it is.
     pub fn add_to_queue(self: &Rc<Self>, item: Item) {
-        if item.video_id.is_none() {
-            return;
+        if let Some((icon, told)) = self.put_in_queue(item) {
+            self.toast_told(icon, told);
         }
+    }
+
+    /// As `add_to_queue`, giving what to say about it (see `put_next`).
+    pub(crate) fn put_in_queue(self: &Rc<Self>, item: Item) -> Option<(Option<crate::ToastIcon>, String)> {
+        item.video_id.as_ref()?;
         if self.party_guest_add(&item, false) || self.connect_add(&item, false) {
-            return;
+            return None;
         }
         if self.player.borrow().queue.items().is_empty() {
             self.set_queue(vec![item], 0);
-            return;
+            return None;
         }
         let title = item.title.clone();
-        if let Err(told) = self.player.borrow_mut().queue_by_hand(item) {
-            self.toast(told);
-            return;
+        let refused = self.player.borrow_mut().queue_by_hand(item).err();
+        if let Some(told) = refused {
+            return Some((None, told.to_string()));
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast_icon(crate::ToastIcon::Queue, format!("Added {title} to the queue"));
+        Some((Some(crate::ToastIcon::Queue), format!("Added {title} to the queue")))
     }
 
     /// Remove from queue: the song at `at` in the queue, if it is still
@@ -843,6 +1007,7 @@ impl App {
         self.ui.set_queue(ModelRc::from(model));
         self.ui.set_queue_index(index as i32);
         self.sync_up_next();
+        self.load_queue_tempos();
         self.save_session();
     }
 }

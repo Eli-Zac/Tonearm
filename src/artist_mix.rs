@@ -4,7 +4,7 @@
 //! the mix and plays it. The calls are the core's (`tonearm_core::artist_mix`).
 
 use crate::innertube::model::{Item, Kind};
-use crate::{history, on_ui, App, MixArtistRow, MixChip, MixChipLine, MixPick, Route, Target};
+use crate::{on_ui, App, MixArtistRow, MixChip, MixChipLine, MixPick, Route, Target};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 use tonearm_core::artist_mix::{MixArtist, DISCOVERY, FILTERS};
@@ -227,8 +227,7 @@ impl App {
                             playlist_id: Some(id.clone()),
                             ..Item::default()
                         };
-                        let key = history::key_of(&item).unwrap_or_default();
-                        app.set_queue_from(items, 0, key);
+                        app.set_queue_from(items, 0, crate::PlayingFrom::item(&item));
                         app.open(Route::Browse { id: format!("VL{id}"), params: None }, true);
                     }
                     Ok(_) => app.toast("Nothing to play".to_string()),

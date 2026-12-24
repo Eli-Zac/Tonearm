@@ -1,4 +1,4 @@
-"""Draws what Tonearm DJ's covers need that the app can't draw itself.
+"""Draws what Tonearm Mixes' covers need that the app can't draw itself.
 
 A mix's cover is three of its artists in strips, each a duotone in the
 scene's colours, with the mix's number big and white at the top right
@@ -8,6 +8,8 @@ them, as it has no fonts of its own:
 
 - assets/dj/num-01.png .. num-05.png, num-radio.png: the number, white
   with a soft shadow, see-through around it, 640 square.
+- assets/dj/live.png: Tonearm DJ's own cover, a record under the logo's
+  sound wave in the same colours.
 - site/public/dj/01.png .. 05.png, radio.png: a cover with no photos, the
   logo's sound wave in strips of Tonearm Radio's colours, for Cast and
   Discord, which need an address, and for when the photos can't be had.
@@ -55,6 +57,44 @@ def number(label):
     return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 
+def wave(img, share, middle):
+    """The logo's sound wave in white: `share` of the picture wide, its
+    middle `middle` of the way down."""
+    size = img.width
+    d = ImageDraw.Draw(img)
+    unit = size * share / 64
+    ox, oy = (size - 64 * unit) / 2, size * middle - 32 * unit
+    for x, top, bottom in BARS:
+        w = 6 * unit
+        d.rounded_rectangle([ox + (x - 3) * unit, oy + top * unit, ox + (x - 3) * unit + w, oy + bottom * unit], radius=w / 2, fill=(255, 255, 255))
+
+
+def blend(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def live():
+    """Tonearm DJ's cover: a record on the mixes' colours, light to mid
+    down it, with the sound wave on its label."""
+    size = SIZE * SS
+    img = Image.new("RGB", (size, size))
+    d = ImageDraw.Draw(img)
+    for y in range(size):
+        d.line([(0, y), (size, y)], fill=blend(LIGHT, MID, y / size))
+
+    def disc(radius, fill):
+        r = size * radius
+        d.ellipse([size / 2 - r, size / 2 - r, size / 2 + r, size / 2 + r], fill=fill)
+
+    disc(0.43, DEEP)
+    for n in range(7):
+        disc(0.405 - n * 0.024, blend(DEEP, MID, 0.16))
+        disc(0.402 - n * 0.024, DEEP)
+    disc(0.225, MID)
+    wave(img, 0.36, 0.5)
+    return img.resize((SIZE, SIZE), Image.LANCZOS)
+
+
 def still(label):
     """The cover with no photos: three strips, light, mid, light, fading to
     the deep colour, the logo's sound wave across them, and the number."""
@@ -67,12 +107,7 @@ def still(label):
             t = y / size
             c = tuple(int(colour[i] * (1 - t) * 0.55 + DEEP[i] * (1 - (1 - t) * 0.55)) for i in range(3))
             ImageDraw.Draw(img).line([(left, y), (left + strip - 1, y)], fill=c)
-    d = ImageDraw.Draw(img)
-    unit = size * 0.55 / 64
-    ox, oy = (size - 64 * unit) / 2, size * 0.58 - 32 * unit
-    for x, top, bottom in BARS:
-        w = 6 * unit
-        d.rounded_rectangle([ox + (x - 3) * unit, oy + top * unit, ox + (x - 3) * unit + w, oy + bottom * unit], radius=w / 2, fill=(255, 255, 255))
+    wave(img, 0.55, 0.58)
     img = img.resize((SIZE, SIZE), Image.LANCZOS).convert("RGBA")
     return Image.alpha_composite(img, number(label)).convert("RGB")
 
@@ -85,6 +120,7 @@ def main():
     for label in LABELS:
         number(label).save(NUMBERS / f"num-{label}.png", optimize=True)
         still(label).save(OUT / f"{label}.png", optimize=True)
+    live().save(NUMBERS / "live.png", optimize=True)
     print("ok")
 
 

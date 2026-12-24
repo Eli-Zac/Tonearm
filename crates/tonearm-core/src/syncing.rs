@@ -354,7 +354,7 @@ fn songs_of(page: &Page) -> Vec<Item> {
 
 /// A YouTube Music playlist's songs, every page of them, whether it can
 /// be changed, and its title and cover.
-fn youtube_songs(client: &Client, playlist: &str) -> Result<(Vec<Item>, bool, (String, String)), String> {
+pub(crate) fn youtube_songs(client: &Client, playlist: &str) -> Result<(Vec<Item>, bool, (String, String)), String> {
     let page = client.browse(&format!("VL{playlist}"), None)?;
     let editable = playlist == LIKED_MUSIC || page.header.as_ref().is_some_and(|h| h.editable);
     let thumb = page

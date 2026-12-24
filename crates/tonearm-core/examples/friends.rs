@@ -33,7 +33,7 @@ fn show_list(list: &friends::List) {
     println!("friends ({}):", list.friends.len());
     for f in &list.friends {
         let what = match &f.activity {
-            Some(a) => format!("{} - {} ({})", a.song.title, a.song.artists.join(", "), friends::ago(a, now)),
+            Some(a) => format!("{} - {} ({})", a.song.title, a.song.subtitle, friends::ago(a, now)),
             None => "-".into(),
         };
         let hosting = f.party.as_ref().map(|p| format!("  [hosting {} {}]", p.name, p.code)).unwrap_or_default();
@@ -122,7 +122,7 @@ fn main() {
         return;
     }
 
-    let Some(connect) = Connect::start("friends-example", true) else {
+    let Some(connect) = Connect::start("friends-example", true, "") else {
         eprintln!("this profile isn't signed in");
         return;
     };

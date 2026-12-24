@@ -104,7 +104,7 @@ impl App {
             .iter()
             .map(|f| LocalMiss {
                 name: f.name().into(),
-                detail: format!("{} · {}", f.reason, f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into(),
+                detail: format!("{} • {}", f.reason, f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into(),
             })
             .collect();
         self.ui.set_local_misses(ModelRc::new(VecModel::from(misses)));
@@ -112,7 +112,7 @@ impl App {
     }
 }
 
-/// "1,763 files · 280 matched · 32 not matched", with what's left and
+/// "1,763 files • 280 matched • 32 not matched", with what's left and
 /// about how long while it scans.
 fn status_text(s: &Status) -> String {
     use tonearm_core::lastfm_stats::thousands;
@@ -126,25 +126,25 @@ fn status_text(s: &Status) -> String {
         return if s.scanning { "Looking for files…".into() } else { "No FLAC, ALAC, WAV or AIFF files in this folder".into() };
     }
     let files = if s.files == 1 { "1 file".to_string() } else { format!("{} files", n(s.files)) };
-    let mut text = format!("{files} · {} matched", n(s.matched));
+    let mut text = format!("{files} • {} matched", n(s.matched));
     if s.unmatched > 0 {
-        text.push_str(&format!(" · {} not matched", n(s.unmatched)));
+        text.push_str(&format!(" • {} not matched", n(s.unmatched)));
     }
     if s.waiting > 0 {
         if s.scanning {
-            text.push_str(&format!(" · matching {} more", n(s.waiting)));
+            text.push_str(&format!(" • matching {} more", n(s.waiting)));
             if let Some(left) = s.seconds_left {
                 text.push_str(&format!(", {}", time_left(left)));
             }
         } else {
-            text.push_str(&format!(" · {} to match", n(s.waiting)));
+            text.push_str(&format!(" • {} to match", n(s.waiting)));
         }
     }
     text
 }
 
 /// "about 25 min left", "about a minute left".
-fn time_left(seconds: u64) -> String {
+pub(crate) fn time_left(seconds: u64) -> String {
     match seconds {
         0..=89 => "about a minute left".into(),
         90..=3599 => format!("about {} min left", (seconds + 30) / 60),

@@ -16,6 +16,7 @@
 //! we built this, so it is not wired in yet.
 
 use crate::innertube::{agent, Client};
+use crate::kept::Kept;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -100,10 +101,39 @@ pub struct Query<'a> {
     pub video: bool,
 }
 
-/// The song's lyrics from the first source that has them. Synced ones also
-/// tell automix when someone sings (`vocals::learn`), so mixes keep off it.
+/// Lyrics found this run, by video id: looked up ahead while the song before
+/// plays, or for a song played again.
+static FOUND: Kept<Lyrics> = Kept::new(40);
+/// Machine translations made this run, by their lines and language.
+static TRANSLATED: Kept<Vec<String>> = Kept::new(40);
+
+/// The lyrics already found for a song, without asking anyone.
+pub fn cached(video_id: &str) -> Option<Lyrics> {
+    FOUND.get(video_id)
+}
+
+/// The song's lyrics from the first source that has them, or from those
+/// found already. Blocks.
 pub fn fetch(client: &Client, q: &Query) -> Option<Lyrics> {
-    let found = fetch_from_sources(client, q);
+    if q.video_id.is_empty() {
+        return look_up(client, q);
+    }
+    FOUND.get_or(q.video_id, || look_up(client, q))
+}
+
+/// Gets the song up next's lyrics, and their translation where Settings ask
+/// for one, so both are there when it starts. Blocks.
+pub fn prepare(client: &Client, q: &Query) {
+    let target = crate::settings::TRANSLATE_CHOICES[crate::settings::translate()];
+    let Some(mut lyrics) = fetch(client, q).filter(|_| !target.is_empty()) else { return };
+    let missing = official_translations(&mut lyrics.lines, target);
+    translate_missing(&mut lyrics.lines, &missing, target);
+}
+
+/// Synced lyrics also tell automix when someone sings (`vocals::learn`),
+/// so mixes keep off it.
+fn look_up(client: &Client, q: &Query) -> Option<Lyrics> {
+    let found = fetch_from_sources(client, q).filter(|found| !found.lines.is_empty());
     if let Some(lyrics) = &found {
         crate::vocals::learn(q.video_id, lyrics);
     }
@@ -161,13 +191,6 @@ fn fetch_from_sources(client: &Client, q: &Query) -> Option<Lyrics> {
 /// The source of lyrics from a video's own captions.
 pub const CAPTIONS: &str = "YouTube captions";
 
-/// Whether lyrics from `source` are timed to the music video itself, not
-/// to its song: its captions, or its song's lyrics moved to fit it.
-pub fn timed_to_video(source: &str) -> bool {
-    source == CAPTIONS || source.ends_with(TO_VIDEO)
-}
-
-const TO_VIDEO: &str = ", timed to the video";
 
 /// A music video's lyrics: its song's synced lyrics, moved to where the
 /// video has each moment (`video_sync`). None when the video has no song,
@@ -440,11 +463,24 @@ pub fn official_translations(lines: &mut [Line], target: &str) -> Vec<usize> {
 /// Fills the lines `missing` (from `official_translations`) with machine
 /// translations into `target`. False when none could be had. Blocks.
 pub fn translate_missing(lines: &mut [Line], missing: &[usize], target: &str) -> bool {
+    fill_missing(lines, missing, |texts| translate(texts, target))
+}
+
+/// As `translate_missing`, from translations already made. Doesn't block.
+pub fn translate_known(lines: &mut [Line], missing: &[usize], target: &str) -> bool {
+    fill_missing(lines, missing, |texts| TRANSLATED.get(&translation_key(texts, target)))
+}
+
+fn translation_key(texts: &[String], target: &str) -> String {
+    format!("{target}\n{}", texts.join("\n"))
+}
+
+fn fill_missing(lines: &mut [Line], missing: &[usize], translate: impl Fn(&[String]) -> Option<Vec<String>>) -> bool {
     let texts: Vec<String> = missing.iter().filter_map(|&i| lines.get(i)).map(|l| l.text.clone()).collect();
     if texts.is_empty() {
         return false;
     }
-    let Some(translated) = translate(&texts, target) else {
+    let Some(translated) = translate(&texts) else {
         return false;
     };
     for (&index, text) in missing.iter().zip(translated) {
@@ -461,9 +497,24 @@ pub fn translate_missing(lines: &mut [Line], missing: &[usize], target: &str) ->
 /// computer away for a while after a few requests.) A line comes back
 /// empty when it could not be translated, or was already in that language.
 pub fn translate(lines: &[String], target: &str) -> Option<Vec<String>> {
+    // Kept only when every line was had, so the rest are asked for again.
+    let mut part = None;
+    let all = TRANSLATED.get_or(&translation_key(lines, target), || {
+        let (translated, whole) = ask_translate(lines, target)?;
+        if whole {
+            return Some(translated);
+        }
+        part = Some(translated);
+        None
+    });
+    all.or(part)
+}
+
+/// The translations, and whether every batch of lines was answered.
+fn ask_translate(lines: &[String], target: &str) -> Option<(Vec<String>, bool)> {
     let http = agent(Duration::from_secs(10));
     let mut out = Vec::with_capacity(lines.len());
-    let mut any = false;
+    let (mut any, mut whole) = (false, true);
     // Lines go a batch at a time, each its own `q`, keeping the address
     // short enough once Hangul and kana are escaped.
     let mut start = 0;
@@ -480,14 +531,39 @@ pub fn translate(lines: &[String], target: &str) -> Option<Vec<String>> {
                 any = true;
                 out.extend(done);
             }
-            None => out.extend(batch.iter().map(|_| String::new())),
+            None => {
+                whole = false;
+                out.extend(batch.iter().map(|_| (String::new(), String::new())));
+            }
         }
         start = end;
     }
-    any.then_some(out)
+    any.then(|| (shown_translations(lines, &out, target), whole))
 }
 
-fn translate_batch(http: &ureq::Agent, lines: &[String], target: &str) -> Option<Vec<String>> {
+/// What to show of `translated` ([translation, detected language], one per
+/// line) under `lines`. Words already in `target`, such as an English
+/// chorus, need no second copy; nor does a song mostly in it already,
+/// where a short line guessed as another language ("Stare into") would
+/// otherwise show a wrong translation ("Stay in").
+fn shown_translations(lines: &[String], translated: &[(String, String)], target: &str) -> Vec<String> {
+    let guessed: Vec<&str> = translated.iter().map(|(_, lang)| lang.as_str()).filter(|lang| !lang.is_empty()).collect();
+    let native = guessed.iter().filter(|lang| same_language(lang, target)).count();
+    let song_native = native * 2 > guessed.len();
+    translated
+        .iter()
+        .zip(lines)
+        .map(|((text, lang), line)| {
+            if song_native || same_language(lang, target) || normalized(text) == normalized(line) {
+                String::new()
+            } else {
+                text.trim().to_string()
+            }
+        })
+        .collect()
+}
+
+fn translate_batch(http: &ureq::Agent, lines: &[String], target: &str) -> Option<Vec<(String, String)>> {
     let mut request = http
         .get("https://clients5.google.com/translate_a/t")
         .set("User-Agent", AGENT)
@@ -514,22 +590,12 @@ fn translate_batch(http: &ureq::Agent, lines: &[String], target: &str) -> Option
     Some(
         entries
             .iter()
-            .zip(lines)
-            .map(|(entry, line)| {
-                let (text, detected) = match entry {
-                    Value::String(text) => (text.as_str(), ""),
-                    entry => (
-                        entry.get(0).and_then(Value::as_str).unwrap_or(""),
-                        entry.get(1).and_then(Value::as_str).unwrap_or(""),
-                    ),
-                };
-                // Words already in the language, such as an English
-                // chorus, need no second copy.
-                if same_language(detected, target) || normalized(text) == normalized(line) {
-                    String::new()
-                } else {
-                    text.trim().to_string()
-                }
+            .map(|entry| match entry {
+                Value::String(text) => (text.clone(), String::new()),
+                entry => (
+                    entry.get(0).and_then(Value::as_str).unwrap_or("").to_string(),
+                    entry.get(1).and_then(Value::as_str).unwrap_or("").to_string(),
+                ),
             })
             .collect(),
     )
@@ -882,6 +948,17 @@ mod tests {
           </div></body></tt>"#;
         let aligns: Vec<u8> = parse_ttml(ttml).iter().map(|l| l.align).collect();
         assert_eq!(aligns, [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_song_mostly_in_the_language_shows_no_translations() {
+        let lines: Vec<String> = ["Stare into", "Emptiness", "Turned to miss"].map(String::from).to_vec();
+        let guessed = |pairs: &[(&str, &str)]| pairs.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>();
+        let english = guessed(&[("Stay in", "nl"), ("Emptiness", "en"), ("Turned to miss", "en")]);
+        assert_eq!(shown_translations(&lines, &english, "en"), ["", "", ""]);
+        let korean: Vec<String> = ["사랑해", "보고 싶어", "Baby"].map(String::from).to_vec();
+        let mostly_korean = guessed(&[("I love you", "ko"), ("I miss you", "ko"), ("Baby", "en")]);
+        assert_eq!(shown_translations(&korean, &mostly_korean, "en"), ["I love you", "I miss you", ""]);
     }
 
     #[test]

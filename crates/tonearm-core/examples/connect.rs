@@ -106,7 +106,7 @@ fn main() {
     let profile = args.first().cloned().unwrap_or_default();
     store::set_home(std::path::PathBuf::from(profile));
 
-    let Some(connect) = Connect::start(env!("CARGO_PKG_VERSION"), true) else {
+    let Some(connect) = Connect::start(env!("CARGO_PKG_VERSION"), true, "") else {
         println!("this profile is not signed in");
         return;
     };
@@ -257,6 +257,10 @@ fn main() {
                 Event::Friends(update) => println!("friends: {update:?}"),
                 Event::Party(seat) => println!("party: {seat}"),
                 Event::Stealth(on) => println!("stealth: {}", if on { "on" } else { "off" }),
+                Event::GetReady { video_id } => println!("get ready: {video_id}"),
+                Event::Settings { from } => println!("settings changed by {from}"),
+                Event::Dj(progress) => println!("mixes: {progress:?}"),
+                Event::AssistantCall { tool, .. } => println!("assistant: {tool}"),
                 Event::SignedOut => {
                     println!("signed out");
                     return;

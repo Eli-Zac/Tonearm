@@ -3,23 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tonearm</title>
-  <meta name="description" content="A YouTube Music client for Windows and Android, written in Rust. No browser engine, no web view, no waiting for a web page to finish becoming a music app.">
-  <meta property="og:title" content="Tonearm">
-  <meta property="og:description" content="A native YouTube Music client for Windows and Android, written in Rust.">
-  <meta property="og:image" content="shots/now-playing.webp">
+  <title>Tonearm • A native YouTube Music player for Windows and Android</title>
+  <meta name="description" content="Tonearm plays your YouTube Music library in a native app for Windows and Android, with lyrics timed to the syllable, beat-matched mixes and shared listening. Free and open source.">
+  <link rel="canonical" href="https://tonearm.eli-zac.dev/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://tonearm.eli-zac.dev/">
+  <meta property="og:title" content="Tonearm, a native player for YouTube Music">
+  <meta property="og:description" content="Lyrics timed to the syllable, beat-matched mixes and shared listening, on Windows and Android. Free and open source.">
+  <meta property="og:image" content="https://tonearm.eli-zac.dev/media/share.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Tonearm on Windows, showing an album cover beside synced lyrics">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="theme-color" content="#08080a">
-  <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="preload" href="fonts/Figtree-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/Figtree-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/Figtree-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <style>
-    /* The app's own fonts and colours: Figtree and Phosphor, and Theme in
-       ui/app.slint. Keep the colours the same as the app's. */
-    @font-face { font-family: Figtree; font-weight: 400; font-display: swap; src: url(fonts/Figtree-Regular.ttf) format("truetype"); }
-    @font-face { font-family: Figtree; font-weight: 500; font-display: swap; src: url(fonts/Figtree-Medium.ttf) format("truetype"); }
-    @font-face { font-family: Figtree; font-weight: 600; font-display: swap; src: url(fonts/Figtree-SemiBold.ttf) format("truetype"); }
-    @font-face { font-family: Figtree; font-weight: 800; font-display: swap; src: url(fonts/Figtree-ExtraBold.ttf) format("truetype"); }
-    @font-face { font-family: Phosphor; font-display: block; src: url(fonts/phosphor.ttf) format("truetype"); }
-    @font-face { font-family: "Phosphor Fill"; font-display: block; src: url(fonts/phosphor-fill.ttf) format("truetype"); }
+    /* The app's own font and colours: Theme in ui/app.slint. Every moving
+       picture on this page is a recording of the app, never a drawing of it. */
+    @font-face { font-family: Figtree; font-weight: 400; font-display: swap; src: url(/fonts/Figtree-Regular.woff2) format("woff2"); }
+    @font-face { font-family: Figtree; font-weight: 500; font-display: swap; src: url(/fonts/Figtree-Medium.woff2) format("woff2"); }
+    @font-face { font-family: Figtree; font-weight: 600; font-display: swap; src: url(/fonts/Figtree-SemiBold.woff2) format("woff2"); }
+    @font-face { font-family: Figtree; font-weight: 800; font-display: swap; src: url(/fonts/Figtree-ExtraBold.woff2) format("woff2"); }
 
     :root {
       --bg: #08080a;
@@ -29,748 +35,471 @@
       --line: #ffffff14;
       --text: #f5f5f7;
       --dim: #9c9ca6;
-      --faint: #ffffff59;
       --accent: #ff4f6d;
       --radius: 14px;
-      --gap: 8px;
+      --edge: 24px;
+      --gap: clamp(112px, 14vw, 200px);
       color-scheme: dark;
     }
-    * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font: 400 16px/1.5 Figtree, system-ui, "Segoe UI", sans-serif;
-      -webkit-font-smoothing: antialiased;
-    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { overflow-x: clip; scroll-behavior: smooth; scroll-padding-top: 88px; -webkit-text-size-adjust: 100%; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 400 17px/1.55 Figtree, system-ui, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+    img, video { display: block; max-width: 100%; }
     a { color: inherit; }
-    .i { font-family: Phosphor; font-style: normal; font-weight: 400; line-height: 1; }
-    .i.fill { font-family: "Phosphor Fill"; }
+    h1, h2, h3, p, ul, dl, dd, figure { margin: 0; padding: 0; }
+    ul { list-style: none; }
+    button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+    .icon { width: 1.25em; height: 1.25em; fill: currentColor; flex: none; }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 0 var(--edge); }
+    .skip { position: absolute; left: var(--edge); top: -60px; z-index: 20; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; }
+    .skip:focus { top: 12px; }
 
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -.01em; text-decoration: none; }
-    .brand img { width: 30px; height: 30px; }
-    .top { position: sticky; top: 0; z-index: 10; background: #08080acc; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
-    .top .bar { max-width: 1080px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; gap: 24px; }
-    .top nav { margin-left: auto; display: flex; gap: 4px; }
-    .top nav a { padding: 8px 14px; border-radius: 999px; color: var(--dim); font-weight: 500; font-size: 15px; text-decoration: none; }
-    .top nav a:hover { background: var(--hover); color: var(--text); }
-    .top nav a.on { color: var(--text); background: var(--hover); }
+    h1 { font-weight: 600; font-size: clamp(42px, 7.2vw, 88px); line-height: 1; letter-spacing: -.045em; text-wrap: balance; max-width: 11em; }
+    h2 { font-weight: 600; font-size: clamp(32px, 4.6vw, 56px); line-height: 1.05; letter-spacing: -.035em; text-wrap: balance; }
+    h3 { font-weight: 600; font-size: 19px; line-height: 1.35; letter-spacing: -.01em; }
+    .lead { color: var(--dim); font-size: clamp(17px, 1.5vw, 20px); line-height: 1.5; text-wrap: pretty; }
+    .dim { color: var(--dim); }
 
-    .page + .page { border-top: 1px solid var(--line); }
-    .inner { max-width: 1080px; margin: 0 auto; padding: 72px 24px; }
-
-    /* Hero: the Now playing look, with a glow tinted like a cover's. */
-    .hero {
-      background:
-        radial-gradient(900px 420px at 80% -10%, #8a4f8c55, transparent 70%),
-        radial-gradient(700px 380px at 0% 0%, #ff4f6d22, transparent 70%),
-        var(--bg);
+    /* Worded buttons, rounded by a quarter of their height as in the app. */
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; padding: 0 20px; border-radius: 12px; background: var(--raised); font-weight: 600; font-size: 16px; text-decoration: none; white-space: nowrap; transition: background-color .15s, transform .1s; }
+    .btn:active { transform: scale(.98); }
+    .btn.main { background: var(--text); color: var(--bg); }
+    .btn.small { min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: 15px; }
+    @media (hover: hover) {
+      .btn:hover { background: #26262c; }
+      .btn.main:hover { background: #dcdce0; }
+      .top nav a:hover, .foot a:hover { color: var(--text); }
+      .tabs button:hover { color: var(--text); }
+      .motion:hover { color: var(--text); }
     }
-    .hero .inner { padding-top: 80px; padding-bottom: 56px; text-align: center; }
-    .hero h1, .hero .lead { margin-left: auto; margin-right: auto; }
-    .hero .buttons { justify-content: center; }
-    .hero h1 { font-weight: 800; font-size: clamp(36px, 6vw, 68px); line-height: 1.04; letter-spacing: -.035em; margin: 0 auto 18px; max-width: 12em; }
-    .hero h1 em { font-style: normal; color: var(--accent); }
-    .lead { color: var(--dim); font-size: clamp(17px, 2vw, 20px); max-width: 33em; margin: 0 auto 30px; }
-    .buttons { display: flex; flex-wrap: wrap; gap: 10px; }
-    .btn {
-      display: inline-flex; align-items: center; gap: 10px; height: 46px; padding: 0 22px 0 18px; border-radius: 999px;
-      font: 600 15px Figtree, sans-serif; text-decoration: none; background: var(--raised); color: var(--text);
-      transition: background .15s, transform .1s;
+
+    .top { position: sticky; top: 0; z-index: 10; background: #08080ad9; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-bottom: 1px solid transparent; transition: border-color .2s; }
+    .top.on { border-color: var(--line); }
+    .top .wrap { display: flex; align-items: center; height: 68px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 19px; letter-spacing: -.02em; text-decoration: none; }
+    .top nav { display: flex; gap: 28px; margin: 0 auto; }
+    .top nav a { color: var(--dim); font-weight: 500; font-size: 15px; text-decoration: none; padding: 10px 0; transition: color .15s; }
+
+    .hero { padding-top: clamp(56px, 9vw, 120px); }
+    .hero .lead { max-width: 34em; margin-top: 28px; }
+    .get { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 36px; }
+    .fine { color: var(--dim); font-size: 14px; margin-top: 18px; min-height: 1.55em; }
+    .hero .clip { margin-top: clamp(56px, 7vw, 88px); }
+
+    /* A recording: its poster holds the place, and the video fades in over it. */
+    .screen { position: relative; overflow: hidden; border-radius: var(--radius); background: var(--island); box-shadow: 0 0 0 1px var(--line); }
+    .screen img { width: 100%; height: auto; }
+    .screen video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+    .screen video.ready { opacity: 1; }
+    .under { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-top: 14px; color: var(--dim); font-size: 15px; }
+    .under p { max-width: 46em; padding-top: 6px; }
+    .motion { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; color: var(--dim); font-weight: 500; font-size: 14px; flex: none; transition: color .15s; }
+    .motion .play, .motion.off .pause { display: none; }
+    .motion.off .play { display: inline-flex; }
+    .motion span { display: inline-flex; align-items: center; gap: 7px; }
+    html:not(.js) .motion { display: none; }
+    .glow { position: relative; isolation: isolate; }
+    .glow::before { content: ""; position: absolute; z-index: -1; inset: -6% -4% 0; background: url(/media/glow.webp) center / 100% 100%; filter: blur(70px); opacity: .85; }
+
+    main > .wrap:not(.hero) { margin-top: var(--gap); }
+    .head { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px 64px; align-items: end; margin-bottom: clamp(36px, 4.5vw, 56px); }
+    .points { margin-top: 36px; border-top: 1px solid var(--line); }
+    .points li { padding: 18px 0; border-bottom: 1px solid var(--line); }
+    .points p { color: var(--dim); font-size: 16px; margin-top: 2px; }
+
+    .beside { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 48px clamp(48px, 9vw, 130px); align-items: center; }
+    .beside .lead { margin-top: 24px; }
+    .phone { border-radius: 44px; padding: 9px; background: #000; box-shadow: 0 0 0 1px #ffffff29, 0 40px 80px -30px #000; }
+    .phone .screen { border-radius: 35px; box-shadow: none; background: #000; }
+
+    .tabs { display: inline-flex; gap: 4px; padding: 4px; border-radius: 13px; background: var(--island); margin-bottom: 20px; }
+    .tabs button { min-height: 40px; padding: 0 18px; border-radius: 10px; font-weight: 600; font-size: 15px; color: var(--dim); transition: color .15s, background-color .15s; }
+    .tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); }
+    html:not(.js) .tabs { display: none; }
+
+    .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px clamp(28px, 4vw, 56px); margin-top: 48px; }
+    .three p { color: var(--dim); font-size: 16px; margin-top: 6px; }
+
+    .covers { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+    .covers img { width: 100%; height: auto; border-radius: 12px; }
+
+    .phones { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 40px clamp(20px, 3vw, 40px); }
+    .phones .phone { border-radius: 36px; padding: 7px; }
+    .phones .phone .screen { border-radius: 29px; }
+    .phones figcaption { margin-top: 18px; }
+    .phones figcaption p { color: var(--dim); font-size: 15px; margin-top: 4px; }
+    .phones .motion { margin-top: 6px; }
+
+    .places { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+    .places li { padding: 28px 28px 0 0; }
+    .places li + li { padding-left: 28px; border-left: 1px solid var(--line); }
+    .places .icon { width: 28px; height: 28px; margin-bottom: 40px; }
+    .places p { color: var(--dim); font-size: 16px; margin-top: 6px; }
+
+    .more { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 40px 64px; }
+    .more .lead { margin-top: 20px; }
+    .more dl > div { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 4px 32px; padding: 20px 0; border-top: 1px solid var(--line); }
+    .more dl > div:last-child { border-bottom: 1px solid var(--line); }
+    .more dt { font-weight: 600; }
+    .more dd { color: var(--dim); }
+
+    .download .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .download .card { background: var(--island); border-radius: var(--radius); padding: clamp(24px, 3vw, 36px); display: flex; flex-direction: column; align-items: flex-start; }
+    .download .card > .icon { width: 32px; height: 32px; margin-bottom: 48px; }
+    .download .card h3 { font-size: 24px; letter-spacing: -.02em; }
+    .download .card p { color: var(--dim); margin: 8px 0 28px; }
+    .download .card .fine { margin: 14px 0 0; }
+    .download .card .btn { margin-top: auto; }
+
+    .foot { margin-top: var(--gap); border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--dim); font-size: 14px; }
+    .foot .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 32px; margin-bottom: 28px; }
+    .foot .brand { color: var(--text); }
+    .foot ul { display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 15px; }
+    .foot ul a { display: inline-block; padding: 8px 0; text-decoration: none; transition: color .15s; }
+    .foot p { max-width: 62em; }
+
+    @media (max-width: 900px) {
+      .head, .more { grid-template-columns: minmax(0, 1fr); align-items: start; }
+      .beside { grid-template-columns: minmax(0, 1fr); }
+      .beside .phone { width: min(320px, 100%); }
+      .phones, .places { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .places li { padding-bottom: 32px; }
+      .places li:nth-child(odd) { padding-left: 0; border-left: 0; }
+      .places li:nth-child(n+3) { border-top: 1px solid var(--line); }
+      .places .icon { margin-bottom: 20px; }
+      .top nav { display: none; }
+      .top .btn { margin-left: auto; }
     }
-    .btn .i { font-size: 20px; }
-    .btn:hover { background: #26262d; }
-    .btn:active { transform: scale(.97); }
-    .btn.primary { background: var(--text); color: var(--bg); }
-    .btn.primary:hover { background: #fff; }
-    .small { color: var(--faint); font-size: 14px; margin-top: 14px; min-height: 1.5em; }
-    .hero-shot { margin-top: 36px; }
-    .hero-shot img { width: 100%; height: auto; display: block; border-radius: var(--radius); box-shadow: 0 40px 100px -40px #ff4f6d66; }
-
-    h2 { font-weight: 800; font-size: clamp(26px, 3.4vw, 36px); letter-spacing: -.025em; line-height: 1.1; margin: 0 0 8px; }
-    .sub { color: var(--dim); margin: 0 0 28px; max-width: 38em; }
-
-    .features { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--gap); }
-    .card { background: var(--island); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
-    .card .ic { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: #ff4f6d1f; color: var(--accent); font-size: 22px; margin-bottom: 14px; }
-    .card h3 { margin: 0 0 6px; font-weight: 600; font-size: 17px; letter-spacing: -.01em; }
-    .card p { margin: 0; color: var(--dim); font-size: 15px; }
-
-
-    .rows { display: flex; flex-direction: column; gap: 56px; margin-top: 8px; }
-    .row { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 32px; align-items: center; }
-    .row.flip { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); }
-    .row.flip figure { order: 2; }
-    .row figure img { box-shadow: 0 30px 80px -40px #000; }
-    .row .text .ic { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: #ff4f6d1f; color: var(--accent); font-size: 22px; margin-bottom: 14px; }
-    .row .text h3 { margin: 0 0 8px; font-weight: 800; font-size: 24px; letter-spacing: -.02em; line-height: 1.15; }
-    .row .text p { margin: 0 0 14px; color: var(--dim); }
-    .row .text ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 15px; }
-    .row .text li { padding-left: 20px; position: relative; }
-    .row .text li::before { content: ""; position: absolute; left: 2px; top: .6em; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-    h3.more { font-weight: 800; font-size: 22px; letter-spacing: -.02em; margin: 64px 0 14px; }
-
-    .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--gap); }
-    .potato { margin-top: 28px; background: var(--island); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
-    .potato h3 { margin: 0 0 14px; font-weight: 800; font-size: 24px; letter-spacing: -.02em; }
-    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-    .chip { font: 600 15px Figtree, sans-serif; color: var(--text); background: var(--raised); border: 0; border-radius: 999px; padding: 10px 18px; cursor: pointer; transition: background .15s, transform .1s; }
-    .chip:hover { background: #26262d; }
-    .chip:active { transform: scale(.96); }
-    .chip.on { background: var(--text); color: var(--bg); }
-    .verdict { margin: 18px 0 6px; font-weight: 600; font-size: clamp(18px, 2.4vw, 24px); line-height: 1.3; letter-spacing: -.01em; min-height: 3.9em; }
-    .verdict.swap { animation: swap .3s ease both; }
-    @keyframes swap { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-    .fine { margin: 0; color: var(--faint); font-size: 13px; }
-
-    .phones { display: flex; gap: 20px; align-items: flex-end; overflow-x: auto; padding: 6px 2px 18px; scroll-snap-type: x proximity; }
-    .phone { flex: none; width: 170px; scroll-snap-align: start; }
-    .phone.big { width: 230px; }
-    .phone img, .phone video { width: 100%; display: block; aspect-ratio: 9 / 20; object-fit: cover; border-radius: 26px; border: 1px solid var(--line); background: var(--island); box-shadow: 0 30px 70px -35px #000; }
-    .phone.big video { box-shadow: 0 30px 90px -30px #ff4f6d55; }
-    .phone figcaption { text-align: center; }
-    ul.ticks { list-style: none; margin: 18px auto 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px 28px; color: var(--dim); font-size: 15px; }
-    ul.ticks li { padding-left: 20px; position: relative; }
-    ul.ticks li::before { content: ""; position: absolute; left: 2px; top: .6em; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-
-    /* Things ease in as they scroll into view. */
-    .js .rv { opacity: 0; transform: translateY(18px); transition: opacity .6s ease, transform .6s ease; }
-    .js .rv.in { opacity: 1; transform: none; }
-    .hero-shot img { animation: float 7s ease-in-out infinite; }
-    @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
-
-    .vs { max-width: 900px; margin: 0 auto; background: var(--island); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-    .vs-head, .vs-row { display: grid; grid-template-columns: 150px 1.3fr 1fr; gap: 20px; padding: 16px 22px; align-items: center; }
-    .vs-head { background: var(--raised); font-size: 14px; color: var(--dim); }
-    .vs-head b { font-weight: 600; }
-    .vs-head b.us { color: var(--accent); }
-    .vs-row { border-top: 1px solid var(--line); font-size: 15px; color: var(--dim); }
-    .vs-row .what { color: var(--text); font-weight: 600; }
-    .vs-row .us { color: var(--text); }
-    .why-note { text-align: center; color: var(--faint); font-size: 14px; max-width: 36em; margin: 22px auto 22px; }
-    #why .buttons { justify-content: center; }
-
-    .demos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px var(--gap); }
-    .demo.wide { grid-column: 1 / -1; }
-    .demo h3 { margin: 16px 0 6px; font-weight: 800; font-size: 20px; letter-spacing: -.02em; }
-    .demo p { margin: 0; color: var(--dim); font-size: 15px; }
-    .demo.wide h3, .demo.wide p { max-width: 40em; }
-    .demo .win * { animation-play-state: paused; }
-    .demo.live .win * { animation-play-state: running; }
-
-    /* A miniature of the app window: islands on black, 8px apart. */
-    .win { display: flex; flex-direction: column; gap: 8px; padding: 8px; background: #000; border-radius: 16px; border: 1px solid var(--line); height: 300px; overflow: hidden; }
-    .win.tall { height: 470px; }
-    .isl { position: relative; flex: 1; min-height: 0; background: var(--island); border-radius: var(--radius); overflow: hidden; }
-    .win .i { font-style: normal; }
-    .pbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: #34403a; border-radius: var(--radius); flex: none; }
-    .pbar.slim { padding: 9px 12px; }
-    .b-meta { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .b-meta img { width: 40px; height: 40px; border-radius: 6px; flex: none; }
-    .b-meta div { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
-    .b-meta b { font-size: 13px; font-weight: 600; white-space: nowrap; }
-    .b-meta span { font-size: 12px; color: var(--dim); }
-    .b-mid { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
-    .ctl { display: flex; align-items: center; gap: 16px; color: var(--dim); font-size: 16px; }
-    .ctl .fill { color: var(--text); font-size: 17px; }
-    .ctl .play { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--text); color: var(--bg); }
-    .ctl .play .i { font-size: 16px; color: var(--bg); }
-    .prog { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 380px; font-size: 11px; color: var(--dim); }
-    .prog em { font-style: normal; font-variant-numeric: tabular-nums; }
-    .prog .track { flex: 1; height: 3px; border-radius: 2px; background: #ffffff2e; overflow: hidden; }
-    .prog .fill { height: 100%; width: 14%; background: var(--text); animation: prog 14s linear infinite; }
-    @keyframes prog { from { width: 14%; } to { width: 80%; } }
-    .b-right { display: flex; align-items: center; gap: 14px; color: var(--dim); font-size: 17px; }
-    .b-right .on { color: var(--accent); }
-
-    /* Lyrics */
-    .np { display: flex; align-items: center; padding: 0 36px; gap: 40px; background: linear-gradient(135deg, #0d1c24 0%, #14201a 55%, #111113 100%); }
-    .np .glow { position: absolute; inset: -30%; background: radial-gradient(closest-side at 25% 40%, #2c5f7a55, transparent 70%), radial-gradient(closest-side at 80% 75%, #6b7a2e44, transparent 70%); animation: drift 10s ease-in-out infinite alternate; }
-    @keyframes drift { from { transform: translate(-5%, -3%) scale(1); } to { transform: translate(5%, 4%) scale(1.12); } }
-    .np-left { position: relative; flex: none; width: 210px; }
-    .np-cover { width: 100%; aspect-ratio: 1; border-radius: 14px; display: block; box-shadow: 0 20px 50px -20px #000; }
-    .np-left b { display: block; margin-top: 14px; font-size: 20px; font-weight: 800; letter-spacing: -.01em; }
-    .np-left span { color: var(--dim); font-size: 14px; }
-    .lyr-list { position: absolute; left: 286px; right: 30px; top: 50%; transition: transform .6s cubic-bezier(.3, .8, .3, 1); }
-    .ly { font-weight: 800; font-size: clamp(20px, 2.6vw, 30px); line-height: 1.22; padding: 9px 0; opacity: .5; filter: blur(0); transition: opacity .5s, filter .5s; }
-    .ly.near { filter: blur(1.2px); }
-    .ly.far { filter: blur(3px); opacity: .25; }
-    .ly.on { opacity: 1; filter: none; }
-    .ly .sy { color: #ffffff59; transition: color .12s; }
-    .ly .sy.done { color: #fff; }
-    .ly:not(.on) .sy { color: #ffffff80; }
-
-    /* Crossfade */
-    .rows { padding: 10px; display: flex; flex-direction: column; gap: 8px; justify-content: center; }
-    .song { display: flex; align-items: center; gap: 10px; background: var(--raised); border-radius: 12px; padding: 10px; }
-    .song img { width: 48px; height: 48px; border-radius: 7px; flex: none; }
-    .song .t { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; margin-right: auto; }
-    .song .t b { font-size: 13px; font-weight: 600; white-space: nowrap; }
-    .song .t span { font-size: 12px; color: var(--dim); }
-    .vol { display: flex; align-items: flex-end; gap: 8px; }
-    .vol b { font-size: 12px; width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
-    .bars { display: flex; align-items: flex-end; gap: 2px; height: 34px; width: 56px; }
-    .bars i { flex: 1; background: var(--accent); border-radius: 1.5px; min-height: 2px; }
-    .timeline { position: relative; width: 100%; height: 6px; border-radius: 99px; background: #ffffff2e; }
-    .timeline .zone { position: absolute; left: 37.5%; width: 25%; top: -9px; bottom: -9px; border-radius: 8px; background: #ffffff1c; display: grid; place-items: end center; }
-    .timeline .zone em { font-style: normal; font-size: 10px; color: var(--dim); transform: translateY(2px); }
-    .timeline i { position: absolute; top: -3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--text); left: 0; z-index: 1; }
-
-    /* Cast */
-    .castwrap { background: radial-gradient(closest-side at 70% 30%, #ff4f6d1c, transparent 70%), var(--island); }
-    .pop { position: absolute; right: 12px; bottom: 10px; width: 78%; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; opacity: 0; transform: translateY(8px) scale(.98); transform-origin: bottom right; animation: pop 9s ease-in-out infinite; box-shadow: 0 14px 40px -12px #000; }
-    @keyframes pop { 0% { opacity: 0; transform: translateY(8px) scale(.98); } 8%, 70% { opacity: 1; transform: none; } 78%, 100% { opacity: 0; transform: translateY(8px) scale(.98); } }
-    .pop-h { font-size: 12px; color: var(--dim); padding: 2px 8px 6px; }
-    .dev { display: flex; align-items: center; gap: 10px; padding: 9px 8px; border-radius: 8px; font-size: 13px; }
-    .dev .i { font-size: 17px; color: var(--dim); }
-    .dev b { font-weight: 600; margin-right: auto; }
-    .dev em { font-style: normal; font-size: 11px; color: var(--accent); opacity: 0; animation: casting 9s ease-in-out infinite; }
-    .dev.d2 { animation: sel 9s ease-in-out infinite; }
-    @keyframes sel { 0%, 28% { background: transparent; } 36%, 100% { background: var(--hover); } }
-    @keyframes casting { 0%, 38% { opacity: 0; } 46%, 100% { opacity: 1; } }
-    .cbtn { animation: cbtn 9s ease-in-out infinite; position: relative; }
-    .cbtn::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--accent); opacity: 0; animation: cdot 9s ease-in-out infinite; }
-    @keyframes cbtn { 0%, 40% { color: var(--dim); } 48%, 100% { color: var(--accent); } }
-    @keyframes cdot { 0%, 40% { opacity: 0; } 48%, 100% { opacity: 1; } }
-    .cs { animation: cs 9s ease-in-out infinite; }
-    @keyframes cs { 0%, 44% { color: var(--dim); } 52%, 100% { color: var(--accent); } }
-
-    /* Offline */
-    .dl { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
-    .dl-h { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 6px; }
-    .dl-h > b { font-size: 20px; font-weight: 800; letter-spacing: -.02em; }
-    .net { position: relative; width: 112px; height: 24px; }
-    .net span { position: absolute; right: 0; top: 0; font-size: 12px; font-weight: 600; padding: 4px 12px; border-radius: 99px; white-space: nowrap; }
-    .net-on { background: #ffffff14; color: var(--dim); animation: online 10s ease-in-out infinite; }
-    .net-off { background: #ff4f6d26; color: var(--accent); opacity: 0; animation: offline 10s ease-in-out infinite; }
-    @keyframes online { 0%, 58% { opacity: 1; } 62%, 94% { opacity: 0; } 100% { opacity: 1; } }
-    @keyframes offline { 0%, 58% { opacity: 0; } 62%, 94% { opacity: 1; } 100% { opacity: 0; } }
-    .dl-row { display: flex; align-items: center; gap: 10px; padding: 7px 6px; border-radius: 10px; }
-    .dl-row img { width: 40px; height: 40px; border-radius: 6px; flex: none; }
-    .dl-row .t { display: flex; flex-direction: column; line-height: 1.25; margin-right: auto; min-width: 0; }
-    .dl-row .t b { font-size: 13px; font-weight: 600; white-space: nowrap; }
-    .dl-row .t b.pink { color: var(--accent); }
-    .dl-row .t span { font-size: 12px; color: var(--dim); }
-    .eq { display: flex; align-items: flex-end; gap: 2px; height: 16px; }
-    .eq i { width: 3px; background: var(--accent); border-radius: 1px; animation: eq .9s ease-in-out infinite alternate; height: 40%; }
-    .eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; } .eq i:nth-child(4) { animation-delay: -.15s; }
-    @keyframes eq { from { height: 20%; } to { height: 100%; } }
-    .ring { position: relative; width: 26px; height: 26px; flex: none; }
-    .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-    .ring circle { fill: none; stroke-width: 4; }
-    .ring .tr { stroke: #ffffff1f; }
-    .ring .pr { stroke: var(--accent); stroke-linecap: round; stroke-dasharray: 113; stroke-dashoffset: 113; }
-    .ring.r1 .pr { animation: fill1 10s ease-in-out infinite; }
-    .ring.r2 .pr { animation: fill2 10s ease-in-out infinite; }
-    @keyframes fill1 { 0% { stroke-dashoffset: 113; } 28%, 94% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: 113; } }
-    @keyframes fill2 { 0%, 24% { stroke-dashoffset: 113; } 52%, 94% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: 113; } }
-    .ring .tick { position: absolute; left: 50%; top: 50%; width: 5px; height: 10px; margin: -7px 0 0 -2px; border: solid var(--accent); border-width: 0 2px 2px 0; transform: rotate(45deg) scale(0); }
-    .ring.r1 .tick { animation: tick1 10s ease-in-out infinite; }
-    .ring.r2 .tick { animation: tick2 10s ease-in-out infinite; }
-    @keyframes tick1 { 0%, 28% { transform: rotate(45deg) scale(0); } 34%, 94% { transform: rotate(45deg) scale(1); } 100% { transform: rotate(45deg) scale(0); } }
-    @keyframes tick2 { 0%, 52% { transform: rotate(45deg) scale(0); } 58%, 94% { transform: rotate(45deg) scale(1); } 100% { transform: rotate(45deg) scale(0); } }
-    @media (max-width: 960px) { .demos { grid-template-columns: 1fr; } .lyr-list { left: 196px; } .np { gap: 24px; padding: 0 20px; } .np-left { width: 150px; } .np-left b { font-size: 16px; } .b-right { display: none; } }
-    .shots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px var(--gap); }
-    figure { margin: 0; }
-    figure img { width: 100%; height: auto; display: block; border-radius: var(--radius); background: var(--bg); }
-    figcaption { color: var(--dim); font-size: 14px; font-weight: 500; margin-top: 10px; }
-
-    .downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--gap); }
-    .downloads .card { display: flex; flex-direction: column; gap: 10px; padding: 24px; }
-    .downloads .card .ic { margin-bottom: 4px; }
-    .downloads .card p { flex: 1; }
-    .downloads .btn { align-self: flex-start; margin-top: 8px; }
-    .note { margin: 28px 0 14px; color: var(--dim); }
-    .note a { color: var(--text); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; }
-    .notice { background: var(--bg); border-radius: 12px; padding: 16px 18px; color: var(--faint); font-size: 14px; }
-
-    footer.foot { border-top: 1px solid var(--line); }
-    footer.foot .inner { padding: 28px 24px 40px; display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap; }
-    footer.foot .brand { font-size: 16px; margin-right: auto; }
-    footer.foot .brand img { width: 24px; height: 24px; }
-    footer.foot a.l { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); font-size: 14px; font-weight: 500; text-decoration: none; }
-    footer.foot a.l:hover { color: var(--text); }
-    footer.foot a.l .i { font-size: 18px; }
-
-    /* Centre the section headings, and any grid that ends on a short row. */
-    .page .inner > h2, .page .inner > .sub, h3.more { text-align: center; margin-left: auto; margin-right: auto; }
-    .page .inner > .sub { max-width: 40em; }
-    .features { display: flex; flex-wrap: wrap; justify-content: center; }
-    .features .card { flex: 1 1 230px; max-width: 258px; }
-    .three .card, .downloads .card { text-align: center; }
-    .three .card .ic, .downloads .card .ic { margin-left: auto; margin-right: auto; }
-    .downloads .btn { align-self: center; }
-    .downloads { max-width: 860px; margin: 0 auto; }
-    .potato { text-align: center; }
-    .chips { justify-content: center; }
-    .phones { justify-content: safe center; }
-    ul.ticks { max-width: 760px; margin-left: auto; margin-right: auto; }
-    .note { text-align: center; }
-    .notice { text-align: center; max-width: 860px; margin-left: auto; margin-right: auto; }
-    footer.foot .inner { justify-content: center; }
-    footer.foot .brand { margin-right: 0; flex-basis: 100%; justify-content: center; }
-    .hero .small { text-align: center; }
-
-    @media (max-width: 860px) {
-      .top nav a:not(.on):not(:last-child) { display: none; }
-      .top .bar { padding: 10px 16px; }
-      .inner { padding: 44px 16px; }
-      .hero .inner { padding-top: 44px; }
-      .shots { grid-template-columns: 1fr; }
-      .row, .row.flip { grid-template-columns: 1fr; gap: 18px; }
-      .vs-head { display: none; }
-      .vs-row { grid-template-columns: 1fr; gap: 6px; padding: 16px 18px; }
-      .vs-row .us::before { content: "Tonearm: "; color: var(--accent); font-weight: 600; }
-      .vs-row span:last-child::before { content: "YouTube Music on the web: "; color: var(--faint); }
-      .row.flip figure { order: 0; }
+    @media (max-width: 640px) {
+      :root { --edge: 20px; --radius: 10px; }
+      .get .btn { flex: 1 1 100%; }
+      .three, .download .pair { grid-template-columns: minmax(0, 1fr); }
+      .more dl > div { grid-template-columns: minmax(0, 1fr); }
+      /* Too many covers for the width: they run off the edge and scroll. */
+      .covers { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 calc(var(--edge) * -1); padding: 0 var(--edge); scroll-padding: 0 var(--edge); scrollbar-width: none; }
+      .covers::-webkit-scrollbar { display: none; }
+      .covers li { flex: 0 0 58%; scroll-snap-align: start; }
+      .under { flex-direction: column; gap: 4px; }
+      .phones .phone { border-radius: 26px; padding: 5px; }
+      .phones .phone .screen { border-radius: 21px; }
     }
-    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .btn, .chip { transition: none; } .hero-shot img, .verdict.swap, .demo .win *, .glow { animation: none !important; } .lyr-list { transition: none; } .js .rv { opacity: 1; transform: none; transition: none; } }
+    @media (max-width: 480px) { .places { grid-template-columns: minmax(0, 1fr); } .places li, .places li + li { padding: 24px 0; border-left: 0; } .places li + li { border-top: 1px solid var(--line); } }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
   </style>
+  <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
-  <script>document.documentElement.classList.add("js");</script>
-  <header class="top">
-    <div class="bar">
-      <a class="brand" href="#top"><img src="logo.svg" alt="">Tonearm</a>
-      <nav id="nav">
-        <a href="#fast">Fast</a>
-        <a href="#why">Why</a>
-        <a href="#features">Features</a>
-        <a href="#motion">Demos</a>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="windows" viewBox="0 0 256 256"><path d="M104,144v51.64a8,8,0,0,1-8,8,8.54,8.54,0,0,1-1.43-.13l-64-11.64A8,8,0,0,1,24,184V144a8,8,0,0,1,8-8H96A8,8,0,0,1,104,144Zm-2.87-89.78a8,8,0,0,0-6.56-1.73l-64,11.64A8,8,0,0,0,24,72v40a8,8,0,0,0,8,8H96a8,8,0,0,0,8-8V60.36A8,8,0,0,0,101.13,54.22ZM208,136H128a8,8,0,0,0-8,8v57.45a8,8,0,0,0,6.57,7.88l80,14.54A7.61,7.61,0,0,0,208,224a8,8,0,0,0,8-8V144A8,8,0,0,0,208,136Zm5.13-102.14a8,8,0,0,0-6.56-1.73l-80,14.55A8,8,0,0,0,120,54.55V112a8,8,0,0,0,8,8h80a8,8,0,0,0,8-8V40A8,8,0,0,0,213.13,33.86Z"/></symbol><symbol id="android-logo" viewBox="0 0 256 256"><path d="M207.06,80.67c-.74-.74-1.49-1.46-2.24-2.17l24.84-24.84a8,8,0,0,0-11.32-11.32l-26,26a111.43,111.43,0,0,0-128.55.19L37.66,42.34A8,8,0,0,0,26.34,53.66L51.4,78.72A113.38,113.38,0,0,0,16,161.13V184a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160A111.25,111.25,0,0,0,207.06,80.67ZM92,160a12,12,0,1,1,12-12A12,12,0,0,1,92,160Zm72,0a12,12,0,1,1,12-12A12,12,0,0,1,164,160Z"/></symbol><symbol id="play" viewBox="0 0 256 256"><path d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></symbol><symbol id="pause" viewBox="0 0 256 256"><path d="M216,48V208a16,16,0,0,1-16,16H160a16,16,0,0,1-16-16V48a16,16,0,0,1,16-16h40A16,16,0,0,1,216,48ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Z"/></symbol><symbol id="devices" viewBox="0 0 256 256"><path d="M224,72H208V64a24,24,0,0,0-24-24H40A24,24,0,0,0,16,64v96a24,24,0,0,0,24,24H152v8a24,24,0,0,0,24,24h48a24,24,0,0,0,24-24V96A24,24,0,0,0,224,72ZM40,168a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H184a8,8,0,0,1,8,8v8H176a24,24,0,0,0-24,24v72Zm192,24a8,8,0,0,1-8,8H176a8,8,0,0,1-8-8V96a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8Zm-96,16a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h40A8,8,0,0,1,136,208Zm80-96a8,8,0,0,1-8,8H192a8,8,0,0,1,0-16h16A8,8,0,0,1,216,112Z"/></symbol><symbol id="screencast" viewBox="0 0 256 256"><path d="M232,56V200a16,16,0,0,1-16,16H144a8,8,0,0,1,0-16h72V56H40V96a8,8,0,0,1-16,0V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56ZM32,184a8,8,0,0,0,0,16,8,8,0,0,1,8,8,8,8,0,0,0,16,0A24,24,0,0,0,32,184Zm0-32a8,8,0,0,0,0,16,40,40,0,0,1,40,40,8,8,0,0,0,16,0A56.06,56.06,0,0,0,32,152Zm0-32a8,8,0,0,0,0,16,72.08,72.08,0,0,1,72,72,8,8,0,0,0,16,0A88.1,88.1,0,0,0,32,120Z"/></symbol><symbol id="car" viewBox="0 0 256 256"><path d="M240,104H229.2L201.42,41.5A16,16,0,0,0,186.8,32H69.2a16,16,0,0,0-14.62,9.5L26.8,104H16a8,8,0,0,0,0,16h8v80a16,16,0,0,0,16,16H64a16,16,0,0,0,16-16V184h96v16a16,16,0,0,0,16,16h24a16,16,0,0,0,16-16V120h8a8,8,0,0,0,0-16ZM69.2,48H186.8l24.89,56H44.31ZM64,200H40V184H64Zm128,0V184h24v16Zm24-32H40V120H216ZM56,144a8,8,0,0,1,8-8H80a8,8,0,0,1,0,16H64A8,8,0,0,1,56,144Zm112,0a8,8,0,0,1,8-8h16a8,8,0,0,1,0,16H176A8,8,0,0,1,168,144Z"/></symbol><symbol id="watch" viewBox="0 0 256 256"><path d="M208,128a79.94,79.94,0,0,0-32.7-64.47l-6.24-34.38A16,16,0,0,0,153.32,16H102.68A16,16,0,0,0,86.94,29.15L80.7,63.53a79.9,79.9,0,0,0,0,128.94l6.24,34.38A16,16,0,0,0,102.68,240h50.64a16,16,0,0,0,15.74-13.15l6.24-34.38A79.94,79.94,0,0,0,208,128ZM102.68,32h50.64l3.91,21.55a79.75,79.75,0,0,0-58.46,0ZM64,128a64,64,0,1,1,64,64A64.07,64.07,0,0,1,64,128Zm89.32,96H102.68l-3.91-21.55a79.75,79.75,0,0,0,58.46,0ZM120,128V88a8,8,0,0,1,16,0v32h32a8,8,0,0,1,0,16H128A8,8,0,0,1,120,128Z"/></symbol></svg>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="top" id="top">
+    <div class="wrap">
+      <a class="brand" href="/"><img src="/logo.svg" width="28" height="28" alt="">Tonearm</a>
+      <nav aria-label="Main">
+        <a href="#lyrics">Lyrics</a>
+        <a href="#mixing">Mixing</a>
+        <a href="#party">Party</a>
         <a href="#android">Android</a>
-        <a href="#download">Download</a>
         <a href="https://github.com/Eli-Zac/Tonearm">GitHub</a>
       </nav>
+      <a class="btn small main" href="#download">Download</a>
     </div>
   </header>
 
-  <main>
-      <section class="page hero" id="top">
-        <div class="inner">
-          <h1>YouTube Music, <em>without the browser</em>.</h1>
-          <p class="lead">Some music apps are a web browser wearing a trench coat. Tonearm is just the music app. It is written in Rust, draws its own screen, and opens quickly enough that you might think it crashed. It did not. That is just what fast looks like.</p>
-          <div class="buttons">
-            <a class="btn primary" id="get-windows" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><i class="i fill">&#xe560;</i>Download for Windows</a>
-            <a class="btn" id="get-android" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><i class="i fill">&#xe1e0;</i>Download for Android</a>
-          </div>
-          <div class="small" id="version"></div>
-          <div class="hero-shot"><img src="shots/now-playing.webp" alt="Tonearm's Now playing view: a large album cover beside synced lyrics"></div>
+  <main id="main">
+    <div class="wrap hero">
+      <h1>A native player for YouTube Music</h1>
+      <p class="lead">Tonearm plays your library on Windows and Android. Lyrics follow every syllable, songs mix into each other in time, and friends can add to the queue from their own phones.</p>
+      <div class="get">
+        <a class="btn main" data-get="windows" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><svg class="icon" aria-hidden="true"><use href="#windows"/></svg>Download for Windows</a>
+        <a class="btn" data-get="android" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><svg class="icon" aria-hidden="true"><use href="#android-logo"/></svg>Download for Android</a>
+      </div>
+      <p class="fine">Free and open source<span data-version></span></p>
+
+      <figure class="clip" data-clip="hero">
+        <div class="glow"><div class="screen"><img src="/media/hero.webp" width="1920" height="1056" fetchpriority="high" alt="Now playing in Tonearm on Windows: Guide light by Wisp, with its cover on the left and the lyrics lighting up word by word on the right"></div></div>
+        <figcaption class="under"><p>Now playing on Windows. The page takes its colours from the cover.</p></figcaption>
+      </figure>
+    </div>
+
+    <section class="wrap beside" id="lyrics">
+      <div>
+        <h2>Lyrics that keep up with the singer</h2>
+        <p class="lead">Each syllable lights up as it’s sung. Lines still to come wait out of focus, so your eye stays on the right word.</p>
+        <ul class="points">
+          <li><h3>Duets</h3><p>Two singers take opposite sides, and backing vocals sit under the line they belong to.</p></li>
+          <li><h3>Translations</h3><p>Read a line in your own language underneath the original.</p></li>
+          <li><h3>Bluetooth timing</h3><p>On Android, lyrics allow for the delay of your headphones, and you can fine-tune it for each pair.</p></li>
+        </ul>
+      </div>
+      <figure class="clip" data-clip="lyrics" data-one-size>
+        <div class="phone"><div class="screen"><img src="/media/lyrics.webp" width="518" height="1152" loading="lazy" alt="Synced lyrics for Birds of a Feather by Billie Eilish in Tonearm on Android"></div></div>
+        <figcaption class="under"><p>Lyrics on Android</p></figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap" id="mixing">
+      <div class="head">
+        <h2>One song runs into the next</h2>
+        <p class="lead">Automix works out the tempo, key and bars of each song, then lines up the change. The player bar shows the tempo and key moving as it happens.</p>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Mixing">
+        <button role="tab" id="tab-auto" aria-controls="panel-auto" aria-selected="true">Automix</button>
+        <button role="tab" id="tab-edit" aria-controls="panel-edit" aria-selected="false" tabindex="-1">Mix editor</button>
+      </div>
+      <div role="tabpanel" id="panel-auto" aria-labelledby="tab-auto">
+        <figure class="clip" data-clip="mix">
+          <div class="screen"><img src="/media/mix.webp" width="1920" height="1056" loading="lazy" alt="Two covers side by side as Don’t Start Now by Dua Lipa mixes into One More Time by Daft Punk"></div>
+          <figcaption class="under"><p>Don’t Start Now into One More Time, beat-matched at 124 BPM.</p></figcaption>
+        </figure>
+      </div>
+      <div role="tabpanel" id="panel-edit" aria-labelledby="tab-edit">
+        <figure class="clip" data-clip="editor">
+          <div class="screen"><img src="/media/editor.webp" width="1920" height="1056" loading="lazy" alt="The mix editor, with both songs’ waveforms, volume and EQ curves, and presets underneath"></div>
+          <figcaption class="under"><p>Pick a preset or set the volume, EQ, filter, effects and loops yourself. Preview it, save it, or share it as a link.</p></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap" id="party">
+      <div class="head">
+        <h2>Everyone gets a say in the queue</h2>
+        <p class="lead">Start a Party and send the link, or let people scan the code. They can add songs from Tonearm or from a browser, with nothing to install.</p>
+      </div>
+      <figure class="clip" data-clip="tv">
+        <div class="screen"><img src="/media/tv.webp" width="1600" height="900" loading="lazy" alt="Tonearm on a TV: Levitating by Dua Lipa with its lyrics, a Party code to scan, four members and the songs they have added"></div>
+        <figcaption class="under"><p>A Party on the TV: the song and its lyrics, the code to join, who’s here and what they’ve added.</p></figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap">
+      <div class="head">
+        <h2>Find it before you finish typing</h2>
+        <p class="lead">Suggestions arrive as you type. Artist pages bring together popular songs, albums, videos and live performances, and the lyrics carry on beside them.</p>
+      </div>
+      <figure class="clip" data-clip="browse">
+        <div class="screen"><img src="/media/browse.webp" width="1920" height="1056" loading="lazy" alt="Home in Tonearm on Windows, with the song playing and its lyrics at the side"></div>
+        <figcaption class="under"><p>Searching for an artist and looking through their page.</p></figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap">
+      <div class="head">
+        <h2>New mixes every day</h2>
+        <p class="lead">Tonearm DJ builds up to five a day from what you’ve been playing. Each one pairs artists you know with new ones from the same scene, in an order that mixes well.</p>
+      </div>
+      <ul class="covers" tabindex="0" aria-label="Tonearm DJ covers">
+        <li><img src="/media/dj-late-night.webp" width="480" height="480" loading="lazy" alt="Late night"></li>
+        <li><img src="/media/dj-energy.webp" width="480" height="480" loading="lazy" alt="Energy"></li>
+        <li><img src="/media/dj-feel-good.webp" width="480" height="480" loading="lazy" alt="Feel good"></li>
+        <li><img src="/media/dj-chill.webp" width="480" height="480" loading="lazy" alt="Chill"></li>
+        <li><img src="/media/dj-slow-burn.webp" width="480" height="480" loading="lazy" alt="Slow burn"></li>
+      </ul>
+    </section>
+
+    <section class="wrap" id="android">
+      <div class="head">
+        <h2>The whole thing, on your phone</h2>
+        <p class="lead">The Android build shares its core with the Windows build, so both mix, keep time and sound the same. Your settings follow you between them.</p>
+      </div>
+      <div class="phones">
+        <figure>
+          <div class="phone"><div class="screen"><img src="/media/phone-home.webp" width="720" height="1600" loading="lazy" alt="Home on Android, with Quick access, Tonearm DJ and recently played songs"></div></div>
+          <figcaption><h3>Home</h3><p>Pin what you play most to Quick access.</p></figcaption>
+        </figure>
+        <figure>
+          <div class="phone"><div class="screen"><img src="/media/phone-artist.webp" width="720" height="1600" loading="lazy" alt="Tame Impala’s artist page on Android"></div></div>
+          <figcaption><h3>Artists</h3><p>Top songs, releases and radio on one page.</p></figcaption>
+        </figure>
+        <figure>
+          <div class="phone"><div class="screen"><img src="/media/phone-queue.webp" width="720" height="1600" loading="lazy" alt="The queue on Android, with the song playing and Autoplay’s picks"></div></div>
+          <figcaption><h3>Queue</h3><p>Your songs first, then Autoplay’s picks.</p></figcaption>
+        </figure>
+        <figure class="clip" data-clip="hear" data-one-size>
+          <div class="phone"><div class="screen"><img src="/media/hear.webp" width="518" height="1152" loading="lazy" alt="Tonearm on Android listening for a song playing nearby"></div></div>
+          <figcaption><h3>What’s this song?</h3><p>Hold up your phone and Tonearm names it.</p></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap">
+      <div class="head">
+        <h2>Start here, carry on there</h2>
+        <p class="lead">Your music follows you from the desk to the car and the living room.</p>
+      </div>
+      <ul class="places">
+        <li><svg class="icon" aria-hidden="true"><use href="#devices"/></svg><h3>Tonearm Connect</h3><p>Control your computer from your phone, or move the song from one to the other.</p></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#screencast"/></svg><h3>TVs and speakers</h3><p>Cast to Chromecast, Google TV and Nest speakers with mixes and crossfades intact.</p></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#car"/></svg><h3>Android Auto</h3><p>Home, Explore, Library and Downloads on your car’s screen.</p></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#watch"/></svg><h3>Galaxy Watch</h3><p>Play, pause and skip from your wrist.</p></li>
+      </ul>
+    </section>
+
+    <section class="wrap more">
+      <div>
+        <h2>And the details</h2>
+        <p class="lead">Written in Rust. The interface uses no web view and no browser engine: the Windows build draws its own, and the Android build uses Jetpack Compose.</p>
+      </div>
+      <dl>
+        <div><dt>Offline</dt><dd>Download songs, albums and playlists. Plays count towards Last.fm once you’re back online.</dd></div>
+        <div><dt>Music videos</dt><dd>Switch between the song and its video from the cover, up to 1080p in full screen.</dd></div>
+        <div><dt>Spotify</dt><dd>Connect it to play your Spotify playlists, watch Canvas clips and read full song credits.</dd></div>
+        <div><dt>Friends</dt><dd>See what your friends are playing, and join their Party.</dd></div>
+        <div><dt>Last.fm and Discord</dt><dd>Scrobble what you play and show it on your Discord profile.</dd></div>
+        <div><dt>Stealth mode</dt><dd>Hide what you’re playing from friends, Discord and Last.fm with one switch.</dd></div>
+        <div><dt>AI assistants</dt><dd>Let Claude and others that support MCP play songs, build playlists and make mixes. Off until you turn it on.</dd></div>
+        <div><dt>Made for Windows</dt><dd>Media keys, taskbar controls, and it keeps playing from the tray.</dd></div>
+        <div><dt>Updates</dt><dd>Both apps update themselves, and check each download against its published <span style="white-space:nowrap">SHA-256</span>.</dd></div>
+      </dl>
+    </section>
+
+    <section class="wrap download" id="download">
+      <div class="head">
+        <h2>Get Tonearm</h2>
+        <p class="lead">You’ll need a free Tonearm account and your YouTube Music sign-in. Setup walks you through both.</p>
+      </div>
+      <div class="pair">
+        <div class="card">
+          <svg class="icon" aria-hidden="true"><use href="#windows"/></svg>
+          <h3>Windows</h3>
+          <p>Installs just for you, with no admin rights needed. The installer isn’t code signed, so SmartScreen may warn you the first time: choose More info, then Run anyway.</p>
+          <a class="btn main" data-get="windows" href="https://github.com/Eli-Zac/Tonearm/releases/latest">Download the installer</a>
+          <p class="fine" data-size="windows"></p>
         </div>
-      </section>
-
-      <section class="page" id="fast">
-        <div class="inner">
-          <h2>Fast, which is a bit awkward for everyone else</h2>
-          <p class="sub">Most desktop music apps carry a whole web browser around so they can show you a list of songs. Tonearm skips the browser and draws the list itself. Less to load, less to keep in memory, and nothing to wait for while a page decides what it wants to be.</p>
-
-          <div class="three">
-            <div class="card rv"><div class="ic"><i class="i">&#xe3d0;</i></div><h3>No browser engine</h3><p>No Chromium, no Electron, no hidden tab running your playlists. The window you see is the app, all of it.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe2a8;</i></div><h3>Built in Rust</h3><p>It has no garbage collector to nap in the middle of your chorus, and the compiler would not let us leak much memory even if we tried.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe6a2;</i></div><h3>Starts like a light switch</h3><p>You click it, it is there. There is no loading logo, because there was no time to make one.</p></div>
-          </div>
-
-          <div class="potato rv">
-            <h3>Will it run on my&hellip;</h3>
-            <div class="chips" id="chips" role="tablist" aria-label="Devices">
-              <button class="chip on" data-k="potato">&#x1F954; Potato</button>
-              <button class="chip" data-k="laptop">Ancient laptop</button>
-              <button class="chip" data-k="phone">Cheap Android phone</button>
-              <button class="chip" data-k="fridge">Smart fridge</button>
-              <button class="chip" data-k="toaster">Toaster</button>
-            </div>
-            <p class="verdict" id="verdict" aria-live="polite"></p>
-            <p class="fine">Tonearm needs Windows or Android 8 or later. The rest of this panel is a joke, and we take no responsibility for anything you plug a vegetable into.</p>
-          </div>
+        <div class="card">
+          <svg class="icon" aria-hidden="true"><use href="#android-logo"/></svg>
+          <h3>Android</h3>
+          <p>For Android 8 and later. Your browser will ask for permission to install the app the first time. After that, Tonearm updates itself.</p>
+          <a class="btn main" data-get="android" href="https://github.com/Eli-Zac/Tonearm/releases/latest">Download the APK</a>
+          <p class="fine" data-size="android"></p>
         </div>
-      </section>
-
-      <section class="page" id="why">
-        <div class="inner">
-          <h2>Same songs. Fewer things in the way.</h2>
-          <p class="sub">Tonearm plays YouTube Music: the same catalogue, the same library, the same recommendations. It just drops the browser tab and adds the things people keep asking a music app for.</p>
-
-          <div class="vs rv">
-            <div class="vs-head"><span></span><b class="us">Tonearm</b><b>YouTube Music on the web</b></div>
-            <div class="vs-row"><span class="what">Where it lives</span><span class="us">Its own native window, with no browser underneath</span><span>A browser tab, or a wrapper around one</span></div>
-            <div class="vs-row"><span class="what">Offline</span><span class="us">Keep songs on your computer and play them with no connection</span><span>Not on the web player</span></div>
-            <div class="vs-row"><span class="what">Lyrics</span><span class="us">Timed by the syllable, with duet sides and blurred-out lines</span><span>Line by line</span></div>
-            <div class="vs-row"><span class="what">Your other accounts</span><span class="us">Last.fm scrobbling and a Discord status, built in</span><span>Not built in</span></div>
-            <div class="vs-row"><span class="what">On the desktop</span><span class="us">Closes to the tray and keeps playing, plus Windows media keys and taskbar controls</span><span>Closing the tab ends the music</span></div>
-          </div>
-
-          <p class="why-note">Fair warning: Tonearm is young, unofficial and needs your YouTube Music sign-in to see your library. We would rather you know that now than find out later.</p>
-          <div class="buttons"><a class="btn primary" href="#download"><i class="i">&#xe028;</i>Try it, it is free</a></div>
-        </div>
-      </section>
-
-      <section class="page" id="features">
-        <div class="inner">
-          <h2>What it does besides being fast</h2>
-          <p class="sub">All the things you would hope a music app does, and a few you probably would not. Screenshots are from the Windows app, taken while it was quietly sipping memory.</p>
-
-          <div class="rows">
-            <article class="row rv">
-              <figure><img src="shots/now-playing.webp" alt="Now playing, full size: the album cover on the left, synced lyrics on the right with the current line in white" loading="lazy"></figure>
-              <div class="text">
-                <div class="ic"><i class="i">&#xe75c;</i></div>
-                <h3>Synced lyrics, big and in time</h3>
-                <p>Now playing shows the cover beside lyrics that follow the song. The current line is bright, the lines around it fade and blur out, and the whole page takes its colours from the cover.</p>
-                <ul>
-                  <li>Timed by the syllable where the source allows</li>
-                  <li>Duet sides, and a dots line for instrumental breaks</li>
-                  <li>Translation, if you turn it on in Customization</li>
-                  <li>Animated covers and Spotify Canvas clips</li>
-                </ul>
-              </div>
-            </article>
-
-            <article class="row flip rv">
-              <figure><img src="shots/home.webp" alt="Home with rows of new releases and recently played songs, and the Now playing panel beside it" loading="lazy"></figure>
-              <div class="text">
-                <div class="ic"><i class="i fill">&#xe2c2;</i></div>
-                <h3>Home, with Now playing beside it</h3>
-                <p>Home, Explore and your library sit in the side menu. Open the Now playing panel and the cover and the next lyrics stay at the side while you browse.</p>
-                <ul>
-                  <li>Mood chips, new releases, mixes and charts</li>
-                  <li>Jump back in and Recently played, picked up from what you play</li>
-                  <li>Your library, liked songs and playlists once you sign in</li>
-                  <li>Pins in the side menu for the albums and artists you keep going back to</li>
-                </ul>
-              </div>
-            </article>
-
-            <article class="row rv">
-              <figure><img src="shots/search.webp" alt="Search suggestions listing queries, an artist and songs as you type" loading="lazy"></figure>
-              <div class="text">
-                <div class="ic"><i class="i">&#xe30c;</i></div>
-                <h3>Search as you type</h3>
-                <p>Suggestions show up as you type, with queries, artists, albums and songs together, so you can get to a song without finishing the word.</p>
-                <ul>
-                  <li>Move through the list with the arrow keys, Enter to search</li>
-                  <li>Songs, videos, albums and artists in the suggestions</li>
-                </ul>
-              </div>
-            </article>
-
-            <article class="row flip rv">
-              <figure><img src="shots/artist.webp" alt="An artist page with a large banner, play and shuffle buttons, and a numbered list of popular songs" loading="lazy"></figure>
-              <div class="text">
-                <div class="ic"><i class="i">&#xe4c2;</i></div>
-                <h3>Artist, album and playlist pages</h3>
-                <p>A big banner, a play button in the accent colour, and the popular songs numbered underneath. Albums and playlists get the same treatment.</p>
-                <ul>
-                  <li>Play, shuffle and the more menu, on every page</li>
-                  <li>Play next and Add to queue from any song's menu</li>
-                  <li>A queue you can drag to reorder, with radio, smart shuffle and autoplay</li>
-                </ul>
-              </div>
-            </article>
-
-            <article class="row rv">
-              <figure><img src="shots/playback.webp" alt="The Playback settings page with Crossfade, Crossfade when you change songs, and Volume levelling, each with a drop-down" loading="lazy"></figure>
-              <div class="text">
-                <div class="ic"><i class="i">&#xe422;</i></div>
-                <h3>Crossfade, levelling and mixes</h3>
-                <p>As a song ends, the next one fades in while it fades out. Volume levelling plays every song at about the same loudness, using YouTube's own measure of each one.</p>
-                <ul>
-                  <li>Beat-matched transitions you can edit per playlist</li>
-                  <li>A sleep timer next to the volume</li>
-                  <li>Skipping a song still switches at once</li>
-                </ul>
-              </div>
-            </article>
-
-            <article class="row flip rv">
-              <figure><img src="shots/accounts.webp" alt="The Accounts page listing Tonearm, YouTube Music, Spotify, Last.fm and Discord" loading="lazy"></figure>
-              <div class="text">
-                <div class="ic"><i class="i fill">&#xe1e0;</i></div>
-                <h3>One account, every device</h3>
-                <p>A Tonearm account keeps your settings and pins together, so the phone looks like the computer. Sign in with an emailed code, or scan a QR code from the other device.</p>
-                <ul>
-                  <li>YouTube Music for your library and recommendations</li>
-                  <li>Spotify, for its Canvas clips</li>
-                  <li>Last.fm scrobbling and Discord Rich Presence</li>
-                </ul>
-              </div>
-            </article>
-          </div>
-
-          <h3 class="more">And the rest of the drawer</h3>
-          <div class="features">
-            <div class="card rv"><div class="ic"><i class="i">&#xeb5a;</i></div><h3>Cast to your TV and speakers</h3><p>Chromecasts, Google TVs, Nest speakers and groups. Mixes and crossfades carry over, and a TV shows Tonearm's own screen with the song and lyrics.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe028;</i></div><h3>Offline and resume</h3><p>Keep songs on your device, and pick up where you left off: the queue, the song and the position. Songs you play again start at once.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe44a;</i></div><h3>In the car and on your wrist</h3><p>The phone app has Android Auto with Home, Explore, Library and Downloads, and controls on a Galaxy Watch.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe64c;</i></div><h3>Made for Windows</h3><p>Media keys, the media flyout, play controls under the taskbar preview, and closing to the tray while it keeps playing.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe6a2;</i></div><h3>Updates itself</h3><p>Both apps check the releases page and install the new version for you, after checking it against GitHub's own SHA-256.</p></div>
-            <div class="card rv"><div class="ic"><i class="i">&#xe270;</i></div><h3>Settings that stay out of the way</h3><p>Connections, Playback, Customization, and Storage and history, each a short page of plain options.</p></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="page" id="motion">
-        <div class="inner">
-          <h2>See it move</h2>
-          <p class="sub">Four small demos, drawn with HTML, CSS and a little script, in the same look as the app. The lyrics are made up for the occasion.</p>
-          <div class="demos">
-
-            <article class="demo wide rv" id="demo-lyrics">
-              <div class="win tall">
-                <div class="isl np">
-                  <div class="glow"></div>
-                  <div class="np-left"><img class="np-cover" src="shots/cover-a.webp" alt=""><b>Guide song</b><span>Made-up Artist</span></div>
-                  <div class="lyr-list" id="lyr-list" aria-hidden="true"></div>
-                </div>
-                <div class="pbar">
-                  <div class="b-meta"><img src="shots/cover-a.webp" alt=""><div><b>Guide song</b><span>Made-up Artist</span></div></div>
-                  <div class="b-mid">
-                    <div class="ctl"><i class="i">&#xe422;</i><i class="i fill">&#xe5a4;</i><span class="play"><i class="i fill">&#xe39e;</i></span><i class="i fill">&#xe5a6;</i><i class="i">&#xe3f6;</i></div>
-                    <div class="prog"><em>0:32</em><div class="track"><div class="fill"></div></div><em>3:48</em></div>
-                  </div>
-                  <div class="b-right"><i class="i">&#xeb5a;</i><i class="i">&#xe330;</i><i class="i on">&#xe75c;</i><i class="i">&#xe6ac;</i><i class="i">&#xe44a;</i></div>
-                </div>
-              </div>
-              <h3>Lyrics, timed by the syllable</h3>
-              <p>The line being sung lights up as the singer reaches each syllable. Lines further away fade and blur out, and the page takes its colours from the cover.</p>
-            </article>
-
-            <article class="demo rv" id="demo-fade">
-              <div class="win">
-                <div class="isl rows">
-                  <div class="song"><img src="shots/cover-a.webp" alt=""><div class="t"><b>Guide song</b><span>Made-up Artist</span></div><div class="vol"><div class="bars" id="bars-a"></div><b id="pct-a">100%</b></div></div>
-                  <div class="song"><img src="shots/cover-b.webp" alt=""><div class="t"><b>Next song</b><span>Another Artist</span></div><div class="vol"><div class="bars" id="bars-b"></div><b id="pct-b">0%</b></div></div>
-                </div>
-                <div class="pbar slim"><div class="timeline"><span class="zone"><em>crossfade</em></span><i id="fade-head"></i></div></div>
-              </div>
-              <h3>Crossfade, with the seams hidden</h3>
-              <p>As one song ends, the next fades in while it fades out. Skip a song and it still switches at once.</p>
-            </article>
-
-            <article class="demo rv" id="demo-cast">
-              <div class="win">
-                <div class="isl castwrap">
-                  <div class="pop">
-                    <div class="pop-h">Cast to</div>
-                    <div class="dev d1"><i class="i">&#xe44a;</i><b>Kitchen speaker</b></div>
-                    <div class="dev d2"><i class="i">&#xeb5a;</i><b>Living room TV</b><em>Casting</em></div>
-                    <div class="dev d3"><i class="i">&#xe44a;</i><b>Bedroom Nest</b></div>
-                  </div>
-                </div>
-                <div class="pbar slim"><div class="b-meta"><img src="shots/cover-a.webp" alt=""><div><b>Guide song</b><span class="cs">Made-up Artist</span></div></div><div class="b-right"><i class="i cbtn">&#xeb5a;</i><i class="i">&#xe330;</i><i class="i">&#xe44a;</i></div></div>
-              </div>
-              <h3>Cast to the living room</h3>
-              <p>Chromecasts, Google TVs and Nest speakers get Tonearm's own output as a live stream, so mixes and crossfades come along.</p>
-            </article>
-
-            <article class="demo rv" id="demo-offline">
-              <div class="win">
-                <div class="isl dl">
-                  <div class="dl-h"><b>Downloads</b><span class="net"><span class="net-on">Online</span><span class="net-off">No connection</span></span></div>
-                  <div class="dl-row"><img src="shots/cover-a.webp" alt=""><div class="t"><b class="pink">Guide song</b><span>Made-up Artist</span></div><div class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div>
-                  <div class="dl-row"><img src="shots/cover-b.webp" alt=""><div class="t"><b>Next song</b><span>Another Artist</span></div><div class="ring r1"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" class="tr"/><circle cx="22" cy="22" r="18" class="pr"/></svg><span class="tick"></span></div></div>
-                  <div class="dl-row"><img src="shots/cover-c.webp" alt=""><div class="t"><b>Third song</b><span>Another Artist</span></div><div class="ring r2"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" class="tr"/><circle cx="22" cy="22" r="18" class="pr"/></svg><span class="tick"></span></div></div>
-                </div>
-              </div>
-              <h3>Offline, still playing</h3>
-              <p>Keep songs on the device. When the signal goes, the song carries on and the queue picks up where you left it.</p>
-            </article>
-
-          </div>
-        </div>
-      </section>
-
-      <section class="page" id="android">
-        <div class="inner">
-          <h2>It is on your phone too</h2>
-          <p class="sub">The same Rust engine runs inside the phone app, so Android gets the same speed, the same crossfade, and the same lyrics that light up one syllable at a time. Karaoke night just got worse for your friends.</p>
-          <div class="phones">
-            <figure class="phone big rv">
-              <video src="shots/android-lyrics.mp4" poster="shots/android-lyrics-poster.webp" muted loop playsinline preload="metadata" autoplay aria-label="Lyrics on the phone app, moving along with the song"></video>
-              <figcaption>Lyrics, in motion</figcaption>
-            </figure>
-            <figure class="phone rv"><img src="shots/android-home.webp" alt="The phone app's Home with mood chips and rows of mixes" loading="lazy"><figcaption>Home</figcaption></figure>
-            <figure class="phone rv"><img src="shots/android-search.webp" alt="Search results on the phone, with songs and an artist" loading="lazy"><figcaption>Search</figcaption></figure>
-            <figure class="phone rv"><img src="shots/android-artist.webp" alt="An artist page on the phone with a full-bleed photo and a play button" loading="lazy"><figcaption>Artist pages</figcaption></figure>
-            <figure class="phone rv"><img src="shots/android-now-playing.webp" alt="Now playing on the phone with a big cover and the line being sung" loading="lazy"><figcaption>Now playing</figcaption></figure>
-          </div>
-          <ul class="ticks">
-            <li>Android Auto, so the car gets Home, Explore, Library and Downloads</li>
-            <li>Controls on a Galaxy Watch, for when your phone is somehow too far away</li>
-            <li>Offline downloads, so a tunnel is a mere suggestion</li>
-            <li>It updates itself from Settings, no store involved</li>
-          </ul>
-        </div>
-      </section>
-
-      <section class="page" id="download">
-        <div class="inner">
-          <h2>Get it</h2>
-          <p class="sub">Free and open source. Both apps update themselves after the first install, so you can forget about them, which is how software should be.</p>
-          <div class="downloads">
-            <div class="card">
-              <div class="ic"><i class="i fill">&#xe560;</i></div>
-              <h3>Windows</h3>
-              <p>Installs just for you and needs no admin rights. The installer isn't code signed, so SmartScreen may warn the first time: pick More info, then Run anyway.</p>
-              <a class="btn primary" id="dl-windows" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><i class="i">&#xe028;</i>Get the installer</a>
-            </div>
-            <div class="card">
-              <div class="ic"><i class="i fill">&#xe1e0;</i></div>
-              <h3>Android</h3>
-              <p>Android 8 or later. Your browser or file manager will ask to allow installing from it, the first time only.</p>
-              <a class="btn primary" id="dl-android" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><i class="i">&#xe028;</i>Get the APK</a>
-            </div>
-          </div>
-          <p class="note">Signing in to YouTube Music works through your browser's session. The <a href="https://github.com/Eli-Zac/Tonearm#sign-in">README</a> has the steps.</p>
-          <div class="notice">Tonearm is an unofficial, independent project. It is not affiliated with, endorsed by or sponsored by Google, YouTube or Spotify. YouTube Music is a trademark of Google LLC, and Spotify is a trademark of Spotify AB. Using Tonearm may go against YouTube's Terms of Service, and you use it at your own risk.</div>
-        </div>
-      </section>
-
+      </div>
+    </section>
   </main>
 
   <footer class="foot">
-    <div class="inner">
-      <a class="brand" href="#top"><img src="logo.svg" alt="">Tonearm</a>
-      <a class="l" href="https://github.com/Eli-Zac/Tonearm"><i class="i">&#xe092;</i>Source on GitHub</a>
-      <a class="l" href="https://github.com/Eli-Zac/Tonearm/releases"><i class="i">&#xe1a0;</i>All releases</a>
-      <a class="l" href="https://github.com/Eli-Zac/Tonearm/issues"><i class="i">&#xe2a8;</i>Report a problem</a>
+    <div class="wrap">
+      <div class="row">
+        <a class="brand" href="/"><img src="/logo.svg" width="28" height="28" alt="">Tonearm</a>
+        <ul>
+          <li><a href="https://github.com/Eli-Zac/Tonearm">Source code</a></li>
+          <li><a href="https://github.com/Eli-Zac/Tonearm/releases">Release notes</a></li>
+          <li><a href="https://github.com/Eli-Zac/Tonearm/issues">Report a problem</a></li>
+          <li><a href="https://github.com/Eli-Zac/Tonearm/blob/main/LICENSE">GPLv3 licence</a></li>
+        </ul>
+      </div>
+      <p>Tonearm is an unofficial, independent project. It is not affiliated with, endorsed by or sponsored by Google, YouTube or Spotify. YouTube Music is a trademark of Google LLC, and Spotify is a trademark of Spotify AB. Using Tonearm may go against YouTube’s Terms of Service, and you use it at your own risk. Artwork and lyrics shown belong to their owners.</p>
     </div>
   </footer>
 
   <script>
-    // Link each button straight to the latest release's file, and show its
-    // version. The buttons keep pointing at the releases page if GitHub
-    // can't be reached.
-    fetch("https://api.github.com/repos/Eli-Zac/Tonearm/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
-      .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
-      .then(function (release) {
-        var find = function (test) {
-          var file = (release.assets || []).find(function (a) { return test(a.name.toLowerCase()); });
-          return file ? file.browser_download_url : null;
-        };
-        var exe = find(function (n) { return /^tonearm-.*-setup\.exe$/.test(n); });
-        var apk = find(function (n) { return /^tonearm-.*\.apk$/.test(n); });
-        var set = function (ids, url) {
-          if (url) ids.forEach(function (id) { document.getElementById(id).href = url; });
-        };
-        set(["get-windows", "dl-windows"], exe);
-        set(["get-android", "dl-android"], apk);
-        var v = release.tag_name.replace(/^v/, "");
-        document.getElementById("version").textContent =
-          "Latest: " + v + (apk ? "" : " (Android file not published yet)");
-      })
-      .catch(function () {});
+    const $$ = (q, from = document) => [...from.querySelectorAll(q)];
 
-    // Light up the side menu entry for the section in view, like the app's
-    // selected page.
-    (function () {
-      var links = {};
-      document.querySelectorAll("#nav a[href^='#']").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
-      if (!("IntersectionObserver" in window)) return;
-      var io = new IntersectionObserver(function (entries) {
-        entries.forEach(function (e) {
-          if (!e.isIntersecting) return;
-          Object.keys(links).forEach(function (k) { links[k].classList.toggle("on", k === e.target.id); });
+    const top_ = document.getElementById("top");
+    const edge = () => top_.classList.toggle("on", scrollY > 8);
+    addEventListener("scroll", edge, { passive: true });
+    edge();
+
+    // Recordings load as they come near and play only while on screen. With
+    // reduced motion or data saving on, they wait for their Play button.
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches || !!navigator.connection?.saveData;
+    const clips = new Map();
+    for (const figure of $$(".clip")) {
+      const screen = figure.querySelector(".screen");
+      const caption = figure.querySelector("figcaption");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "motion";
+      button.innerHTML = '<span class="pause"><svg class="icon" aria-hidden="true"><use href="#pause"/></svg>Pause</span><span class="play"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>Play</span>';
+      caption.append(button);
+      const clip = { figure, screen, button, wanted: !still, seen: false, video: null };
+      button.classList.toggle("off", still);
+      button.onclick = () => { clip.wanted = !clip.wanted; run(clip); };
+      clips.set(figure, clip);
+    }
+    function load(clip) {
+      if (clip.video) return;
+      const video = document.createElement("video");
+      video.muted = video.loop = video.playsInline = true;
+      video.setAttribute("muted", "");
+      video.setAttribute("playsinline", "");
+      video.setAttribute("aria-hidden", "true");
+      video.tabIndex = -1;
+      video.preload = "auto";
+      const small = !("oneSize" in clip.figure.dataset) && clip.screen.clientWidth * devicePixelRatio <= 1100;
+      const name = `/media/${clip.figure.dataset.clip}${small ? "-s" : ""}`;
+      for (const [file, type] of [["webm", 'video/webm; codecs="av01.0.09M.10"'], ["mp4", "video/mp4"]]) {
+        const source = document.createElement("source");
+        source.src = `${name}.${file}`;
+        source.type = type;
+        video.append(source);
+      }
+      video.addEventListener("playing", () => video.classList.add("ready"), { once: true });
+      clip.video = video;
+      clip.screen.append(video);
+    }
+    function run(clip) {
+      clip.button.classList.toggle("off", !clip.wanted);
+      if (clip.wanted && clip.seen) {
+        load(clip);
+        // Refused in a battery saver: show the button as Play, so it can be asked for.
+        clip.video.play().catch((e) => {
+          if (e.name === "NotAllowedError") { clip.wanted = false; clip.button.classList.add("off"); }
         });
-      }, { rootMargin: "-40% 0px -55% 0px" });
-      Object.keys(links).forEach(function (k) { var el = document.getElementById(k); if (el) io.observe(el); });
-    })();
+      } else clip.video?.pause();
+    }
+    const near = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting && clips.get(e.target).wanted) { load(clips.get(e.target)); near.unobserve(e.target); }
+    }, { rootMargin: "500px 0px" });
+    const seen = new IntersectionObserver((entries) => {
+      for (const e of entries) { const clip = clips.get(e.target); clip.seen = e.isIntersecting; run(clip); }
+    }, { threshold: 0.2 });
+    for (const figure of clips.keys()) { near.observe(figure); seen.observe(figure); }
 
-    // The "will it run on my" joke.
-    (function () {
-      var says = {
-        potato: "Not yet. We are in talks with the potato's lawyers, and the roadmap lists it under \u201cnever\u201d. It would be very fast, though.",
-        laptop: "Very likely. With no browser engine to haul around, there is much less for an old machine to be unhappy about.",
-        phone: "If it runs Android 8 or later, yes. The same Rust that makes the desktop quick is in there, minding the battery.",
-        fridge: "Only if it runs Android 8 or later, in which case technically yes. Please do not. The milk will judge your taste.",
-        toaster: "It will play the song while it burns your toast. Tonearm cannot help with the toast."
+    const tabs = $$('[role="tab"]');
+    function pick(tab, focus) {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute("aria-selected", on);
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+      }
+      if (focus) tab.focus();
+    }
+    tabs.forEach((tab, i) => {
+      tab.onclick = () => pick(tab);
+      tab.onkeydown = (e) => {
+        const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        pick(tabs[(to + tabs.length) % tabs.length], true);
       };
-      var out = document.getElementById("verdict");
-      var chips = document.querySelectorAll("#chips .chip");
-      function show(k) {
-        chips.forEach(function (c) { c.classList.toggle("on", c.getAttribute("data-k") === k); });
-        out.textContent = says[k];
-        out.classList.remove("swap"); void out.offsetWidth; out.classList.add("swap");
-      }
-      chips.forEach(function (c) { c.addEventListener("click", function () { show(c.getAttribute("data-k")); }); });
-      out.textContent = says.potato;
-    })();
+    });
+    pick(tabs[0]);
 
-    // Ease things in as they scroll into view, and only play the phone video while it is on screen.
-    (function () {
-      var els = document.querySelectorAll(".rv");
-      if (!("IntersectionObserver" in window)) { els.forEach(function (e) { e.classList.add("in"); }); return; }
-      var io = new IntersectionObserver(function (entries) {
-        entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
-      }, { rootMargin: "0px 0px -8% 0px" });
-      els.forEach(function (e) { io.observe(e); });
-      var v = document.querySelector(".phone video");
-      if (v) {
-        new IntersectionObserver(function (entries) {
-          entries.forEach(function (e) { if (e.isIntersecting) { var p = v.play(); if (p && p.catch) p.catch(function () {}); } else { v.pause(); } });
-        }, { threshold: 0.3 }).observe(v);
-      }
-    })();
+    // On a phone the Android download comes first.
+    if (/Android/i.test(navigator.userAgent)) {
+      const [windows, android] = $$(".hero [data-get]");
+      windows.classList.remove("main");
+      android.classList.add("main");
+      windows.before(android);
+    }
 
-    // Coded demos. They only run while on screen, and stay still if motion is turned down.
-    (function () {
-      var still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-      // Lyrics: each line is split into syllables with |, and lit one at a time.
-      var lines = ["Ev|ery beat is drawn by hand", "No brow|ser hid|ing un|der|neath", "Just the song and the screen", "Words that land right on time", "Sing it loud, we will not tell"];
-      var list = document.getElementById("lyr-list");
-      var els = lines.map(function (l) {
-        var d = document.createElement("div"); d.className = "ly";
-        l.split("|").forEach(function (t) { var sp = document.createElement("span"); sp.className = "sy"; sp.textContent = t; d.appendChild(sp); });
-        list.appendChild(d); return d;
-      });
-      var cur = 0, step = 0, lyrTimer = null;
-      function paintLyrics() {
-        els.forEach(function (e, i) {
-          var dist = Math.abs(i - cur);
-          e.className = "ly" + (dist === 0 ? " on" : dist === 1 ? " near" : " far");
-          if (dist !== 0) Array.prototype.forEach.call(e.children, function (c) { c.classList.toggle("done", i < cur); });
-        });
-        var a = els[cur]; list.style.transform = "translateY(" + (-(a.offsetTop + a.offsetHeight / 2)) + "px)";
-      }
-      function tickLyrics() {
-        var kids = els[cur].children;
-        if (step < kids.length) { kids[step].classList.add("done"); step++; }
-        else { cur = (cur + 1) % els.length; step = 0; Array.prototype.forEach.call(els[cur].children, function (c) { c.classList.remove("done"); }); paintLyrics(); }
-      }
-      paintLyrics();
-      if (still) { Array.prototype.forEach.call(els[0].children, function (c, i) { if (i < 2) c.classList.add("done"); }); }
-
-      // Crossfade: two rows of bars whose height follows each song's volume.
-      function makeBars(id, n) { var box = document.getElementById(id), out = []; for (var i = 0; i < n; i++) { var b = document.createElement("i"); box.appendChild(b); out.push(b); } return out; }
-      var A = makeBars("bars-a", 12), B = makeBars("bars-b", 12);
-      var pa = document.getElementById("pct-a"), pb = document.getElementById("pct-b"), head = document.getElementById("fade-head");
-      var raf = 0, t0 = 0, fadeLive = false, LEN = 8000;
-      function frame(now) {
-        if (!fadeLive) return;
-        if (!t0) t0 = now;
-        var p = ((now - t0) % LEN) / LEN, va, vb;
-        if (p < .375) { va = 1; vb = 0; } else if (p > .625) { va = 0; vb = 1; } else { var f = (p - .375) / .25; va = 1 - f; vb = f; }
-        head.style.left = "calc(" + (p * 100) + "% - 1.5px)";
-        pa.textContent = Math.round(va * 100) + "%"; pb.textContent = Math.round(vb * 100) + "%";
-        for (var i = 0; i < A.length; i++) {
-          var w = .45 + .55 * Math.abs(Math.sin(now / 260 + i * .9) * Math.cos(now / 410 + i * .37));
-          A[i].style.height = Math.max(3, va * w * 100) + "%"; B[i].style.height = Math.max(3, vb * w * 100) + "%";
+    // Point each button at the latest release's file. They keep pointing at
+    // the releases page if GitHub can't be reached.
+    fetch("https://api.github.com/repos/Eli-Zac/Tonearm/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((release) => {
+        for (const [name, wanted] of [["windows", /^tonearm-.*-setup\.exe$/i], ["android", /^tonearm-.*\.apk$/i]]) {
+          const file = release.assets.find((a) => wanted.test(a.name));
+          if (!file) continue;
+          for (const a of $$(`[data-get="${name}"]`)) a.href = file.browser_download_url;
+          for (const s of $$(`[data-size="${name}"]`)) s.textContent = `Version ${release.tag_name.replace(/^v/, "")} • ${Math.round(file.size / 1e6)} MB`;
         }
-        raf = requestAnimationFrame(frame);
-      }
-      if (still) { for (var k = 0; k < A.length; k++) { A[k].style.height = "40%"; B[k].style.height = "40%"; } head.style.left = "50%"; pa.textContent = "50%"; pb.textContent = "50%"; }
-
-      // Start and stop with visibility.
-      var demos = document.querySelectorAll(".demo");
-      var io2 = new IntersectionObserver(function (entries) {
-        entries.forEach(function (e) {
-          var on = e.isIntersecting; e.target.classList.toggle("live", on);
-          if (e.target.id === "demo-lyrics" && !still) { clearInterval(lyrTimer); if (on) lyrTimer = setInterval(tickLyrics, 420); }
-          if (e.target.id === "demo-fade" && !still) { fadeLive = on; cancelAnimationFrame(raf); if (on) { t0 = 0; raf = requestAnimationFrame(frame); } }
-        });
-      }, { threshold: 0.35 });
-      demos.forEach(function (d) { io2.observe(d); });
-    })();
+        for (const v of $$("[data-version]")) v.textContent = ` • Version ${release.tag_name.replace(/^v/, "")}`;
+      })
+      .catch(() => {});
   </script>
 </body>
 </html>

@@ -1,0 +1,77 @@
+name: Label the build
+
+# An issue form's app answer (Where does it happen?, or Which app is it for?
+# on the change form) becomes the `android` or
+# `windows` label, since people without triage access cannot add labels.
+# Not sure, or no answer, leaves neither. The project board's Build field
+# then follows the labels: both is Both, one is that build, none is left.
+
+on:
+  issues:
+    types: [opened, edited, labeled, unlabeled]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    if: github.event.action == 'opened' || github.event.action == 'edited'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add the label for the answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          # Read through the environment, never put into the script itself.
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          answer=$(printf '%s\n' "$BODY" | awk '/^### (Where does it happen|Which app is it for)\?/ {found = 1; next} found && NF {print; exit}')
+          case "$answer" in
+            "Android build") add=android; remove=windows ;;
+            "Windows build") add=windows; remove=android ;;
+            *) add=""; remove="" ;;
+          esac
+          if [ -n "$add" ]; then
+            gh issue edit "$NUMBER" --add-label "$add" --remove-label "$remove"
+          fi
+
+  board:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set the board's Build field from the labels
+        env:
+          # A token with the project scope: the default one cannot edit a
+          # user's project. Without it this job does nothing.
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          PROJECT_ID: PVT_kwHOBf-W4c4BwScg
+          BUILD_FIELD: PVTSSF_lAHOBf-W4c4BwScgzhuPbY8
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "PROJECT_TOKEN is not set: leaving the Build field alone."
+            exit 0
+          fi
+          # The label job adds its labels in the same moment on an open or
+          # an edit, and those come back as no event of their own.
+          sleep 20
+          labels=$(gh issue view "$NUMBER" --repo "$REPO" --json labels --jq '[.labels[].name] | join(" ")')
+          android=false; windows=false
+          case " $labels " in *" android "*) android=true ;; esac
+          case " $labels " in *" windows "*) windows=true ;; esac
+          if $android && $windows; then option=5e376647
+          elif $android; then option=881dc789
+          elif $windows; then option=6a508d03
+          else
+            echo "No build label: leaving the Build field alone."
+            exit 0
+          fi
+          # By the board's own ids: the project commands look the owner up,
+          # which needs more than the project scope.
+          issue=$(gh issue view "$NUMBER" --repo "$REPO" --json id --jq '.id')
+          item=$(gh api graphql -f project="$PROJECT_ID" -f content="$issue" \
+            -f query='mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } } }' \
+            --jq '.data.addProjectV2ItemById.item.id')
+          gh api graphql -f project="$PROJECT_ID" -f item="$item" -f field="$BUILD_FIELD" -f option="$option" \
+            -f query='mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }' >/dev/null

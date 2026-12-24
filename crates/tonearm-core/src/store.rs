@@ -1,8 +1,15 @@
 //! Keeps secrets on disk: the sign in cookie and the service keys. On
 //! Windows, DPAPI encrypts them so only your Windows account can read them.
 
+#[cfg(any(target_os = "macos", test))]
+mod seal;
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// A folder of the app's own, set once at start. An Android app's files
 /// live where Android says, which `dirs` can't know.
@@ -41,12 +48,158 @@ fn path(name: &str) -> Option<PathBuf> {
     Some(config_dir()?.join(format!("{name}.bin")))
 }
 
-pub fn load(name: &str) -> Option<String> {
-    let bytes = std::fs::read(path(name)?).ok()?;
-    String::from_utf8(unprotect(&bytes)?).ok()
+/// What is known of one saved value, so it is only read and decrypted once.
+struct Held {
+    /// None: nothing is saved under the name.
+    value: Option<String>,
+    /// The file doesn't have it yet.
+    waiting: bool,
 }
 
+static HELD: Mutex<BTreeMap<String, Held>> = Mutex::new(BTreeMap::new());
+/// Held while a file is read or written, so the newest value always lands
+/// last. Taken before [`HELD`], never while holding it.
+static DISK: Mutex<()> = Mutex::new(());
+static READ_FRESH: AtomicBool = AtomicBool::new(false);
+/// Values longer than this aren't kept in memory once on disk.
+const KEEP_UP_TO: usize = 64 * 1024;
+/// A read or write slower than this goes in the log.
+const SLOW: Duration = Duration::from_millis(100);
+
+fn held() -> MutexGuard<'static, BTreeMap<String, Held>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn disk() -> MutexGuard<'static, ()> {
+    DISK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads every value from disk each time, for a process beside the app: the
+/// app changes the files under it.
+pub fn always_read_fresh() {
+    READ_FRESH.store(true, Ordering::Relaxed);
+}
+
+pub fn load(name: &str) -> Option<String> {
+    let kept = || held().get(name).map(|h| h.value.clone());
+    if let Some(value) = kept() {
+        return value;
+    }
+    let _disk = disk();
+    // Read or saved by another thread meanwhile.
+    if let Some(value) = kept() {
+        return value;
+    }
+    let path = path(name)?;
+    let value = timed("reading", name, || match std::fs::read(path) {
+        Ok(bytes) => Some(unprotect(&bytes).and_then(|b| String::from_utf8(b).ok())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        // In use, say: it may be there next time.
+        Err(_) => None,
+    })?;
+    let small = value.as_ref().is_none_or(|v| v.len() <= KEEP_UP_TO);
+    if small && !READ_FRESH.load(Ordering::Relaxed) {
+        held().entry(name.into()).or_insert_with(|| Held { value: value.clone(), waiting: false });
+    }
+    value
+}
+
+/// An on/off setting, kept as "1" or "0"; `unset` until it is first saved.
+pub fn load_switch(name: &str, unset: bool) -> bool {
+    load(name).map_or(unset, |text| if unset { text.trim() != "0" } else { text.trim() == "1" })
+}
+
+pub fn save_switch(name: &str, on: bool) {
+    save_soon(name, if on { "1" } else { "0" });
+}
+
+/// Saves a value and waits until it is on disk. For what must not be lost,
+/// or whose failure is shown; [`save_soon`] is for everything else.
 pub fn save(name: &str, value: &str) -> Result<(), String> {
+    hold(name, Some(value));
+    let saved = write_held(name);
+    if saved.is_err() {
+        held().remove(name);
+    }
+    saved
+}
+
+/// Saves a value without waiting for the disk, which can take half a second
+/// on some computers. [`load`] gives the new value at once.
+pub fn save_soon(name: &str, value: &str) {
+    static WRITER: OnceLock<Option<Sender<String>>> = OnceLock::new();
+    hold(name, Some(value));
+    let writer = WRITER.get_or_init(|| {
+        let (send, names) = channel::<String>();
+        let write = move || names.iter().for_each(|name| write_logged(&name));
+        std::thread::Builder::new().name("store".into()).spawn(write).ok().map(|_| send)
+    });
+    if writer.as_ref().is_none_or(|w| w.send(name.into()).is_err()) {
+        write_logged(name);
+    }
+}
+
+/// Writes everything [`save_soon`] hasn't yet, before the app closes.
+pub fn finish_saves() {
+    let waiting: Vec<String> = held().iter().filter(|(_, h)| h.waiting).map(|(name, _)| name.clone()).collect();
+    waiting.iter().for_each(|name| write_logged(name));
+    // One the writer had already begun.
+    drop(disk());
+}
+
+pub fn clear(name: &str) {
+    hold(name, None);
+    write_logged(name);
+}
+
+fn hold(name: &str, value: Option<&str>) {
+    held().insert(name.into(), Held { value: value.map(String::from), waiting: true });
+}
+
+fn write_logged(name: &str) {
+    if let Err(e) = write_held(name) {
+        eprintln!("saving {name} failed: {e}");
+    }
+}
+
+/// Puts a held value on disk, or takes its file away, unless that is done.
+fn write_held(name: &str) -> Result<(), String> {
+    let _disk = disk();
+    let value = match held().get_mut(name) {
+        Some(h) if h.waiting => {
+            h.waiting = false;
+            h.value.clone()
+        }
+        _ => return Ok(()),
+    };
+    let done = timed("saving", name, || match &value {
+        Some(value) => write(name, value),
+        None => {
+            if let Some(path) = path(name) {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(())
+        }
+    });
+    let large = value.is_some_and(|v| v.len() > KEEP_UP_TO);
+    let mut held = held();
+    if (large && done.is_ok() || READ_FRESH.load(Ordering::Relaxed)) && held.get(name).is_some_and(|h| !h.waiting) {
+        held.remove(name);
+    }
+    done
+}
+
+fn timed<R>(doing: &str, name: &str, work: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let result = work();
+    let took = started.elapsed();
+    if took > SLOW {
+        eprintln!("slow disk: {doing} {name} took {} ms", took.as_millis());
+    }
+    result
+}
+
+fn write(name: &str, value: &str) -> Result<(), String> {
     let path = path(name).ok_or("No config folder")?;
     let folder = path.parent().ok_or("No config folder")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -55,7 +208,7 @@ pub fn save(name: &str, value: &str) -> Result<(), String> {
     // save at the same time never leaves half a file. The sign in cookie
     // is saved from worker threads as it is refreshed.
     static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let n = SAVES.fetch_add(1, Ordering::Relaxed);
     let partial = path.with_extension(format!("{}-{n}.part", std::process::id()));
     std::fs::write(&partial, bytes).map_err(|e| e.to_string())?;
     #[cfg(unix)]
@@ -67,12 +220,6 @@ pub fn save(name: &str, value: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&partial);
         e.to_string()
     })
-}
-
-pub fn clear(name: &str) {
-    if let Some(p) = path(name) {
-        let _ = std::fs::remove_file(p);
-    }
 }
 
 #[cfg(windows)]
@@ -116,11 +263,58 @@ fn unprotect(input: &[u8]) -> Option<Vec<u8>> {
     crypt(input, false)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn protect(input: &[u8]) -> Option<Vec<u8>> {
+    seal::seal(&seal::key()?, input)
+}
+#[cfg(target_os = "macos")]
+fn unprotect(input: &[u8]) -> Option<Vec<u8>> {
+    seal::open(&seal::key()?, input)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn protect(input: &[u8]) -> Option<Vec<u8>> {
     Some(input.to_vec())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn unprotect(input: &[u8]) -> Option<Vec<u8>> {
     Some(input.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_saved_soon_is_there_at_once_and_on_disk_by_the_end() {
+        let name = "store-test-soon";
+        let file = path(name).unwrap();
+        for n in 0..20 {
+            save_soon(name, &n.to_string());
+            assert_eq!(load(name), Some(n.to_string()));
+        }
+        finish_saves();
+        let on_disk = || unprotect(&std::fs::read(&file).unwrap()).map(|b| String::from_utf8(b).unwrap());
+        assert_eq!(on_disk().as_deref(), Some("19"));
+        // A value waited for lands after one still waiting to be written.
+        save_soon(name, "early");
+        save(name, "late").unwrap();
+        finish_saves();
+        assert_eq!(on_disk().as_deref(), Some("late"));
+        // Cleared while a save waits, it stays cleared.
+        save_soon(name, "gone");
+        clear(name);
+        finish_saves();
+        assert!(load(name).is_none() && !file.exists());
+    }
+
+    #[test]
+    fn a_long_value_is_read_from_disk_again() {
+        let name = "store-test-long";
+        let text = "a".repeat(KEEP_UP_TO + 1);
+        save(name, &text).unwrap();
+        assert!(!held().contains_key(name));
+        assert_eq!(load(name), Some(text));
+        clear(name);
+    }
 }

@@ -23,12 +23,20 @@ import uniffi.tonearm_android.SleepTimer
  */
 @Composable
 fun SleepSheet(options: List<String>, timer: SleepTimer?, onPick: (Int) -> Unit) {
-    ChoiceSheet("Sleep timer", timer?.text.orEmpty(), options, timer?.choice?.toInt() ?: 0, onPick)
+    ChoiceSheet("Sleep timer", timer?.text.orEmpty(), options, timer?.choice?.toInt() ?: 0, onPick = onPick)
 }
 
 /** A pick-one list in a sheet, asked for from anywhere (Library's Sort by)
  *  and shown by App over everything, as the sleep timer is. */
-class ChoiceRequest(val title: String, val options: List<String>, val picked: Int, val onPick: (Int) -> Unit)
+class ChoiceRequest(
+    val title: String,
+    val options: List<String>,
+    val picked: Int,
+    /** An icon glyph for each option that has one, by place; the rest keep
+     *  its room so every option's words start in line. */
+    val marks: Map<Int, String> = emptyMap(),
+    val onPick: (Int) -> Unit,
+)
 
 object Choices {
     var open by androidx.compose.runtime.mutableStateOf<ChoiceRequest?>(null)
@@ -38,7 +46,7 @@ object Choices {
  *  the one in use in the accent with a dot. The sleep timer's and Library's
  *  Sort by. */
 @Composable
-fun ChoiceSheet(title: String, line: String, options: List<String>, picked: Int, onPick: (Int) -> Unit) {
+fun ChoiceSheet(title: String, line: String, options: List<String>, picked: Int, marks: Map<Int, String> = emptyMap(), onPick: (Int) -> Unit) {
     val running = picked
     Column(
         Modifier
@@ -65,6 +73,12 @@ fun ChoiceSheet(title: String, line: String, options: List<String>, picked: Int,
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (marks.isNotEmpty()) {
+                    val mark = marks[i]
+                    Box(Modifier.width(IconRole.Small.size + 10.dp)) {
+                        if (mark != null) Icon(mark, role = IconRole.Small, tone = if (on) IconTone.On else IconTone.Idle)
+                    }
+                }
                 Title(
                     option, size = 15.sp,
                     color = if (on) Tonearm.accent else Tonearm.text,
