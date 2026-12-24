@@ -1,4 +1,4 @@
-//! Voice maps, a page for developers: songs whose singing is found again with
+//! Enhanced vocals, a page for developers: songs whose singing is found again with
 //! the better model on this computer's graphics card, a batch at a time, for
 //! everyone (`tonearm_core::voice_batch`, docs/voice-maps.md).
 
@@ -451,6 +451,13 @@ impl App {
             Doing::Testing(part) => self.voice_say("Testing the graphics card", "This takes a minute or two", part),
             Doing::Waiting(wait) => {
                 self.voice.borrow_mut().pace.wait();
+                for place in places {
+                    self.voice_row(*place, |song| {
+                        if song.stage == VoiceStage::Making {
+                            song.stage = VoiceStage::Waiting;
+                        }
+                    });
+                }
                 let until = match wait {
                     Wait::FullScreen => "It goes on once nothing is full screen",
                     Wait::Memory => "It goes on once other apps need less of the graphics card's memory",
@@ -465,7 +472,6 @@ impl App {
                 let mut name = Default::default();
                 self.voice_row(places[at], |song| {
                     song.stage = VoiceStage::Making;
-                    song.progress = part;
                     name = song.item.title.clone();
                 });
                 self.voice_say(&format!("Song {} of {}", at + 1, places.len()), &format!("{name}{left}"), done / places.len() as f32);
@@ -505,7 +511,7 @@ impl App {
                 _ => song.stage = VoiceStage::Idle,
             });
         }
-        self.voice_over(title, &format!("{made} of {} made{why}", songs.len()));
+        self.voice_over(title, &format!("{made} of {} enhanced{why}", songs.len()));
     }
 }
 

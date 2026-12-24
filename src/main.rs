@@ -375,7 +375,7 @@ enum Target {
     ProfilePhoto,
     /// A row on Listening stats, by its place in all the lists together.
     Listening { generation: u64, id: usize },
-    /// A song's cover on Voice maps, by its place among both lists.
+    /// A song's cover on Enhanced vocals, by its place among both lists.
     VoiceCover { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
     Profile { generation: u64, index: usize },

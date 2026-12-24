@@ -105,14 +105,14 @@ fun SingingButton(controller: MediaController, onShare: (() -> Unit)?, modifier:
     Box(
         modifier.size(48.dp).clip(Tonearm.iconShape)
             .combinedClickable(
-                onLongClickLabel = if (singing.level > 0f) "Turn the singing off" else "Turn the singing back on",
+                onLongClickLabel = if (singing.level > 0f) "Turn the vocals off" else "Turn the vocals back on",
                 onLongClick = {
                     singing.toggle()
                     if (singing.trouble.isNotEmpty()) show()
                 },
                 onClick = show,
             )
-            .semantics { contentDescription = "Singing volume" },
+            .semantics { contentDescription = "Vocals" },
         contentAlignment = Alignment.Center,
     ) {
         val tone = if (singing.level < 1f) IconTone.On else IconTone.Idle
@@ -139,7 +139,7 @@ fun SingingSheet(controller: MediaController) {
         GrabBar(Modifier.align(Alignment.CenterHorizontally))
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Title("Singing volume", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Title("Vocals", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 AnimatedVisibility(singing.badge.isNotEmpty(), enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
                     Tag(badge, Tonearm.text)
                 }
@@ -147,7 +147,7 @@ fun SingingSheet(controller: MediaController) {
             if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, modifier = Modifier.padding(top = 2.dp))
             SeekTrack(
                 singing.level,
-                Modifier.padding(top = 12.dp).semantics { contentDescription = "Singing volume" },
+                Modifier.padding(top = 12.dp).semantics { contentDescription = "Vocals" },
                 onDrag = { at -> at?.let(singing::turn) },
                 onSeek = singing::turn,
             )

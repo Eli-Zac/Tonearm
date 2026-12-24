@@ -46,8 +46,8 @@ don't know for no map.
 The better model (Mel-Band RoFormer, `karaoke/best.rs`) sounds better than the
 quick one but needs a graphics card with 6 GB of its own memory: about a
 fifth of the song's length on an RTX 3070. So developers make its maps, a
-batch at a time, on the Voice maps page (Windows, `src/voice_page.rs`), and
-everyone's Singing slider uses them.
+batch at a time, on the Enhanced vocals page (Windows, `src/voice_page.rs`), and
+everyone's Vocals slider uses them.
 
 - **Used by listeners** are the songs that only have a quick map, the newest
   first. **Your most played** comes from the account's listening stats, less
@@ -62,7 +62,7 @@ everyone's Singing slider uses them.
   memory, where it crawls, is loaded again.
 - DirectML's graph fusion is off (`onnx::session_on_card`): with it the model
   asks for more than an 8 GB card has free, and took 11 s a pass, not 0.8.
-- **Make them while I'm away** (off at first) lets computers at home make
+- **Enhance songs while I'm away** (off at first) lets computers at home make
   them on demand: every ten minutes that Tonearm is open and nobody has used
   the computer for five, it starts on the songs used by listeners and the ticked
   ones. It pauses when someone is back, and skips a song that failed until the

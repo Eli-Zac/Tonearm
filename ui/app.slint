@@ -592,18 +592,16 @@ export struct LastfmView {
     albums: [LastfmRow],
 }
 
-// How a song on Voice maps goes.
-export enum VoiceStage { idle, queued, making, done, failed }
+// How a song on Enhanced vocals goes.
+export enum VoiceStage { idle, queued, making, waiting, done, failed }
 
-// A song on Voice maps: ticked, and how it goes or how often it was played.
+// A song on Enhanced vocals: ticked, and how it goes or how often it was played.
 export struct VoiceSong {
     item: ItemData,
     on: bool,
     // How often it was played, as "3 plays". Empty when not known.
     plays: string,
     stage: VoiceStage,
-    // 0 to 1, while its map is made.
-    progress: float,
     // Why it failed, in place of its line.
     problem: string,
 }
@@ -1428,7 +1426,7 @@ component ProgressBar inherits Rectangle {
     }
 }
 
-// A song's analysis under way, in a playlist's row or Voice maps': a bar with "Analysing"
+// A song's analysis under way, in a playlist's row: a bar with "Analysing"
 // in it, the shape of every chip. Worked out here, it fills as it goes;
 // while it is fetched from the community's analyses it shimmers as a
 // Bone, as the mix editor's tempo and key do while they load.
@@ -2596,6 +2594,23 @@ component Tag inherits Rectangle {
         width: 10px;
         height: 10px;
         tint: root.ink;
+    }
+}
+
+// How a song's vocals sound, wherever that is said: "Enhanced" stands out,
+// "Enhancing" spins, and any other word is quiet.
+component VocalsTag inherits Tag {
+    fill: Theme.text;
+    busy: VocalsWord.busy(root.text);
+    quiet: VocalsWord.quiet(root.text);
+}
+
+global VocalsWord {
+    public pure function busy(word: string) -> bool {
+        return word == "Enhancing";
+    }
+    public pure function quiet(word: string) -> bool {
+        return word != "Enhancing" && word != "Enhanced";
     }
 }
 
@@ -6588,7 +6603,7 @@ component Tick inherits Rectangle {
     }
 }
 
-// A song on Voice maps: a tick until it is done, a shared ArtRow, and at its
+// A song on Enhanced vocals: a tick until it is done, a shared ArtRow, and at its
 // end how often it was played or how its map goes.
 component VoiceRow inherits ArtRow {
     in property <VoiceSong> song;
@@ -6613,20 +6628,21 @@ component VoiceRow inherits ArtRow {
         y: (root.height - self.height) / 2;
         on: root.song.on;
     }
-    if root.song.stage == VoiceStage.making: AnalysisPill {
+    if root.song.stage != VoiceStage.idle: VocalsTag {
         x: root.width - Edge.row - self.width;
         y: (root.height - self.height) / 2;
-        width: root.column;
-        progress: root.song.progress;
+        text: root.song.stage == VoiceStage.queued ? "Queued"
+            : root.song.stage == VoiceStage.making ? "Enhancing"
+            : root.song.stage == VoiceStage.waiting ? "Waiting"
+            : root.song.stage == VoiceStage.done ? "Enhanced" : "Failed";
     }
-    if root.song.stage != VoiceStage.making: Text {
+    if root.song.stage == VoiceStage.idle: Text {
         x: root.width - Edge.row - self.width;
         y: 0;
         width: root.column;
         height: root.height;
-        text: root.song.stage == VoiceStage.queued ? "Queued" : root.song.stage == VoiceStage.done ? "Done"
-            : root.song.stage == VoiceStage.failed ? "Failed" : root.song.plays;
-        color: root.song.stage == VoiceStage.queued ? Theme.faint : Theme.dim;
+        text: root.song.plays;
+        color: Theme.dim;
         font-size: 13px;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -6634,7 +6650,7 @@ component VoiceRow inherits ArtRow {
     }
 }
 
-// One of Voice maps' two lists, with a button that ticks its songs or, once
+// One of Enhanced vocals' two lists, with a button that ticks its songs or, once
 // any is, clears them.
 component VoiceList inherits VerticalLayout {
     in property <string> title;
@@ -12436,10 +12452,10 @@ export component AppWindow inherits Window {
     callback report-toggle(int);
     callback report-send();
 
-    // Settings, the profile, Mixes to fix, Listening stats and Voice maps lie
+    // Settings, the profile, Mixes to fix, Listening stats and Enhanced vocals lie
     // over the page last opened.
     property <bool> covered: root.nav == 3 || root.nav == 5 || root.nav == 7 || root.nav == 8 || root.nav == 9;
-    // Voice maps (docs/voice-maps.md): a sidebar page for developers
+    // Enhanced vocals (docs/voice-maps.md): a sidebar page for developers
     // (src/voice_page.rs).
     in property <[VoiceSong]> voice-used;
     in property <[VoiceSong]> voice-mine;
@@ -14183,7 +14199,7 @@ export component AppWindow inherits Window {
             }
             if root.developer: NavItem {
                 icon: Icons.lyrics;
-                label: "Voice maps";
+                label: "Enhanced vocals";
                 can-fill: false;
                 collapsed: root.menu-collapsed;
                 selected: root.nav == 9;
@@ -16117,7 +16133,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Voice maps: songs ticked here get their singing found again by
+            // Enhanced vocals: songs ticked here get their singing found again by
             // the better model, for everyone.
             if root.nav == 9: voice-flick := Flickable {
                 max-width: 100000px;
@@ -16131,8 +16147,8 @@ export component AppWindow inherits Window {
                     spacing: 28px;
                     alignment: start;
                     PageTitle {
-                        title: "Voice maps";
-                        about: "Tick songs and press Start. This computer finds their singing again with the better model, so Singing volume sounds better on them for everyone. It uses most of the graphics card, and pauses while anything is full screen.";
+                        title: "Enhanced vocals";
+                        about: "Tick songs and press Start. This computer enhances them, so turning the vocals down sounds better on them for everyone. It uses most of the graphics card, and pauses while anything is full screen.";
                     }
                     Rectangle {
                         max-width: 880px;
@@ -16195,8 +16211,8 @@ export component AppWindow inherits Window {
                     }
                     SettingCard {
                         SettingRow {
-                            title: "Make them while I'm away";
-                            subtitle: "While Tonearm is open and nobody has used this computer for five minutes, it makes the maps of songs used by listeners, and any you ticked. It pauses when you're back.";
+                            title: "Enhance songs while I'm away";
+                            subtitle: "While Tonearm is open and nobody has used this computer for five minutes, it enhances songs used by listeners, and any you ticked. It pauses when you're back.";
                             Switch {
                                 on: root.voice-automatic;
                                 toggled(on) => {
@@ -16209,7 +16225,7 @@ export component AppWindow inherits Window {
                     VoiceList {
                         max-width: 880px;
                         title: "Used by listeners";
-                        none: root.voice-failed ? "" : "Every song someone turned the singing down on has its better map.";
+                        none: root.voice-failed ? "" : "Every song someone turned the vocals down on is enhanced.";
                         loading: root.voice-loading;
                         enabled: !root.voice-running;
                         songs: root.voice-used;
@@ -16221,7 +16237,7 @@ export component AppWindow inherits Window {
                     VoiceList {
                         max-width: 880px;
                         title: "Your most played";
-                        none: root.voice-failed ? "" : "Nothing here: the songs you play most show up until they have a better map.";
+                        none: root.voice-failed ? "" : "Nothing here: the songs you play most show up until they are enhanced.";
                         loading: root.voice-loading;
                         enabled: !root.voice-running;
                         songs: root.voice-mine;
@@ -20825,7 +20841,7 @@ export component AppWindow inherits Window {
             opacity: lyrics-view.opacity;
             icon: Icons.lyrics;
             tone: root.singing < 1 ? IconTone.on : IconTone.idle;
-            tip: root.singing-open ? "" : "Singing volume";
+            tip: root.singing-open ? "" : "Vocals";
             pressed => { self.was-open = root.singing-open; }
             clicked => { root.singing-open = !self.was-open; }
             right-clicked => {
@@ -22435,10 +22451,10 @@ export component AppWindow inherits Window {
         pop: singing-pop.t;
         width: root.width;
         height: root.height;
-        title: "Singing volume";
+        title: "Vocals";
         tag: root.singing-badge;
-        tag-busy: root.singing-badge == "Enhancing";
-        tag-quiet: !root.singing-enhanced && !self.tag-busy;
+        tag-busy: VocalsWord.busy(root.singing-badge);
+        tag-quiet: VocalsWord.quiet(root.singing-badge);
         tag-action: root.singing-can-enhance;
         tag-clicked => { root.enhance-singing(); }
         about: root.singing-trouble;

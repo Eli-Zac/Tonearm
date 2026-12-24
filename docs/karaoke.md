@@ -1,6 +1,6 @@
 # Karaoke: turning the singing down
 
-A button in the corner of the lyrics opens Singing volume: a slider that turns
+A button in the corner of the lyrics opens Vocals: a slider that turns
 a song's singing down, or off, as it plays. The music plays on. On the phone it
 is a sheet that leaves the lyrics in sight, with Share lyrics under the slider,
 and a tap off it only closes it. On Windows it is a small card over the button,

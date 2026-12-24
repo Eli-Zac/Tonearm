@@ -115,11 +115,11 @@ pub fn badge(song: Option<&str>) -> &'static str {
 pub fn trouble(song: Option<&str>) -> &'static str {
     let model = *MODEL.lock().unwrap_or_else(|e| e.into_inner());
     if too_slow() {
-        "This device is too slow to turn the singing down."
+        "This device is too slow to turn the vocals down."
     } else if !model.is_empty() {
         model
     } else if heard(song) == Some(0) {
-        "This song's singing can't be turned down yet."
+        "This song's vocals can't be turned down yet."
     } else {
         ""
     }
@@ -184,7 +184,7 @@ fn get_model() -> Result<std::path::PathBuf, String> {
         return Ok(path);
     }
     let say = |text| *MODEL.lock().unwrap_or_else(|e| e.into_inner()) = text;
-    say("Getting ready to turn the singing down. This happens once.");
+    say("Getting ready to turn the vocals down. This happens once.");
     let got = download_model(&path);
     say(if got.is_ok() { "" } else { "Couldn't get what this needs. It tries again with the next song." });
     got.map(|()| path)
