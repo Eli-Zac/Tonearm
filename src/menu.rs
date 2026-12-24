@@ -42,6 +42,8 @@ pub enum Action {
     ToggleDownload(Item),
     /// Asks where, then saves the song as an audio file there.
     SaveToFile(Item),
+    /// Has the song's Enhanced vocals made next.
+    Enhance(Item),
     /// Likes a song that is not the one playing.
     Like(Item),
     /// Likes or unlikes the song that is playing.
@@ -210,6 +212,7 @@ impl Lines<'_> {
             I::Library => icons.get_library(),
             I::Report => icons.get_warning_circle(),
             I::Link => icons.get_link(),
+            I::Vocals => icons.get_lyrics(),
         }
     }
 }
@@ -320,6 +323,7 @@ impl App {
             downloads: true,
             mix: playing && self.share_pair().is_some(),
             last_mix: playing && tonearm_core::mix_report::last().is_some(),
+            enhances: self.can_enhance(item),
         };
         for line in core_menu::lines(item, &context) {
             let icon = lines.icon(line.icon);
@@ -333,6 +337,7 @@ impl App {
                 core_menu::Action::ArtistShuffle(id) => Action::Artist(id.clone(), true, PlayingFrom::artist(item, &id, true)),
                 core_menu::Action::ToggleDownload => Action::ToggleDownload(item.clone()),
                 core_menu::Action::SaveToFile => Action::SaveToFile(item.clone()),
+                core_menu::Action::Enhance => Action::Enhance(item.clone()),
                 core_menu::Action::Like => Action::Like(item.clone()),
                 core_menu::Action::LikePlaying => Action::LikePlaying,
                 core_menu::Action::ShareTransition => Action::ShareTransition,
@@ -658,6 +663,7 @@ impl App {
             }
             Action::ToggleDownload(item) => self.toggle_download(item),
             Action::SaveToFile(item) => self.save_to_file(item),
+            Action::Enhance(item) => self.enhance_picked(item),
             Action::Like(item) => {
                 if let Some(video_id) = item.video_id.clone() {
                     let client = self.client.clone();

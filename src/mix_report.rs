@@ -168,6 +168,7 @@ impl App {
 
     fn set_developer(self: &Rc<Self>, developer: bool) {
         self.ui.set_developer(developer);
+        self.connect_enhances();
         if developer {
             self.fetch_shared_mixes();
         }

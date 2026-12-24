@@ -55,6 +55,8 @@ const ASSISTANT_WAIT_MS = 120_000;
 // How long a command to the phone waits for its state to say it's done.
 const PHONE_WAIT_MS = 3_000;
 const MOST_QUEUED = 50;
+/** The most songs waiting for Enhanced vocals at once. */
+const MOST_WANTED = 20;
 const SONG_ID = /^[A-Za-z0-9_-]{11}$/;
 const NOT_OPEN = "Tonearm isn't open. Ask the user to open it, then try again.";
 const NO_ANSWER = "Tonearm didn't answer.";
@@ -91,6 +93,8 @@ interface Info {
    * the desktop) or "basic" (the basic controls as commands, the phone).
    */
   assistant?: string;
+  /** A computer that makes Enhanced vocals (docs/tonearm-lab.md). */
+  enhances?: boolean;
   /** Dropped by the hub for being silent; no longer counts as online. */
   dropped?: boolean;
 }
@@ -109,6 +113,16 @@ interface Transfer {
 interface Kept {
   state: unknown;
   at: number;
+}
+
+/** A song a device wants Enhanced vocals of, kept until a computer has made them. */
+interface Wanted {
+  id: string;
+  song: any;
+  /** The device that asked. */
+  by: string;
+  /** The computer it was handed to. */
+  to?: string;
 }
 
 /** The account's seat in a Party, as the hub keeps it. */
@@ -242,6 +256,23 @@ export class ConnectHub extends DurableObject {
     for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, message);
   }
 
+  /** Hands each song waiting for Enhanced vocals to one computer online that makes them. */
+  private async handWanted(skip?: (ws: any) => boolean) {
+    const wanted = (await this.ctx.storage.get<Wanted[]>("wanted")) ?? [];
+    const able = this.devices(skip).filter((d) => d.enhances);
+    if (!able.length) return;
+    let handed = false;
+    for (const song of wanted) {
+      if (able.some((d) => d.id === song.to)) continue;
+      const busy = (d: Info) => wanted.filter((other) => other.to === d.id).length;
+      const to = able.reduce((least, d) => (busy(d) < busy(least) ? d : least)).id;
+      song.to = to;
+      this.toDevice(to, { type: "enhance", song: song.song });
+      handed = true;
+    }
+    if (handed) await this.ctx.storage.put("wanted", wanted);
+  }
+
   /** A device is gone: forget what it played, and tell the others. */
   private async forget(id: string, skip?: (ws: any) => boolean) {
     await this.ctx.storage.delete(`state:${id}`);
@@ -256,6 +287,7 @@ export class ConnectHub extends DurableObject {
     const message = { type: "state", from: id, state: null, state_at: Date.now() };
     for (const ws of this.sockets()) if (!skip?.(ws)) this.send(ws, message);
     await this.activityChanged();
+    await this.handWanted(skip);
   }
 
   /**
@@ -696,6 +728,48 @@ export class ConnectHub extends DurableObject {
             : undefined;
         ws.serializeAttachment({ ...me, library });
         this.broadcastDevices();
+        return;
+      }
+
+      // Whether this computer makes Enhanced vocals. Sent each time it
+      // connects, so it hears again of the songs it still has to make.
+      case "enhances": {
+        ws.serializeAttachment({ ...me, enhances: message.on === true });
+        this.broadcastDevices();
+        if (message.on !== true) return;
+        const wanted = (await storage.get<Wanted[]>("wanted")) ?? [];
+        for (const song of wanted) if (song.to === me.id) this.send(ws, { type: "enhance", song: song.song });
+        await this.handWanted();
+        return;
+      }
+
+      // A song wanted with Enhanced vocals: kept until a computer that makes
+      // them is online.
+      case "enhance": {
+        const id = String(message.song?.video_id ?? "");
+        if (!SONG_ID.test(id)) {
+          this.send(ws, { type: "error", error: "say which song" });
+          return;
+        }
+        const wanted = (await storage.get<Wanted[]>("wanted")) ?? [];
+        if (wanted.some((song) => song.id === id)) return;
+        if (wanted.length >= MOST_WANTED) {
+          this.send(ws, { type: "error", error: "too many songs are waiting for Enhanced vocals" });
+          return;
+        }
+        await storage.put("wanted", [...wanted, { id, song: message.song, by: me.id }]);
+        await this.handWanted();
+        return;
+      }
+
+      // A computer is done with one: made, or why it can't be.
+      case "enhanced": {
+        const wanted = (await storage.get<Wanted[]>("wanted")) ?? [];
+        const song = wanted.find((song) => song.id === message.id);
+        if (!song) return;
+        await storage.put("wanted", wanted.filter((other) => other !== song));
+        const problem = String(message.problem ?? "").slice(0, 200);
+        this.toDevice(song.by, { type: "enhanced", id: song.id, title: String(song.song.title ?? ""), problem });
         return;
       }
 

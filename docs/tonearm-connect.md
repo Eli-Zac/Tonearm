@@ -82,6 +82,9 @@ From a device to the hub:
 | `hello` | app version, device kind, whether it can play (a device can be a remote only) |
 | `state` | what this device plays: song (video id, title, artists, art, length), playing or paused, position and when it was measured, volume, shuffle, repeat, the next few songs. `null` once it plays nothing |
 | `command` | `to` (a device id, required) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {level}`, `shuffle {on}`, `repeat {mode}`, `play_item {item, list?, at?}` (a song picked from a list sends the list around it, up to 56 KB, which takes the queue's place), `add {item, next}` |
+| `enhances` | `on`: whether this computer makes Enhanced vocals (`tonearm-lab.md`), shown to the others in the device list. Sent on each connection |
+| `enhance` | `song`: wanted with Enhanced vocals. Kept until a computer that makes them has |
+| `enhanced` | `id`, `problem` (empty when it went well): done with a song handed over |
 | `transfer` | `from` and `to`: move what `from` plays to `to` |
 | `hand_off` | the old device's answer to a transfer: the `Session`, playing or not, the position and when it was measured |
 
@@ -93,6 +96,8 @@ From the hub to a device:
 | `devices` | the online devices. Sent on every change |
 | `state` | what a device plays (`from`), passed on to everyone else; `null` once it plays nothing or goes offline |
 | `command` | a command for this device to carry out, with `from` and `from_name` |
+| `enhance` | `song`, for this computer to make Enhanced vocals of. May come again after reconnecting |
+| `enhanced` | `id`, `title`, `problem`: how a song this device asked for went |
 | `get_ready` | playback is about to move here: `video_id` is the song it will play, to get its stream meanwhile |
 | `give_up` | this device is asked to hand off playback (a transfer away from it, `to` and `to_name`) |
 | `take_over` | this device is to play the `hand_off` that came with it |

@@ -584,7 +584,6 @@ static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
 
 /// Has the server asked for a better map of `song` soon, if it plays: there is
 /// one by now.
-#[cfg(all(windows, feature = "voice-model"))]
 pub(crate) fn ask_soon(song: &str) {
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).remove(song);
 }

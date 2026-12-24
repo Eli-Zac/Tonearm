@@ -24,6 +24,8 @@ pub enum MenuIcon {
     Report,
     /// Share: a link.
     Link,
+    /// Enhance vocals: the lyrics microphone.
+    Vocals,
 }
 
 /// What a line does, to the item its menu is for unless it says.
@@ -42,6 +44,9 @@ pub enum MenuAction {
     ToggleDownload,
     /// Saves the song as an audio file where the user picks.
     SaveToFile,
+    /// Has the account's computer make the song's Enhanced vocals
+    /// (`Core::enhance_vocals`).
+    Enhance,
     Like,
     /// Likes or unlikes the song playing, as Now Playing's heart does.
     LikePlaying,
@@ -96,6 +101,7 @@ fn icon(icon: core::Icon) -> MenuIcon {
         core::Icon::Library => MenuIcon::Library,
         core::Icon::Report => MenuIcon::Report,
         core::Icon::Link => MenuIcon::Link,
+        core::Icon::Vocals => MenuIcon::Vocals,
     }
 }
 
@@ -110,6 +116,7 @@ fn action(action: core::Action) -> MenuAction {
         core::Action::ArtistShuffle(id) => MenuAction::ArtistShuffle { id },
         core::Action::ToggleDownload => MenuAction::ToggleDownload,
         core::Action::SaveToFile => MenuAction::SaveToFile,
+        core::Action::Enhance => MenuAction::Enhance,
         core::Action::Like => MenuAction::Like,
         core::Action::LikePlaying => MenuAction::LikePlaying,
         core::Action::AddToPlaylist => MenuAction::AddToPlaylist,

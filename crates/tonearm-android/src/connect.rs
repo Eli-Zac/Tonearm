@@ -230,6 +230,13 @@ impl Tonearm {
         LINK.lock().unwrap().as_ref().map(|l| l.move_to(&row)).unwrap_or_default()
     }
 
+    /// Asks a computer of the account to make a song's Enhanced vocals next.
+    /// What to tell the user.
+    pub fn enhance_vocals(&self, item: crate::pages::Item) -> String {
+        let link = LINK.lock().unwrap();
+        link.as_ref().map_or_else(|| "Turn on Tonearm Connect to have your computer do it".into(), |l| l.enhance(&crate::pages::core_item(&item)))
+    }
+
     /// The switch in Settings: off, this phone plays on its own.
     pub fn set_connect_on(&self, on: bool) {
         settings::set_connect_on(on);
@@ -379,6 +386,9 @@ impl Tonearm {
             Todo::SyncSettings => crate::account::SYNC_WANTED.store(true, std::sync::atomic::Ordering::SeqCst),
             // Home looks for it itself (App.kt).
             Todo::DjMaking => {}
+            Todo::Enhanced(told) => note(told),
+            // The phone never says it makes them.
+            Todo::Enhance(_) => {}
             // The hub sends the phone basic controls as commands, never calls.
             Todo::AssistantCall { .. } => {}
         }

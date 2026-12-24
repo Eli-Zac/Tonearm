@@ -62,6 +62,7 @@ impl App {
         link.on_event(|| on_ui(|app| app.connect_tick()));
         *self.connect.borrow_mut() = Some(Linked { link, own: None, asked: None, rows: Vec::new() });
         self.ui.set_connect_live(false);
+        self.connect_enhances();
         let weak = Rc::downgrade(self);
         self.connect_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             if let Some(app) = weak.upgrade() {
@@ -294,7 +295,30 @@ impl App {
             Todo::Stealth(on) => self.stealth_follow(on),
             Todo::SyncSettings => self.sync_settings_soon(),
             Todo::DjMaking => self.dj_making_elsewhere(),
+            Todo::Enhance(song) => self.enhance(song, true),
+            Todo::Enhanced(told) => self.toast(told),
             Todo::AssistantCall { id, tool, arguments } => self.assistant_call_from_cloud(id, tool, arguments),
+        }
+    }
+
+    /// Tells the account's other devices whether this computer makes Enhanced
+    /// vocals for them.
+    pub(crate) fn connect_enhances(&self) {
+        if let Some(linked) = self.connect.borrow_mut().as_mut() {
+            linked.link.set_enhances(self.enhances_here());
+        }
+    }
+
+    /// Asks another computer of the account for a song's Enhanced vocals.
+    pub(crate) fn connect_enhance(self: &Rc<Self>, song: &Item) {
+        let told = self.connect.borrow().as_ref().map(|linked| linked.link.enhance(song));
+        self.toast(told.unwrap_or_else(|| "Turn on Tonearm Connect to have another computer do it".into()));
+    }
+
+    /// The answer to [`Todo::Enhance`].
+    pub(crate) fn connect_enhanced(&self, id: &str, problem: &str) {
+        if let Some(linked) = self.connect.borrow().as_ref() {
+            linked.link.enhanced(id, problem);
         }
     }
 

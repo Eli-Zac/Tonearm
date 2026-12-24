@@ -273,6 +273,7 @@ private fun glyph(icon: MenuIcon) = when (icon) {
     MenuIcon.PIN -> Icons.pin
     MenuIcon.REPORT -> Icons.warningCircle
     MenuIcon.LINK -> Icons.link
+    MenuIcon.VOCALS -> Icons.lyrics
 }
 
 @Composable
@@ -327,6 +328,7 @@ private fun Entries(
             is MenuAction.ToggleDownload -> host.run { core.toggleDownload(item) }
             // The app opens Android's save screen: the menu is closing.
             is MenuAction.SaveToFile -> SongSaver.pending = item
+            is MenuAction.Enhance -> host.run { core.enhanceVocals(item) }
             // Its songs are fetched first, which takes a moment.
             is MenuAction.DownloadAll -> host.run { core.downloadCollection(item) }
             is MenuAction.AddToPlaylist -> {}

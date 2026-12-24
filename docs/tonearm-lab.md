@@ -41,6 +41,22 @@ on the page. The engine gives it the rest.
 - The time left goes by what each kind of work takes (`Work::takes`), as an
   analysis takes about 10 seconds and a voice map about a minute.
 
+## Asked for by name
+
+**Enhance vocals** in a song's menu, or Enhance on the Vocals card, has that
+song's voice map made before anything else. Songs asked for are done in the order
+they came, and the batch they interrupted then goes on with what it had left.
+Stop ends it all.
+
+The phone's menu has it too, as does a computer without the graphics card: the
+account's hub (`tonearm-connect.md`) hands the song to one of the account's
+computers that make voice maps, whichever has the least to do, whatever is
+playing where. With none online it keeps the song until one opens Tonearm, 20
+songs at most. A computer that goes offline halfway has its songs handed on. Who
+asked is told once it is done, or why it can't be, if they are still online.
+
+Only developers have it, as with the rest of the page.
+
 ## Work while I'm away
 
 Off at first. Every ten minutes that Tonearm is open and nobody has used the

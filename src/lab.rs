@@ -4,13 +4,14 @@
 
 use crate::{full_screen, local_files, on_ui, App, Target, LabSong, LabStage};
 use slint::{Image, Model, ModelRc, TimerMode, VecModel};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tonearm_core::account::sentence;
+use tonearm_core::connect_link::enhanced_line;
 use tonearm_core::lastfm_stats::plays_text;
 use tonearm_core::karaoke;
 use tonearm_core::innertube::model::Item;
@@ -57,14 +58,27 @@ pub(crate) struct LabPage {
     more: Vec<usize>,
     /// It leaves the computer alone for now.
     waiting: bool,
-    /// The id of its song, if the singing card asked for it.
-    asked: Option<String>,
+    /// Songs asked for one by one, done before anything else: the first is
+    /// the batch under way.
+    asked: VecDeque<Asked>,
+    /// The places left of the batch they came before.
+    set_aside: Vec<usize>,
     /// What failed, which no batch starts on by itself.
     failed: HashSet<Task>,
     stopped: Option<Instant>,
     /// Ticked songs that couldn't be listed this time, kept for the next.
     unlisted: Vec<Task>,
     pace: Pace,
+}
+
+/// A song whose Enhanced vocals were asked for from its menu, the singing card
+/// or another device.
+struct Asked {
+    song: Item,
+    /// Another device asked, and hears how it went.
+    elsewhere: bool,
+    /// Why it couldn't be done.
+    problem: String,
 }
 
 /// How fast a batch goes, without the time it waits.
@@ -258,12 +272,13 @@ impl App {
         {
             let mut page = self.lab.borrow_mut();
             page.batch = None;
-            page.asked = None;
             page.automatic = false;
             page.waiting = false;
         }
         self.ui.set_lab_running(false);
         self.lab_note(title, detail);
+        // The model may be new here.
+        self.connect_enhances();
     }
 
     /// Tests whether this computer is up to a batch.
@@ -293,44 +308,117 @@ impl App {
             return (says, false);
         }
         let page = self.lab.borrow();
-        if page.asked.is_some() && page.asked.as_deref() == song {
-            (if page.waiting { "Waiting" } else { "Enhancing" }, false)
-        } else if page.batch.is_none() || page.automatic {
-            ("Enhance", true)
+        match page.asked.iter().position(|asked| asked.song.video_id.as_deref() == song) {
+            Some(0) if !page.waiting => ("Enhancing", false),
+            Some(_) => ("Waiting", false),
+            None => ("Enhance", true),
+        }
+    }
+
+    /// Whether this computer makes Enhanced vocals.
+    pub(crate) fn enhances_here(&self) -> bool {
+        self.ui.get_developer() && vocals::has_model()
+    }
+
+    /// Whether `song`'s menu offers to enhance it: here, or on another computer.
+    pub(crate) fn can_enhance(&self, song: &Item) -> bool {
+        let asked = || self.lab.borrow().asked.iter().any(|asked| asked.song.video_id == song.video_id);
+        self.ui.get_developer() && !asked()
+    }
+
+    /// Enhance vocals in a song's menu.
+    pub(crate) fn enhance_picked(self: &Rc<Self>, song: Item) {
+        if self.enhances_here() {
+            self.toast(format!("Enhancing {}", song.title));
+            self.enhance(song, false);
         } else {
-            ("Not enhanced", false)
+            self.connect_enhance(&song);
         }
     }
 
-    /// Makes the better map of the song playing, before any batch that started
-    /// by itself.
-    pub(crate) fn enhance_singing(self: &Rc<Self>) {
-        let Some(song) = self.player.borrow().queue.current().cloned() else { return };
-        let Some(id) = song.video_id.clone() else { return };
-        if !self.singing_badge(Some(&id)).1 {
-            return;
-        }
-        self.lab_stop();
-        let task = Task { work: Work::Vocals, song: id.clone() };
-        let known = self.lab.borrow().tasks.iter().position(|other| *other == task);
-        let place = known.unwrap_or_else(|| {
-            let (generation, place) = (self.lab.borrow().generation, self.lab.borrow().tasks.len());
-            let item = self.list_data(&song, place, Target::LabCover { generation, id: place });
+    /// Makes the better map of `song` before anything else but those asked for
+    /// earlier. `elsewhere`: another device asked.
+    pub(crate) fn enhance(self: &Rc<Self>, song: Item, elsewhere: bool) {
+        {
             let mut page = self.lab.borrow_mut();
-            page.tasks.push(task);
-            page.songs_shown.push(song.clone());
-            page.lists[MINE].push(LabSong { item, ..LabSong::default() });
-            self.ui.set_lab_mine(ModelRc::from(page.lists[MINE].clone()));
-            place
-        });
-        self.lab_run(vec![place], false);
-        self.lab.borrow_mut().asked = Some(id);
+            if let Some(asked) = page.asked.iter_mut().find(|asked| asked.song.video_id == song.video_id) {
+                asked.elsewhere |= elsewhere;
+                return;
+            }
+            page.asked.push_back(Asked { song, elsewhere, problem: String::new() });
+            if page.asked.len() > 1 {
+                return;
+            }
+        }
+        self.lab_set_aside();
+        self.enhance_first();
     }
 
-    /// Says why the song the singing card asked for has no better map.
-    fn enhance_refused(self: &Rc<Self>, why: &str) {
-        if self.lab.borrow().asked.is_some() {
-            self.toast_problem(format!("Couldn't enhance this song: {why}"));
+    /// Starts on the first song asked for, or with none left goes on with the
+    /// batch they came before.
+    fn enhance_first(self: &Rc<Self>) {
+        let Some(song) = self.lab.borrow().asked.front().map(|asked| asked.song.clone()) else {
+            let places = std::mem::take(&mut self.lab.borrow_mut().set_aside);
+            self.lab_run(places, false);
+            return;
+        };
+        let task = Task { work: Work::Vocals, song: song.video_id.clone().unwrap_or_default() };
+        let known = self.lab.borrow().tasks.iter().position(|other| *other == task);
+        let place = known.unwrap_or_else(|| self.lab_add(task, song));
+        self.lab_run(vec![place], false);
+    }
+
+    /// The first song asked for is over: whoever asked hears how it went, and
+    /// the next starts.
+    fn enhance_over(self: &Rc<Self>) {
+        let Some(asked) = self.lab.borrow_mut().asked.pop_front() else { return };
+        let Asked { song, elsewhere, problem } = asked;
+        let id = song.video_id.as_deref().unwrap_or_default();
+        if elsewhere {
+            self.connect_enhanced(id, &problem);
+        } else if !problem.is_empty() || self.playing_id().as_deref() != Some(id) {
+            self.toast(enhanced_line(&song.title, &problem));
+        }
+        self.enhance_first();
+    }
+
+    /// Puts a song the lists don't have at the end of them: its place.
+    fn lab_add(self: &Rc<Self>, task: Task, song: Item) -> usize {
+        let (generation, place) = (self.lab.borrow().generation, self.lab.borrow().tasks.len());
+        let item = self.list_data(&song, place, Target::LabCover { generation, id: place });
+        let mut page = self.lab.borrow_mut();
+        page.tasks.push(task);
+        page.songs_shown.push(song);
+        page.lists[MINE].push(LabSong { item, ..LabSong::default() });
+        self.ui.set_lab_mine(ModelRc::from(page.lists[MINE].clone()));
+        place
+    }
+
+    /// Stops the batch under way to go on with it later, unless it is one that
+    /// starts again by itself.
+    fn lab_set_aside(&self) {
+        let left = {
+            let page = self.lab.borrow();
+            let rows: Vec<LabSong> = page.lists.iter().flat_map(|list| list.iter()).collect();
+            let left = |place: &usize| !matches!(rows[*place].stage, LabStage::Done | LabStage::Failed);
+            if page.automatic { Vec::new() } else { page.songs.iter().copied().filter(left).collect() }
+        };
+        self.lab_halt();
+        self.lab.borrow_mut().set_aside = left;
+    }
+
+    /// Makes the better map of the song playing.
+    pub(crate) fn enhance_singing(self: &Rc<Self>) {
+        let song = self.player.borrow().queue.current().cloned();
+        if let Some(song) = song.filter(|song| self.singing_badge(song.video_id.as_deref()).1) {
+            self.enhance(song, false);
+        }
+    }
+
+    /// Keeps why the song asked for has no better map, for `enhance_over`.
+    fn enhance_refused(&self, why: &str) {
+        if let Some(asked) = self.lab.borrow_mut().asked.front_mut() {
+            asked.problem = why.to_string();
         }
     }
 
@@ -434,19 +522,35 @@ impl App {
                     unless(&stop, move |app| app.lab_made(place, went));
                 },
             );
-            unless(&stop, move |app| match ended {
-                Ok(()) => app.lab_ended("Finished", ""),
-                Err(e) => {
-                    app.enhance_refused(&e);
-                    app.lab_ended("Stopped", &format!(": {e}"));
+            unless(&stop, move |app| {
+                match ended {
+                    Ok(()) => app.lab_ended("Finished", ""),
+                    Err(e) => {
+                        app.enhance_refused(&e);
+                        app.lab_ended("Stopped", &format!(": {e}"));
+                    }
                 }
+                app.enhance_over();
             });
         });
     }
 
+    /// Stops the work and what was to come after it.
+    pub(crate) fn lab_stop(&self) {
+        let asked = {
+            let mut page = self.lab.borrow_mut();
+            page.set_aside.clear();
+            std::mem::take(&mut page.asked)
+        };
+        for asked in asked.iter().filter(|asked| asked.elsewhere) {
+            self.connect_enhanced(asked.song.video_id.as_deref().unwrap_or_default(), "it was stopped on the computer");
+        }
+        self.lab_halt();
+    }
+
     /// Stops at once. What the computer is in the middle of ends a moment
     /// later.
-    pub(crate) fn lab_stop(&self) {
+    fn lab_halt(&self) {
         let test = {
             let mut page = self.lab.borrow_mut();
             let Some(stop) = &page.batch else { return };
@@ -516,7 +620,7 @@ impl App {
         }
     }
 
-    fn lab_made(self: &Rc<Self>, place: usize, went: Result<(), String>) {
+    fn lab_made(&self, place: usize, went: Result<(), String>) {
         if let Err(e) = &went {
             self.enhance_refused(e);
             let mut page = self.lab.borrow_mut();
