@@ -379,7 +379,7 @@ enum Target {
     /// A song's cover in Tonearm Lab, by its place among all its lists.
     LabCover { generation: u64, id: usize },
     /// A song in the Mix studio, 0 the one going out.
-    StudioSong { side: usize },
+    StudioSong { shown: u64, side: usize },
     /// A song offered for the Mix studio.
     StudioFound { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
@@ -1669,7 +1669,7 @@ impl App {
             }
             Target::Listening { generation, id } => self.listening_art(generation, id, image),
             Target::LabCover { generation, id } => self.lab_cover(generation, id, image),
-            Target::StudioSong { side } => self.studio_song_cover(side, image),
+            Target::StudioSong { shown, side } => self.studio_song_cover(shown, side, image),
             Target::StudioFound { generation, id } => self.studio_found_cover(generation, id, image),
             Target::ProfilePhoto => {
                 if self.ui.get_signed_in() {

@@ -17,6 +17,9 @@ const SIDES: [&str; 2] = ["Song going out", "Song coming in"];
 #[derive(Default)]
 pub(crate) struct Studio {
     songs: [Option<Item>; 2],
+    /// Counts up each time they are shown, so a late cover for the songs
+    /// before them is dropped.
+    shown: u64,
     /// The place a song is being picked for.
     side: usize,
     /// The songs offered for it.
@@ -36,9 +39,13 @@ impl Studio {
 
 impl App {
     pub(crate) fn studio_show(self: &Rc<Self>) {
-        let songs = self.studio.borrow().songs.clone();
+        let (songs, shown) = {
+            let mut studio = self.studio.borrow_mut();
+            studio.shown += 1;
+            (studio.songs.clone(), studio.shown)
+        };
         let place = |side: usize| match &songs[side] {
-            Some(song) => self.item_data(song, side, 64, Target::StudioSong { side }),
+            Some(song) => self.item_data(song, side, 64, Target::StudioSong { shown, side }),
             None => crate::ItemData { title: SIDES[side].into(), ..Default::default() },
         };
         self.ui.set_studio_from(place(0));
@@ -146,8 +153,8 @@ impl App {
         }
     }
 
-    pub(crate) fn studio_song_cover(&self, side: usize, image: Image) {
-        if self.studio.borrow().songs[side].is_none() {
+    pub(crate) fn studio_song_cover(&self, shown: u64, side: usize, image: Image) {
+        if self.studio.borrow().shown != shown {
             return;
         }
         let mut song = if side == 0 { self.ui.get_studio_from() } else { self.ui.get_studio_to() };
