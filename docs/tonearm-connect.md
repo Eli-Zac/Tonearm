@@ -126,6 +126,12 @@ down. A remote's slider shows that and sets it with `volume {vocals}`, at most
 every 300 ms through a drag. The level goes with a move too, as `vocals` in the
 `hand_off`'s session, so the new device plays on with the vocals as they were.
 
+`stream` is where the song plays from, for Developer options' part of the line
+under the seek bar: `source`, with `failed` and `trouble` or `switched` for the
+8 s after an error or a switch, and empty before there is a source. It is null
+unless one of those options is on, and changes about once a song. How much has
+loaded is never sent, as each percent would be a message.
+
 A device that plays sends `state` when something changes (song, play or
 pause, a seek, volume, shuffle, repeat, the queue), and every 15 seconds
 while playing. Remotes draw the progress bar from the position and its

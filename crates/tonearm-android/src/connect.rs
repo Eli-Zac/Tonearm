@@ -299,12 +299,12 @@ impl Tonearm {
         if !state.is_null() && crate::cast::is_casting() {
             state["vocals"] = Value::Null;
         }
-        // Where the mix into the next song starts, for a remote's shine.
         // The user's Last.fm play count, for a remote's Now playing.
         let plays = self.lastfm_plays();
         if !state.is_null() && plays >= 0 {
             state["lastfm_plays"] = plays.into();
         }
+        // Where the mix into the next song starts, for a remote's shine.
         if let [from, to] = self.mix_span_ms()[..] {
             if !state.is_null() {
                 state["mix_ms"] = from.into();
@@ -344,7 +344,7 @@ impl Tonearm {
             Role::Own | Role::Remote { changed: false } => {}
             // Another device started later: this phone stops and is its remote.
             Role::BecameRemote => {
-                self.pause_here();
+                self.stand_down();
                 self.changed();
                 bump();
             }
@@ -373,9 +373,9 @@ impl Tonearm {
             }
             Todo::GiveUp { to_name } => {
                 let state = self.audio.status.state.load(Ordering::SeqCst);
-                let playing = matches!(self.playback().state, PlayState::Playing);
+                let playing = matches!(self.playback().state, PlayState::Playing | PlayState::Loading);
+                self.stand_down();
                 let session = self.session_now(state).unwrap_or_default();
-                self.pause_here();
                 if let Some(link) = LINK.lock().unwrap().as_mut() {
                     link.give_up(&session, playing, (session.position * 1000.0) as u64);
                 }
@@ -385,7 +385,7 @@ impl Tonearm {
             }
             Todo::TakeOver(hand) => self.connect_take_over(hand),
             Todo::TakeOverCancelled => note("The move to this phone was called off"),
-            Todo::Released => self.pause_here(),
+            Todo::Released => self.stand_down(),
             Todo::CarryOn { play } => {
                 if play {
                     self.clone().resume();
@@ -527,7 +527,8 @@ impl Tonearm {
                 tonearm_core::queue_log::note("Tonearm Connect command", items.len(), items.get(index).map_or("", |i| i.title.as_str()));
                 let picked = items.get(index).and_then(|i| i.video_id.clone());
                 let songs: Vec<Song> = items.iter().filter_map(song).collect();
-                let at = songs.iter().position(|s| Some(&s.video_id) == picked.as_ref()).unwrap_or(0);
+                // By place, as a list can have the song twice.
+                let at = items.iter().take(index).filter_map(song).count();
                 // A transition's play button: that far in, the list in order.
                 if let (Some(ms), Some(id)) = (start_ms, picked) {
                     *self.resume_at.lock().unwrap() = Some((id, ms));
@@ -627,6 +628,12 @@ impl Tonearm {
             return "Mixing".into();
         }
         remote.state["status"].as_str().unwrap_or_default().chars().take(60).collect()
+    }
+
+    /// The active device's part of the line for Developer options.
+    pub(crate) fn connect_remote_details(&self) -> String {
+        let link = LINK.lock().unwrap();
+        link.as_ref().and_then(Link::remote).map(tonearm_core::connect_link::Remote::stream_details).unwrap_or_default()
     }
 
     /// Whether the active device shows a video for its song, as the song's

@@ -1616,6 +1616,23 @@ impl Tonearm {
         self.party_paused_here();
     }
 
+    /// Stops as another device plays. A song still being found doesn't start
+    /// here after all, and waits at its place.
+    pub(crate) fn stand_down(&self) {
+        {
+            let _turn = self.turn.lock().unwrap();
+            if self.loading.load(Ordering::SeqCst) || self.audio.status.state.load(Ordering::SeqCst) == audio::LOADING {
+                self.new_request();
+                let place = self.seek_hold.apply(0, false);
+                *self.resume_at.lock().unwrap() = self.queue.lock().unwrap().current().map(|s| (s.video_id.clone(), place));
+                self.seek_hold.clear();
+                self.audio.stop();
+                self.loading.store(false, Ordering::SeqCst);
+            }
+        }
+        self.pause_here();
+    }
+
     /// Says what came of adding a song to the queue, and starts it when the
     /// queue was empty.
     fn after_adding(&self, added: Added, done: String, next: String) -> Result<String, TonearmError> {

@@ -258,9 +258,13 @@ impl App {
             Todo::Command(command) => self.carry_out_command(command),
             Todo::GetReady(video_id) => self.warm_link(video_id),
             Todo::GiveUp { to_name } => {
-                let playing = self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
+                let opening = self.ui.get_buffering();
+                let playing = opening || self.audio.status.state.load(Ordering::SeqCst) == audio::PLAYING;
+                if opening {
+                    self.stop_opening();
+                }
                 let session = self.current_session().unwrap_or_default();
-                if playing {
+                if playing && !opening {
                     self.toggle_play();
                 }
                 if let Some(linked) = self.connect.borrow_mut().as_mut() {
@@ -567,6 +571,23 @@ impl App {
         ui.set_repeat(player.queue.repeat.number());
     }
 
+    /// Lets go of a song still being opened, so it doesn't start here after
+    /// playback has moved away. It waits at the place it was to start.
+    fn stop_opening(&self) {
+        let seconds = self.seek_hold.apply(0, false) as f32 / 1000.0;
+        self.play_hold.set(false);
+        self.audio.stop();
+        self.ui.set_buffering(false);
+        let id = {
+            let mut player = self.player.borrow_mut();
+            player.generation += 1;
+            player.queue.current().and_then(|i| i.video_id.clone())
+        };
+        if let Some(id) = id {
+            self.show_resume_point(id, seconds);
+        }
+    }
+
     /// A move to this computer: the queue and the place handed over, played
     /// here if it played there.
     fn connect_take_over(self: &Rc<Self>, hand: HandOff) {
@@ -617,15 +638,14 @@ impl App {
         }
     }
 
-    /// The status line of the device this one controls, as its state says
-    /// (empty from a device too old to send it). None unless a remote.
-    pub(crate) fn connect_remote_status(&self) -> Option<String> {
+    /// The status line of the device this one controls and Developer options'
+    /// part of it, as its state says (empty from a device too old to send
+    /// them). None unless a remote.
+    pub(crate) fn connect_remote_status(&self) -> Option<(String, String)> {
         let connect = self.connect.borrow();
         let remote = connect.as_ref()?.link.remote()?;
-        if remote.mixing() {
-            return Some("Mixing".into());
-        }
-        Some(remote.state["status"].as_str().unwrap_or("").to_string())
+        let line = if remote.mixing() { "Mixing" } else { remote.state["status"].as_str().unwrap_or("") };
+        Some((line.to_string(), remote.stream_details()))
     }
 
     /// While a remote, the active device's Vocals slider: None inside when it

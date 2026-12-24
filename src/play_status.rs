@@ -63,8 +63,11 @@ impl App {
     /// guest's is the host's, a Tonearm Connect remote's the playing
     /// device's.
     fn play_status_now(&self) -> (String, String) {
-        if let Some(status) = self.party_remote_status().or_else(|| self.connect_remote_status()) {
+        if let Some(status) = self.party_remote_status() {
             return (status, String::new());
+        }
+        if let Some(lines) = self.connect_remote_status() {
+            return lines;
         }
         if !self.ui.get_has_track() {
             return Default::default();

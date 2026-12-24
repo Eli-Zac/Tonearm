@@ -6,7 +6,8 @@
 //! the song comes from, which the download and the resolver report here.
 
 use crate::resolver::{format_of, quality_label};
-use crate::settings::{dev_status, DevStatus};
+use crate::settings::{dev_status, dev_status_all, DevStatus};
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -44,12 +45,58 @@ impl Link {
 }
 
 /// What happened to a song's stream, for a few seconds after.
+#[derive(Clone, Debug, PartialEq)]
 enum Note {
     /// The source that failed, and how.
-    Trouble(&'static str, String),
+    Trouble(String, String),
     /// What the song played from before, and its format if that changed.
     Switched(String),
 }
+
+/// Where a song plays from, which a device also tells its remotes.
+#[derive(Debug, PartialEq)]
+struct Origin {
+    source: String,
+    note: Option<Note>,
+}
+
+impl Origin {
+    /// The second line, with how much has loaded where that is known.
+    fn line(&self, loaded: Option<u64>, on: impl Fn(DevStatus) -> bool) -> String {
+        let source = &self.source;
+        let named = on(DevStatus::Source) && !source.is_empty();
+        let note = self.note.as_ref().and_then(|note| match note {
+            Note::Trouble(failed, what) if on(DevStatus::Errors) => {
+                Some(if named && failed == source { what.clone() } else { format!("{failed} {what}").trim().to_string() })
+            }
+            Note::Switched(was) if on(DevStatus::Switches) => {
+                Some(if named { format!("switched from {was}") } else { format!("Switched to {source} from {was}") })
+            }
+            _ => None,
+        });
+        let progress = loaded.filter(|_| on(DevStatus::Progress)).map(|percent| format!("Loaded: {percent}%"));
+        let named = named.then(|| format!("Stream: {source}"));
+        let parts: Vec<String> = named.into_iter().chain(note.or(progress)).collect();
+        if parts.is_empty() { "Stream stable".into() } else { parts.join(" • ") }
+    }
+
+    fn to_json(&self) -> Value {
+        match &self.note {
+            Some(Note::Trouble(failed, what)) => json!({ "source": self.source, "failed": failed, "trouble": what }),
+            Some(Note::Switched(was)) => json!({ "source": self.source, "switched": was }),
+            None => json!({ "source": self.source }),
+        }
+    }
+
+    fn from_json(said: &Value) -> Option<Origin> {
+        let text = |key: &str| said[key].as_str().map(str::to_string);
+        let trouble = text("failed").zip(text("trouble")).map(|(failed, what)| Note::Trouble(failed, what));
+        Some(Origin { source: text("source")?, note: trouble.or_else(|| text("switched").map(Note::Switched)) })
+    }
+}
+
+/// The second line of a song with no source yet, unless one is being found.
+const NO_SOURCE: &str = "Source selected on playback";
 
 /// A song handed to the player, and the link it plays from.
 struct Song {
@@ -105,7 +152,7 @@ impl Streams {
     fn trouble(&mut self, url: &str, what: &str) {
         let Some(source) = self.link(url).map(|l| l.source) else { return };
         if let Some(song) = self.song_of(url) {
-            song.note = Some((Note::Trouble(source, what.to_string()), Instant::now()));
+            song.note = Some((Note::Trouble(source.to_string(), what.to_string()), Instant::now()));
         }
     }
 
@@ -125,35 +172,28 @@ impl Streams {
         }
     }
 
-    /// `saved` is where the song plays from when it isn't streaming. There
-    /// is always something to say, so the line never comes and goes.
+    /// Where the player has a song from, or None before it has it. `saved` is
+    /// where it plays from when it isn't streaming.
+    fn origin(&mut self, id: &str, saved: impl Fn() -> &'static str) -> Option<Origin> {
+        let song = self.song(id)?;
+        let note = song.note.as_ref().filter(|(_, at)| at.elapsed() < NOTE_FOR).map(|(note, _)| note.clone());
+        let url = song.url.clone();
+        let source = self.link(&url).map_or_else(saved, |link| link.source).to_string();
+        Some(Origin { source, note })
+    }
+
+    /// There is always something to say, so the line never comes and goes.
     fn details(&mut self, id: &str, saved: impl Fn() -> &'static str, loading: bool, on: impl Fn(DevStatus) -> bool) -> String {
-        let Some(at) = self.songs.iter().rposition(|s| s.id == id) else {
+        let Some(origin) = self.origin(id, saved) else {
             let finding = self.finding.iter().find(|(song, _)| song == id).map(|(_, percent)| *percent);
             return match finding.or(loading.then_some(0)) {
                 Some(percent) => format!("Selecting best source • {percent}%"),
-                None => "Source selected on playback".into(),
+                None => NO_SOURCE.into(),
             };
         };
-        let url = self.songs[at].url.clone();
-        let (source, percent) = match self.link(&url) {
-            Some(link) => (link.source, link.count(Instant::now())),
-            None => (saved(), 100),
-        };
-        let progress = on(DevStatus::Progress).then(|| format!("Loaded: {percent}%"));
-        let named = on(DevStatus::Source) && !source.is_empty();
-        let note = self.songs[at].note.as_ref().filter(|(_, at)| at.elapsed() < NOTE_FOR).and_then(|(note, _)| match note {
-            Note::Trouble(failed, what) if on(DevStatus::Errors) => {
-                Some(if named && *failed == source { what.clone() } else { format!("{failed} {what}").trim().to_string() })
-            }
-            Note::Switched(was) if on(DevStatus::Switches) => {
-                Some(if named { format!("switched from {was}") } else { format!("Switched to {source} from {was}") })
-            }
-            _ => None,
-        });
-        let named = named.then(|| format!("Stream: {source}"));
-        let parts: Vec<String> = named.into_iter().chain(note.or(progress)).collect();
-        if parts.is_empty() { "Stream stable".into() } else { parts.join(" • ") }
+        let url = self.song(id).map(|s| s.url.clone()).unwrap_or_default();
+        let percent = self.link(&url).map_or(100, |link| link.count(Instant::now()));
+        origin.line(Some(percent), on)
     }
 
     /// How much of a song on its way here has come, in percent.
@@ -304,18 +344,41 @@ pub fn line(now: &Now) -> String {
 
 /// The second line, from what Developer options has on.
 pub fn details(video_id: &str, loading: bool) -> String {
-    let saved = || {
-        if lossless(video_id).is_some() {
-            "Music library"
-        } else if crate::offline::is_downloaded(video_id) {
-            "Downloads"
-        } else if crate::library_share::played_from_home(video_id) {
-            "Home library"
-        } else {
-            "Local cache"
-        }
-    };
-    streams().details(video_id, saved, loading, dev_status)
+    streams().details(video_id, || saved(video_id), loading, dev_status)
+}
+
+/// Where a song plays from when it isn't streaming.
+fn saved(video_id: &str) -> &'static str {
+    if lossless(video_id).is_some() {
+        "Music library"
+    } else if crate::offline::is_downloaded(video_id) {
+        "Downloads"
+    } else if crate::library_share::played_from_home(video_id) {
+        "Home library"
+    } else {
+        "Local cache"
+    }
+}
+
+/// What a device tells its remotes for their second line: null with
+/// Developer options off, which the account's devices share, and no source
+/// before there is one. How much has loaded stays here (see [`Viewer`]).
+pub(crate) fn shared(video_id: Option<&str>) -> Value {
+    let Some(id) = video_id.filter(|_| dev_status_all().contains(&true)) else { return Value::Null };
+    streams().origin(id, || saved(id)).map_or_else(|| json!({}), |origin| origin.to_json())
+}
+
+/// The second line for what the device a remote controls has [`shared`],
+/// from what Developer options has on here.
+pub(crate) fn remote_details(said: &Value, loading: bool, on: impl Fn(DevStatus) -> bool) -> String {
+    match Origin::from_json(said) {
+        // Loaded alone is on, which isn't sent.
+        _ if ![DevStatus::Source, DevStatus::Errors, DevStatus::Switches].into_iter().any(&on) => String::new(),
+        _ if !said.is_object() => String::new(),
+        Some(origin) => origin.line(None, on),
+        None if loading => "Selecting best source".into(),
+        None => NO_SOURCE.into(),
+    }
 }
 
 /// The format of a song's lossless file in this computer's library.
@@ -471,6 +534,31 @@ mod tests {
         streams.switched(LOW, HIGH);
         assert_eq!(streams.details("a", || "", false, |_| true), "Stream: YouTube Music • switched from visionOS, AAC 128 kbps");
         assert_eq!(streams.details("a", || "", false, |s| s == DevStatus::Switches), "Switched to YouTube Music from visionOS, AAC 128 kbps");
+    }
+
+    #[test]
+    fn a_remote_has_the_second_line_without_what_has_loaded() {
+        let mut streams = Streams::new();
+        streams.add_link(LOW, "a", "visionOS");
+        streams.add_link(HIGH, "a", "YouTube Music");
+        streams.songs.push_back(Song { id: "a".into(), url: LOW.into(), switching: None, starved: false, note: None });
+        let line = |streams: &mut Streams, on: fn(DevStatus) -> bool| {
+            let said = streams.origin("a", || "").unwrap().to_json();
+            remote_details(&said, false, on)
+        };
+        assert_eq!(line(&mut streams, |_| true), "Stream: visionOS");
+        assert_eq!(line(&mut streams, |s| s == DevStatus::Errors), "Stream stable");
+        assert_eq!(line(&mut streams, |s| s == DevStatus::Progress), "");
+        streams.trouble(LOW, "refused at 1.0 MB (403)");
+        assert_eq!(line(&mut streams, |_| true), "Stream: visionOS • refused at 1.0 MB (403)");
+        streams.switched(LOW, HIGH);
+        assert_eq!(line(&mut streams, |_| true), "Stream: YouTube Music • switched from visionOS, AAC 128 kbps");
+        assert_eq!(line(&mut streams, |s| s == DevStatus::Source), "Stream: YouTube Music");
+
+        // Before it has a source, and from a device that says nothing of it.
+        assert_eq!(remote_details(&json!({}), true, |_| true), "Selecting best source");
+        assert_eq!(remote_details(&json!({}), false, |_| true), "Source selected on playback");
+        assert_eq!(remote_details(&Value::Null, true, |_| true), "");
     }
 
     #[test]

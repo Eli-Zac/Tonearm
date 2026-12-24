@@ -302,6 +302,7 @@ pub fn state(
         "repeat": repeat.number(),
         "heard_ms": heard_ms.min(MAX_HEARD_MS),
         "last_mix": crate::mix_report::shared(),
+        "stream": crate::play_status::shared(song.video_id.as_deref()),
         "vocals": karaoke::vocals(song.video_id.as_deref()).map(|v| json!({
             "level": v.level, "trouble": v.trouble, "badge": v.badge, "enhanced": v.enhanced,
         })),
@@ -495,6 +496,13 @@ impl Remote {
         self.clock.as_ref().is_some_and(|c| c.playing)
     }
 
+    /// Developer options' line about where the active device has its song
+    /// from; empty from one that doesn't say.
+    pub fn stream_details(&self) -> String {
+        let loading = self.state["status"] == "Buffering";
+        crate::play_status::remote_details(&self.state["stream"], loading, crate::settings::dev_status)
+    }
+
     /// "Playing on Pixel", under the song.
     pub fn line(&self) -> String {
         format!("Playing on {}", self.name)
@@ -596,12 +604,16 @@ pub struct Link {
     /// A song removed from the queue as a remote: kept out of the view until
     /// the active device's state has dropped it too, or the wait runs out.
     shown_removed: Option<(String, std::time::Instant)>,
-    vocals_set: VocalsSet,
+    volume_set: LevelSet,
+    vocals_set: LevelSet,
 }
 
-/// A vocals level set as a remote.
-#[derive(Default)]
-struct VocalsSet {
+/// A slider of the active device's set here as a remote.
+struct LevelSet {
+    /// Where the level is in a device's state.
+    at: &'static str,
+    /// The argument of the `volume` command that sets it.
+    arg: &'static str,
     /// Shown at once, and until when over what the active device's states say.
     shown: Option<(f32, std::time::Instant)>,
     /// Not sent yet: a drag moves the slider more often than the hub takes
@@ -610,7 +622,22 @@ struct VocalsSet {
     sent_at: Option<std::time::Instant>,
 }
 
-impl VocalsSet {
+impl LevelSet {
+    fn volume() -> LevelSet {
+        LevelSet { at: "/volume", arg: "level", shown: None, waiting: None, sent_at: None }
+    }
+
+    fn vocals() -> LevelSet {
+        LevelSet { at: "/vocals/level", arg: "vocals", shown: None, waiting: None, sent_at: None }
+    }
+
+    /// Puts the level set here in `state`, over what the device last said.
+    fn show_in(&self, state: &mut Value) {
+        if let (Some((level, _)), Some(said)) = (self.shown, state.pointer_mut(self.at)) {
+            *said = json!(level);
+        }
+    }
+
     fn set(&mut self, level: f32) {
         self.shown = Some((level, std::time::Instant::now() + SKIP_WAIT));
         self.waiting = Some(level);
@@ -618,7 +645,7 @@ impl VocalsSet {
 
     /// The level to send now, if one is waiting and the last went long enough ago.
     fn due(&mut self) -> Option<f32> {
-        if self.sent_at.is_some_and(|at| at.elapsed() < VOCALS_GAP) {
+        if self.sent_at.is_some_and(|at| at.elapsed() < LEVEL_GAP) {
             return None;
         }
         let level = self.waiting.take()?;
@@ -630,7 +657,7 @@ impl VocalsSet {
     /// has the level set here, has no slider, or the wait ran out.
     fn settled(&mut self, state: &Value) -> bool {
         let Some((level, until)) = self.shown else { return false };
-        let there = state["vocals"]["level"].as_f64().is_none_or(|l| (l as f32 - level).abs() < 0.005);
+        let there = state.pointer(self.at).and_then(Value::as_f64).is_none_or(|l| (l as f32 - level).abs() < 0.005);
         let settled = there || std::time::Instant::now() >= until;
         if settled {
             self.shown = None;
@@ -639,8 +666,8 @@ impl VocalsSet {
     }
 }
 
-/// The least time between vocals levels sent: the hub takes 50 messages in 10 s.
-const VOCALS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
+/// The least time between a slider's levels sent: the hub takes 50 messages in 10 s.
+const LEVEL_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// How long a skip shown at once waits for the active device to agree.
 const SKIP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
@@ -677,7 +704,8 @@ impl Link {
             dj_sent_at: std::time::Instant::now(),
             shown_skip: None,
             shown_removed: None,
-            vocals_set: VocalsSet::default(),
+            volume_set: LevelSet::volume(),
+            vocals_set: LevelSet::vocals(),
         }
     }
 
@@ -995,9 +1023,11 @@ impl Link {
                 let state = self.states.get(&id).cloned().unwrap_or(Value::Null);
                 let became = self.remote.is_none();
                 if self.remote.as_ref().is_none_or(|r| r.id != id) {
-                    self.vocals_set = VocalsSet::default();
+                    self.volume_set = LevelSet::volume();
+                    self.vocals_set = LevelSet::vocals();
                 }
                 let mut changed = self.remote.as_ref().is_none_or(|r| r.id != id || r.seen != state);
+                changed |= self.volume_set.settled(&state);
                 changed |= self.vocals_set.settled(&state);
                 // A skip shown at once stays until the device's state has
                 // its song (or the wait runs out, or another device plays).
@@ -1032,9 +1062,8 @@ impl Link {
                             _ => self.shown_removed = None,
                         }
                     }
-                    if let Some((level, _)) = self.vocals_set.shown {
-                        remote.state["vocals"]["level"] = json!(level);
-                    }
+                    self.volume_set.show_in(&mut remote.state);
+                    self.vocals_set.show_in(&mut remote.state);
                     // However playback comes here next, it sounds as the
                     // slider shows.
                     if let Some(vocals) = remote.vocals() {
@@ -1042,7 +1071,7 @@ impl Link {
                     }
                     self.remote = Some(remote);
                 }
-                self.send_vocals();
+                self.send_levels();
                 if became {
                     self.since = None;
                     self.paused_at = None;
@@ -1103,7 +1132,14 @@ impl Link {
             "repeat" => remote.state["repeat"] = args["mode"].clone(),
             // A device that keeps its volume to itself gets none sent.
             "volume" if remote.volume().is_none() => return true,
-            "volume" => remote.state["volume"] = args["level"].clone(),
+            "volume" => {
+                if let Some(level) = args["level"].as_f64() {
+                    self.volume_set.set(level as f32);
+                    self.volume_set.show_in(&mut remote.state);
+                    self.send_levels();
+                }
+                return true;
+            }
             // Skips show at once too, from what the device last said (see
             // `shown_skip`). Previous past the first seconds starts the
             // song again, as the device will.
@@ -1136,9 +1172,9 @@ impl Link {
         let Some(remote) = self.remote.as_mut() else { return false };
         if remote.vocals().is_some() {
             let level = level.clamp(0.0, 1.0);
-            remote.state["vocals"]["level"] = json!(level);
             self.vocals_set.set(level);
-            self.send_vocals();
+            self.vocals_set.show_in(&mut remote.state);
+            self.send_levels();
         }
         true
     }
@@ -1150,10 +1186,12 @@ impl Link {
         remote.vocals().is_none_or(|v| self.remote_vocals(karaoke::toggle_from(v.level)))
     }
 
-    fn send_vocals(&mut self) {
+    fn send_levels(&mut self) {
         let Some(remote) = self.remote.as_ref() else { return };
-        if let Some(level) = self.vocals_set.due() {
-            self.live.command(&remote.id, "volume", json!({ "vocals": level }));
+        for set in [&mut self.volume_set, &mut self.vocals_set] {
+            if let Some(level) = set.due() {
+                self.live.command(&remote.id, "volume", json!({ set.arg: level }));
+            }
         }
     }
 
@@ -1487,7 +1525,7 @@ mod tests {
     #[test]
     fn vocals_set_from_a_remote_hold_until_the_device_has_them() {
         let said = |level: f32| json!({"vocals": {"level": level}});
-        let mut set = VocalsSet::default();
+        let mut set = LevelSet::vocals();
         assert!(!set.settled(&said(1.0)));
         // The first goes at once; a drag's next ones wait, the last of them kept.
         set.set(0.8);
@@ -1495,7 +1533,7 @@ mod tests {
         set.set(0.6);
         set.set(0.3);
         assert_eq!(set.due(), None);
-        set.sent_at = std::time::Instant::now().checked_sub(VOCALS_GAP);
+        set.sent_at = std::time::Instant::now().checked_sub(LEVEL_GAP);
         assert_eq!(set.due(), Some(0.3));
         assert_eq!(set.due(), None);
         // The answer to the first doesn't pull the slider back.

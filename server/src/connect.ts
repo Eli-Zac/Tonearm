@@ -45,7 +45,7 @@ const SWEEP_MS = 30_000;
 // move off: the move takes over from its last state at once.
 const QUIET_MS = 20_000;
 
-const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add", "remove", "move", "switch_version"]);
+const COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "volume", "shuffle", "repeat", "play_item", "add", "remove", "move", "switch_version", "end_preview"]);
 
 // AI assistants through the cloud (docs/assistants-cloud.md). A device's
 // answer to a call may be as long as the local server takes one.
@@ -119,8 +119,8 @@ interface Kept {
 interface Wanted {
   id: string;
   song: any;
-  /** The device that asked. */
-  by: string;
+  /** The devices that asked. */
+  by: string[];
   /** The computer it was handed to. */
   to?: string;
 }
@@ -752,12 +752,17 @@ export class ConnectHub extends DurableObject {
           return;
         }
         const wanted = (await storage.get<Wanted[]>("wanted")) ?? [];
-        if (wanted.some((song) => song.id === id)) return;
+        const asked = wanted.find((song) => song.id === id);
+        if (asked) {
+          asked.by = [...new Set([asked.by, me.id].flat())];
+          await storage.put("wanted", wanted);
+          return;
+        }
         if (wanted.length >= MOST_WANTED) {
           this.send(ws, { type: "error", error: "too many songs are waiting for Enhanced vocals" });
           return;
         }
-        await storage.put("wanted", [...wanted, { id, song: message.song, by: me.id }]);
+        await storage.put("wanted", [...wanted, { id, song: message.song, by: [me.id] }]);
         await this.handWanted();
         return;
       }
@@ -769,7 +774,8 @@ export class ConnectHub extends DurableObject {
         if (!song) return;
         await storage.put("wanted", wanted.filter((other) => other !== song));
         const problem = String(message.problem ?? "").slice(0, 200);
-        this.toDevice(song.by, { type: "enhanced", id: song.id, title: String(song.song.title ?? ""), problem });
+        // One device's id alone in a list kept from before.
+        for (const by of [song.by].flat()) this.toDevice(by, { type: "enhanced", id: song.id, title: String(song.song.title ?? ""), problem });
         return;
       }
 

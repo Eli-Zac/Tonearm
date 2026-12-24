@@ -138,14 +138,19 @@ impl Tonearm {
 #[uniffi::export]
 impl Tonearm {
     /// The second line, from what Developer options has on; empty for
-    /// nothing to say, None with them all off. This phone's own playing
-    /// alone has one.
+    /// nothing to say, None with them all off. A Tonearm Connect remote's is
+    /// the active device's; a Party guest has none.
     pub fn play_status_details(&self) -> Option<String> {
         if !settings::dev_status_all().contains(&true) {
             return None;
         }
-        let here = self.party_remote_view().is_none() && self.connect_remote_view().is_none();
-        let song = self.current_song().filter(|_| here);
+        if self.party_remote_view().is_some() {
+            return Some(String::new());
+        }
+        if self.connect_remote_view().is_some() {
+            return Some(self.connect_remote_details());
+        }
+        let song = self.current_song();
         let loading = matches!(self.playback().state, PlayState::Loading);
         Some(song.map(|s| play_status::details(&s.video_id, loading)).unwrap_or_default())
     }
