@@ -26,7 +26,9 @@ that map it says "Enhancing" until then, with a spinner.
 - **Playback.** `VoiceDown` takes the voice off the song's own samples as
   `decode::Track` decodes them, before its speed, key and any mix, so those
   work as ever. At 100% the samples pass through untouched, and where the
-  mask isn't made yet the song plays as it is.
+  mask isn't made yet the song plays as it is. With the singing down, a song
+  waits up to 2 s to start for the first piece of its mask, so its first word
+  isn't heard; one readied ahead does that before its turn.
 - **Streaming.** The mask's reader follows the song's download and never
   starts one of its own, so it can only get as far as the download has.
 

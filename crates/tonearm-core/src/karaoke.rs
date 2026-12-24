@@ -43,6 +43,8 @@ const PIECE: usize = READ - 2 * BORDER;
 /// How long the voice takes to go from full to none, in seconds, so moving
 /// the slider never clicks.
 const GLIDE: f32 = 0.15;
+/// The longest a song waits to start for the first piece of its mask.
+const READY: Duration = Duration::from_secs(2);
 /// How long after no better map of a song was found it is asked for again,
 /// while it plays, and how often it is seen whether it still does.
 const ASK_AGAIN: Duration = Duration::from_secs(60);
@@ -209,6 +211,8 @@ struct Mask {
     made: Mutex<Made>,
     /// The piece being played.
     playing: AtomicUsize,
+    /// Set once there is no more of it to come, made whole or not.
+    settled: AtomicBool,
 }
 
 #[derive(Default)]
@@ -236,6 +240,11 @@ impl Mask {
             *share = (a as f32 + (b as f32 - a as f32) * between) / 255.0;
         }
         true
+    }
+
+    /// Whether the song can start: its first piece is made, or won't be.
+    fn ready(&self) -> bool {
+        self.settled.load(Ordering::Relaxed) || self.made().pieces.first().is_some_and(Option::is_some)
     }
 
     /// The next piece to make of `count`: from the one playing on, then those
@@ -328,6 +337,8 @@ pub struct VoiceDown {
     /// Where the slider is, and how loud the singing is on its way there.
     wanted: &'static AtomicU32,
     level: f32,
+    /// Nothing has played yet since the start, or a seek.
+    fresh: bool,
     /// What to take off the samples from the next one on, stereo: the frames
     /// so far, overlapping. `tail` is how many hops of it are left.
     off: Vec<f32>,
@@ -344,6 +355,7 @@ impl VoiceDown {
             open: Some(open),
             wanted: &LEVEL,
             level: 1.0,
+            fresh: true,
             off: Vec::new(),
             tail: 0,
             spectrum: Spectrum::new(),
@@ -351,10 +363,26 @@ impl VoiceDown {
         }
     }
 
+    /// Waits for the start of the mask, if the singing is down, so the song's
+    /// first word isn't heard before it. Blocks, `READY` at most.
+    pub fn get_ready(&mut self) {
+        if f32::from_bits(self.wanted.load(Ordering::Relaxed)) >= 1.0 {
+            return;
+        }
+        if let Some(open) = self.open.take() {
+            listen(&self.mask, self.song.take(), open, 0.0);
+        }
+        let began = Instant::now();
+        while !self.mask.ready() && began.elapsed() < READY {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Starts over, for a seek: the samples that come next don't follow on.
     pub fn restart(&mut self) {
         self.off.clear();
         self.tail = 0;
+        self.fresh = true;
     }
 
     /// Takes the voice out of `samples` from frame `done` on, as far as there
@@ -366,6 +394,7 @@ impl VoiceDown {
         while done < frames {
             let level = f32::from_bits(self.wanted.load(Ordering::Relaxed));
             if level >= 1.0 && self.level >= 1.0 && self.tail == 0 {
+                self.fresh = false;
                 return frames;
             }
             if done + FRAME > frames && !ended {
@@ -374,13 +403,18 @@ impl VoiceDown {
             if let Some(open) = self.open.take() {
                 listen(&self.mask, self.song.take(), open, start + done as f64 / rate as f64);
             }
+            self.off.resize(FRAME * 2, 0.0);
+            if std::mem::take(&mut self.fresh) {
+                self.level = level;
+                // The frames that begin before the first sample and reach it.
+                for before in (1..FRAME / HOP).rev() {
+                    self.take_off(samples, channels, done as isize - (before * HOP) as isize, rate, start);
+                    self.move_on(HOP);
+                }
+            }
             let step = HOP as f32 / rate as f32 / GLIDE;
             self.level += (level - self.level).clamp(-step, step);
-            self.off.resize(FRAME * 2, 0.0);
-            let seconds = start + (done + FRAME / 2) as f64 / rate as f64;
-            if self.mask.at(seconds, rate, &mut self.share) && self.level < 1.0 {
-                self.take_off(samples, channels, done, rate);
-            }
+            self.take_off(samples, channels, done as isize, rate, start);
             let hop = HOP.min(frames - done);
             for (frame, off) in samples[done * channels..(done + hop) * channels].chunks_mut(channels).zip(self.off.chunks(2)) {
                 match frame {
@@ -392,17 +426,27 @@ impl VoiceDown {
                     [] => {}
                 }
             }
-            self.off.copy_within(hop * 2.., 0);
-            self.off[(FRAME - hop) * 2..].fill(0.0);
-            self.tail = self.tail.saturating_sub(1);
+            self.move_on(hop);
             done += hop;
         }
         done
     }
 
-    /// Adds the voice in the frame at `at` to what is to come off.
-    fn take_off(&mut self, samples: &[f32], channels: usize, at: usize, rate: u32) {
-        self.spectrum.read(samples, channels, at as isize);
+    /// Lets go of the first `hop` frames of what is to come off.
+    fn move_on(&mut self, hop: usize) {
+        self.off.copy_within(hop * 2.., 0);
+        self.off[(FRAME - hop) * 2..].fill(0.0);
+        self.tail = self.tail.saturating_sub(1);
+    }
+
+    /// Adds the voice in the frame at `at` to what is to come off, if any is
+    /// and the mask is made there.
+    fn take_off(&mut self, samples: &[f32], channels: usize, at: isize, rate: u32, start: f64) {
+        let middle = start + (at + FRAME as isize / 2) as f64 / rate as f64;
+        if !self.mask.at(middle, rate, &mut self.share) || self.level >= 1.0 {
+            return;
+        }
+        self.spectrum.read(samples, channels, at);
         let to_model = rate as f32 / MODEL_RATE;
         let (share, less) = (&self.share, 1.0 - self.level);
         // Above what the model hears, the voice is as loud as just below it.
@@ -440,9 +484,11 @@ fn listen(mask: &Arc<Mask>, song: Option<String>, open: Open, from: f64) {
             Some(map) => fill(&mask, &map, from),
             None if finds_singing() => make(&mask, song, open, from),
             None => Ok(()),
+        };
+        if let Some(mask) = mask.upgrade() {
+            mask.settled.store(true, Ordering::Relaxed);
         }
-        .and_then(|()| song.map_or(Ok(()), |song| improve(&mask, song)));
-        if let Err(e) = done {
+        if let Err(e) = done.and_then(|()| song.map_or(Ok(()), |song| improve(&mask, song))) {
             crate::audio::note(&format!("voice: {e}"));
         }
     });
@@ -858,12 +904,36 @@ mod tests {
         let (plain, kept, gone) = (run(track(None)), run(track(Some(0))), run(track(Some(255))));
         assert_eq!((kept.len(), gone.len()), (plain.len(), plain.len()));
         assert!(kept == plain);
-        // Past the glide, away from the seek, and short of the end.
-        let still = [48_000..48_000 * 4, 48_000 * 5..plain.len() - 48_000];
-        for part in still {
-            let left = gone[part].iter().fold(0.0f32, |most, s| most.max(s.abs()));
-            assert!(left < 0.01, "{left}");
+        // From the very first sample, and right after the seek too.
+        let left = gone[..plain.len() - 48_000].iter().fold(0.0f32, |most, s| most.max(s.abs()));
+        assert!(left < 0.01, "{left}");
+    }
+
+    #[test]
+    fn a_song_waits_for_the_start_of_its_mask_only_when_it_is_needed() {
+        let waited = |level: f32, comes: fn(&Mask)| {
+            let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
+            down.open = None;
+            turn(&mut down, level);
+            let mask = down.mask.clone();
+            let later = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                comes(&mask);
+            });
+            let began = Instant::now();
+            down.get_ready();
+            let took = began.elapsed();
+            later.join().unwrap();
+            took
+        };
+        let made: fn(&Mask) = |mask| mask.put(0, vec![0; PIECE * BINS].into());
+        let given_up: fn(&Mask) = |mask| mask.settled.store(true, Ordering::Relaxed);
+        for comes in [made, given_up] {
+            let took = waited(0.0, comes);
+            assert!(took >= Duration::from_millis(90) && took < READY, "{took:?}");
         }
+        assert!(waited(1.0, made) < Duration::from_millis(90));
+        assert!(waited(0.0, |_| {}) >= READY);
     }
 
     /// The song's mask as kept from a file at another rate: the same voice

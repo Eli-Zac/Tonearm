@@ -171,9 +171,13 @@ impl Track {
         self.stand_in = Some(stand_in);
     }
 
-    /// Lets its singing be turned down.
-    pub fn sing_along(&mut self, voice: VoiceDown) {
+    /// Lets its singing be turned down, from its first sample on: call it
+    /// before the track plays. Blocks for a moment if it is down already.
+    pub fn sing_along(&mut self, mut voice: VoiceDown) {
+        voice.get_ready();
         self.voice = Some(Box::new(voice));
+        self.clean = 0;
+        self.quieten();
     }
 
     /// Turns the singing down in what has been decoded since.
