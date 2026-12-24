@@ -5065,6 +5065,7 @@ component Overlay inherits Rectangle {
                 width: parent.width - Edge.overlay * 2;
                 placeholder: root.search-placeholder;
                 text <=> root.search;
+                init => { self.take-focus(); }
             }
             if root.action-text != "": OverlayAction {
                 x: Edge.overlay;
