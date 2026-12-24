@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,44 +47,38 @@ object Choices {
 @Composable
 fun ChoiceSheet(title: String, line: String, options: List<String>, picked: Int, marks: Map<Int, String> = emptyMap(), onPick: (Int) -> Unit) {
     val running = picked
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 12.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
+    SheetFrame(bottom = 12.dp) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
             Title(title, size = 20.sp, weight = FontWeight.Bold)
             if (line.isNotEmpty()) Dim(line, 13.sp, modifier = Modifier.padding(top = 2.dp))
         }
-        options.forEachIndexed { i, option ->
-            val on = i == running
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .clip(Tonearm.rowShape)
-                    .clickable { onPick(i) }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (marks.isNotEmpty()) {
-                    val mark = marks[i]
-                    Box(Modifier.width(IconRole.Small.size + 10.dp)) {
-                        if (mark != null) Icon(mark, role = IconRole.Small, tone = if (on) IconTone.On else IconTone.Idle)
+        SheetScroll {
+            options.forEachIndexed { i, option ->
+                val on = i == running
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .clip(Tonearm.rowShape)
+                        .clickable { onPick(i) }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (marks.isNotEmpty()) {
+                        val mark = marks[i]
+                        Box(Modifier.width(IconRole.Small.size + 10.dp)) {
+                            if (mark != null) Icon(mark, role = IconRole.Small, tone = if (on) IconTone.On else IconTone.Idle)
+                        }
                     }
+                    Title(
+                        option, size = 15.sp,
+                        color = if (on) Tonearm.accent else Tonearm.text,
+                        weight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (on) Box(Modifier.size(6.dp).clip(CircleShape).background(Tonearm.accent))
                 }
-                Title(
-                    option, size = 15.sp,
-                    color = if (on) Tonearm.accent else Tonearm.text,
-                    weight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.weight(1f),
-                )
-                if (on) Box(Modifier.size(6.dp).clip(CircleShape).background(Tonearm.accent))
             }
         }
     }

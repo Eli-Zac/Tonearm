@@ -22,7 +22,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,36 +67,30 @@ fun NewSheet(signedIn: Boolean, onMix: () -> Unit = {}, onPlaylist: (Boolean) ->
             onPick = onMix,
         ) { Icon(Icons.radio, role = IconRole.Control) },
     )
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 12.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
+    SheetFrame(bottom = 12.dp) {
         Title("New", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        choices.forEach { choice ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .clip(Tonearm.rowShape)
-                    // A greyed row still takes the tap, so it doesn't fall
-                    // through to the dimmed page and close the sheet.
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = if (choice.ready) androidx.compose.material3.ripple() else null,
-                    ) { if (choice.ready) choice.onPick() }
-                    .alpha(if (choice.ready) 1f else 0.38f)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { choice.icon() }
-                Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                    Title(choice.title, size = 16.sp, weight = FontWeight.Medium)
-                    Dim(choice.line, 13.sp)
+        SheetScroll {
+            choices.forEach { choice ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .clip(Tonearm.rowShape)
+                        // A greyed row still takes the tap, so it doesn't fall
+                        // through to the dimmed page and close the sheet.
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = if (choice.ready) androidx.compose.material3.ripple() else null,
+                        ) { if (choice.ready) choice.onPick() }
+                        .alpha(if (choice.ready) 1f else 0.38f)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { choice.icon() }
+                    Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                        Title(choice.title, size = 16.sp, weight = FontWeight.Medium)
+                        Dim(choice.line, 13.sp)
+                    }
                 }
             }
         }

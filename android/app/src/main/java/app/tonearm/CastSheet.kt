@@ -9,10 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,7 +25,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.tonearm_android.CastKind
@@ -128,16 +124,8 @@ fun CastSheet(
     val remote = connect?.remote.orEmpty()
     val lines = connect?.devices.orEmpty()
     val others = lines.size + (if (casting) 1 else 0) + devices.size - (if (casting) 1 else 0)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
-        Column(Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState())) {
+    SheetFrame(bottom = 0.dp) {
+        SheetScroll {
             Title("Devices", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
             // The card: where it plays now.
             Column(

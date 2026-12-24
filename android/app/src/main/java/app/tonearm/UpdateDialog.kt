@@ -14,9 +14,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -142,7 +139,7 @@ fun UpdateDialog(core: Core) {
                         fontSize = 12.sp, letterSpacing = 1.2.sp,
                     )
                     Spacer(Modifier.height(10.dp))
-                    FadingScroll(Modifier.fillMaxWidth().heightIn(max = 340.dp)) { ReleaseNotes(notes) }
+                    FadingScroll(Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 340.dp)) { ReleaseNotes(notes) }
                 }
                 Spacer(Modifier.height(20.dp))
                 if (state.busy || state is Updater.State.Failed) {
@@ -263,20 +260,6 @@ private fun MetaPill(text: String) {
     }
 }
 
-/** Scrolls its content, with a fade at the bottom while more is below. */
-@Composable
-private fun FadingScroll(modifier: Modifier, content: @Composable () -> Unit) {
-    val scroll = rememberScrollState()
-    Box(modifier) {
-        Column(Modifier.verticalScroll(scroll)) { content() }
-        if (scroll.canScrollForward) {
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Tonearm.raised))),
-            )
-        }
-    }
-}
 
 /**
  * A release's notes, from the few kinds of Markdown they are written in:

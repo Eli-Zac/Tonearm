@@ -1,13 +1,11 @@
 package app.tonearm
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,39 +32,33 @@ object LiveDj {
 @Composable
 fun LiveDjSheet(core: Core, onCancel: () -> Unit, onSignIn: () -> Unit, onStart: (genres: List<String>, level: Int) -> Unit) {
     val choices = remember { core.djChoices() }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 16.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column {
-                Title("Tonearm DJ", size = 20.sp, weight = FontWeight.Bold)
-                Dim(
-                    if (choices.open) "Picks songs you'll like and mixes them as it goes. Choose genres to keep to, or none for anything you like."
-                    else "Picks songs you'll like and mixes them as it goes. Sign in to your Tonearm account to use it.",
-                    13.sp, lines = 3, modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            if (choices.open) {
-                var picked by remember { mutableStateOf(choices.genres.toSet()) }
-                var level by remember { mutableIntStateOf(choices.level.toInt()) }
-                val genres by produceState<List<DjGenre>?>(null) { value = withContext(Dispatchers.IO) { core.djGenres() } }
-                Genres(core, genres, picked) { picked = if (it in picked) picked - it else picked + it }
+    SheetFrame {
+        SheetScroll {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column {
-                    Title("New music", size = 15.sp, weight = FontWeight.Bold)
-                    StepSlider(choices.levels, level) { level = it }
+                    Title("Tonearm DJ", size = 20.sp, weight = FontWeight.Bold)
+                    Dim(
+                        if (choices.open) "Picks songs you'll like and mixes them as it goes. Choose genres to keep to, or none for anything you like."
+                        else "Picks songs you'll like and mixes them as it goes. Sign in to your Tonearm account to use it.",
+                        13.sp, lines = 3, modifier = Modifier.padding(top = 2.dp),
+                    )
                 }
-                Buttons("Start", onCancel) {
-                    // Only ones on show: a genre you no longer play can't be put out.
-                    onStart(genres?.map { it.tag }?.filter { it in picked } ?: picked.toList(), level)
+                if (choices.open) {
+                    var picked by remember { mutableStateOf(choices.genres.toSet()) }
+                    var level by remember { mutableIntStateOf(choices.level.toInt()) }
+                    val genres by produceState<List<DjGenre>?>(null) { value = withContext(Dispatchers.IO) { core.djGenres() } }
+                    Genres(core, genres, picked) { picked = if (it in picked) picked - it else picked + it }
+                    Column {
+                        Title("New music", size = 15.sp, weight = FontWeight.Bold)
+                        StepSlider(choices.levels, level) { level = it }
+                    }
+                    Buttons("Start", onCancel) {
+                        // Only ones on show: a genre you no longer play can't be put out.
+                        onStart(genres?.map { it.tag }?.filter { it in picked } ?: picked.toList(), level)
+                    }
+                } else {
+                    Buttons("Sign in", onCancel, onSignIn)
                 }
-            } else {
-                Buttons("Sign in", onCancel, onSignIn)
             }
         }
     }
