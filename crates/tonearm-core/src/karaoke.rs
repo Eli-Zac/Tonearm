@@ -83,6 +83,7 @@ fn heard(song: Option<&str>) -> Option<u8> {
 /// The song this computer is making the better map of.
 static MAKING: Mutex<Option<String>> = Mutex::new(None);
 
+#[cfg(any(test, all(not(target_os = "android"), feature = "voice-model")))]
 pub(crate) fn set_making(song: Option<&str>) {
     *MAKING.lock().unwrap_or_else(|e| e.into_inner()) = song.map(str::to_string);
 }
