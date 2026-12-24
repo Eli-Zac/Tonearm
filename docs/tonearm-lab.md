@@ -45,7 +45,7 @@ on the page. The engine gives it the rest.
 
 Off at first. Every ten minutes that Tonearm is open and nobody has used the
 computer for five, it starts on the songs used by listeners, all of Beats and
-keys, and the ticked songs. It pauses when someone is back, and skips a song that
+keys, and the ticked songs. It ends when someone is back, who can go on with the rest (Continue), and skips a song that
 failed until the app is opened again. A computer without the graphics card for
 voice maps leaves those out. A batch keeps the computer awake, but a sleeping one
 isn't woken.

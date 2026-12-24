@@ -50,6 +50,8 @@ pub(crate) struct LabPage {
     songs: Vec<usize>,
     /// It started by itself.
     automatic: bool,
+    /// What the last one that did left undone, for Continue.
+    more: Vec<usize>,
     /// It leaves the computer alone for now.
     waiting: bool,
     /// The id of its song, if the singing card asked for it.
@@ -87,12 +89,13 @@ impl Pace {
 
 impl App {
     /// The page, with its lists fetched again unless a batch is going
-    /// through them.
+    /// through them, or could go on.
     pub(crate) fn lab_open(self: &Rc<Self>) {
         self.ui.set_mix_full(false);
         self.ui.set_nav(NAV);
         self.studio_show();
-        if self.lab.borrow().batch.is_none() {
+        let settled = self.lab.borrow().batch.is_none() && self.lab.borrow().more.is_empty();
+        if settled {
             self.lab_load(|_| ());
         }
     }
@@ -152,6 +155,7 @@ impl App {
         let unlisted = if failed { ticked.into_iter().filter(|task| !tasks.contains(task)).collect() } else { Vec::new() };
         let failed = std::mem::take(&mut self.lab.borrow_mut().failed);
         *self.lab.borrow_mut() = LabPage { generation, tasks, lists, unlisted, failed, ..LabPage::default() };
+        self.lab_more(Vec::new());
         self.lab_count();
     }
 
@@ -204,8 +208,14 @@ impl App {
         if self.lab.borrow().batch.is_none() {
             self.lab_row(place, |song| song.on = !song.on && song.stage != LabStage::Done);
             self.lab_note("", "");
+            self.lab_more(Vec::new());
             self.lab_count();
         }
+    }
+
+    fn lab_more(&self, places: Vec<usize>) {
+        self.ui.set_lab_more(!places.is_empty());
+        self.lab.borrow_mut().more = places;
     }
 
     /// Ticks a list's songs, only the first of those played most, or clears its
@@ -214,6 +224,7 @@ impl App {
         let some = if on && list != USED { TOP } else { usize::MAX };
         self.lab_places(list).take(some).for_each(|place| self.lab_row(place, |song| song.on = on && song.stage != LabStage::Done));
         self.lab_note("", "");
+        self.lab_more(Vec::new());
         self.lab_count();
     }
 
@@ -228,6 +239,7 @@ impl App {
             page.songs = songs;
             page.pace = Pace::default();
         }
+        self.lab_more(Vec::new());
         self.ui.set_lab_running(true);
         self.lab_say("Getting ready", "", -1.0);
         stop
@@ -313,7 +325,8 @@ impl App {
         }
     }
 
-    /// Starts on the ticked songs, or stops the batch under way.
+    /// Starts on the ticked songs, or on what the last batch that started by
+    /// itself left, or stops the batch under way.
     pub(crate) fn lab_start(self: &Rc<Self>) {
         if self.lab.borrow().batch.is_some() {
             self.lab_stop();
@@ -322,7 +335,9 @@ impl App {
         if self.lab.borrow().stopped.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
             return;
         }
-        self.lab_run(self.lab_ticked(), false);
+        let ticked = self.lab_ticked();
+        let places = if ticked.is_empty() { self.lab.borrow().more.clone() } else { ticked };
+        self.lab_run(places, false);
     }
 
     /// Batches start by themselves while nobody uses the computer, if that is
@@ -373,8 +388,8 @@ impl App {
         });
     }
 
-    /// Starts on the songs at `places`. A batch that started by itself pauses
-    /// while the computer is used.
+    /// Starts on the songs at `places`. A batch that started by itself ends once
+    /// the computer is used.
     fn lab_run(self: &Rc<Self>, places: Vec<usize>, automatic: bool) {
         let Some(resolver) = self.resolver.clone().filter(|_| !places.is_empty()) else { return };
         let stop = self.lab_begin(places.clone());
@@ -437,6 +452,15 @@ impl App {
         }
     }
 
+    /// Someone is back at the computer: a batch that started by itself ends, so
+    /// the page is theirs. The next one takes what is left.
+    fn lab_back(&self) {
+        if let Some(stop) = &self.lab.borrow().batch {
+            stop.store(true, Ordering::SeqCst);
+        }
+        self.lab_ended("While you were away", "");
+    }
+
     fn lab_note(&self, title: &str, detail: &str) {
         self.ui.set_lab_title(title.into());
         self.ui.set_lab_detail(sentence(detail).into());
@@ -452,6 +476,7 @@ impl App {
         match doing {
             Doing::Model(part) => self.lab_say("Getting the better model", &format!("{:.0}% of 464 MB. This happens once.", part * 100.0), part),
             Doing::Testing(part) => self.lab_say("Testing the graphics card", "This takes a minute or two", part),
+            Doing::Waiting(Wait::InUse) => self.lab_back(),
             Doing::Waiting(wait) => {
                 self.lab.borrow_mut().pace.wait();
                 for place in places {
@@ -463,8 +488,7 @@ impl App {
                 }
                 let until = match wait {
                     Wait::FullScreen => "It goes on once nothing is full screen",
-                    Wait::Memory => "It goes on once other apps need less of the graphics card's memory",
-                    Wait::InUse => "It goes on once nobody has used this computer for five minutes",
+                    _ => "It goes on once other apps need less of the graphics card's memory",
                 };
                 self.lab_say("Paused", until, self.ui.get_lab_value().max(0.0));
             }
@@ -505,15 +529,21 @@ impl App {
 
     /// A batch is over: `title`, and `why` after how many songs are done.
     fn lab_ended(&self, title: &str, why: &str) {
-        let songs = self.lab.borrow().songs.clone();
-        let mut made = 0;
+        let (songs, automatic) = (self.lab.borrow().songs.clone(), self.lab.borrow().automatic);
+        let (mut made, mut more) = (0, Vec::new());
         for place in &songs {
             self.lab_row(*place, |song| match song.stage {
                 LabStage::Done => made += 1,
                 LabStage::Failed => {}
                 // One stopped halfway starts over.
-                _ => song.stage = LabStage::Idle,
+                _ => {
+                    song.stage = LabStage::Idle;
+                    more.push(*place);
+                }
             });
+        }
+        if automatic {
+            self.lab_more(more);
         }
         self.lab_over(title, &format!("{made} of {} done{why}", songs.len()));
     }
