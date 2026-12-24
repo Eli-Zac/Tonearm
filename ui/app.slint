@@ -1768,8 +1768,7 @@ export global Pointer {
 }
 
 // The button last pressed, in the window: what a menu or card opens from.
-// It stays lit while the mouse is on it, though the overlay over the window
-// takes the mouse.
+// It stays lit while what it opened is open.
 global Opener {
     out property <length> x;
     out property <length> y;
@@ -1787,9 +1786,25 @@ global Opener {
     public pure function over() -> bool {
         return Pointer.over(self.x, self.y, self.width, self.height);
     }
-    // Whether it is the one with its corner here.
-    public pure function at(x: length, y: length) -> bool {
-        return x == self.x && y == self.y;
+    // The button whose menu or card is open now, others being pressed
+    // meanwhile.
+    property <bool> open;
+    property <length> open-x;
+    property <length> open-y;
+    public function opened(x: length, y: length) {
+        self.open-x = x;
+        self.open-y = y;
+        self.open = true;
+    }
+    public function closed(x: length, y: length) {
+        if x == self.open-x && y == self.open-y {
+            self.open = false;
+        }
+    }
+    // Whether the button with its corner here is to look hovered: its menu
+    // is open, or has just closed under a mouse that hasn't moved.
+    public pure function lights(x: length, y: length) -> bool {
+        return (self.open && x == self.open-x && y == self.open-y) || (self.lit && x == self.x && y == self.y);
     }
 }
 
@@ -2469,7 +2484,7 @@ component IconButton inherits Rectangle {
     property <bool> lit;
     changed pointer-over => { self.lit = self.pointer-over; }
     init => { self.lit = self.pointer-over; }
-    out property <bool> hovered: (touch.has-hover && !Scroll.active) || root.lit || (Opener.lit && Opener.at(root.absolute-position.x, root.absolute-position.y));
+    out property <bool> hovered: (touch.has-hover && !Scroll.active) || root.lit || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     callback clicked;
     width: 36px;
     height: 36px;
@@ -2558,13 +2573,15 @@ component IconButton inherits Rectangle {
 
 // A word or two in a small filled chip.
 component Tag inherits Rectangle {
-    in property <string> text;
+    in-out property <string> text;
     in property <color> fill;
     // A spinner after the words, while what they say goes on.
-    in property <bool> busy;
+    in-out property <bool> busy;
     // Grey, for what there is less to say about, and one to click.
-    in property <bool> quiet;
+    in-out property <bool> quiet;
     in property <bool> action;
+    // How much of what it says shows.
+    in property <float> said: 1;
     callback clicked();
     property <color> ink: root.quiet ? Theme.text : #101014;
     width: tag-text.preferred-width + 10px + (root.busy ? 15px : 0px);
@@ -2584,16 +2601,68 @@ component Tag inherits Rectangle {
         height: parent.height;
         text: root.text;
         color: root.ink;
+        opacity: root.said;
         font-size: 12px;
         font-weight: 700;
         vertical-alignment: center;
     }
     if root.busy: Spinner {
+        opacity: root.said;
         x: parent.width - 5px - self.width;
         y: (parent.height - self.height) / 2;
         width: 10px;
         height: 10px;
         tint: root.ink;
+    }
+}
+
+// A Tag whose words change while it shows: it grows or shrinks to the new
+// ones as they take the old ones' place. Fades out when it `says` nothing.
+component LiveTag inherits Tag {
+    in property <string> says;
+    in property <bool> says-busy;
+    in property <bool> says-quiet;
+    property <bool> swapping;
+    function swap() {
+        if root.says != "" {
+            root.text = root.says;
+            root.busy = root.says-busy;
+            root.quiet = root.says-quiet;
+        }
+        root.swapping = false;
+    }
+    init => { root.swap(); }
+    changed says => {
+        if root.opacity == 0 {
+            root.swap();
+        } else if root.says != "" && root.says != root.text {
+            root.swapping = true;
+        }
+    }
+    said: root.swapping ? 0 : 1;
+    animate said { duration: 120ms; easing: ease-out; }
+    changed said => {
+        if root.said == 0 {
+            root.swap();
+        }
+    }
+    clip: true;
+    width: root.says == "" ? kept.preferred-width + 10px + (root.busy ? 15px : 0px)
+        : next.preferred-width + 10px + (root.says-busy ? 15px : 0px);
+    animate width { duration: root.opacity == 0 ? 0ms : 280ms; easing: cubic-bezier(0.3, 0, 0.1, 1); }
+    opacity: root.says == "" ? 0 : 1;
+    animate opacity { duration: 300ms; easing: ease-out; }
+    next := Text {
+        visible: false;
+        text: root.says;
+        font-size: 12px;
+        font-weight: 700;
+    }
+    kept := Text {
+        visible: false;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 700;
     }
 }
 
@@ -2876,7 +2945,7 @@ component PillButton inherits Rectangle {
     in property <bool> menu-enabled: root.enabled;
     callback menu-clicked(length, length);
     property <length> chevron: root.split ? 28px : 0px;
-    property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (Opener.lit && root.split && Opener.at(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
+    property <bool> hot: ((touch.has-hover || chevron-touch.has-hover) && !Scroll.active) || (root.split && Opener.lights(root.absolute-position.x + root.width - root.chevron, root.absolute-position.y));
     property <length> start: root.bars ? 36px : root.icon != "" || root.glyph != "" ? (root.small ? 38px : 42px) : root.small ? 14px : 18px;
     height: small ? 32px : 36px;
     width: label.preferred-width + self.start + (small ? 14px : 18px) + root.chevron;
@@ -2974,7 +3043,7 @@ component FloatingButton inherits Rectangle {
     in property <string> text;
     in property <bool> compact;
     callback clicked;
-    property <bool> hot: (touch.has-hover && !Scroll.active) || (Opener.lit && Opener.at(root.absolute-position.x, root.absolute-position.y));
+    property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     height: 48px;
     width: compact ? self.height : 16px + 16px + 10px + label.preferred-width + 4px + 16px;
     animate width { duration: 200ms; easing: ease-out; }
@@ -4390,23 +4459,6 @@ component RaisedCard inherits Rectangle {
     TouchArea { }
 }
 
-// Light passing over a card again and again, while what it is about goes on.
-component CardShine inherits Rectangle {
-    in property <bool> running;
-    border-radius: 16px;
-    clip: true;
-    opacity: root.running ? 1 : 0;
-    animate opacity { duration: 300ms; easing: ease-out; }
-    clock := Pulse { running: root.running; period: 2000ms; }
-    Rectangle {
-        x: (clock.phase * 2 - 1) * parent.width;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff16 50%, #ffffff00 100%);
-    }
-}
-
 // The menu a `ButtonMenu` has open, drawn over the window by AppWindow.
 global OpenMenu {
     in-out property <bool> open;
@@ -4534,7 +4586,7 @@ component Dropdown inherits Rectangle {
     in-out property <int> selected;
     callback changed(int);
     // The pointer is on the button.
-    out property <bool> hovered: (touch.has-hover && !Scroll.active) || (Opener.lit && Opener.at(root.absolute-position.x, root.absolute-position.y));
+    out property <bool> hovered: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     // Just the choice and chevron, no button: sized to the row it is laid
     // over, so a click anywhere on the row opens it.
     in property <bool> plain;
@@ -4838,27 +4890,12 @@ component Overlay inherits Rectangle {
     in property <string> title;
     // A line or more under the title, saying what it is about.
     in property <string> about;
-    // A tag at the title's end, fading in and out, and out before it says
-    // something else. Empty for none.
+    // A tag at the title's end. Empty for none.
     in property <string> tag;
-    // With a spinner, and light passing over the card.
     in property <bool> tag-busy;
     in property <bool> tag-quiet;
     in property <bool> tag-action;
     callback tag-clicked();
-    property <string> drawn-tag;
-    property <bool> drawn-busy;
-    property <bool> drawn-quiet;
-    function draw-tag() {
-        root.drawn-tag = root.tag;
-        root.drawn-busy = root.tag != "" && root.tag-busy;
-        root.drawn-quiet = root.tag-quiet;
-    }
-    changed tag => {
-        if title-tag.opacity == 0 {
-            root.draw-tag();
-        }
-    }
     in property <bool> through;
     in property <bool> anchored;
     in property <length> anchor-x;
@@ -4876,15 +4913,17 @@ component Overlay inherits Rectangle {
         root.from-y = Opener.y;
         root.from-width = Opener.width;
         root.from-height = Opener.height;
+        if root.anchored {
+            Opener.opened(root.from-x, root.from-y);
+        }
     }
-    init => {
-        root.take-opener();
-        root.draw-tag();
-    }
+    init => { root.take-opener(); }
     changed open => {
         if self.open {
             root.take-opener();
             keys.focus();
+        } else {
+            Opener.closed(root.from-x, root.from-y);
         }
     }
     in property <length> card-width: 400px;
@@ -4988,13 +5027,6 @@ component Overlay inherits Rectangle {
             // Placed one under another rather than in a layout, as a layout
             // under-counts the lines of wrapped text, and the card came out
             // short.
-            if root.tag != "": CardShine {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                running: root.tag-busy;
-            }
             title-text := Text {
                 x: Edge.overlay-text;
                 y: Edge.overlay;
@@ -5006,22 +5038,15 @@ component Overlay inherits Rectangle {
                 font-weight: 700;
                 wrap: word-wrap;
             }
-            title-tag := Tag {
+            LiveTag {
                 x: parent.width - Edge.overlay-text - self.width;
                 y: title-text.y + (title-text.height - self.height) / 2;
-                text: root.drawn-tag;
-                busy: root.drawn-busy;
-                quiet: root.drawn-quiet;
-                action: root.tag-action && root.tag == root.drawn-tag;
+                says: root.tag;
+                says-busy: root.tag-busy;
+                says-quiet: root.tag-quiet;
+                action: root.tag-action && root.tag != "";
                 clicked => { root.tag-clicked(); }
                 fill: Theme.text;
-                opacity: root.tag != "" && root.tag == root.drawn-tag ? 1 : 0;
-                animate opacity { duration: 300ms; easing: ease-out; }
-                changed opacity => {
-                    if self.opacity == 0 {
-                        root.draw-tag();
-                    }
-                }
             }
             about-text := Text {
                 x: Edge.overlay-text;
@@ -6631,13 +6656,13 @@ component LabRow inherits ArtRow {
         y: (root.height - self.height) / 2;
         on: root.song.on;
     }
-    if root.song.stage != LabStage.idle: Tag {
+    if root.song.stage != LabStage.idle: LiveTag {
         x: root.width - Edge.row - self.width;
         y: (root.height - self.height) / 2;
         fill: Theme.text;
-        busy: root.song.stage == LabStage.working;
-        quiet: root.song.stage != LabStage.working && root.song.stage != LabStage.done;
-        text: root.song.stage == LabStage.queued ? "Queued"
+        says-busy: root.song.stage == LabStage.working;
+        says-quiet: root.song.stage != LabStage.working && root.song.stage != LabStage.done;
+        says: root.song.stage == LabStage.queued ? "Queued"
             : root.song.stage == LabStage.working ? root.working
             : root.song.stage == LabStage.waiting ? "Waiting"
             : root.song.stage == LabStage.done ? root.done : "Failed";
@@ -7832,7 +7857,7 @@ component VideoButton inherits Rectangle {
     border-radius: self.height / 4;
     // A see-through grey: lighter than a dark picture, as the chips are on
     // a page, and still there on a white one.
-    background: video-touch.has-hover || (Opener.lit && Opener.at(root.absolute-position.x, root.absolute-position.y)) ? #747474b3 : #5c5c5c99;
+    background: video-touch.has-hover || Opener.lights(root.absolute-position.x, root.absolute-position.y) ? #747474b3 : #5c5c5c99;
     border-width: 1px;
     border-color: #ffffff1a;
     animate background { duration: Fade.hover; }
@@ -10343,7 +10368,7 @@ component MoreButton inherits Rectangle {
     in property <bool> bare;
     in property <IconRole> role: root.bare ? IconRole.nav : IconRole.control;
     in property <string> tip: "More options";
-    property <bool> hot: (touch.has-hover && !Scroll.active) || (Opener.lit && Opener.at(root.absolute-position.x, root.absolute-position.y));
+    property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     width: bare ? max(40px, IconSize.of(root.role) + 13px) : 36px;
     height: self.width;
     border-radius: self.height / 4;
@@ -10464,7 +10489,7 @@ component SortButton inherits Rectangle {
     // Window coordinates for the menu: its left edge, so that it ends
     // level with the button's right, and its top.
     callback clicked(length, length);
-    property <bool> hot: (touch.has-hover && !Scroll.active) || (Opener.lit && Opener.at(root.absolute-position.x, root.absolute-position.y));
+    property <bool> hot: (touch.has-hover && !Scroll.active) || Opener.lights(root.absolute-position.x, root.absolute-position.y);
     width: row.preferred-width;
     height: 40px;
     border-radius: self.height / 4;
@@ -14272,8 +14297,12 @@ export component AppWindow inherits Window {
             lyrics-view.content-y = -(to + root.lyrics-drift);
         }
     }
+    // The row under the mouse, whose whole line is then boxed.
+    property <int> lyrics-hover-row: -1;
+    property <int> lyrics-hover-line: root.lyrics-hover-row >= 0 ? root.lyrics[root.lyrics-hover-row].line : -1;
     // New lyrics start at the top, following along.
     changed lyrics-state => {
+        root.lyrics-hover-row = -1;
         root.lyrics-free = false;
         lyrics-view.content-y = 0;
         root.lyrics-scroll = 0;
@@ -20831,7 +20860,7 @@ export component AppWindow inherits Window {
                 font-size: 16px;
                 vertical-alignment: center;
             }
-            for row in root.lyrics: lyric-row := Rectangle {
+            for row[index] in root.lyrics: lyric-row := Rectangle {
                 // A sung line stays lit through the quiet after it, until the
                 // next one starts. The interlude dots show only in their gap.
                 // A line whose last word is held past the next line's start
@@ -20917,6 +20946,22 @@ export component AppWindow inherits Window {
                     : row.kind == 4 ? (root.lyrics-synced ? self.backing-font * 1.45 : 20px)
                     : root.lyrics-synced ? root.lyrics-row : 24px;
                 animate height { duration: 300ms; easing: ease-out; }
+                // Its share of the box round the line under the mouse, which
+                // a click plays from: the line may be several rows.
+                if (row.kind == 0 || row.kind >= 3) && root.lyrics-synced: Rectangle {
+                    property <LyricRow> next: root.lyrics[index + 1];
+                    property <bool> last: index + 1 >= root.lyrics.length || self.next.line != row.line || self.next.kind == 1 || self.next.kind == 2;
+                    x: 8px;
+                    y: lyric-row.slip;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    border-top-left-radius: row.first ? 8px : 0px;
+                    border-top-right-radius: self.border-top-left-radius;
+                    border-bottom-left-radius: self.last ? 8px : 0px;
+                    border-bottom-right-radius: self.border-bottom-left-radius;
+                    background: root.lyrics-hover-line == row.line ? Theme.hover : transparent;
+                    animate background { duration: Fade.hover; }
+                }
                 if row.kind == 2: HorizontalLayout {
                     property <float> shown: lyric-row.active ? 1 : 0;
                     animate shown { duration: 300ms; easing: ease-out; }
@@ -21016,21 +21061,31 @@ export component AppWindow inherits Window {
                     y: lyric-row.slip;
                     mouse-cursor: Scroll.active ? default : pointer;
                     clicked => { root.lyrics-seek(row.start); }
-                }
-                // Over the line, a click on a word plays from that word. Laid
-                // out as the sung line's words are, so each lands on its word
-                // whether the line is drawn word by word or blurred whole.
-                if row.kind == 0 && root.lyrics-synced && row.syllables.length > 0: HorizontalLayout {
-                    y: lyric-row.slip;
-                    height: parent.height;
-                    alignment: lyric-row.lay;
-                    padding-left: 20px;
-                    padding-right: 20px;
-                    for syllable in row.syllables: SyllableHit {
-                        space: root.lyrics-space;
-                        syllable: syllable;
-                        font-size: root.lyrics-font * (lyric-row.active ? root.lyrics-grow : 1);
-                        clicked => { root.lyrics-seek(syllable.word-start); }
+                    // A line gliding out from under a still mouse isn't told.
+                    property <bool> over: self.has-hover && !Scroll.active
+                        && Pointer.over(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    changed over => {
+                        if self.over {
+                            root.lyrics-hover-row = index;
+                        } else if root.lyrics-hover-row == index {
+                            root.lyrics-hover-row = -1;
+                        }
+                    }
+                    // A click on a word plays from that word. Laid out as the
+                    // sung line's words are, so each lands on its word whether
+                    // the line is drawn word by word or blurred whole. In the
+                    // line's own area, which so stays hovered under them.
+                    if row.kind == 0 && row.syllables.length > 0: HorizontalLayout {
+                        height: parent.height;
+                        alignment: lyric-row.lay;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        for syllable in row.syllables: SyllableHit {
+                            space: root.lyrics-space;
+                            syllable: syllable;
+                            font-size: root.lyrics-font * (lyric-row.active ? root.lyrics-grow : 1);
+                            clicked => { root.lyrics-seek(syllable.word-start); }
+                        }
                     }
                 }
             }

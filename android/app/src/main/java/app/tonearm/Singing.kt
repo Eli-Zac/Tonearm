@@ -141,7 +141,7 @@ fun SingingSheet(controller: MediaController) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Title("Vocals", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 AnimatedVisibility(singing.badge.isNotEmpty(), enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
-                    Tag(badge, Tonearm.text)
+                    LiveTag(badge, Tonearm.text)
                 }
             }
             if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, modifier = Modifier.padding(top = 2.dp))

@@ -1985,6 +1985,21 @@ fun Tag(text: String, fill: Color, modifier: Modifier = Modifier) {
     }
 }
 
+/** A [Tag] whose words change while it shows: it grows or shrinks to the new
+ *  ones as they take the old ones' place. */
+@Composable
+fun LiveTag(text: String, fill: Color, modifier: Modifier = Modifier) {
+    AnimatedContent(
+        text,
+        modifier.clip(Tonearm.tagShape).background(fill),
+        transitionSpec = {
+            fadeIn(tween(160, delayMillis = 120)).togetherWith(fadeOut(tween(120)))
+                .using(SizeTransform(clip = true) { _, _ -> tween(280) })
+        },
+        label = "tag",
+    ) { Tag(it, Color.Transparent) }
+}
+
 /** A song's key on the Camelot wheel, as its coloured chip: a playlist's
  *  rows, the queue and the mix editor draw it from here. */
 @Composable
