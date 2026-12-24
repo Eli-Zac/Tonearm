@@ -1,5 +1,18 @@
 fn main() {
     set_icon();
+    link_clang_runtime();
+}
+
+/// On a Mac, links Apple clang's own runtime. ONNX Runtime asks it which
+/// macOS it runs on, and the release profile's whole program optimization
+/// leaves that function to be found when linking.
+fn link_clang_runtime() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let out = std::process::Command::new("clang").arg("--print-resource-dir").output().expect("clang not found");
+    let folder = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    println!("cargo:rustc-link-arg-bins={folder}/lib/darwin/libclang_rt.osx.a");
 }
 
 /// Puts the logo in the exe, so Explorer, the taskbar, the Start menu

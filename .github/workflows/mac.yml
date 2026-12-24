@@ -3,13 +3,17 @@ name: Mac build
 # Builds Tonearm for a Mac with Apple silicon: Tonearm.app in a ZIP, and the
 # same in a DMG. A version tag's go on the release the desktop workflow
 # (release.yml) creates for it. A run by hand from the Actions tab keeps them
-# as the run's artifacts alone.
+# as the run's artifacts alone, or puts them on the release it is given.
 #
 # The app is signed ad hoc, not by a developer account, so the first time it
 # opens macOS asks for it to be allowed in System Settings, Privacy &
 # Security, "Open Anyway".
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Release to build for and attach to (e.g. v1.2.0); empty for a quick check
+        required: false
   push:
     tags: ["v*"]
 
@@ -17,8 +21,8 @@ permissions:
   contents: write
 
 env:
-  PROFILE: ${{ github.ref_type == 'tag' && 'release' || 'fast' }}
-  RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+  PROFILE: ${{ (inputs.version || github.ref_type == 'tag') && 'release' || 'fast' }}
+  RELEASE: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   build:
