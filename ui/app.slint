@@ -21277,10 +21277,23 @@ export component AppWindow inherits Window {
                     : root.lyrics-synced ? root.lyrics-row : 24px;
                 animate height { duration: 300ms; easing: ease-out; }
                 // Its share of the box round the line under the mouse, which
-                // a click plays from: the line may be several rows.
+                // a click plays from: the line may be several rows. It fades
+                // away towards the view's top and bottom, by where in the view
+                // it is, so a line half out of view has no cut edge and its
+                // rows meet without a seam. The top as `edge`: only once
+                // scrolled.
                 if (row.kind == 0 || row.kind >= 3) && root.lyrics-synced: Rectangle {
                     property <LyricRow> next: root.lyrics[index + 1];
                     property <bool> last: index + 1 >= root.lyrics.length || self.next.line != row.line || self.next.kind == 1 || self.next.kind == 2;
+                    property <length> tall: max(1px, self.height);
+                    property <length> from-top: clamp(lyric-row.scrolled, 1px, 44px);
+                    property <length> from-bottom: 44px;
+                    pure function strength(y: length) -> float {
+                        return clamp((lyric-row.top + y) / self.from-top, 0, 1) * clamp((lyrics-view.height - lyric-row.top - y) / self.from-bottom, 0, 1);
+                    }
+                    // Where in the row the fades end.
+                    property <length> clear-from: clamp(self.from-top - lyric-row.top, 0px, self.tall);
+                    property <length> clear-to: clamp(lyrics-view.height - self.from-bottom - lyric-row.top, 0px, self.tall);
                     x: 8px;
                     y: lyric-row.slip;
                     width: parent.width - 16px;
@@ -21289,8 +21302,14 @@ export component AppWindow inherits Window {
                     border-top-right-radius: self.border-top-left-radius;
                     border-bottom-left-radius: self.last ? 8px : 0px;
                     border-bottom-right-radius: self.border-bottom-left-radius;
-                    background: root.lyrics-hover-line == row.line ? Theme.hover : transparent;
-                    animate background { duration: Fade.hover; }
+                    background: @linear-gradient(180deg,
+                        Theme.hover.transparentize(1 - self.strength(0px)) 0%,
+                        Theme.hover.transparentize(1 - self.strength(self.clear-from)) self.clear-from / self.tall * 100%,
+                        Theme.hover.transparentize(1 - self.strength(self.clear-to)) self.clear-to / self.tall * 100%,
+                        Theme.hover.transparentize(1 - self.strength(self.tall)) 100%);
+                    opacity: root.lyrics-hover-line == row.line ? 1 : 0;
+                    visible: self.opacity > 0;
+                    animate opacity { duration: Fade.hover; }
                 }
                 if row.kind == 2: HorizontalLayout {
                     property <float> shown: lyric-row.active ? 1 : 0;
