@@ -409,6 +409,12 @@ impl VoiceDown {
         }
     }
 
+    /// Where a mix takes the singing out, for another file of the song to go on
+    /// with.
+    pub fn quiet(&self) -> Option<(f64, f64)> {
+        self.quiet
+    }
+
     /// How loud the singing is to be `at` seconds into the song.
     fn wanted_at(&self, at: f64) -> f32 {
         match self.quiet {
@@ -1003,6 +1009,34 @@ pub(crate) mod tests {
         // From the very first sample, and right after the seek too.
         let left = gone[..plain.len() - 48_000].iter().fold(0.0f32, |most, s| most.max(s.abs()));
         assert!(left < 0.01, "{left}");
+    }
+
+    #[test]
+    fn a_mix_keeps_the_voice_out_as_the_song_goes_over_to_another_file() {
+        let track = |from: u64| {
+            let file: &[u8] = include_bytes!("fixtures/sweep-96k.m4a");
+            let mut track = Track::open(Box::new(std::io::Cursor::new(file)), 48_000).unwrap();
+            let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
+            down.open = None;
+            turn(&mut down, 1.0);
+            (0..3).for_each(|i| down.mask.put(i, vec![255; PIECE * BINS].into()));
+            track.sing_along(down);
+            track.try_seek(Duration::from_secs(from)).unwrap();
+            track
+        };
+        let mut song = track(0);
+        song.quieten_between(2.0, 5.0);
+        let stand_in = Arc::new(crate::decode::StandIn::default());
+        song.stand_by(stand_in.clone());
+        stand_in.arrive(Some(crate::decode::Ready { track: track(3), from: 3.0, shift: 0.0, links: Default::default() }));
+        let second = 48_000 * song.channels() as usize;
+        let heard: Vec<f32> = song.take(second * 7).collect();
+        let loudest = |from: f64, to: f64| {
+            let at = |t: f64| (t * second as f64) as usize;
+            heard[at(from)..at(to)].iter().fold(0.0f32, |most, s| most.max(s.abs()))
+        };
+        assert!(loudest(1.0, 1.8) > 0.05 && loudest(5.5, 6.5) > 0.05);
+        assert!(loudest(2.5, 2.9) < 0.01 && loudest(3.5, 4.8) < 0.01, "{} {}", loudest(2.5, 2.9), loudest(3.5, 4.8));
     }
 
     #[test]

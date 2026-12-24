@@ -230,6 +230,9 @@ impl Track {
             return false;
         }
         next.set_speed(self.speed);
+        if let Some((from, to)) = self.voice.as_ref().and_then(|voice| voice.quiet()) {
+            next.quieten_between(from + shift, to + shift);
+        }
         std::mem::swap(self, &mut *next);
         crate::play_status::switched(&links.0, &links.1);
         crate::audio::note(&format!("audio: the song carries on in another file from {now:.1} s"));

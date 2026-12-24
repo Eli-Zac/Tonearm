@@ -484,24 +484,16 @@ pub fn late_by(plan: &Transition, position: f32) -> Option<f64> {
     (by <= LATE_MOST.min(plan.length as f32 / 4.0) as f64).then_some(by)
 }
 
-/// Seconds of a song played by a speed lane over the first `t` seconds of
-/// a transition: `t` at its own speed.
-fn played(plan: &Transition, side: crate::mix::Side, t: f64) -> f64 {
-    let speed = plan.lanes.iter().find(|l| l.side == side && l.param == crate::mix::Param::Speed);
-    let steps = 100;
-    let dt = t / steps as f64;
-    (0..steps).map(|i| speed.and_then(|l| l.value((i as f64 + 0.5) * dt)).map_or(1.0, f64::from) * dt).sum()
-}
-
 /// A beat matched plan begun `by` seconds into it: each song starts where
 /// it would have got to by then, and the lanes carry on from there, so a
 /// late start stays on the beat and sounds as the rest of the mix would.
 pub fn from_part_way(plan: &Transition, by: f64) -> Transition {
     use crate::mix::{Key, Side};
     let mut late = plan.clone();
-    late.out_at = plan.out_at.map(|at| at + played(plan, Side::Out, by));
-    late.in_from = plan.in_from + played(plan, Side::In, by);
+    late.out_at = plan.out_at.map(|at| at + plan.played(Side::Out, by));
+    late.in_from = plan.in_from + plan.played(Side::In, by);
     late.length = (plan.length - by).max(0.0);
+    late.vocals = plan.vocals.map(|at| (at - by).max(0.0));
     for lane in &mut late.lanes {
         let Some(now) = lane.value(by) else { continue };
         let linear = crate::mix::Curve::Linear;
@@ -555,7 +547,7 @@ pub fn mix_span_at(duration: f32, position: f32, plan: &Transition) -> Option<(f
 /// its own seconds: from where it starts playing, as far as it gets by
 /// the time the old song is gone, at the speeds the mix plays it.
 pub fn mix_in_span(plan: &Transition) -> (f32, f32) {
-    let played = played(plan, crate::mix::Side::In, plan.length);
+    let played = plan.played(crate::mix::Side::In, plan.length);
     (plan.in_from as f32, (plan.in_from + played) as f32)
 }
 
@@ -908,11 +900,14 @@ mod tests {
 
     #[test]
     fn a_late_start_picks_the_mix_up_on_the_beat() {
-        let plan = matched_at(100.0, 16.0);
+        use crate::mix::Vocals;
+        let mut plan = matched_at(100.0, 16.0);
+        plan.vocals = Vocals { out_until: Some(1.0), in_from: Some(8.0) };
         let late = from_part_way(&plan, 2.0);
         assert!((late.out_at.unwrap() - 102.0).abs() < 1e-6);
         assert!((late.in_from - 12.04).abs() < 1e-3, "{}", late.in_from);
         assert_eq!(late.length, 14.0);
+        assert_eq!(late.vocals, Vocals { out_until: Some(0.0), in_from: Some(6.0) });
         // Each lane carries on from where it had got to.
         for (old, new) in plan.lanes.iter().zip(&late.lanes) {
             assert!((old.value(2.0).unwrap() - new.value(0.0).unwrap()).abs() < 1e-6);

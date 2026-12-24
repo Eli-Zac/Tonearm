@@ -1383,12 +1383,14 @@ impl Mix {
             match command {
                 Command::Start { deck, plan, extras } => {
                     // A newer transition replaces one still waiting.
-                    if let (Some(sung), Some(current)) = (extras.sung, self.current.as_mut()) {
+                    let replaced = self.queued.take();
+                    let undone = replaced.as_ref().is_some_and(|(_, _, extras)| extras.sung.is_some());
+                    if let Some(current) = self.current.as_mut().filter(|_| extras.sung.is_some() || undone) {
                         let starts = plan.out_at.unwrap_or(0.0).max(current.position);
-                        current.stream.quieten(starts + sung, f64::INFINITY);
+                        current.stream.quieten(starts + extras.sung.unwrap_or(f64::INFINITY), f64::INFINITY);
                     }
-                    let old = self.queued.replace((deck, plan, extras)).map(|(d, _, _)| d);
-                    self.retire(old);
+                    self.queued = Some((deck, plan, extras));
+                    self.retire(replaced.map(|(deck, _, _)| deck));
                 }
                 Command::Follow { deck, token } => {
                     let old = self.follow.replace((deck, token)).map(|(d, _)| d);
@@ -1782,6 +1784,17 @@ mod tests {
         assert_eq!(out, (24.0, f64::INFINITY));
         assert_eq!(from, 3.0);
         assert!((to - 9.0).abs() < 1e-6, "{to}");
+
+        // A mix that keeps the singing, in place of one still waiting.
+        let (old, quiet) = sung();
+        let (mix, tx, _) = mixer(old);
+        for vocals in [Vocals { out_until: Some(0.0), in_from: None }, Vocals::default()] {
+            let plan = Transition { out_at: Some(20.0), vocals, ..Transition::fade(8.0) };
+            tx.send(Command::start(sung().0, plan, 100)).unwrap();
+        }
+        mix.take(2).for_each(drop);
+        let (from, _) = quiet.lock().unwrap().unwrap();
+        assert_eq!(from, f64::INFINITY);
     }
 
     #[test]
