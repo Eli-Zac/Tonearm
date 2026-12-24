@@ -1,7 +1,7 @@
 use crate::{pages, song, Song, Tonearm, TonearmError};
 use std::sync::atomic::Ordering;
 use tonearm_core::analysis::Analysis;
-use tonearm_core::transition::{self, Preset, Settings};
+use tonearm_core::transition::{self, Settings};
 
 /// The queue and the place in it, set aside while the editor's preview plays
 /// its two songs alone, and whether it was playing.
@@ -308,7 +308,8 @@ fn editor_data(
     let library_mix = ids.and_then(|(a, b)| tonearm_core::library::library_mix(a, b));
     let has_own = ids.is_some_and(|(a, b)| tonearm_core::library::transition(a, b).is_some());
     let verified = tonearm_core::mix_editor::Verified::of(library_mix.as_ref(), &settings);
-    let menu = tonearm_core::mix_editor::save_menu(settings.preset != Preset::Auto, data.changed, has_own, verified, false);
+    let shown = tonearm_core::mix_editor::Shown::of(&settings, out.is_some() && inn.is_some());
+    let menu = tonearm_core::mix_editor::save_menu(shown, data.changed, has_own, verified, false);
     MixEditorData {
         save_menu: SaveMenuView {
             primary: menu.primary.number(),
@@ -727,17 +728,19 @@ impl Tonearm {
         Ok(tonearm_core::mix_editor::toggle_key_lock(Settings::try_from(&settings)?, can_beatmatch).into())
     }
 
+    /// Keeps the mix of the editor, to be verified next with `verify`.
     pub fn set_transition(
         &self,
         from: pages::Item,
         to: pages::Item,
         settings: MixSettings,
+        verify: bool,
     ) -> Result<(), TonearmError> {
         let (Some(from_id), Some(to_id)) = (from.video_id.as_deref(), to.video_id.as_deref()) else {
             return Err("Both songs need a video id".to_string().into());
         };
         let settings = Settings::try_from(&settings)?;
-        tonearm_core::library::keep_transition(from_id, to_id, (settings.preset != Preset::Auto).then_some(settings));
+        tonearm_core::library::keep_transition(from_id, to_id, tonearm_core::mix_editor::to_keep(settings, verify));
         self.preview_mix.lock().unwrap().take();
         self.forget_fade();
         Ok(())

@@ -380,7 +380,7 @@ fun MixSheet(
                                 show(current)
                                 return@launch
                             }
-                            withContext(Dispatchers.IO) { core.setTransition(from, to, current) }
+                            withContext(Dispatchers.IO) { core.setTransition(from, to, current, act == 1) }
                             if (act == 1) {
                                 try {
                                     withContext(Dispatchers.IO) { core.verifyMix(from, to, true) }

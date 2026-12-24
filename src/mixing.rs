@@ -22,7 +22,7 @@ thread_local! {
 }
 use std::time::Instant;
 
-use tonearm_core::mix_editor::{save_menu, SaveAct, Verified, PREVIEW_LEAD};
+use tonearm_core::mix_editor::{save_menu, to_keep, SaveAct, Shown, Verified, PREVIEW_LEAD};
 use tonearm_core::undo::History;
 
 /// How long after a preview starts its lead-in still follows the plan.
@@ -1188,7 +1188,8 @@ impl App {
             return;
         }
         let verified = Verified::of(e.verified.as_ref(), &e.settings);
-        let menu = save_menu(e.settings.preset != Preset::Auto, e.settings != e.saved, e.has_own, verified, e.to_verify);
+        let analysed = [&e.from, &e.to].into_iter().all(|song| song.video_id.as_deref().is_some_and(|id| self.analysis_of(id).is_some()));
+        let menu = save_menu(Shown::of(&e.settings, analysed), e.settings != e.saved, e.has_own, verified, e.to_verify);
         ui.set_mix_save_label(menu.label.into());
         ui.set_mix_save_act(menu.primary.number());
         ui.set_mix_save_menu_live(menu.choices.iter().any(|c| c.enabled));
@@ -1216,9 +1217,8 @@ impl App {
         }
     }
 
-    /// Keeps the transition being edited, and with `verify` verifies it as
-    /// well (a developer's). Auto is kept as no choice at all, so it follows
-    /// the songs if their analyses change.
+    /// Keeps the transition being edited (see `to_keep`), and with `verify`
+    /// verifies it as well (a developer's).
     fn mix_save(self: &Rc<Self>, verify: bool) {
         let Some(editing) = self.editing.borrow_mut().take() else {
             return;
@@ -1226,7 +1226,7 @@ impl App {
         let (Some(from), Some(to)) = (editing.from.video_id.clone(), editing.to.video_id.clone()) else {
             return;
         };
-        let keep = (editing.settings.preset != Preset::Auto).then_some(editing.settings);
+        let keep = to_keep(editing.settings, verify);
         library::keep_transition(&from, &to, keep);
         if verify && keep.is_some() {
             self.verify_mix(&from, &to, true);
