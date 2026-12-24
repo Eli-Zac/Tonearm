@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tonearm_core::account::sentence;
 use tonearm_core::connect_link::enhanced_line;
 use tonearm_core::lastfm_stats::plays_text;
-use tonearm_core::karaoke;
+use tonearm_core::karaoke::{self, Vocals};
 use tonearm_core::innertube::model::Item;
 use tonearm_core::lab::{self, vocals, Candidate, Doing, Task, Wait, Work};
 use tonearm_core::store;
@@ -312,6 +312,40 @@ impl App {
             Some(_) => ("Waiting", false),
             None => ("Enhance", true),
         }
+    }
+
+    /// The Vocals button and card for the song playing, as the device playing
+    /// it says while this computer is its remote.
+    pub(crate) fn show_singing(&self) {
+        let song = self.playing_id();
+        let (vocals, can_enhance) = match self.connect_remote_vocals() {
+            Some(remote) => (remote, false),
+            None => {
+                let (badge, can_enhance) = self.singing_badge(song.as_deref());
+                (karaoke::vocals(song.as_deref()).map(|v| Vocals { badge: badge.into(), ..v }), can_enhance)
+            }
+        };
+        let ui = &self.ui;
+        ui.set_singing_available(vocals.is_some());
+        let Some(vocals) = vocals else { return };
+        ui.set_singing_trouble(vocals.trouble.into());
+        ui.set_singing_badge(vocals.badge.into());
+        ui.set_singing_can_enhance(can_enhance);
+        ui.set_singing_enhanced(vocals.enhanced);
+        ui.set_singing(vocals.level);
+    }
+
+    pub(crate) fn turn_singing(&self, level: f32) {
+        if !self.with_remote(|link| link.remote_vocals(level)) {
+            karaoke::set_level(level);
+        }
+    }
+
+    pub(crate) fn toggle_singing(&self) {
+        if !self.with_remote(|link| link.remote_toggle_vocals()) {
+            karaoke::toggle();
+        }
+        self.show_singing();
     }
 
     /// Whether this computer makes Enhanced vocals.

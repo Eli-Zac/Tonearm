@@ -186,8 +186,9 @@ fun LyricsPane(
     Box(modifier) {
         LyricsViews(state, controller, time, share, Modifier.fillMaxSize())
         val shareSung = lyrics?.let { { share(if (it.synced) lineAt(it, time.longValue) else 0) } }
-        if (singingHere()) {
-            SingingButton(controller, shareSung, Modifier.align(Alignment.BottomEnd))
+        val singing = rememberSinging(controller)
+        if (singing.available) {
+            SingingButton(singing, shareSung, Modifier.align(Alignment.BottomEnd))
         } else if (shareSung != null) {
             Box(
                 Modifier.align(Alignment.BottomEnd).size(48.dp).clip(Tonearm.iconShape)

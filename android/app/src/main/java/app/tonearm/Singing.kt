@@ -30,42 +30,42 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
 import kotlinx.coroutines.delay
 import uniffi.tonearm_android.setSingingLevel
-import uniffi.tonearm_android.singingAvailable
-import uniffi.tonearm_android.singingBadge
-import uniffi.tonearm_android.singingLevel
-import uniffi.tonearm_android.singingTrouble
+import uniffi.tonearm_android.singingShown
 import uniffi.tonearm_android.toggleSinging
 
-/** Whether the singing can be turned down: not on another device's song,
- *  whose sound isn't made here. */
-@Composable
-fun singingHere(): Boolean = remember { singingAvailable() } && !CarLag.elsewhere
-
 /** How loud the singing is, on every song, and what the core says of it for
- *  the one playing. */
+ *  the one playing, here or on the device this phone is a remote for. */
 class Singing {
-    var level by mutableFloatStateOf(singingLevel())
+    /** Whether the device playing can turn the singing down. */
+    var available by mutableStateOf(false)
+        private set
+    var level by mutableFloatStateOf(1f)
         private set
     var trouble by mutableStateOf("")
         private set
     var badge by mutableStateOf("")
         private set
 
+    private var song: String? = null
+
     fun turn(to: Float) {
         setSingingLevel(to)
-        level = singingLevel()
+        read(song)
     }
 
     /** Off, or back to where it was. */
     fun toggle() {
         toggleSinging()
-        level = singingLevel()
+        read(song)
     }
 
     fun read(song: String?) {
-        trouble = singingTrouble(song)
-        badge = singingBadge(song)
-        level = singingLevel()
+        this.song = song
+        val shown = singingShown(song)
+        available = shown != null
+        trouble = shown?.trouble.orEmpty()
+        badge = shown?.badge.orEmpty()
+        level = shown?.level ?: 1f
     }
 
     companion object {
@@ -80,7 +80,7 @@ class Singing {
 /** The core says when a song can't have its singing turned down, and turns
  *  it back up where the phone can't keep up. */
 @Composable
-private fun rememberSinging(controller: MediaController): Singing {
+fun rememberSinging(controller: MediaController): Singing {
     val singing = remember { Singing().apply { read(controller.currentMediaItem?.mediaId) } }
     LaunchedEffect(singing) {
         while (true) {
@@ -94,8 +94,7 @@ private fun rememberSinging(controller: MediaController): Singing {
 /** The lyrics' own button, in their corner: a tap opens [SingingSheet], and
  *  holding it turns the singing off, or back on. */
 @Composable
-fun SingingButton(controller: MediaController, onShare: (() -> Unit)?, modifier: Modifier = Modifier) {
-    val singing = rememberSinging(controller)
+fun SingingButton(singing: Singing, onShare: (() -> Unit)?, modifier: Modifier = Modifier) {
     val show = {
         Singing.share = onShare
         Singing.open = true
@@ -123,6 +122,8 @@ fun SingingButton(controller: MediaController, onShare: (() -> Unit)?, modifier:
 @Composable
 fun SingingSheet(controller: MediaController) {
     val singing = rememberSinging(controller)
+    // Playback moved to a device that can't.
+    if (!singing.available) LaunchedEffect(Unit) { Singing.open = false }
     // Kept for the badge to fade out by.
     var badge by remember { mutableStateOf("") }
     if (singing.badge.isNotEmpty()) badge = singing.badge

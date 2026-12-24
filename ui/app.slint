@@ -13124,8 +13124,8 @@ export component AppWindow inherits Window {
     callback equaliser-picked(int);
     callback equaliser-moved(int, float);
     callback equaliser-let-go();
-    // How loud the singing is, 0 to 1 as recorded, where this device can turn
-    // it down.
+    // How loud the singing is, 0 to 1 as recorded, where the device playing can
+    // turn it down.
     in property <bool> singing-available;
     in-out property <float> singing: 1;
     // Why it can't be turned down for this song. Empty when it can.
@@ -13142,8 +13142,7 @@ export component AppWindow inherits Window {
         root.singing-moved(root.singing);
     }
     in-out property <bool> singing-open;
-    // Not for a song on another device, whose sound isn't made here.
-    property <bool> singing-here: root.singing-available && root.connect-remote == "" && root.has-track && lyrics-view.visible;
+    property <bool> singing-here: root.singing-available && root.has-track && lyrics-view.visible;
     changed singing-here => {
         if !self.singing-here {
             self.singing-open = false;

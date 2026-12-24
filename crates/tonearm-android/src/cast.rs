@@ -80,6 +80,10 @@ fn with<R>(f: impl FnOnce(&mut Casting) -> R) -> R {
     f(CASTING.lock().unwrap().get_or_insert_with(Casting::default))
 }
 
+pub(crate) fn is_casting() -> bool {
+    with(|c| c.session.is_some())
+}
+
 fn ip(address: &str) -> Option<std::net::IpAddr> {
     address.trim_start_matches('/').parse().ok()
 }
@@ -204,7 +208,7 @@ impl Tonearm {
     }
 
     pub fn casting(&self) -> bool {
-        with(|c| c.session.is_some())
+        is_casting()
     }
 
     /// What to tell the user about the cast, once: why it ended.

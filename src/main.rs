@@ -8167,15 +8167,6 @@ impl App {
                 }
             }
             ui.set_buffering(state == audio::LOADING);
-            if ui.get_singing_available() {
-                let song = self.playing_id();
-                ui.set_singing_trouble(tonearm_core::karaoke::trouble(song.as_deref()).into());
-                let (badge, can_enhance) = self.singing_badge(song.as_deref());
-                ui.set_singing_badge(badge.into());
-                ui.set_singing_can_enhance(can_enhance);
-                ui.set_singing_enhanced(tonearm_core::karaoke::enhanced(song.as_deref()));
-                ui.set_singing(tonearm_core::karaoke::level());
-            }
             self.track_listening(generation, playing, duration);
             if playing && self.session_saved.get().elapsed() >= SESSION_EVERY {
                 self.save_session();
@@ -8277,6 +8268,7 @@ impl App {
             // A restored song not started yet: the lyrics show where it will.
             time = (at.max(0.0) * 1000.0) as u64;
         }
+        self.show_singing();
         *self.remote_time.lock().unwrap() = remote.then(|| (time, remote_playing, Instant::now()));
         self.mix_start_tick();
         self.mix_row_tick(time as f64 / 1000.0);
@@ -11003,11 +10995,8 @@ translate: Cell::new(load_translate()),
         });
     }
     on!(on_levelling_choice_changed, |app, choice| app.set_levelling(choice));
-    app.ui.on_singing_moved(tonearm_core::karaoke::set_level);
-    on!(on_singing_toggled, |app| {
-        tonearm_core::karaoke::toggle();
-        app.ui.set_singing(tonearm_core::karaoke::level());
-    });
+    on!(on_singing_moved, |app, level| app.turn_singing(level));
+    on!(on_singing_toggled, |app| app.toggle_singing());
     on!(on_equaliser_switched, |app, on| app.equaliser_switched(on));
     on!(on_equaliser_picked, |app, preset| app.equaliser_picked(preset));
     on!(on_equaliser_moved, |app, band, at| app.equaliser_moved(band, at));
@@ -11313,7 +11302,7 @@ translate: Cell::new(load_translate()),
     app.show_dev_status();
     app.ui.set_levelling_choice(app.levelling.get());
     app.equaliser_show();
-    app.ui.set_singing_available(tonearm_core::karaoke::available());
+    app.show_singing();
     app.ui.set_videos_choice(tonearm_core::settings::videos());
     app.ui.set_performance_choice(i32::from(store::load_switch("performance", false)));
     let mesh = store::load_switch("backdrop-style", false);

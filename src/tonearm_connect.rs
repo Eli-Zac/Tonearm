@@ -628,6 +628,12 @@ impl App {
         Some(remote.state["status"].as_str().unwrap_or("").to_string())
     }
 
+    /// While a remote, the active device's Vocals slider: None inside when it
+    /// has none.
+    pub(crate) fn connect_remote_vocals(&self) -> Option<Option<tonearm_core::karaoke::Vocals>> {
+        Some(self.connect.borrow().as_ref()?.link.remote()?.vocals())
+    }
+
     /// While a remote, the user's Last.fm play count for the active device's
     /// song, as its state says; None when it doesn't say.
     pub(crate) fn connect_remote_plays(&self) -> Option<u32> {
@@ -684,7 +690,7 @@ impl App {
 
     /// Runs `f` on the link while a remote; false otherwise, for the app to
     /// do it here.
-    fn with_remote(&self, f: impl FnOnce(&mut Link) -> bool) -> bool {
+    pub(crate) fn with_remote(&self, f: impl FnOnce(&mut Link) -> bool) -> bool {
         let mut linked = self.connect.borrow_mut();
         let Some(linked) = linked.as_mut().filter(|l| l.own.is_some()) else { return false };
         f(&mut linked.link)

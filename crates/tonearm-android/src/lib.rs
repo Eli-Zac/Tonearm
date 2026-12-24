@@ -2185,40 +2185,42 @@ pub fn heard_delay_ms() -> u32 {
     tonearm_core::audio::heard_delay_ms()
 }
 
-/// Whether this phone can turn a song's singing down
-/// (`tonearm_core::karaoke`).
-#[uniffi::export]
-pub fn singing_available() -> bool {
-    tonearm_core::karaoke::available()
+/// The Vocals slider for the song playing (`tonearm_core::karaoke`).
+#[derive(uniffi::Record)]
+pub struct SingingShown {
+    /// How loud the singing is, 0 to 1 as recorded.
+    pub level: f32,
+    /// Why it can't be turned down, or nothing.
+    pub trouble: String,
+    /// The badge by the slider, or nothing.
+    pub badge: String,
 }
 
-/// How loud the singing is, 0 to 1 as recorded.
+/// None where the singing can't be turned down: on the device this phone is a
+/// remote for, or while casting, whose sound isn't made here.
 #[uniffi::export]
-pub fn singing_level() -> f32 {
-    tonearm_core::karaoke::level()
-}
-
-/// Why the song playing can't have its singing turned down, or nothing.
-#[uniffi::export]
-pub fn singing_trouble(video_id: Option<String>) -> String {
-    tonearm_core::karaoke::trouble(video_id.as_deref()).into()
-}
-
-/// The badge by the slider for the song playing, or nothing.
-#[uniffi::export]
-pub fn singing_badge(video_id: Option<String>) -> String {
-    tonearm_core::karaoke::badge(video_id.as_deref()).into()
+pub fn singing_shown(video_id: Option<String>) -> Option<SingingShown> {
+    let vocals = match connect::remote_vocals() {
+        Some(remote) => remote,
+        None if cast::is_casting() => None,
+        None => tonearm_core::karaoke::vocals(video_id.as_deref()),
+    };
+    vocals.map(|v| SingingShown { level: v.level, trouble: v.trouble, badge: v.badge })
 }
 
 /// Turns the singing off, or back to where it was.
 #[uniffi::export]
 pub fn toggle_singing() {
-    tonearm_core::karaoke::toggle();
+    if !connect::with_remote(|link| link.remote_toggle_vocals()) {
+        tonearm_core::karaoke::toggle();
+    }
 }
 
 #[uniffi::export]
 pub fn set_singing_level(level: f32) {
-    tonearm_core::karaoke::set_level(level);
+    if !connect::with_remote(|link| link.remote_vocals(level)) {
+        tonearm_core::karaoke::set_level(level);
+    }
 }
 
 /// An output played through, for Sound sync (`tonearm_core::sound_sync`).

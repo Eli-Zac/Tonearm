@@ -81,7 +81,7 @@ From a device to the hub:
 | --- | --- |
 | `hello` | app version, device kind, whether it can play (a device can be a remote only) |
 | `state` | what this device plays: song (video id, title, artists, art, length), playing or paused, position and when it was measured, volume, shuffle, repeat, the next few songs. `null` once it plays nothing |
-| `command` | `to` (a device id, required) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {level}`, `shuffle {on}`, `repeat {mode}`, `play_item {item, list?, at?}` (a song picked from a list sends the list around it, up to 56 KB, which takes the queue's place), `add {item, next}` |
+| `command` | `to` (a device id, required) and one of: `play`, `pause`, `next`, `previous`, `seek {ms}`, `volume {level}` or `volume {vocals}`, `shuffle {on}`, `repeat {mode}`, `play_item {item, list?, at?}` (a song picked from a list sends the list around it, up to 56 KB, which takes the queue's place), `add {item, next}` |
 | `enhances` | `on`: whether this computer makes Enhanced vocals (`tonearm-lab.md`), shown to the others in the device list. Sent on each connection |
 | `enhance` | `song`: wanted with Enhanced vocals. Kept until a computer that makes them has |
 | `enhanced` | `id`, `problem` (empty when it went well): done with a song handed over |
@@ -119,6 +119,12 @@ The state is the shape a Party host sends (`song`, `playing`,
 a computer that is its remote greys its volume bar out, as Spotify does. A
 computer's volume can be set from a phone, whose media session then hands
 its volume keys, its volume slider and a watch's to the computer.
+
+`vocals` is the Vocals slider (`karaoke.md`) as the playing device has it:
+`level`, `badge`, `enhanced` and `trouble`, or null where it can't turn them
+down. A remote's slider shows that and sets it with `volume {vocals}`, at most
+every 300 ms through a drag. The level goes with a move too, as `vocals` in the
+`hand_off`'s session, so the new device plays on with the vocals as they were.
 
 A device that plays sends `state` when something changes (song, play or
 pause, a seek, volume, shuffle, repeat, the queue), and every 15 seconds

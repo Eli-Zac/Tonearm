@@ -46,6 +46,8 @@ pub struct HandOff {
     pub position_ms: u64,
     /// When that was, by the server's clock, if the old device knew it.
     pub at_srv: Option<u64>,
+    /// How loud its vocals were. None from a device too old to say.
+    pub vocals: Option<f32>,
 }
 
 impl HandOff {
@@ -238,6 +240,7 @@ fn event(v: &Value) -> Option<Event> {
             playing: v["playing"].as_bool().unwrap_or(false),
             position_ms: v["position_ms"].as_u64().unwrap_or(0),
             at_srv: v["at_srv"].as_u64(),
+            vocals: v["session"]["vocals"].as_f64().or_else(|| v["state"]["vocals"]["level"].as_f64()).map(|level| level as f32),
         }),
         "take_over_cancelled" => Event::TakeOverCancelled,
         "released" => Event::Released { to: text(v, "to") },
@@ -401,7 +404,12 @@ impl Connect {
     /// The answer to [`Event::GiveUp`]: what was playing, handed to the new
     /// device. `position_ms` is the place in the song as the device paused.
     pub fn hand_off(&self, session: &Session, playing: bool, position_ms: u64) {
-        let session: Value = serde_json::from_str(&session.serialize()).unwrap_or(Value::Null);
+        let mut session: Value = serde_json::from_str(&session.serialize()).unwrap_or(Value::Null);
+        // Beside what the session saves: the level is only kept until
+        // Tonearm closes, but goes with a move.
+        if session.is_object() {
+            session["vocals"] = json!(crate::karaoke::level());
+        }
         let mut message =
             json!({ "type": "hand_off", "session": session, "playing": playing, "position_ms": position_ms });
         if let Some(now) = self.server_now() {
@@ -518,7 +526,8 @@ mod tests {
             ..Default::default()
         };
         let session = Session { queue: vec![item("a"), item("b")], index: 1, position: 61.0, volume: 0.5, ..Default::default() };
-        let sent: Value = serde_json::from_str(&session.serialize()).unwrap();
+        let mut sent: Value = serde_json::from_str(&session.serialize()).unwrap();
+        sent["vocals"] = json!(0.25);
         let message = json!({
             "type": "take_over", "from": "d1", "from_name": "Laptop",
             "session": sent, "playing": true, "position_ms": 61_000, "at_srv": 100_000
@@ -527,6 +536,7 @@ mod tests {
         assert_eq!(hand.session.queue.len(), 2);
         assert_eq!(hand.session.index, 1);
         assert_eq!(hand.session.queue[1].video_id.as_deref(), Some("b"));
+        assert_eq!(hand.vocals, Some(0.25));
         // The move took 400 ms while it played.
         assert_eq!(hand.start_ms(Some(100_400)), 61_400);
         // Without the clock, the place as handed over.
@@ -547,7 +557,8 @@ mod tests {
         let message = json!({
             "type": "take_over", "from": "phone", "from_name": "Phone", "session": null,
             "state": {"song": song("a"), "next": [song("b"), song("c")], "playing": false,
-                      "position_ms": 42_000, "repeat": 1, "shuffle": true, "volume": 0.4},
+                      "position_ms": 42_000, "repeat": 1, "shuffle": true, "volume": 0.4,
+                      "vocals": {"level": 0.5}},
             "playing": false, "position_ms": 42_000, "at_srv": 100_000
         });
         let Some(Event::TakeOver(hand)) = event(&message) else { panic!() };
@@ -556,6 +567,7 @@ mod tests {
         assert_eq!(hand.session.index, 0);
         assert!(hand.session.shuffle);
         assert_eq!(hand.session.repeat, crate::session::Repeat::All);
+        assert_eq!(hand.vocals, Some(0.5));
         assert_eq!(hand.start_ms(Some(500_000)), 42_000);
         // A state with no song is nothing to take over.
         assert!(event(&json!({"type": "take_over", "session": null, "state": {"playing": false}})).is_none());

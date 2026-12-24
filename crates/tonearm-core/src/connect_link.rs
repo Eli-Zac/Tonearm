@@ -22,6 +22,7 @@
 
 use crate::connect::{self, Connect, Device, Event, HandOff};
 use crate::innertube::model::Item;
+use crate::karaoke::{self, Vocals};
 use crate::party::{self, Clock, Pacer, Ticket};
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
@@ -217,6 +218,13 @@ impl Command {
     }
 }
 
+/// The level a `volume {vocals}` command sets, which only the account's own
+/// devices may send. It goes as a `volume` so that a device or hub too old for
+/// it leaves it be.
+fn vocals_from(name: &str, args: &Value) -> Option<f32> {
+    (name == "volume").then(|| args["vocals"].as_f64())?.map(|level| level.clamp(0.0, 1.0) as f32)
+}
+
 /// The list sent with a picked song, when it holds that song at `at`. A
 /// device too old to read it plays the song alone.
 fn list_from(args: &Value) -> Option<Command> {
@@ -294,6 +302,9 @@ pub fn state(
         "repeat": repeat.number(),
         "heard_ms": heard_ms.min(MAX_HEARD_MS),
         "last_mix": crate::mix_report::shared(),
+        "vocals": karaoke::vocals(song.video_id.as_deref()).map(|v| json!({
+            "level": v.level, "trouble": v.trouble, "badge": v.badge, "enhanced": v.enhanced,
+        })),
     })
 }
 
@@ -467,6 +478,19 @@ impl Remote {
         self.state["volume"].as_f64().map(|v| v as f32)
     }
 
+    /// The Vocals slider as the active device has it. None where it has none,
+    /// casts, or is too old to say.
+    pub fn vocals(&self) -> Option<Vocals> {
+        let said = &self.state["vocals"];
+        let text = |key: &str| said[key].as_str().unwrap_or_default().chars().take(120).collect();
+        Some(Vocals {
+            level: said["level"].as_f64()?.clamp(0.0, 1.0) as f32,
+            trouble: text("trouble"),
+            badge: text("badge"),
+            enhanced: said["enhanced"].as_bool().unwrap_or(false),
+        })
+    }
+
     pub fn playing(&self) -> bool {
         self.clock.as_ref().is_some_and(|c| c.playing)
     }
@@ -572,7 +596,51 @@ pub struct Link {
     /// A song removed from the queue as a remote: kept out of the view until
     /// the active device's state has dropped it too, or the wait runs out.
     shown_removed: Option<(String, std::time::Instant)>,
+    vocals_set: VocalsSet,
 }
+
+/// A vocals level set as a remote.
+#[derive(Default)]
+struct VocalsSet {
+    /// Shown at once, and until when over what the active device's states say.
+    shown: Option<(f32, std::time::Instant)>,
+    /// Not sent yet: a drag moves the slider more often than the hub takes
+    /// messages.
+    waiting: Option<f32>,
+    sent_at: Option<std::time::Instant>,
+}
+
+impl VocalsSet {
+    fn set(&mut self, level: f32) {
+        self.shown = Some((level, std::time::Instant::now() + SKIP_WAIT));
+        self.waiting = Some(level);
+    }
+
+    /// The level to send now, if one is waiting and the last went long enough ago.
+    fn due(&mut self) -> Option<f32> {
+        if self.sent_at.is_some_and(|at| at.elapsed() < VOCALS_GAP) {
+            return None;
+        }
+        let level = self.waiting.take()?;
+        self.sent_at = Some(std::time::Instant::now());
+        Some(level)
+    }
+
+    /// Whether the active device's `state` is to be shown as it is again: it
+    /// has the level set here, has no slider, or the wait ran out.
+    fn settled(&mut self, state: &Value) -> bool {
+        let Some((level, until)) = self.shown else { return false };
+        let there = state["vocals"]["level"].as_f64().is_none_or(|l| (l as f32 - level).abs() < 0.005);
+        let settled = there || std::time::Instant::now() >= until;
+        if settled {
+            self.shown = None;
+        }
+        settled
+    }
+}
+
+/// The least time between vocals levels sent: the hub takes 50 messages in 10 s.
+const VOCALS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// How long a skip shown at once waits for the active device to agree.
 const SKIP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
@@ -609,6 +677,7 @@ impl Link {
             dj_sent_at: std::time::Instant::now(),
             shown_skip: None,
             shown_removed: None,
+            vocals_set: VocalsSet::default(),
         }
     }
 
@@ -802,13 +871,23 @@ impl Link {
                 Event::State { .. } => {}
                 Event::Command { command, args, .. } => {
                     // A remote has nothing of its own playing to change.
-                    if self.remote.is_none() {
+                    if self.remote.is_some() {
+                        continue;
+                    }
+                    if let Some(level) = vocals_from(&command, &args) {
+                        karaoke::set_level(level);
+                    } else {
                         todo.extend(Command::from_device(&command, &args).map(Todo::Command));
                     }
                 }
                 Event::GetReady { video_id } => todo.push(Todo::GetReady(video_id)),
                 Event::GiveUp { to_name, .. } => todo.push(Todo::GiveUp { to_name }),
-                Event::TakeOver(hand) => todo.push(Todo::TakeOver(hand)),
+                Event::TakeOver(hand) => {
+                    if let Some(level) = hand.vocals {
+                        karaoke::set_level(level);
+                    }
+                    todo.push(Todo::TakeOver(hand));
+                }
                 Event::TakeOverCancelled => todo.push(Todo::TakeOverCancelled),
                 Event::Released { .. } => {
                     self.giving_up = None;
@@ -915,7 +994,11 @@ impl Link {
             Some(id) => {
                 let state = self.states.get(&id).cloned().unwrap_or(Value::Null);
                 let became = self.remote.is_none();
+                if self.remote.as_ref().is_none_or(|r| r.id != id) {
+                    self.vocals_set = VocalsSet::default();
+                }
                 let mut changed = self.remote.as_ref().is_none_or(|r| r.id != id || r.seen != state);
+                changed |= self.vocals_set.settled(&state);
                 // A skip shown at once stays until the device's state has
                 // its song (or the wait runs out, or another device plays).
                 if let Some((want, until)) = &self.shown_skip {
@@ -949,8 +1032,17 @@ impl Link {
                             _ => self.shown_removed = None,
                         }
                     }
+                    if let Some((level, _)) = self.vocals_set.shown {
+                        remote.state["vocals"]["level"] = json!(level);
+                    }
+                    // However playback comes here next, it sounds as the
+                    // slider shows.
+                    if let Some(vocals) = remote.vocals() {
+                        karaoke::set_level(vocals.level);
+                    }
                     self.remote = Some(remote);
                 }
+                self.send_vocals();
                 if became {
                     self.since = None;
                     self.paused_at = None;
@@ -1036,6 +1128,33 @@ impl Link {
         let remote = self.remote.as_ref().expect("a remote");
         self.live.command(&remote.id, command, args);
         true
+    }
+
+    /// The Vocals slider moved while a remote: shown at once, and set on the
+    /// active device. False unless a remote.
+    pub fn remote_vocals(&mut self, level: f32) -> bool {
+        let Some(remote) = self.remote.as_mut() else { return false };
+        if remote.vocals().is_some() {
+            let level = level.clamp(0.0, 1.0);
+            remote.state["vocals"]["level"] = json!(level);
+            self.vocals_set.set(level);
+            self.send_vocals();
+        }
+        true
+    }
+
+    /// Turns the active device's singing off, or back to where it was. False
+    /// unless a remote.
+    pub fn remote_toggle_vocals(&mut self) -> bool {
+        let Some(remote) = self.remote.as_ref() else { return false };
+        remote.vocals().is_none_or(|v| self.remote_vocals(karaoke::toggle_from(v.level)))
+    }
+
+    fn send_vocals(&mut self) {
+        let Some(remote) = self.remote.as_ref() else { return };
+        if let Some(level) = self.vocals_set.due() {
+            self.live.command(&remote.id, "volume", json!({ "vocals": level }));
+        }
     }
 
     /// Remove from queue while a remote: the song at `index` in
@@ -1355,6 +1474,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_device_may_set_the_vocals() {
+        let args = json!({"vocals": 0.25});
+        assert_eq!(vocals_from("volume", &args), Some(0.25));
+        assert_eq!(vocals_from("volume", &json!({"vocals": 7})), Some(1.0));
+        assert_eq!(vocals_from("volume", &json!({"level": 0.5})), None);
+        assert_eq!(vocals_from("seek", &args), None);
+        // A Party guest's commands, and an app too old for it, read nothing.
+        assert!(Command::parse("volume", &args).is_none());
+    }
+
+    #[test]
+    fn vocals_set_from_a_remote_hold_until_the_device_has_them() {
+        let said = |level: f32| json!({"vocals": {"level": level}});
+        let mut set = VocalsSet::default();
+        assert!(!set.settled(&said(1.0)));
+        // The first goes at once; a drag's next ones wait, the last of them kept.
+        set.set(0.8);
+        assert_eq!(set.due(), Some(0.8));
+        set.set(0.6);
+        set.set(0.3);
+        assert_eq!(set.due(), None);
+        set.sent_at = std::time::Instant::now().checked_sub(VOCALS_GAP);
+        assert_eq!(set.due(), Some(0.3));
+        assert_eq!(set.due(), None);
+        // The answer to the first doesn't pull the slider back.
+        assert!(!set.settled(&said(0.8)));
+        assert!(set.settled(&said(0.3)));
+        assert!(set.shown.is_none());
+        // A device that never takes it (too slow) shows its own again.
+        set.set(0.5);
+        set.shown = Some((0.5, std::time::Instant::now()));
+        assert!(set.settled(&said(1.0)));
+    }
+
+    #[test]
     fn skips_show_at_once() {
         assert!(matches!(Command::parse("previous", &json!({"song": true})), Some(Command::Back)));
         assert!(matches!(Command::parse("previous", &json!({})), Some(Command::Previous)));
@@ -1373,6 +1527,12 @@ mod tests {
             state,
         };
         assert_eq!(remote.before.as_ref().and_then(|s| s.video_id.as_deref()), Some("a"));
+        // The slider as the device has it, and none from one that has none.
+        remote.state["vocals"] = json!({"level": 0.4, "badge": "Enhanced", "enhanced": true});
+        let shown = Vocals { level: 0.4, badge: "Enhanced".into(), enhanced: true, ..Default::default() };
+        assert_eq!(remote.vocals(), Some(shown));
+        remote.state["vocals"] = Value::Null;
+        assert_eq!(remote.vocals(), None);
         // Next: c plays from the top, with b before it.
         assert_eq!(remote.show_next().as_deref(), Some("c"));
         assert_eq!(remote.songs.len(), 1);

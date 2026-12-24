@@ -13,6 +13,9 @@ that map it says "Enhancing" until then, with a spinner and light passing over
 the card. A computer that can make it (docs/voice-maps.md) says "Enhance" before
 that, which a click starts, or "Waiting" while others were asked for before it.
 
+While a Tonearm Connect remote, the slider is the playing device's, and the
+level goes along when playback moves (`tonearm-connect.md`).
+
 ## How
 
 - **The model.** Spleeter's two stem model, its voice half only

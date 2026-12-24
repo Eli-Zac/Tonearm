@@ -127,6 +127,30 @@ pub fn trouble(song: Option<&str>) -> &'static str {
     }
 }
 
+/// What both apps' Vocals slider shows, for a song played here or on the
+/// device this one is a remote for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vocals {
+    pub level: f32,
+    /// As [`trouble`] says.
+    pub trouble: String,
+    /// As [`badge`] says.
+    pub badge: String,
+    /// As [`enhanced`] says.
+    pub enhanced: bool,
+}
+
+/// The slider while `song` plays here. None where the singing can't be
+/// turned down at all.
+pub fn vocals(song: Option<&str>) -> Option<Vocals> {
+    available().then(|| Vocals {
+        level: level(),
+        trouble: trouble(song).into(),
+        badge: badge(song).into(),
+        enhanced: enhanced(song),
+    })
+}
+
 /// Heard at once, on every song from now on until Tonearm closes.
 pub fn set_level(level: f32) {
     if too_slow() {
@@ -140,9 +164,15 @@ static KEPT: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
 /// Turns the singing off, or back to where it was.
 pub fn toggle() {
-    let (level, kept) = toggled(level(), f32::from_bits(KEPT.load(Ordering::Relaxed)));
+    set_level(toggle_from(level()));
+}
+
+/// The level a toggle goes to from `level`, here or on the device this one is
+/// a remote for.
+pub(crate) fn toggle_from(level: f32) -> f32 {
+    let (level, kept) = toggled(level, f32::from_bits(KEPT.load(Ordering::Relaxed)));
     KEPT.store(kept.to_bits(), Ordering::Relaxed);
-    set_level(level);
+    level
 }
 
 /// The level after a toggle, and the one to go back to.

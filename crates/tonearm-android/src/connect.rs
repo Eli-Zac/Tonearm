@@ -17,6 +17,7 @@ use std::time::Duration;
 use tonearm_core::connect::HandOff;
 use tonearm_core::connect_link::{self, Command, Link, Role, Row, Todo};
 use tonearm_core::innertube::model::Item;
+use tonearm_core::karaoke::Vocals;
 use tonearm_core::queue::Added;
 use tonearm_core::{account, offline, settings};
 
@@ -134,6 +135,18 @@ pub(crate) fn begin() {
         })
         .ok();
     bump();
+}
+
+/// Runs `f` on the link while a remote; false otherwise, for the phone to do
+/// it itself.
+pub(crate) fn with_remote(f: impl FnOnce(&mut Link) -> bool) -> bool {
+    LINK.lock().unwrap().as_mut().filter(|link| link.remote().is_some()).is_some_and(f)
+}
+
+/// While a remote, the active device's Vocals slider: None inside when it has
+/// none.
+pub(crate) fn remote_vocals() -> Option<Option<Vocals>> {
+    Some(LINK.lock().unwrap().as_ref()?.remote()?.vocals())
 }
 
 /// This phone started, joined or left a Party: the account's other devices follow.
@@ -281,6 +294,10 @@ impl Tonearm {
         );
         if !state.is_null() && !status.is_empty() {
             state["status"] = status.into();
+        }
+        // A Cast device plays the song as it is.
+        if !state.is_null() && crate::cast::is_casting() {
+            state["vocals"] = Value::Null;
         }
         // Where the mix into the next song starts, for a remote's shine.
         // The user's Last.fm play count, for a remote's Now playing.
@@ -663,17 +680,9 @@ impl Tonearm {
         link.as_ref()?.remote()?.before.as_ref().and_then(song)
     }
 
-    /// Runs `f` on the link while a remote; false otherwise, for the phone
-    /// to do it itself.
-    fn with_remote(&self, f: impl FnOnce(&mut Link) -> bool) -> bool {
-        let mut link = LINK.lock().unwrap();
-        let Some(link) = link.as_mut().filter(|l| l.remote().is_some()) else { return false };
-        f(link)
-    }
-
     /// While a remote, sends `command` to the active device instead.
     pub(crate) fn connect_remote(&self, command: &str, args: Value) -> bool {
-        self.with_remote(|link| link.remote_command(command, args))
+        with_remote(|link| link.remote_command(command, args))
     }
 
     pub(crate) fn connect_remote_shuffle(&self, on: bool) -> bool {
@@ -686,13 +695,13 @@ impl Tonearm {
 
     /// The shuffle button while a remote: the active device's turned over.
     pub(crate) fn connect_remote_cycle_shuffle(&self) -> bool {
-        self.with_remote(Link::remote_shuffle)
+        with_remote(Link::remote_shuffle)
     }
 
     /// A song tapped in the queue while a remote, by its place (0 is the one playing).
     pub(crate) fn connect_remote_skip(&self, index: usize) -> bool {
         let item = LINK.lock().unwrap().as_ref().and_then(|l| l.remote()?.songs.get(index).cloned());
-        self.with_remote(|link| item.as_ref().is_none_or(|item| link.remote_play(item, Some(index))))
+        with_remote(|link| item.as_ref().is_none_or(|item| link.remote_play(item, Some(index))))
     }
 
     /// A song picked from a list while a remote: the list goes with it,
@@ -707,7 +716,7 @@ impl Tonearm {
         preview: bool,
     ) -> bool {
         let items: Vec<_> = songs.iter().map(resume::to_saved).collect();
-        let sent = self.with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition, preview));
+        let sent = with_remote(|link| link.remote_play_list(&items, index, start_ms, mix, transition, preview));
         if sent && preview {
             self.preview_on_remote.store(true, Ordering::SeqCst);
         }
@@ -718,7 +727,7 @@ impl Tonearm {
     /// controls: that device puts its queue back.
     pub(crate) fn connect_end_preview(&self) {
         if self.preview_on_remote.swap(false, Ordering::SeqCst) {
-            self.with_remote(|link| link.remote_end_preview());
+            with_remote(|link| link.remote_end_preview());
         }
     }
 
