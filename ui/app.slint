@@ -1542,6 +1542,10 @@ global Edge {
 global SideMenu {
     out property <length> art: 48px;
     out property <length> folded: (Edge.panel + Edge.row) * 2 + self.art;
+    out property <length> pin: 60px;
+    // How far a folded pin's box sits in at the sides, to be square and even
+    // round its cover.
+    out property <length> snug: Edge.row - (self.pin - self.art) / 2;
 }
 
 // Every menu's measures: the right click menu's, a dropdown's, and an
@@ -11650,14 +11654,14 @@ component PinnedItem inherits ArtRow {
     line: root.kind.folder
         ? root.kind.count + (root.kind.count == 1 ? " playlist" : " playlists")
         : root.item.subtitle;
-    height: 60px;
+    height: SideMenu.pin;
     words: root.collapsed ? 0 : 1;
     animate words { duration: 160ms; }
     end: root.kind.folder ? 32px : Edge.row;
     art-size: SideMenu.art;
     // Pins in an open folder sit in from it, by the width of the line that
     // runs down beside them; folded, the menu only has room for the covers.
-    art-x: Edge.row + (root.collapsed ? 0 : root.kind.depth * 20px);
+    art-x: Edge.row + (root.collapsed ? -SideMenu.snug : root.kind.depth * 20px);
     animate art-x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     hovered: (touch.has-hover || root.art-hovered) && !Scroll.active && !touch.dragging;
     clip: !root.raised;
@@ -14672,8 +14676,9 @@ export component AppWindow inherits Window {
                             opacity: !self.kind.shown ? 0 : SongDrag.on && SongDrag.pins-known && !self.kind.takes && !self.kind.folder ? 0.35 : 1;
                             animate opacity { duration: root.pins-folding || self.kind.shown ? 180ms : 0ms; }
                             visible: self.opacity > 0;
-                            x: 0;
-                            width: pinned-view.width;
+                            x: root.menu-collapsed ? SideMenu.snug : 0;
+                            animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                            width: pinned-view.width - 2 * self.x;
                             item: entry;
                             collapsed: root.menu-collapsed;
                             lifted: self.kind.shown && self.kind.slot == pin-drag.from;
