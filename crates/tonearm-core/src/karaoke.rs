@@ -768,10 +768,41 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const RATE: u32 = 44_100;
+
+    /// The song in the file at `path` with the voice `map` finds taken out, as
+    /// a WAV file.
+    #[cfg(all(windows, feature = "voice-model"))]
+    pub(crate) fn without_voice(path: &std::path::Path, map: &[u8]) -> Vec<u8> {
+        let mut track = Track::open(Box::new(std::fs::File::open(path).unwrap()), 0).unwrap();
+        let (rate, channels) = (track.source_rate(), track.channels() as usize);
+        let mut samples: Vec<f32> = track.by_ref().collect();
+        let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
+        down.open = None;
+        down.mask.replace(&Map::read(map).unwrap()).unwrap();
+        turn(&mut down, 0.0);
+        down.run(&mut samples, channels, rate, 0.0, 0, true);
+        wav(&samples, channels, rate)
+    }
+
+    fn wav(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
+        let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+        let size = samples.len() as u32 * 2;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + size).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0");
+        wav.extend_from_slice(&(channels as u16).to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&(channels as u16 * 2).to_le_bytes());
+        wav.extend_from_slice(b"\x10\0data");
+        wav.extend_from_slice(&size.to_le_bytes());
+        wav.extend(samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()));
+        wav
+    }
 
     /// Turns `down` alone, as `set_level` would every song playing.
     fn turn(down: &mut VoiceDown, level: f32) {
@@ -1052,19 +1083,7 @@ mod tests {
             db(&mut samples.iter().copied())
         );
         if let Ok(out) = std::env::var("KARAOKE_OUT") {
-            let mut wav = Vec::with_capacity(44 + samples.len() * 2);
-            let size = samples.len() as u32 * 2;
-            wav.extend_from_slice(b"RIFF");
-            wav.extend_from_slice(&(36 + size).to_le_bytes());
-            wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0");
-            wav.extend_from_slice(&(channels as u16).to_le_bytes());
-            wav.extend_from_slice(&rate.to_le_bytes());
-            wav.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
-            wav.extend_from_slice(&(channels as u16 * 2).to_le_bytes());
-            wav.extend_from_slice(b"\x10\0data");
-            wav.extend_from_slice(&size.to_le_bytes());
-            wav.extend(samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()));
-            std::fs::write(out, wav).unwrap();
+            std::fs::write(out, wav(&samples, channels, rate)).unwrap();
         }
     }
 }

@@ -358,4 +358,35 @@ mod tests {
         println!("{:.1} s for {:.0} s of sound, {} KB", began.elapsed().as_secs_f32(), sound.len() as f32 / 88_200.0, map.len() / 1024);
         std::fs::write(var("PROBE_OUT"), map).unwrap();
     }
+
+    /// Beats found with the voice out of the way, for `probe_fix_check`: for
+    /// each id in the file `PROBE_IDS` with a song in the folder `PROBE_CACHE`,
+    /// writes the song without its voice to the folder `PROBE_OUT`, for the
+    /// other finders (tools/beat-batch), and what Tonearm's own finder hears in
+    /// it to found.json there. Goes on from where it was stopped.
+    #[test]
+    #[ignore]
+    fn probe_without_voice() {
+        let var = |name: &str| std::env::var(name).unwrap();
+        let (cache, out) = (PathBuf::from(var("PROBE_CACHE")), PathBuf::from(var("PROBE_OUT")));
+        let list = out.join("found.json");
+        let mut found: Value = std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+        let mut session = onnx::session_on_card(var("PROBE_MODEL").as_ref(), Card::best().unwrap().number).unwrap();
+        for id in std::fs::read_to_string(var("PROBE_IDS")).unwrap().lines() {
+            let song = cache.join(format!("{id}.m4a"));
+            if found.get(id).is_some() || !song.exists() {
+                continue;
+            }
+            let began = Instant::now();
+            let sound = best::read(std::fs::read(&song).unwrap()).unwrap();
+            let map = best::map_of(&sound, |heard| separate(&mut session, heard), |_| true).unwrap().unwrap();
+            let file = out.join(format!("{id}.wav"));
+            std::fs::write(&file, karaoke::tests::without_voice(&song, &map)).unwrap();
+            let heard = crate::analysis::analyze_file(&file).unwrap();
+            let heard = heard.straightened().unwrap_or(heard);
+            found[id] = json!({ "tonearm": { "beats": heard.beats, "downbeats": heard.downbeats } });
+            std::fs::write(&list, found.to_string()).unwrap();
+            println!("{id} {:.0} s", began.elapsed().as_secs_f32());
+        }
+    }
 }

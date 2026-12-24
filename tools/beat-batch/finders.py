@@ -1,7 +1,8 @@
 """Beat finders for Tonearm's beat line batches (docs/automix-plan.md, step 4).
 
 Runs on the developer's computer only, never in the app. For each song id
-given, reads the song from Tonearm's audio cache and writes what each finder
+given, reads the song from Tonearm's audio cache (or a folder of WAV files
+with the voice taken out, `probe_without_voice`) and writes what each finder
 hears: its beats and bar starts, in seconds. The batch then scores each
 finder against the mixes fixed by ear (`fix_check` in tonearm-core).
 
@@ -128,8 +129,8 @@ def main() -> None:
         progress.on("", "loading the finders")
         finders = {name: FINDERS[name]() for name in names}
         for n, song in enumerate(ids, 1):
-            path = cache / f"{song}.m4a"
-            if not path.exists():
+            path = next((p for p in (cache / f"{song}{kind}" for kind in (".m4a", ".wav")) if p.exists()), None)
+            if path is None:
                 progress.error(f"{song}: not in the cache")
             else:
                 try:
