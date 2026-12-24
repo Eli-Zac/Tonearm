@@ -45,35 +45,18 @@ don't know for no map.
 
 The better model (Mel-Band RoFormer, `karaoke/best.rs`) sounds better than the
 quick one but needs a graphics card with 6 GB of its own memory: about a
-fifth of the song's length on an RTX 3070. So developers make its maps, a
-batch at a time, on the Enhanced vocals page (Windows, `src/voice_page.rs`), and
-everyone's Vocals slider uses them.
+fifth of the song's length on an RTX 3070. So developers make its maps in
+Tonearm Lab (`tonearm-lab.md`), and everyone's Vocals slider uses them.
 
 - **Used by listeners** are the songs that only have a quick map, the newest
   first. **Your most played** comes from the account's listening stats, less
   the songs that have a better map.
-- **Stop** shows at once. The card finishes the few seconds of music it is on,
-  and a new start waits for that.
-- The ticks are kept, so a batch stopped halfway goes on from the song it was
-  on. A map that was made but couldn't be sent is kept and sent the next time.
-- While a game or another app has the whole screen, even minimised, the model
-  is dropped from the card's memory and the batch waits. So it does while
-  other apps have that memory. A model Windows moved out to the computer's own
+- A map that was made but couldn't be sent is kept and sent the next time.
+- While the batch waits, the model is dropped from the card's memory. It also
+  waits while other apps have that memory. A model Windows moved out to the computer's own
   memory, where it crawls, is loaded again.
 - DirectML's graph fusion is off (`onnx::session_on_card`): with it the model
   asks for more than an 8 GB card has free, and took 11 s a pass, not 0.8.
-- **Enhance songs while I'm away** (off at first) lets computers at home make
-  them on demand: every ten minutes that Tonearm is open and nobody has used
-  the computer for five, it starts on the songs used by listeners and the ticked
-  ones. It pauses when someone is back, and skips a song that failed until the
-  app is opened again. A batch keeps the computer awake, but a sleeping one isn't
-  woken.
-- Several computers can do that without knowing of each other. Each looks in its
-  own two minutes of every ten and takes the songs in its own order, both worked
-  out from its device id, and asks before each song whether it has a better map by
-  now. Two can still make the same one, which only costs the time: the server
-  keeps the first. With many computers the server should hand the songs out
-  instead, in place of `voice_batch::next_song`.
 - **Test this computer** makes the map of a made up four minute song and says
   how long that takes. A card with a heat or power problem is quick for the first
   half a minute, so it goes by the speed at the end. It needs no server and

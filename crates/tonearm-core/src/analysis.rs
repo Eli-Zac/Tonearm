@@ -993,24 +993,18 @@ pub fn request_at(video_id: &str, priority: Priority) {
 }
 
 /// Analyzes a song on the calling thread, from a whole copy of its file,
-/// and keeps and shares it as the worker does; whether it has one now. For
-/// Tonearm Mixes, which waits on it, so it runs even where analysis is off.
-pub fn analyze_now(video_id: &str, bytes: Vec<u8>) -> bool {
+/// and keeps and shares it as the worker does, unless it has one. For what
+/// waits on it (Tonearm Mixes, Tonearm Lab), so it runs even where analysis
+/// is off.
+pub fn analyze_now(video_id: &str, bytes: Vec<u8>) -> Result<(), String> {
     if crate::library::has_analysis(video_id) || crate::analysis_share::fetch_now(video_id) {
-        return true;
+        return Ok(());
     }
-    match analyze_source(Box::new(std::io::Cursor::new(bytes))) {
-        Ok(analysis) => {
-            crate::library::save_analysis(video_id, &analysis);
-            crate::analysis_share::upload(video_id, &analysis);
-            emit(Event::Ready(video_id.to_string()));
-            true
-        }
-        Err(message) => {
-            eprintln!("analysis of {video_id}: {message}");
-            false
-        }
-    }
+    let analysis = analyze_source(Box::new(std::io::Cursor::new(bytes))).inspect_err(|e| eprintln!("analysis of {video_id}: {e}"))?;
+    crate::library::save_analysis(video_id, &analysis);
+    crate::analysis_share::upload(video_id, &analysis);
+    emit(Event::Ready(video_id.to_string()));
+    Ok(())
 }
 
 /// Gives back the beat model's memory after `analyze_now`, unless the

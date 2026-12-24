@@ -15,6 +15,7 @@ mod dj_card;
 mod downloading;
 mod fonts;
 mod frames;
+mod lab;
 mod ui_timing;
 mod cover_fade;
 #[cfg(windows)]
@@ -26,7 +27,6 @@ mod images;
 mod list_page;
 mod live_dj;
 mod listening_page;
-mod voice_page;
 mod lyrics_clock;
 mod local_files;
 #[cfg(windows)]
@@ -375,8 +375,8 @@ enum Target {
     ProfilePhoto,
     /// A row on Listening stats, by its place in all the lists together.
     Listening { generation: u64, id: usize },
-    /// A song's cover on Enhanced vocals, by its place among both lists.
-    VoiceCover { generation: u64, id: usize },
+    /// A song's cover in Tonearm Lab, by its place among all its lists.
+    LabCover { generation: u64, id: usize },
     /// A card under Played lately on the profile page.
     Profile { generation: u64, index: usize },
     /// An entry in Quick access, in the side menu.
@@ -884,7 +884,7 @@ struct App {
     pinned_rows: RefCell<PinnedRows>,
     profile: RefCell<Profile>,
     listening: RefCell<listening_page::ListeningPage>,
-    voice: RefCell<voice_page::VoicePage>,
+    lab: RefCell<lab::LabPage>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
     /// One thread, so history saves land in the order they were made.
@@ -1121,7 +1121,7 @@ struct App {
     /// Friends (src/friends.rs), and its fetch while nothing comes live.
     friends: RefCell<friends::Friends>,
     friends_timer: Timer,
-    voice_timer: Timer,
+    lab_timer: Timer,
     /// What the toast's button does, while it shows one.
     toast_action: RefCell<Option<Box<dyn Fn(&Rc<App>)>>>,
     release: RefCell<Option<update::Release>>,
@@ -1660,7 +1660,7 @@ impl App {
                 }
             }
             Target::Listening { generation, id } => self.listening_art(generation, id, image),
-            Target::VoiceCover { generation, id } => self.voice_cover(generation, id, image),
+            Target::LabCover { generation, id } => self.lab_cover(generation, id, image),
             Target::ProfilePhoto => {
                 if self.ui.get_signed_in() {
                     self.ui.set_profile_art(image);
@@ -3870,7 +3870,7 @@ impl App {
             5 => self.show_profile(),
             7 => self.fix_open(),
             listening_page::NAV => self.listening_open(),
-            voice_page::NAV => self.voice_open(),
+            lab::NAV => self.lab_open(),
             _ => {
                 self.ui.set_mix_full(false);
                 self.ui.set_nav(3);
@@ -9237,10 +9237,10 @@ impl App {
 }
 
 /// Whether the window's page `nav` lies over the page last opened, which Back
-/// shows again: Settings, the profile, Mixes to fix, Listening stats and Voice
-/// maps. The window's `covered` says the same.
+/// shows again: Settings, the profile, Mixes to fix, Listening stats and Song
+/// lab. The window's `covered` says the same.
 fn covers_page(nav: i32) -> bool {
-    matches!(nav, 3 | 5 | 7 | listening_page::NAV | voice_page::NAV)
+    matches!(nav, 3 | 5 | 7 | listening_page::NAV | lab::NAV)
 }
 
 /// Fisher Yates with a xorshift seeded from the clock. Good enough for a
@@ -10732,7 +10732,7 @@ fn main() -> Result<(), slint::PlatformError> {
         pinned_rows: RefCell::default(),
         profile: RefCell::default(),
         listening: RefCell::default(),
-        voice: RefCell::default(),
+        lab: RefCell::default(),
         account_photo: RefCell::default(),
         disk: pool::Pool::new("disk", 1),
         session_saved: Cell::new(Instant::now()),
@@ -10835,7 +10835,7 @@ translate: Cell::new(load_translate()),
         connect_timer: Timer::default(),
         friends: RefCell::default(),
         friends_timer: Timer::default(),
-        voice_timer: Timer::default(),
+        lab_timer: Timer::default(),
         toast_action: RefCell::default(),
         release: RefCell::new(None),
         suggest: RefCell::default(),
@@ -11043,12 +11043,12 @@ translate: Cell::new(load_translate()),
     on!(on_report_toggle, |app, i| app.toggle_report_reason(i));
     on!(on_report_send, |app| app.send_mix_report());
     on!(on_fix_play, |app, i| app.fix_play(i));
-    on!(on_voice_start, |app| app.voice_start());
-    on!(on_voice_test, |app| app.voice_test());
-    on!(on_enhance_singing, |app| app.voice_enhance());
-    on!(on_voice_automatic_changed, |app, on| app.voice_set_automatic(on));
-    on!(on_voice_tick, |app, place| app.voice_tick(place as usize));
-    on!(on_voice_tick_list, |app, list, on| app.voice_tick_list(list as usize, on));
+    on!(on_lab_start, |app| app.lab_start());
+    on!(on_lab_test, |app| app.lab_test());
+    on!(on_enhance_singing, |app| app.enhance_singing());
+    on!(on_lab_automatic_changed, |app, on| app.lab_set_automatic(on));
+    on!(on_lab_tick, |app, place| app.lab_tick(place as usize));
+    on!(on_lab_tick_list, |app, list, on| app.lab_tick_list(list as usize, on));
     on!(on_share_picker, |app| app.open_share_picker());
     on!(on_share_toggle, |app, i, on| app.share_toggle(i as usize, on));
     on!(on_share_all, |app| app.share_all());
@@ -11368,7 +11368,7 @@ translate: Cell::new(load_translate()),
     app.schedule_syncs();
     app.schedule_dj();
     app.start_cast_search();
-    app.voice_begin_automatic();
+    app.lab_begin_automatic();
     // Opened with a link (tonearm://party/K7Q-M4P, a friend's, or their web
     // links): open it.
     if let Some(link) = args.iter().find(|a| is_app_link(a)) {

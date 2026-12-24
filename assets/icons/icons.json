@@ -672,6 +672,14 @@
       "note": "text-aa: sorting by title"
     },
     {
+      "name": "flask",
+      "code": "e79e",
+      "weights": [
+        "regular"
+      ],
+      "note": "Tonearm Lab in the sidebar"
+    },
+    {
       "name": "chart",
       "code": "e150",
       "weights": [

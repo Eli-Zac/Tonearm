@@ -350,7 +350,7 @@ fn analyse(songs: &[String]) {
                 if !library::has_analysis(id) && !crate::analysis_share::fetch_now(id) {
                     match resolver.resolve(id).and_then(|stream| crate::audio::fetch_all(&stream.url, &stream.headers)) {
                         Ok(bytes) => {
-                            crate::analysis::analyze_now(id, bytes);
+                            let _ = crate::analysis::analyze_now(id, bytes);
                         }
                         Err(message) => eprintln!("tonearm dj: {id}: {message}"),
                     }

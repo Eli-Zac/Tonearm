@@ -592,16 +592,16 @@ export struct LastfmView {
     albums: [LastfmRow],
 }
 
-// How a song on Enhanced vocals goes.
-export enum VoiceStage { idle, queued, making, waiting, done, failed }
+// How a song in Tonearm Lab goes.
+export enum LabStage { idle, queued, working, waiting, done, failed }
 
-// A song on Enhanced vocals: ticked, and how it goes or how often it was played.
-export struct VoiceSong {
+// A song in Tonearm Lab: ticked, and how it goes or how often it was played.
+export struct LabSong {
     item: ItemData,
     on: bool,
     // How often it was played, as "3 plays". Empty when not known.
     plays: string,
-    stage: VoiceStage,
+    stage: LabStage,
     // Why it failed, in place of its line.
     problem: string,
 }
@@ -2597,14 +2597,8 @@ component Tag inherits Rectangle {
     }
 }
 
-// How a song's vocals sound, wherever that is said: "Enhanced" stands out,
+// How the singing card says a song's vocals sound: "Enhanced" stands out,
 // "Enhancing" spins, and any other word is quiet.
-component VocalsTag inherits Tag {
-    fill: Theme.text;
-    busy: VocalsWord.busy(root.text);
-    quiet: VocalsWord.quiet(root.text);
-}
-
 global VocalsWord {
     public pure function busy(word: string) -> bool {
         return word == "Enhancing";
@@ -3883,17 +3877,19 @@ component PageTitle inherits VerticalLayout {
     @children
 }
 
-// The heading of a part of such a page, its controls at the right.
+// The heading of a part of such a page, its controls at the right. Small for
+// a part of a part.
 component PageHeading inherits HorizontalLayout {
     in property <string> title;
+    in property <bool> small;
     height: 32px;
     spacing: 8px;
     Text {
         horizontal-stretch: 1;
         text: root.title;
         color: Theme.text;
-        font-size: 22px;
-        font-weight: 800;
+        font-size: root.small ? 16px : 22px;
+        font-weight: root.small ? 700 : 800;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -6603,14 +6599,17 @@ component Tick inherits Rectangle {
     }
 }
 
-// A song on Enhanced vocals: a tick until it is done, a shared ArtRow, and at its
-// end how often it was played or how its map goes.
-component VoiceRow inherits ArtRow {
-    in property <VoiceSong> song;
+// A song in Tonearm Lab: a tick until it is done, a shared ArtRow, and at its
+// end how often it was played or how its work goes.
+component LabRow inherits ArtRow {
+    in property <LabSong> song;
+    // What it says while it is worked on, and once it is done.
+    in property <string> working;
+    in property <string> done;
     // Off while a batch runs: its songs stay as they are.
     in property <bool> enabled;
     callback clicked;
-    property <bool> pickable: root.enabled && root.song.stage != VoiceStage.done;
+    property <bool> pickable: root.enabled && root.song.stage != LabStage.done;
     property <length> column: 108px;
     item: root.song.item;
     art-x: Edge.row + 36px;
@@ -6623,20 +6622,23 @@ component VoiceRow inherits ArtRow {
         mouse-cursor: root.pickable && !Scroll.active ? pointer : default;
         clicked => { root.clicked(); }
     }
-    if root.song.stage != VoiceStage.done: Tick {
+    if root.song.stage != LabStage.done: Tick {
         x: Edge.row;
         y: (root.height - self.height) / 2;
         on: root.song.on;
     }
-    if root.song.stage != VoiceStage.idle: VocalsTag {
+    if root.song.stage != LabStage.idle: Tag {
         x: root.width - Edge.row - self.width;
         y: (root.height - self.height) / 2;
-        text: root.song.stage == VoiceStage.queued ? "Queued"
-            : root.song.stage == VoiceStage.making ? "Enhancing"
-            : root.song.stage == VoiceStage.waiting ? "Waiting"
-            : root.song.stage == VoiceStage.done ? "Enhanced" : "Failed";
+        fill: Theme.text;
+        busy: root.song.stage == LabStage.working;
+        quiet: root.song.stage != LabStage.working && root.song.stage != LabStage.done;
+        text: root.song.stage == LabStage.queued ? "Queued"
+            : root.song.stage == LabStage.working ? root.working
+            : root.song.stage == LabStage.waiting ? "Waiting"
+            : root.song.stage == LabStage.done ? root.done : "Failed";
     }
-    if root.song.stage == VoiceStage.idle: Text {
+    if root.song.stage == LabStage.idle: Text {
         x: root.width - Edge.row - self.width;
         y: 0;
         width: root.column;
@@ -6650,22 +6652,58 @@ component VoiceRow inherits ArtRow {
     }
 }
 
-// One of Enhanced vocals' two lists, with a button that ticks its songs or, once
-// any is, clears them.
-component VoiceList inherits VerticalLayout {
+// One kind of work in Tonearm Lab: what it is for, over its lists.
+component LabSection inherits VerticalLayout {
+    in property <string> title;
+    in property <string> about;
+    // A button by the title. None when empty.
+    in property <string> action;
+    in property <bool> action-enabled;
+    callback acted;
+    max-width: 880px;
+    alignment: start;
+    spacing: 20px;
+    VerticalLayout {
+        spacing: 4px;
+        PageHeading {
+            title: root.title;
+            if root.action != "": PillButton {
+                text: root.action;
+                small: true;
+                enabled: root.action-enabled;
+                clicked => { root.acted(); }
+            }
+        }
+        Text {
+            text: root.about;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    @children
+}
+
+// One of Tonearm Lab's lists, with a button that ticks its songs or, once any
+// is, clears them.
+component LabList inherits VerticalLayout {
     in property <string> title;
     in property <string> none;
     in property <string> tick-text;
     in property <int> ticked;
     in property <bool> loading;
     in property <bool> enabled;
-    in property <[VoiceSong]> songs;
+    in property <[LabSong]> songs;
+    // What its rows say, as LabRow's.
+    in property <string> working;
+    in property <string> done;
     callback tick(int);
     callback tick-all(bool);
     alignment: start;
     spacing: 8px;
     PageHeading {
         title: root.title;
+        small: true;
         if root.songs.length > 0: PillButton {
             text: root.ticked > 0 ? "Clear" : root.tick-text;
             small: true;
@@ -6700,11 +6738,13 @@ component VoiceList inherits VerticalLayout {
     }
     Rectangle {
         height: root.songs.length * 60px;
-        for entry[i] in root.songs: VoiceRow {
+        for entry[i] in root.songs: LabRow {
             x: -Edge.row;
             y: i * 60px;
             width: parent.width + 2 * Edge.row;
             song: entry;
+            working: root.working;
+            done: root.done;
             enabled: root.enabled;
             clicked => { root.tick(entry.item.id); }
         }
@@ -12452,36 +12492,38 @@ export component AppWindow inherits Window {
     callback report-toggle(int);
     callback report-send();
 
-    // Settings, the profile, Mixes to fix, Listening stats and Enhanced vocals lie
+    // Settings, the profile, Mixes to fix, Listening stats and Tonearm Lab lie
     // over the page last opened.
     property <bool> covered: root.nav == 3 || root.nav == 5 || root.nav == 7 || root.nav == 8 || root.nav == 9;
-    // Enhanced vocals (docs/voice-maps.md): a sidebar page for developers
-    // (src/voice_page.rs).
-    in property <[VoiceSong]> voice-used;
-    in property <[VoiceSong]> voice-mine;
-    in property <bool> voice-loading;
-    // They couldn't be fetched, as the title says.
-    in property <bool> voice-failed;
+    // Tonearm Lab (docs/tonearm-lab.md): a sidebar page for developers
+    // (src/lab.rs). Songs to analyse, and to enhance the vocals of:
+    // listeners' and the most played.
+    in property <[LabSong]> lab-beats;
+    in property <[LabSong]> lab-used;
+    in property <[LabSong]> lab-mine;
+    in property <bool> lab-loading;
+    // Those to enhance couldn't be fetched, as the title says.
+    in property <bool> lab-failed;
     // How many are ticked in each.
-    in property <int> voice-used-ticked;
-    in property <int> voice-mine-ticked;
-    property <int> voice-ticked: root.voice-used-ticked + root.voice-mine-ticked;
-    in-out property <bool> voice-running;
+    in property <int> lab-beats-ticked;
+    in property <int> lab-used-ticked;
+    in property <int> lab-mine-ticked;
+    property <int> lab-ticked: root.lab-beats-ticked + root.lab-used-ticked + root.lab-mine-ticked;
+    in-out property <bool> lab-running;
     // How the work goes, or went (empty before any), more about it, and how
     // far it is, 0 to 1.
-    in-out property <string> voice-title;
-    in-out property <string> voice-detail;
-    in-out property <float> voice-value;
-    callback voice-start();
-    // Whether this computer is up to it.
-    callback voice-test();
-    // Whether it makes them by itself while nobody uses the computer.
-    in-out property <bool> voice-automatic;
-    callback voice-automatic-changed(bool);
-    callback voice-tick(int);
-    // Ticks a list's songs, 0 for listeners' and 1 for the most played, or
-    // clears them.
-    callback voice-tick-list(int, bool);
+    in-out property <string> lab-title;
+    in-out property <string> lab-detail;
+    in-out property <float> lab-value;
+    callback lab-start();
+    // Whether this computer is up to enhancing vocals.
+    callback lab-test();
+    // Whether it works by itself while nobody uses the computer.
+    in-out property <bool> lab-automatic;
+    callback lab-automatic-changed(bool);
+    callback lab-tick(int);
+    // Ticks a list's songs, 0 to 2 as the lists above, or clears them.
+    callback lab-tick-list(int, bool);
 
     // Mixes to fix (docs/mix-reports.md): a sidebar page for developers,
     // who fix reported mixes. Rust fetches the list as it opens.
@@ -14198,8 +14240,8 @@ export component AppWindow inherits Window {
                 }
             }
             if root.developer: NavItem {
-                icon: Icons.lyrics;
-                label: "Enhanced vocals";
+                icon: Icons.flask;
+                label: "Tonearm Lab";
                 can-fill: false;
                 collapsed: root.menu-collapsed;
                 selected: root.nav == 9;
@@ -16133,22 +16175,21 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Enhanced vocals: songs ticked here get their singing found again by
-            // the better model, for everyone.
-            if root.nav == 9: voice-flick := Flickable {
+            // Tonearm Lab: work this computer does on songs for everyone.
+            if root.nav == 9: lab-flick := Flickable {
                 max-width: 100000px;
                 horizontal-stretch: 1;
-                content-height: voice-page.preferred-height;
-                voice-page := VerticalLayout {
+                content-height: lab-page.preferred-height;
+                lab-page := VerticalLayout {
                     x: 0;
-                    width: voice-flick.width;
+                    width: lab-flick.width;
                     padding: Edge.page;
                     padding-top: 26px;
                     spacing: 28px;
                     alignment: start;
                     PageTitle {
-                        title: "Enhanced vocals";
-                        about: "Tick songs and press Start. This computer enhances them, so turning the vocals down sounds better on them for everyone. It uses most of the graphics card, and pauses while anything is full screen.";
+                        title: "Tonearm Lab";
+                        about: "This computer works on songs so they sound and mix better for everyone. Tick some and press Start. It pauses while anything is full screen.";
                     }
                     Rectangle {
                         max-width: 880px;
@@ -16163,9 +16204,9 @@ export component AppWindow inherits Window {
                                     height: self.preferred-height;
                                     spacing: 2px;
                                     Text {
-                                        text: root.voice-title != "" ? root.voice-title
-                                            : root.voice-ticked == 0 ? "No songs ticked"
-                                            : root.voice-ticked == 1 ? "1 song ticked" : root.voice-ticked + " songs ticked";
+                                        text: root.lab-title != "" ? root.lab-title
+                                            : root.lab-ticked == 0 ? "No songs ticked"
+                                            : root.lab-ticked == 1 ? "1 song ticked" : root.lab-ticked + " songs ticked";
                                         color: Theme.text;
                                         font-size: 16px;
                                         font-weight: 600;
@@ -16174,10 +16215,10 @@ export component AppWindow inherits Window {
                                     // One line while it works, so the lists stay put.
                                     Text {
                                         height: self.preferred-height;
-                                        text: root.voice-title != "" ? root.voice-detail : "Each takes about a minute";
+                                        text: root.lab-title != "" ? root.lab-detail : "Vocals take about a minute a song, beats about 10 seconds";
                                         color: Theme.dim;
                                         font-size: 14px;
-                                        wrap: root.voice-running ? no-wrap : word-wrap;
+                                        wrap: root.lab-running ? no-wrap : word-wrap;
                                         overflow: elide;
                                     }
                                 }
@@ -16188,72 +16229,93 @@ export component AppWindow inherits Window {
                                     height: 36px;
                                     spacing: 8px;
                                     PillButton {
-                                        text: root.voice-running ? "Stop" : "Start";
-                                        primary: !root.voice-running;
-                                        enabled: root.voice-running || root.voice-ticked > 0;
-                                        clicked => { root.voice-start(); }
-                                    }
-                                    PillButton {
-                                        text: "Test this computer";
-                                        enabled: !root.voice-running && !root.voice-loading;
-                                        clicked => { root.voice-test(); }
+                                        text: root.lab-running ? "Stop" : "Start";
+                                        primary: !root.lab-running;
+                                        enabled: root.lab-running || root.lab-ticked > 0;
+                                        clicked => { root.lab-start(); }
                                     }
                                 }
                             }
                         }
                         // In the card's bottom room, so nothing moves as work starts.
-                        if root.voice-running: ProgressBar {
+                        if root.lab-running: ProgressBar {
                             x: 20px;
                             y: parent.height - 12px;
                             width: parent.width - 40px;
-                            value: root.voice-value;
+                            value: root.lab-value;
                         }
                     }
                     SettingCard {
                         SettingRow {
-                            title: "Enhance songs while I'm away";
-                            subtitle: "While Tonearm is open and nobody has used this computer for five minutes, it enhances songs used by listeners, and any you ticked. It pauses when you're back.";
+                            title: "Work while I'm away";
+                            subtitle: "While Tonearm is open and nobody has used this computer for five minutes, it goes through the songs used by listeners, all of Beats and keys, and any you ticked. It pauses when you're back.";
                             Switch {
-                                on: root.voice-automatic;
+                                on: root.lab-automatic;
                                 toggled(on) => {
-                                    root.voice-automatic = on;
-                                    root.voice-automatic-changed(on);
+                                    root.lab-automatic = on;
+                                    root.lab-automatic-changed(on);
                                 }
                             }
                         }
                     }
-                    VoiceList {
-                        max-width: 880px;
-                        title: "Used by listeners";
-                        none: root.voice-failed ? "" : "Every song someone turned the vocals down on is enhanced.";
-                        loading: root.voice-loading;
-                        enabled: !root.voice-running;
-                        songs: root.voice-used;
-                        ticked: root.voice-used-ticked;
-                        tick-text: "Tick all";
-                        tick(id) => { root.voice-tick(id); }
-                        tick-all(on) => { root.voice-tick-list(0, on); }
+                    LabSection {
+                        title: "Enhanced vocals";
+                        about: "Finds the singing again with a better model, so turning the vocals down sounds better. It uses most of the graphics card.";
+                        action: "Test this computer";
+                        action-enabled: !root.lab-running && !root.lab-loading;
+                        acted => { root.lab-test(); }
+                        LabList {
+                            title: "Used by listeners";
+                            none: root.lab-failed ? "" : "Every song someone turned the vocals down on is enhanced.";
+                            working: "Enhancing";
+                            done: "Enhanced";
+                            loading: root.lab-loading;
+                            enabled: !root.lab-running;
+                            songs: root.lab-used;
+                            ticked: root.lab-used-ticked;
+                            tick-text: "Tick all";
+                            tick(id) => { root.lab-tick(id); }
+                            tick-all(on) => { root.lab-tick-list(1, on); }
+                        }
+                        LabList {
+                            title: "Your most played";
+                            none: root.lab-failed ? "" : "Nothing here: the songs you play most show up until they are enhanced.";
+                            working: "Enhancing";
+                            done: "Enhanced";
+                            loading: root.lab-loading;
+                            enabled: !root.lab-running;
+                            songs: root.lab-mine;
+                            ticked: root.lab-mine-ticked;
+                            tick-text: "Tick top 50";
+                            tick(id) => { root.lab-tick(id); }
+                            tick-all(on) => { root.lab-tick-list(2, on); }
+                        }
                     }
-                    VoiceList {
-                        max-width: 880px;
-                        title: "Your most played";
-                        none: root.voice-failed ? "" : "Nothing here: the songs you play most show up until they are enhanced.";
-                        loading: root.voice-loading;
-                        enabled: !root.voice-running;
-                        songs: root.voice-mine;
-                        ticked: root.voice-mine-ticked;
-                        tick-text: "Tick top 50";
-                        tick(id) => { root.voice-tick(id); }
-                        tick-all(on) => { root.voice-tick-list(1, on); }
+                    LabSection {
+                        title: "Beats and keys";
+                        about: "Works out a song's tempo, key and beat lines, which mixes are lined up by. Phones use these in place of their own, rougher ones.";
+                        LabList {
+                            title: "Your most played";
+                            none: "Nothing here: the songs you play most show up until they are analysed.";
+                            working: "Analysing";
+                            done: "Analysed";
+                            loading: root.lab-loading;
+                            enabled: !root.lab-running;
+                            songs: root.lab-beats;
+                            ticked: root.lab-beats-ticked;
+                            tick-text: "Tick top 50";
+                            tick(id) => { root.lab-tick(id); }
+                            tick-all(on) => { root.lab-tick-list(0, on); }
+                        }
                     }
                 }
                 ScrollThumb {
-                    x: voice-flick.width - self.width;
-                    y: -voice-flick.content-y;
-                    height: voice-flick.height;
-                    content-y <=> voice-flick.content-y;
-                    content-height: voice-flick.content-height;
-                    view-height: voice-flick.height;
+                    x: lab-flick.width - self.width;
+                    y: -lab-flick.content-y;
+                    height: lab-flick.height;
+                    content-y <=> lab-flick.content-y;
+                    content-height: lab-flick.content-height;
+                    view-height: lab-flick.height;
                 }
             }
 

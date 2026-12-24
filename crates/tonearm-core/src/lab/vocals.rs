@@ -1,18 +1,17 @@
-//! Better voice maps, made in a batch (docs/voice-maps.md): a developer's
-//! computer runs the better model over songs on its graphics card, and every
-//! device gets the maps through `voice_share`. Windows only.
+//! Better voice maps (docs/voice-maps.md): a developer's computer runs the
+//! better model over songs on its graphics card, and every device gets the maps
+//! through `voice_share`.
 
+use super::{at_work, Candidate, Doing, Failed, Job, Wait, LIST};
 use crate::innertube::model::Item;
 use crate::innertube::Client;
 use crate::karaoke::{self, best};
-use crate::resolver::Resolver;
-use crate::{account, listening, offline, onnx, voice_share};
+use crate::{account, onnx, voice_share};
+use ort::session::Session;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::*;
 
@@ -28,56 +27,6 @@ const NEEDS_MEMORY: usize = 5 << 30;
 /// This much of it in the computer's own memory instead is the model, put out
 /// by a game. There it crawls, and Windows doesn't bring it back.
 const SPILLED: u64 = 1 << 30;
-/// How often a computer making maps by itself looks for songs, and the part of
-/// that which is its turn: about what a song takes, so the next to look finds
-/// it made.
-const LOOK: u64 = 10 * 60;
-const TURN: u64 = 2 * 60;
-/// The most songs a list has.
-const LIST: usize = 100;
-/// The most songs the server is asked about at once.
-const ASK: usize = 500;
-
-/// A song that could have a better map.
-#[derive(Clone, Debug)]
-pub struct Candidate {
-    pub item: Item,
-    /// How often it was played here. None for one listeners used.
-    pub plays: Option<u64>,
-}
-
-/// Held by the work on the graphics card, which goes on for a moment once
-/// stopped. The next waits for it: two models don't fit in the card's memory.
-static AT_WORK: Mutex<()> = Mutex::new(());
-
-fn at_work() -> MutexGuard<'static, ()> {
-    AT_WORK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// What a batch is doing.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Doing {
-    /// Fetching the model, this much of it so far.
-    Model(f32),
-    /// Leaving the graphics card alone for now.
-    Waiting(Wait),
-    /// On the song at this place in the list, this far through it.
-    Song(usize, f32),
-    /// Testing the computer, this much of it so far.
-    Testing(f32),
-}
-
-/// What the graphics card is left alone for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Wait {
-    /// A game, or another full screen app.
-    FullScreen,
-    /// Other apps have its memory.
-    Memory,
-    /// Someone is using the computer, and the batch is for when nobody is.
-    InUse,
-}
-
 /// The ids of songs listeners turned the singing down on that only have the
 /// quick map, the newest first. Blocks on the network.
 pub fn wanted() -> Result<Vec<String>, String> {
@@ -101,168 +50,93 @@ pub fn used(client: &Client) -> Result<Vec<Candidate>, String> {
     Ok(named.map(|item| Candidate { item, plays: None }).collect())
 }
 
-/// The songs played most on this account without a better map yet, the most
-/// played first. Blocks on the network.
-pub fn most_played() -> Result<Vec<Candidate>, String> {
-    let token = account::token().ok_or("Sign in to your Tonearm account first")?;
-    let songs: Vec<Candidate> =
-        listening::most_played().into_iter().take(ASK).map(|(item, plays)| Candidate { item, plays: Some(plays) }).collect();
-    let ids: Vec<&str> = songs.iter().filter_map(|s| s.item.video_id.as_deref()).collect();
-    let made = made(&token, &ids)?;
-    let left = songs.iter().filter(|s| !s.item.video_id.as_ref().is_some_and(|id| made.contains(id)));
+/// Those of the most `played` songs without a better map yet. Blocks on the
+/// network.
+pub fn most_played(played: &[Candidate]) -> Result<Vec<Candidate>, String> {
+    let made = made(&played.iter().map(Candidate::id).collect::<Vec<_>>())?;
+    let left = played.iter().filter(|song| !made.iter().any(|id| id == song.id()));
     Ok(left.take(LIST).cloned().collect())
 }
 
-/// Those of `songs` with a better map.
-fn made(token: &str, songs: &[&str]) -> Result<Vec<String>, String> {
-    let answer = account::call("POST", "/v1/voice/better", Some(token), Some(json!({ "songs": songs })))?;
+/// Those of `songs`, 500 at most, with a better map.
+fn made(songs: &[&str]) -> Result<Vec<String>, String> {
+    let token = account::token().ok_or("Sign in to your Tonearm account first")?;
+    let answer = account::call("POST", "/v1/voice/better", Some(&token), Some(json!({ "songs": songs })))?;
     Ok(answer["songs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
-/// A number that `text` always gives on `device`, and another on the next.
-fn own_number(device: &str, text: &str) -> u64 {
-    let hash = Sha256::digest(format!("{device} {text}"));
-    hash.iter().take(8).fold(0, |number, byte| number << 8 | u64::from(*byte))
+/// The better model, and the graphics card it runs on.
+pub(super) struct Model {
+    card: Card,
+    file: PathBuf,
+    /// None while it is out of the card's memory.
+    session: Option<Session>,
 }
 
-fn this_device() -> String {
-    account::current().map(|account| account.device_id).unwrap_or_default()
-}
-
-/// Where a song comes in this computer's own order. Computers that start on
-/// the same songs so rarely make the same one.
-pub fn own_order() -> impl Fn(&str) -> u64 {
-    let device = this_device();
-    move |song| own_number(&device, song)
-}
-
-/// How long until this computer next looks for songs: each has its own turn, by
-/// the clock.
-pub fn until_look() -> Duration {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
-    Duration::from_secs(wait_for_turn(&this_device(), now))
-}
-
-fn wait_for_turn(device: &str, now: u64) -> u64 {
-    let turn = own_number(device, "turn") % (LOOK / TURN) * TURN;
-    LOOK - (now + LOOK - turn) % LOOK
-}
-
-/// The song a batch makes next, by its place, from the places `left`. Another
-/// computer may be at the same songs, so one that has its better map by now is
-/// passed over, and `skipped` hears of it.
-fn next_song(songs: &[String], left: &mut impl Iterator<Item = usize>, stopped: impl Fn() -> bool, skipped: impl Fn(usize)) -> Result<Option<usize>, String> {
-    let token = account::token().ok_or("Sign in to your Tonearm account first")?;
-    for at in left {
-        if stopped() {
-            break;
-        }
-        if made(&token, &[&songs[at]])?.is_empty() {
-            return Ok(Some(at));
-        }
-        skipped(at);
+impl Model {
+    fn ready(job: &Job) -> Result<Model, Failed> {
+        let card = Card::best().map_err(Failed::Batch)?;
+        let file = model(job.stop, job.doing).map_err(Failed::Batch)?.ok_or(Failed::Stopped)?;
+        Ok(Model { card, file, session: None })
     }
-    Ok(None)
-}
 
-/// Makes and shares the better map of each of `songs`, by their ids, until
-/// `stop`. While `busy`, the graphics card is left alone. `doing` hears how
-/// it goes and `done` how each song went. An error ends the whole batch.
-pub fn run(
-    songs: &[String],
-    resolver: &dyn Resolver,
-    stop: &Arc<AtomicBool>,
-    busy: impl Fn() -> Option<Wait>,
-    doing: impl Fn(Doing),
-    done: impl Fn(usize, Result<(), String>),
-) -> Result<(), String> {
-    let _at_work = at_work();
-    let told = |now| {
-        karaoke::set_making(if let Doing::Song(at, _) = now { Some(&songs[at]) } else { None });
-        doing(now);
-    };
-    let ended = make(songs, resolver, stop, busy, told, done);
-    karaoke::set_making(None);
-    ended
-}
-
-fn make(
-    songs: &[String],
-    resolver: &dyn Resolver,
-    stop: &Arc<AtomicBool>,
-    busy: impl Fn() -> Option<Wait>,
-    doing: impl Fn(Doing),
-    done: impl Fn(usize, Result<(), String>),
-) -> Result<(), String> {
-    let card = Card::best()?;
-    let stopped = || stop.load(Ordering::SeqCst);
-    let Some(file) = model(stop, &doing)? else { return Ok(()) };
-    let busy = || busy().or_else(|| (!card.has_room()).then_some(Wait::Memory));
-    let mut session = None;
-    let mut left = 0..songs.len();
-    let skipped = |at: usize| {
-        karaoke::ask_soon(&songs[at]);
-        done(at, Ok(()));
-    };
-    while let Some(at) = next_song(songs, &mut left, stopped, skipped)? {
-        let song = &songs[at];
-        doing(Doing::Song(at, 0.0));
-        // One made here that didn't get to the server.
-        if let Some(map) = karaoke::kept_better(song) {
-            share(song, &map)?;
-            done(at, Ok(()));
-            continue;
+    /// The voice in a few seconds of music, once the card is free.
+    fn hear(&mut self, job: &Job, heard: Vec<f32>) -> Result<Vec<f32>, String> {
+        if self.card.spilled() {
+            self.session = None;
         }
-        let sound = match file_of(resolver, song, stop).and_then(best::read) {
-            Ok(sound) => sound,
-            Err(_) if stopped() => return Ok(()),
-            Err(e) => {
-                done(at, Err(e));
-                continue;
+        job.wait(|| {
+            let wait = (job.busy)().or_else(|| (!self.card.has_room()).then_some(Wait::Memory));
+            if wait.is_some() {
+                self.session = None;
             }
+            wait
+        });
+        if job.stopped() {
+            return Err(String::new());
+        }
+        let session = match &mut self.session {
+            Some(session) => session,
+            none => none.insert(onnx::session_on_card(&self.file, self.card.number).map_err(|e| e.to_string())?),
         };
-        let map = best::map_of(
-            &sound,
-            |heard| {
-                if card.spilled() {
-                    session = None;
-                }
-                while let Some(wait) = busy().filter(|_| !stopped()) {
-                    session = None;
-                    doing(Doing::Waiting(wait));
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-                if stopped() {
-                    return Err(String::new());
-                }
-                let session = match &mut session {
-                    Some(session) => session,
-                    none => none.insert(onnx::session_on_card(&file, card.number).map_err(|e| e.to_string())?),
-                };
-                separate(session, heard)
-            },
-            |part| {
-                doing(Doing::Song(at, part));
-                !stopped()
-            },
-        );
-        match map {
-            Ok(Some(map)) if map.len() > voice_share::MAX => done(at, Err("it's too long".into())),
-            Ok(Some(map)) => {
-                karaoke::keep_better(song, &map)?;
-                if stopped() {
-                    return Ok(());
-                }
-                share(song, &map)?;
-                done(at, Ok(()));
-            }
-            Ok(None) => return Ok(()),
-            Err(_) if stopped() => return Ok(()),
-            // The card gave up: so it would on the next song.
-            Err(e) => return Err(e),
-        }
+        separate(session, heard)
     }
-    Ok(())
+}
+
+/// Makes and shares a song's better map. `model` is kept for the next.
+pub(super) fn make(job: &Job, model: &mut Option<Model>) -> Result<(), Failed> {
+    let model = match model {
+        Some(model) => model,
+        none => none.insert(Model::ready(job)?),
+    };
+    // Another computer may be at the same songs.
+    if !made(&[job.song]).map_err(Failed::Batch)?.is_empty() {
+        karaoke::ask_soon(job.song);
+        return Ok(());
+    }
+    // One made here that didn't get to the server.
+    if let Some(map) = karaoke::kept_better(job.song) {
+        return share(job.song, &map);
+    }
+    let sound = best::read(job.file()?).map_err(Failed::Song)?;
+    let map = best::map_of(
+        &sound,
+        |heard| model.hear(job, heard),
+        |part| {
+            job.part(part);
+            !job.stopped()
+        },
+    );
+    // A card that gave up would on the next song too.
+    let map = map.map_err(Failed::Batch)?.ok_or(Failed::Stopped)?;
+    if map.len() > voice_share::MAX {
+        return Err(Failed::Song("it's too long".into()));
+    }
+    karaoke::keep_better(job.song, &map).map_err(Failed::Batch)?;
+    if job.stopped() {
+        return Err(Failed::Stopped);
+    }
+    share(job.song, &map)
 }
 
 /// The length of the made up song a computer is tested on. It takes all of it:
@@ -317,7 +191,7 @@ impl Speed {
 
 /// Works the graphics card as a batch does, to tell whether this computer is
 /// up to one. None when stopped. Needs no server, and shares nothing.
-pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Option<Speed>, String> {
+pub fn test(stop: &AtomicBool, busy: bool, doing: &dyn Fn(Doing)) -> Result<Option<Speed>, String> {
     let _at_work = at_work();
     let card = Card::best()?;
     if busy {
@@ -326,7 +200,7 @@ pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Opti
     if !card.has_room() {
         return Err("other apps have the graphics card's memory".into());
     }
-    let Some(file) = model(stop, &doing)? else { return Ok(None) };
+    let Some(file) = model(stop, doing)? else { return Ok(None) };
     doing(Doing::Testing(0.0));
     let mut session = onnx::session_on_card(&file, card.number).map_err(|e| e.to_string())?;
     let (began, mut last) = (Instant::now(), None::<Instant>);
@@ -347,24 +221,15 @@ pub fn test(stop: &AtomicBool, busy: bool, doing: impl Fn(Doing)) -> Result<Opti
 }
 
 /// Refused, or with no network, the songs after it would fail too.
-fn share(song: &str, map: &[u8]) -> Result<(), String> {
-    voice_share::send(song, map).map_err(|e| format!("couldn't share a map: {e}"))
+fn share(song: &str, map: &[u8]) -> Result<(), Failed> {
+    voice_share::send(song, map).map_err(|e| Failed::Batch(format!("couldn't share a map: {e}")))
 }
 
-fn separate(session: &mut ort::session::Session, heard: Vec<f32>) -> Result<Vec<f32>, String> {
+fn separate(session: &mut Session, heard: Vec<f32>) -> Result<Vec<f32>, String> {
     let input = ort::value::Tensor::from_array((best::SHAPE, heard)).map_err(|e| e.to_string())?;
     let out = session.run(ort::inputs![input]).map_err(|e| e.to_string())?;
     let (_, voice) = out[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
     Ok(voice.to_vec())
-}
-
-/// A song's file: the saved one, or fetched for this alone.
-fn file_of(resolver: &dyn Resolver, song: &str, stop: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
-    if let Some(bytes) = offline::saved_file(song).and_then(|path| std::fs::read(path).ok()) {
-        return Ok(bytes);
-    }
-    let stream = resolver.resolve(song)?;
-    crate::audio::fetch_all_until(&stream.url, &stream.headers, stop.clone())
 }
 
 fn model_path() -> Option<PathBuf> {
@@ -376,8 +241,13 @@ pub fn has_model() -> bool {
     model_path().is_some_and(|path| path.is_file())
 }
 
+/// Whether this computer has the graphics card for it.
+pub fn able() -> bool {
+    Card::best().is_ok()
+}
+
 /// The model's file, fetched the first time. None when stopped.
-fn model(stop: &AtomicBool, doing: &impl Fn(Doing)) -> Result<Option<PathBuf>, String> {
+fn model(stop: &AtomicBool, doing: &dyn Fn(Doing)) -> Result<Option<PathBuf>, String> {
     let stopped = || stop.load(Ordering::SeqCst);
     if stopped() {
         return Ok(None);
@@ -457,33 +327,11 @@ mod tests {
         assert_eq!(says(&[20.0, 12.0, 12.0]), ("Too slow", "Card takes about 12 min for a 4 minute song".into()));
     }
 
-    #[test]
-    fn computers_go_their_own_way() {
-        let order = |device: &str| {
-            let mut songs: Vec<u32> = (0..20).collect();
-            songs.sort_by_key(|song| own_number(device, &song.to_string()));
-            songs
-        };
-        assert_eq!(order("one"), order("one"));
-        assert_ne!(order("one"), order("two"));
-    }
-
-    #[test]
-    fn a_turn_comes_every_ten_minutes_by_the_clock() {
-        for device in ["one", "two", "three"] {
-            let first = 5_000 + wait_for_turn(device, 5_000);
-            assert_eq!(first % TURN, 0);
-            assert_eq!(wait_for_turn(device, first), LOOK);
-            assert_eq!(wait_for_turn(device, first - 1), 1);
-            assert_eq!(wait_for_turn(device, first + 1), LOOK - 1);
-        }
-    }
-
     /// The page's test, on this computer.
     #[test]
     #[ignore]
     fn probe_speed() {
-        println!("{:?}", test(&AtomicBool::new(false), false, |doing| println!("{doing:?}")));
+        println!("{:?}", test(&AtomicBool::new(false), false, &|doing| println!("{doing:?}")));
     }
 
     /// The card's memory: what this app may have, and has.

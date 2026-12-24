@@ -2,7 +2,7 @@
 //! song's menu, for the last mix heard, sent to the account server; and
 //! Mixes to fix, the sidebar page where developers hear and fix them.
 
-use crate::{on_ui, voice_page, App, FixMix, ReportReason, Target};
+use crate::{on_ui, lab, App, FixMix, ReportReason, Target};
 use slint::{Image, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use tonearm_core::innertube::model::Item;
@@ -173,8 +173,8 @@ impl App {
         }
         // Signed out on such a page: it goes, back to the page under it.
         if !developer {
-            self.voice_stop();
-            if matches!(self.ui.get_nav(), 7 | voice_page::NAV) {
+            self.lab_stop();
+            if matches!(self.ui.get_nav(), 7 | lab::NAV) {
                 self.back();
             }
         }
