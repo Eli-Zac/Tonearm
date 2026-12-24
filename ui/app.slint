@@ -2971,9 +2971,10 @@ component Wash inherits Rectangle {
 export global CoverFade {
     in property <image> a;
     in property <image> b;
-    // Where fade `slot` (0 or 1) sits on the window, how big, and how
-    // strongly it shows.
-    callback place(int, length, length, length, length, float);
+    in property <image> c;
+    // Where fade `slot` (0 to 2) sits on the window, how big, how much of its
+    // top is solid (`WashFade.solid`), and how strongly it shows.
+    callback place(int, length, length, length, length, length, float);
 }
 
 component WashFade inherits Rectangle {
@@ -2983,6 +2984,9 @@ component WashFade inherits Rectangle {
     // How much of the fade shows, for one that comes in gradually. Set
     // here, not as an opacity on this, for the reason Wash's amount says.
     in property <float> strength: 1;
+    // How much of its top is solid, for one that clears towards its foot, as
+    // under a heading. 0 for one that is clear at the top and solid at the foot.
+    in property <length> solid: 0px;
     // Which of `CoverFade`'s pictures is this one's.
     in property <int> slot: 0;
     // The height the strips are counted for. A fade that grows and shrinks
@@ -3001,7 +3005,7 @@ component WashFade inherits Rectangle {
     in property <bool> shown: true;
     function report() {
         if root.picture {
-            CoverFade.place(root.slot, root.left, root.top, root.width, root.height, root.shown ? root.strength : 0);
+            CoverFade.place(root.slot, root.left, root.top, root.width, root.height, root.solid, root.shown ? root.strength : 0);
         }
     }
     init => { self.report(); }
@@ -3015,7 +3019,7 @@ component WashFade inherits Rectangle {
     if root.shown && root.picture && root.strength > 0: Image {
         width: 100%;
         height: 100%;
-        source: root.slot == 0 ? CoverFade.a : CoverFade.b;
+        source: root.slot == 0 ? CoverFade.a : root.slot == 1 ? CoverFade.b : CoverFade.c;
         image-fit: fill;
     }
     // Mesh draws itself: strips of it, as before.
@@ -3030,7 +3034,10 @@ component WashFade inherits Rectangle {
         y: round((root.top + i * root.height / root.count) / 1phx) * 1phx - root.top;
         height: round((root.top + (i + 1) * root.height / root.count) / 1phx) * 1phx - root.top - self.y;
         // Eased at both ends, as `cover_fade.rs` draws it.
-        amount: root.strength * pow((i + 1) / root.count, 2) * (3 - 2 * (i + 1) / root.count);
+        property <float> along: root.solid > 0px
+            ? 1 - clamp(((i + 0.5) * root.height / root.count - root.solid) / max(1px, root.height - root.solid), 0, 1)
+            : (i + 1) / root.count;
+        amount: root.strength * self.along * self.along * (3 - 2 * self.along);
         source: root.source;
         canvas-width: root.canvas-width;
         canvas-height: root.canvas-height;
@@ -18665,6 +18672,32 @@ export component AppWindow inherits Window {
                 }
                 }
                 }
+            }
+        }
+        // What scrolls under the heading fades into the panel before it gets
+        // there. In as the song's name comes near, 76 px up the cover's foot:
+        // before that the cover itself runs on under the heading.
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: root.panel-width;
+            height: 88px;
+            property <bool> on: root.sheet-t < 1 && root.expand-t <= 0;
+            property <bool> wash: root.performance-choice == 0 && root.track-backdrop.width > 0;
+            property <float> near: clamp((self.height + 70px - (root.np-art-h + root.np-scroll - 76px)) / 70px, 0, 1)
+                * clamp(-root.np-scroll / 40px, 0, 1);
+            WashFade {
+                shown: parent.on && parent.wash;
+                slot: 2;
+                solid: 44px;
+                strength: parent.near;
+                source: root.track-backdrop;
+                canvas-width: root.width;
+                canvas-height: root.height;
+            }
+            if self.on && !self.wash: Rectangle {
+                opacity: parent.near;
+                background: @linear-gradient(180deg, root.panel-color 0%, root.panel-color 50%, root.panel-color.transparentize(100%) 100%);
             }
         }
         // Dark at the top so the heading reads on any cover. It stays with

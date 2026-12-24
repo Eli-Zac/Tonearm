@@ -18,13 +18,13 @@ pub struct Job {
     pub t: f32,
     /// The window's size in logical pixels, which the shade is laid against.
     pub canvas: (f32, f32),
-    pub fades: [Option<cover_fade::Place>; 2],
+    pub fades: [Option<cover_fade::Place>; cover_fade::SLOTS],
 }
 
 pub struct Frame {
     pub wash: Pixels,
     /// The fades over the cover cut from `wash`, and where each was for.
-    pub fades: [Option<(cover_fade::Place, Pixels)>; 2],
+    pub fades: [Option<(cover_fade::Place, Pixels)>; cover_fade::SLOTS],
 }
 
 impl Job {

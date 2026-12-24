@@ -239,7 +239,7 @@ impl App {
             return;
         };
         let canvas = (mini.window.get_full_width(), mini.window.get_full_height());
-        flow::make(flow::Job { base, last: None, t: 0.0, canvas, fades: [None, None] }, move |frame| {
+        flow::make(flow::Job { base, last: None, t: 0.0, canvas, fades: Default::default() }, move |frame| {
             on_ui(move |app| {
                 if let Some(mini) = app.mini.borrow().as_ref() {
                     mini.window.set_backdrop(Image::from_rgba8(frame.wash));
