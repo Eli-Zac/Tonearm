@@ -5422,8 +5422,14 @@ impl App {
                         app.prefetch_next();
                     }
                     Err(message) => {
+                        // The last song plays on until the next one loads.
+                        app.audio.stop();
                         app.seek_hold.clear();
                         app.ui.set_buffering(false);
+                        if app.player.borrow().queue.dj() && innertube::player::only_this_song(&message) {
+                            app.dj_over(0.0, 0.0);
+                            app.change_by("Tonearm DJ's pick can't play").next();
+                        }
                         app.toast(message);
                     }
                 }

@@ -1836,9 +1836,17 @@ impl Tonearm {
                         cache_as: Some(song.video_id.clone()),
                     },
                     Err(message) => {
+                        let Some(turn) = self.turn_for(request) else { return Ok(()) };
+                        // The last song plays on until the next one loads.
+                        self.audio.stop();
                         *self.note.lock().unwrap() = message.clone();
                         self.seek_hold.clear();
                         self.loading.store(false, Ordering::SeqCst);
+                        drop(turn);
+                        let dj = self.queue.lock().unwrap().dj();
+                        if dj && tonearm_core::innertube::player::only_this_song(&message) {
+                            return self.step(|queue| Some(queue.next()));
+                        }
                         return Err(message.into());
                     }
                 }

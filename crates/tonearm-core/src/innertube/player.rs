@@ -37,14 +37,23 @@ pub enum Miss {
     Failed(String),
 }
 
+const AGE_LIMIT: &str = "YouTube has an age limit on this song, so it can't play here.";
+const NOT_AVAILABLE: &str = "This song isn't available on YouTube.";
+
+/// Whether what a resolve told the listener is about that one song, so the
+/// next may well play. Anything else would stop the next one too.
+pub fn only_this_song(message: &str) -> bool {
+    message == AGE_LIMIT || message == NOT_AVAILABLE
+}
+
 impl Miss {
     /// What to tell the listener. Each client's own answer is in the log.
     pub fn in_words(&self) -> &'static str {
         match self {
             Miss::Network(_) => "Can't reach YouTube. Check your internet connection.",
-            Miss::Unsupported(why) if why.contains("confirm your age") => "YouTube has an age limit on this song, so it can't play here.",
+            Miss::Unsupported(why) if why.contains("confirm your age") => AGE_LIMIT,
             Miss::Unsupported(why) if why.contains("LOGIN_REQUIRED") => "YouTube wants a sign in for this song. Check you're signed in to YouTube Music.",
-            Miss::Unsupported(why) if why.contains("UNPLAYABLE") || why.contains("ERROR") => "This song isn't available on YouTube.",
+            Miss::Unsupported(why) if why.contains("UNPLAYABLE") || why.contains("ERROR") => NOT_AVAILABLE,
             Miss::Unsupported(_) | Miss::Failed(_) => "YouTube didn't send this song. Try again in a moment.",
         }
     }
@@ -845,6 +854,10 @@ mod tests {
         assert!(words("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot").contains("signed in"));
         assert!(words("LOGIN_REQUIRED", "Sign in to confirm your age").contains("age limit"));
         assert!(words("UNPLAYABLE", "Video unavailable").contains("isn't available"));
+        assert!(only_this_song(words("UNPLAYABLE", "Video unavailable")));
+        assert!(only_this_song(words("LOGIN_REQUIRED", "Sign in to confirm your age")));
+        assert!(!only_this_song(words("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot")));
+        assert!(!only_this_song(Miss::Network(String::new()).in_words()));
     }
 
     #[test]
