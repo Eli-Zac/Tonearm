@@ -1314,6 +1314,24 @@ class PinnedHeader {
     /** The play button has reached the bar and is on its way into it (or
      *  there): the bar draws it, and the page's own is hidden. */
     val playPinned: Boolean get() = play != null && barBottom > 0f && slotSize > 0f && playTop < barBottom
+
+    /** How many buttons are at the top right (`CornerButtons`). */
+    val corners: Int get() = listOfNotNull(search, sort, edit, menu).size
+
+    /** 1 to 0 over the last [fade] pixels before the play button reaches
+     *  the bar and takes those buttons' place. */
+    private fun left(fade: Float): Float = when {
+        play == null || barBottom <= 0f -> 1f
+        playPinned -> 0f
+        else -> ((playTop - barBottom) / fade).coerceIn(0f, 1f)
+    }
+
+    /** How far the buttons show: they are gone in the first half of that… */
+    fun cornersShown(fade: Float): Float = (left(fade) * 2 - 1).coerceAtLeast(0f)
+
+    /** …and the title, which would run under them, comes in the second. */
+    fun titleRoom(fade: Float): Float =
+        if (play == null || corners == 0) 1f else (1 - left(fade) * 2).coerceAtLeast(0f)
 }
 
 /** A page's bar at the top, as Spotify's: clear over the art, the page
@@ -1369,7 +1387,7 @@ fun PinnedBar(pin: PinnedHeader) {
                 PlayDisc(mixed = pin.mixed, size = 56.dp, face = playFace(*pin.ids.toTypedArray()), onClick = play)
             }
         }
-        if (pin.search != null || pin.sort != null || pin.edit != null || pin.menu != null) CornerButtons(pin, fade)
+        CornerButtons(pin, fade)
     }
 }
 
@@ -1546,20 +1564,11 @@ fun CornerButton(glyph: String, onClick: () -> Unit, modifier: Modifier = Modifi
 
 /** The page's buttons at the top right, grouped in one pill of the back
  *  button's look: the list's search and Sort by, Edit playlist's pen on the
- *  user's own playlist, then the page's menu at the end. They fade out over the last 48dp before the play
- *  button reaches the bar, whose right end that button then takes, and
- *  come back the same way. */
+ *  user's own playlist, then the page's menu at the end. They make way for
+ *  the play button (`PinnedHeader.cornersShown`), and come back the same way. */
 @Composable
 private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
-    val shown by remember {
-        derivedStateOf {
-            when {
-                pin.play == null || pin.barBottom <= 0f -> 1f
-                pin.playPinned -> 0f
-                else -> ((pin.playTop - pin.barBottom) / fade).coerceIn(0f, 1f)
-            }
-        }
-    }
+    val shown by remember { derivedStateOf { pin.cornersShown(fade) } }
     // Faded all the way, they are out of reach too.
     if (shown > 0.02f) {
         Row(
@@ -1577,8 +1586,12 @@ private fun BoxScope.CornerButtons(pin: PinnedHeader, fade: Float) {
 @Composable
 private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
     // …and the small title comes up over the next 28dp, once the big one
-    // is under it.
-    val rise by remember { derivedStateOf { ((pin.barBottom - pin.titleBottom) / slide).coerceIn(0f, 1f) } }
+    // is under it and the corner's buttons are out of its way.
+    val rise by remember {
+        derivedStateOf {
+            minOf(((pin.barBottom - pin.titleBottom) / slide).coerceIn(0f, 1f), pin.titleRoom(fade))
+        }
+    }
     val play = pin.play
     Box(
         Modifier.fillMaxWidth()
@@ -1586,7 +1599,7 @@ private fun PinnedBarStrip(pin: PinnedHeader, fade: Float, slide: Float) {
             .onGloballyPositioned { c -> pin.barBottom = c.positionInRoot().y + c.size.height },
     ) {
         Row(
-            Modifier.statusBarsPadding().height(56.dp).padding(start = 60.dp, end = if (play != null) 22.dp else 16.dp),
+            Modifier.statusBarsPadding().height(56.dp).padding(start = 60.dp, end = if (play != null) 22.dp else 16.dp + 40.dp * pin.corners),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
