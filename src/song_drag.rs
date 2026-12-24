@@ -320,9 +320,10 @@ impl App {
                 _ => Ok(()),
             };
             on_ui(move |app| {
-                if let Err(message) = added {
-                    app.toast_problem(message);
-                    return;
+                match added {
+                    Err(message) => return app.toast_problem(message),
+                    Ok(None) => return app.toast_icon(ToastIcon::Playlist, format!("Already in {title}")),
+                    Ok(Some(_)) => {}
                 }
                 app.playlists_changed();
                 app.sync_soon(&playlist);
@@ -345,5 +346,24 @@ impl SongDrags {
     fn taker(&self, pin: &Item) -> Option<String> {
         let id = pin.browse_id.as_deref().or(pin.playlist_id.as_deref()).map(bare)?;
         self.takers.contains(id).then(|| id.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_takes_songs_when_its_playlist_does() {
+        let ours = ["PLours", "LM", "spotify:playlist:abc", spotify::LIKED];
+        let drags = SongDrags { takers: ours.into_iter().map(str::to_string).collect(), ..SongDrags::default() };
+        let taker = |browse: &str| drags.taker(&Item { browse_id: Some(browse.into()), ..Item::default() });
+        // A page's id has "VL" before the playlist's.
+        assert_eq!(taker("VLPLours").as_deref(), Some("PLours"));
+        assert_eq!(taker("VLLM").as_deref(), Some("LM"));
+        assert_eq!(taker("spotify:playlist:abc").as_deref(), Some("spotify:playlist:abc"));
+        assert_eq!(taker(spotify::LIKED).as_deref(), Some(spotify::LIKED));
+        assert_eq!(taker("VLPLtheirs"), None);
+        assert_eq!(taker("MPREalbum"), None);
     }
 }

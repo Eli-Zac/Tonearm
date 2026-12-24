@@ -274,12 +274,15 @@ impl App {
                     }
                 }
                 let removed = emptied.len();
+                // A like has no place to give.
+                let already = matches!(added.as_slice(), [(id, _, None)] if id != tonearm_core::spotify::LIKED);
                 let added: Vec<String> = added.into_iter().map(|(_, title, _)| title).collect();
                 if let Some(message) = problem {
                     app.toast_problem(message);
                     return;
                 }
                 let words = match (added.as_slice(), removed) {
+                    ([one], 0) if already => format!("Already in {one}"),
                     ([one], 0) => format!("Added to {one}"),
                     ([], 1) => "Removed from 1 playlist".to_string(),
                     ([], n) => format!("Removed from {n} playlists"),
