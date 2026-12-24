@@ -58,32 +58,18 @@ impl App {
             self.toast("The rest of the playlist is still loading. Try again in a moment.");
             return;
         }
-        let songs = self.page_songs();
+        let Some(songs) = self.own_songs() else {
+            self.toast("Some songs here can't be moved, so the order can't be changed.");
+            return;
+        };
         let mut slots = Vec::new();
         let mut rows = Vec::new();
         let mut places = Vec::new();
-        {
-            let page = self.page.borrow();
-            for (id, item) in &songs {
-                // The playlist's own songs (style 2), not the recommended
-                // ones under them.
-                let own = match page.places.get(*id) {
-                    Some(Place::Row(row)) => page.rows.row_data(*row).is_some_and(|r| r.style == 2),
-                    _ => true,
-                };
-                if !own {
-                    continue;
-                }
-                let (Some(Place::Row(row)), Some(place)) = (page.places.get(*id), item.set_video_id.clone()) else {
-                    drop(page);
-                    self.toast("Some songs here can't be moved, so the order can't be changed.");
-                    return;
-                };
-                let Some(data) = page.rows.row_data(*row) else { return };
-                slots.push(*row);
-                rows.push((*id, data));
-                places.push(place);
-            }
+        for (id, row, place) in songs {
+            let Some(data) = self.page.borrow().rows.row_data(row) else { return };
+            slots.push(row);
+            rows.push((id, data));
+            places.push(place);
         }
         if rows.len() < 2 {
             self.toast("There's nothing to put in order here.");
@@ -104,6 +90,41 @@ impl App {
         self.ui.set_ro_open(true);
         if resumed {
             self.toast("Picked up where you left off");
+        }
+    }
+
+    /// The playlist's own songs on the page (style 2), not the recommended
+    /// ones under them: each one's page item, row and place in the playlist.
+    /// None when one has no place, so none can be moved.
+    pub(crate) fn own_songs(&self) -> Option<Vec<(usize, usize, String)>> {
+        let songs = self.page_songs();
+        let page = self.page.borrow();
+        let mut own = Vec::new();
+        for (id, item) in songs {
+            let Some(Place::Row(row)) = page.places.get(id) else { return None };
+            if page.rows.row_data(*row).is_some_and(|r| r.style == 2) {
+                own.push((id, *row, item.set_video_id?));
+            }
+        }
+        Some(own)
+    }
+
+    /// The song in row `from` was dropped above row `gap`, or under the last:
+    /// Edit order opens with it moved there. Rows count the playlist's order,
+    /// which moves picked up from before may have changed.
+    pub(crate) fn reorder_drop(self: &Rc<Self>, from: usize, gap: usize) {
+        self.reorder_open();
+        let places = {
+            let reorder = self.reorder.borrow();
+            let Some(edit) = reorder.as_ref() else { return };
+            let order = reorder::after_drags(edit.songs.len(), &edit.drags).order;
+            let place = |song: usize| order.iter().position(|&s| s == song);
+            place(from).zip(if gap < order.len() { place(gap) } else { Some(order.len()) })
+        };
+        let Some((from, gap)) = places else { return };
+        let to = if gap > from { gap - 1 } else { gap };
+        if to != from {
+            self.reorder_dragged(from, to);
         }
     }
 

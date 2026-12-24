@@ -580,6 +580,23 @@ impl<T> Queue<T> {
         Added::Added
     }
 
+    /// Puts `item` in at `at`, as a song dropped there. One already in the
+    /// queue moves there instead of showing twice.
+    pub fn put_at(&mut self, at: usize, item: T, same: impl Fn(&T) -> bool) -> Added {
+        if self.items.is_empty() {
+            self.set(vec![item], 0);
+            return Added::Started;
+        }
+        if self.current().is_some_and(&same) {
+            return Added::Playing;
+        }
+        match self.items.iter().position(&same) {
+            Some(from) => self.move_item(from, if from < at { at - 1 } else { at }),
+            None => self.insert(at, item),
+        }
+        Added::Added
+    }
+
     /// Takes out the song `same` picks out, other than the one playing,
     /// so that it can go back in elsewhere without showing twice.
     fn take_away(&mut self, same: impl Fn(&T) -> bool) {
@@ -1066,6 +1083,22 @@ mod tests {
         // Out of range is ignored.
         q.move_item(9, 0);
         assert_eq!(q.items().len(), 5);
+    }
+
+    #[test]
+    fn a_song_dropped_at_a_place_goes_there_once() {
+        let mut q = queue(6, 1, Repeat::Off);
+        assert_eq!(q.put_at(4, 9, |&s| s == 9), Added::Added);
+        assert_eq!(q.items(), [0, 1, 2, 3, 9, 4, 5]);
+        // In the queue already: it moves, down and up.
+        assert_eq!(q.put_at(6, 2, |&s| s == 2), Added::Added);
+        assert_eq!(q.items(), [0, 1, 3, 9, 4, 2, 5]);
+        assert_eq!(q.put_at(2, 5, |&s| s == 5), Added::Added);
+        assert_eq!(q.items(), [0, 1, 5, 3, 9, 4, 2]);
+        assert_eq!(q.put_at(7, 0, |&s| s == 0), Added::Added);
+        assert_eq!(q.items(), [1, 5, 3, 9, 4, 2, 0]);
+        assert_eq!(q.current(), Some(&1));
+        assert_eq!(q.put_at(3, 1, |&s| s == 1), Added::Playing);
     }
 
     #[test]

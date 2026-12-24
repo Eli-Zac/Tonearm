@@ -51,6 +51,7 @@ mod studio;
 mod sign_in;
 #[cfg(windows)]
 mod single;
+mod song_drag;
 #[cfg(windows)]
 mod fullscreen;
 mod full_screen;
@@ -891,6 +892,7 @@ struct App {
     listening: RefCell<listening_page::ListeningPage>,
     lab: RefCell<lab::LabPage>,
     studio: RefCell<studio::Studio>,
+    song_drag: RefCell<song_drag::SongDrags>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
     /// One thread, so history saves land in the order they were made.
@@ -1813,6 +1815,7 @@ impl App {
         let (album, album_browse) = item.album.clone().unwrap_or_default();
         let mut data = ItemData {
             id: id as i32,
+            song: item.kind == Kind::Song && item.video_id.is_some(),
             key: history::key_of(item).unwrap_or_default().into(),
             title: item.title.as_str().into(),
             subtitle: subtitle.as_str().into(),
@@ -4138,12 +4141,13 @@ impl App {
             (pins.items().to_vec(), pins.rows(), folders, shown.generation, shown.open.clone())
         };
         let mut built = PinsBuilt::default();
+        let takes = |i: usize| self.takes_songs(&items[i]);
         let pin = |i: usize, index: usize| self.item_data(&items[i], i, 64, Target::Pinned { generation, index });
         for row in rows {
             match row {
                 quick_access::Row::Pin(i) => {
                     let data = pin(i, built.data.len());
-                    built.add(data, PinRow::default(), Some(Shown::Pin(i)));
+                    built.add(data, PinRow { takes: takes(i), ..PinRow::default() }, Some(Shown::Pin(i)));
                 }
                 quick_access::Row::Folder(name) => {
                     let inside = folders.get(&name).cloned().unwrap_or_default();
@@ -4152,7 +4156,7 @@ impl App {
                     built.add(ItemData { title: name.clone().into(), ..ItemData::default() }, folder, Some(Shown::Folder(name)));
                     for i in inside {
                         let data = pin(i, built.data.len());
-                        built.add(data, PinRow { depth: 1, ..PinRow::default() }, is_open.then_some(Shown::Pin(i)));
+                        built.add(data, PinRow { depth: 1, takes: takes(i), ..PinRow::default() }, is_open.then_some(Shown::Pin(i)));
                     }
                 }
             }
@@ -5098,6 +5102,26 @@ impl App {
 
     /// Moves a queued song from one place to another, by queue position.
     /// The playing song stays playing wherever it ends up.
+    /// A song in "Next up" dragged from one row to another: here, or where
+    /// the Party's or another device's queue is the one shown.
+    fn move_up_next(self: &Rc<Self>, from: usize, to: usize) {
+        let Some((from, to)) = self.player.borrow().up_next_places(from, to) else { return };
+        if self.party_remote_move(from, to) {
+            return;
+        }
+        // A remote shows the active device's songs in its order: moved here
+        // at once, and there too.
+        if self.connect_showing() {
+            let len = self.player.borrow().queue.items().len();
+            if from > 0 && to > 0 && from < len && to < len && from != to && self.connect_move(from, to) {
+                self.player.borrow_mut().queue.move_item(from, to);
+                self.rebuild_queue_model();
+            }
+            return;
+        }
+        self.move_queued(from, to);
+    }
+
     fn move_queued(self: &Rc<Self>, from: usize, to: usize) {
         {
             let mut player = self.player.borrow_mut();
@@ -10617,10 +10641,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
             },
-            // Escape, or the window losing focus: a drag in Edit order goes back.
+            // Escape, or the window losing focus: a drag goes back.
             move || {
                 if let Some(ui) = stop.upgrade() {
                     ui.invoke_ro_cancel();
+                    song_drag::cancel(&ui);
                 }
             },
             // Where the mouse is, for the hover that has to outlast what is drawn over it.
@@ -10638,6 +10663,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // closing, a button hiding): once as it settles in, again after
             // the longer animations.
             move || {
+                song_drag::let_go(replay.clone());
                 for ms in [40, 450] {
                     replay_pointer_of(replay.clone(), Duration::from_millis(ms));
                 }
@@ -10750,6 +10776,7 @@ fn main() -> Result<(), slint::PlatformError> {
         listening: RefCell::default(),
         lab: RefCell::default(),
         studio: RefCell::default(),
+        song_drag: RefCell::default(),
         account_photo: RefCell::default(),
         disk: pool::Pool::new("disk", 1),
         session_saved: Cell::new(Instant::now()),
@@ -11033,30 +11060,6 @@ translate: Cell::new(load_translate()),
     on!(on_cycle_repeat, |app| app.cycle_repeat());
     on!(on_toggle_mini, |app| app.toggle_mini());
     on!(on_canvas_unlink, |app| app.canvas_unlink());
-    // The drop comes from inside the dragged row's own event, and moving
-    // rebuilds every row, that one too. Wait until the event is over.
-    on!(on_queue_moved, |app, from, to| {
-        let weak = Rc::downgrade(&app);
-        slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(app) = weak.upgrade() {
-                let Some((from, to)) = app.player.borrow().up_next_places(from as usize, to as usize) else { return };
-                if app.party_remote_move(from, to) {
-                    return;
-                }
-                // A remote shows the active device's songs in its order:
-                // moved here at once, and there too.
-                if app.connect_showing() {
-                    let len = app.player.borrow().queue.items().len();
-                    if from > 0 && to > 0 && from < len && to < len && from != to && app.connect_move(from, to) {
-                        app.player.borrow_mut().queue.move_item(from, to);
-                        app.rebuild_queue_model();
-                    }
-                    return;
-                }
-                app.move_queued(from, to);
-            }
-        });
-    });
     on!(on_prompt_done, |app, text| app.prompt_done(text.to_string()));
     on!(on_report_toggle, |app, i| app.toggle_report_reason(i));
     on!(on_report_send, |app| app.send_mix_report());
@@ -11071,6 +11074,7 @@ translate: Cell::new(load_translate()),
     on!(on_studio_search, |app, text| app.studio_search(&text));
     on!(on_studio_choose, |app, id| app.studio_choose(id as usize));
     on!(on_studio_edit, |app| app.studio_edit());
+    song_drag::install(&app);
     on!(on_share_picker, |app| app.open_share_picker());
     on!(on_share_toggle, |app, i, on| app.share_toggle(i as usize, on));
     on!(on_share_all, |app| app.share_all());
@@ -11093,7 +11097,6 @@ translate: Cell::new(load_translate()),
     on!(on_ro_dragged, |app, from, to| app.reorder_dragged(from as usize, to as usize));
     on!(on_ro_undo, |app| app.reorder_undo());
     on!(on_ro_redo, |app| app.reorder_redo());
-    on!(on_ro_lift, |app| app.reorder_open());
     on!(on_ro_discard, |app| app.reorder_discard());
     on!(on_ro_save, |app| app.reorder_save());
     on!(on_new_mix, |app| app.mix_show());

@@ -149,6 +149,8 @@ const SLEEP: i32 = 8;
 const LISTENING: i32 = 9;
 /// A card under the profile's Played lately.
 const PLAYED: i32 = 10;
+/// A song in Tonearm Lab's lists.
+const LAB: i32 = 11;
 
 struct Lines<'a> {
     icons: Icons<'a>,
@@ -213,6 +215,28 @@ impl Lines<'_> {
 }
 
 impl App {
+    /// What a row or card stands for, by where it is (`source`) and its id
+    /// there. None for one that is not an item, as a folder or a typed search.
+    pub(crate) fn item_at(&self, source: i32, id: usize) -> Option<Item> {
+        match source {
+            PAGE_ITEM => self.page.borrow().items.get(id).cloned(),
+            QUEUE_ITEM => self.player.borrow().queue.items().get(id).cloned(),
+            PLAYING => self.player.borrow().queue.current().cloned(),
+            QUICK_ACCESS => match self.pinned_row(id)? {
+                crate::Shown::Pin(index) => self.quick_access.borrow().items().get(index).cloned(),
+                crate::Shown::Folder(_) => None,
+            },
+            SUGGESTION => match self.suggest.borrow().picks.get(id)? {
+                crate::Pick::Item(item) => Some(item.clone()),
+                _ => None,
+            },
+            LISTENING => self.listening_item(id),
+            PLAYED => self.profile.borrow().played.get(id).cloned(),
+            LAB => self.lab_item(id),
+            _ => None,
+        }
+    }
+
     /// Fills the menu for what was right clicked. Leaves it empty when the
     /// item offers nothing, and the window then shows no menu.
     pub fn item_menu(self: &Rc<Self>, source: i32, id: i32) {
@@ -224,8 +248,7 @@ impl App {
         let id = id.max(0) as usize;
         match source {
             PAGE_ITEM => {
-                let item = self.page.borrow().items.get(id).cloned();
-                if let Some(item) = item {
+                if let Some(item) = self.item_at(source, id) {
                     self.item_lines(&mut lines, &item, false);
                     // A song on the user's own playlist can come out of it.
                     let own = self
@@ -242,12 +265,8 @@ impl App {
                 }
             }
             QUEUE_ITEM | PLAYING => {
-                let (item, playing) = {
-                    let player = self.player.borrow();
-                    let index = if source == PLAYING { player.queue.index() } else { id };
-                    (player.queue.items().get(index).cloned(), index == player.queue.index())
-                };
-                if let Some(item) = item {
+                let playing = source == PLAYING || id == self.player.borrow().queue.index();
+                if let Some(item) = self.item_at(source, id) {
                     // A song up next: first of all, it can go, as on the
                     // phone. Not the one playing, and not for a Party
                     // guest, whose queue is the host's.
@@ -261,27 +280,14 @@ impl App {
             PAGE => self.page_lines(&mut lines),
             // An entry in the side menu's Quick access: the same lines as
             // its card, ending with Unpin.
-            QUICK_ACCESS => match self.pinned_row(id) {
-                Some(crate::Shown::Pin(index)) => {
-                    let item = self.quick_access.borrow().items().get(index).cloned();
-                    if let Some(item) = item {
-                        self.item_lines(&mut lines, &item, false);
-                    }
-                }
-                // A folder: Rename and Delete only.
-                Some(crate::Shown::Folder(name)) => {
+            QUICK_ACCESS => {
+                if let Some(item) = self.item_at(source, id) {
+                    self.item_lines(&mut lines, &item, false);
+                } else if let Some(crate::Shown::Folder(name)) = self.pinned_row(id) {
+                    // A folder: Rename and Delete only.
                     let (edit, trash) = (lines.icons.get_edit(), lines.icons.get_trash());
                     lines.glyph("Rename folder", edit, Action::RenamePinFolder(name.clone()));
                     lines.glyph("Delete folder", trash, Action::RemovePinFolder(name));
-                }
-                None => {}
-            },
-            // A song, album or artist under the search box. Typed and
-            // recent searches are only text, and offer nothing.
-            SUGGESTION => {
-                let pick = self.suggest.borrow().picks.get(id).cloned();
-                if let Some(crate::Pick::Item(item)) = pick {
-                    self.item_lines(&mut lines, &item, false);
                 }
             }
             // The seek bar's band over the mix into the next song.
@@ -289,14 +295,9 @@ impl App {
                 let edit = lines.icons.get_edit();
                 lines.glyph("Edit transition", edit, Action::EditNextMix);
             }
-            LISTENING => {
-                if let Some(item) = self.listening_item(id) {
-                    self.item_lines(&mut lines, &item, false);
-                }
-            }
-            PLAYED => {
-                let item = self.profile.borrow().played.get(id).cloned();
-                if let Some(item) = item {
+            // Typed and recent searches are only text, and offer nothing.
+            SUGGESTION | LISTENING | PLAYED => {
+                if let Some(item) = self.item_at(source, id) {
                     self.item_lines(&mut lines, &item, false);
                 }
             }

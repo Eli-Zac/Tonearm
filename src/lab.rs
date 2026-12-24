@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tonearm_core::account::sentence;
 use tonearm_core::lastfm_stats::plays_text;
 use tonearm_core::karaoke;
+use tonearm_core::innertube::model::Item;
 use tonearm_core::lab::{self, vocals, Candidate, Doing, Task, Wait, Work};
 use tonearm_core::store;
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
@@ -43,6 +44,8 @@ pub(crate) struct LabPage {
     generation: u64,
     /// What each row of the lists stands for, one list after the other.
     tasks: Vec<Task>,
+    /// The songs of those rows, beside `tasks`.
+    songs_shown: Vec<Item>,
     lists: [Rc<VecModel<LabSong>>; 3],
     /// Stops the batch under way.
     batch: Option<Arc<AtomicBool>>,
@@ -134,7 +137,7 @@ impl App {
         let ticked: HashSet<Task> = kept_ticks().collect();
         mine.retain(|song| !used.iter().any(|other| other.id() == song.id()));
         let generation = self.lab.borrow().generation + 1;
-        let mut tasks = Vec::new();
+        let (mut tasks, mut songs_shown) = (Vec::new(), Vec::new());
         let lists = [(Work::Beats, beats), (Work::Vocals, used), (Work::Vocals, mine)].map(|(work, songs)| {
             let rows: Vec<LabSong> = songs
                 .iter()
@@ -142,6 +145,7 @@ impl App {
                     let (task, place) = (Task { work, song: song.id().to_string() }, tasks.len());
                     let on = ticked.contains(&task);
                     tasks.push(task);
+                    songs_shown.push(song.item.clone());
                     let plays = song.plays.map(|plays| plays_text(plays.into())).unwrap_or_default().into();
                     let item = self.list_data(&song.item, place, Target::LabCover { generation, id: place });
                     LabSong { item, on, plays, ..LabSong::default() }
@@ -154,7 +158,7 @@ impl App {
         self.ui.set_lab_mine(ModelRc::from(lists[MINE].clone()));
         let unlisted = if failed { ticked.into_iter().filter(|task| !tasks.contains(task)).collect() } else { Vec::new() };
         let failed = std::mem::take(&mut self.lab.borrow_mut().failed);
-        *self.lab.borrow_mut() = LabPage { generation, tasks, lists, unlisted, failed, ..LabPage::default() };
+        *self.lab.borrow_mut() = LabPage { generation, tasks, songs_shown, lists, unlisted, failed, ..LabPage::default() };
         self.lab_more(Vec::new());
         self.lab_count();
     }
@@ -202,6 +206,10 @@ impl App {
         let page = self.lab.borrow();
         let tasks: Vec<String> = ticked.iter().map(|place| &page.tasks[*place]).chain(&page.unlisted).map(Task::to_string).collect();
         store::save_soon(TICKED, &tasks.join("\n"));
+    }
+
+    pub(crate) fn lab_item(&self, place: usize) -> Option<Item> {
+        self.lab.borrow().songs_shown.get(place).cloned()
     }
 
     pub(crate) fn lab_tick(&self, place: usize) {
@@ -310,6 +318,7 @@ impl App {
             let item = self.list_data(&song, place, Target::LabCover { generation, id: place });
             let mut page = self.lab.borrow_mut();
             page.tasks.push(task);
+            page.songs_shown.push(song.clone());
             page.lists[MINE].push(LabSong { item, ..LabSong::default() });
             self.ui.set_lab_mine(ModelRc::from(page.lists[MINE].clone()));
             place

@@ -113,15 +113,28 @@ impl App {
         self.ui.set_studio_found(ModelRc::new(VecModel::from(rows)));
     }
 
-    /// Puts a song offered in its place. With both there, the editor opens.
+    /// Puts a song offered in its place.
     pub(crate) fn studio_choose(self: &Rc<Self>, id: usize) {
+        let (side, song) = {
+            let studio = self.studio.borrow();
+            let Some(song) = studio.found.get(id).cloned() else { return };
+            (studio.side, song)
+        };
+        self.ui.set_studio_open(false);
+        self.studio_put(side, song);
+    }
+
+    /// Puts a song in a place. With both there, the editor opens.
+    pub(crate) fn studio_put(self: &Rc<Self>, side: usize, song: Item) {
         {
             let mut studio = self.studio.borrow_mut();
-            let Some(song) = studio.found.get(id).cloned() else { return };
-            let side = studio.side;
+            if studio.songs[1 - side].as_ref().is_some_and(|other| other.video_id == song.video_id) {
+                drop(studio);
+                self.toast("A mix needs two different songs");
+                return;
+            }
             studio.songs[side] = Some(song);
         }
-        self.ui.set_studio_open(false);
         self.studio_show();
         self.studio_edit();
     }

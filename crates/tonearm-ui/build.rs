@@ -7,6 +7,7 @@ fn main() {
     check_settings_rows("../../ui/app.slint");
     check_centred("../../ui/app.slint");
     check_hover_fades("../../ui/app.slint");
+    check_scrollers("../../ui/app.slint");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("../../ui/app.slint", config).expect("slint build failed");
 }
@@ -202,6 +203,19 @@ fn check_overlays(path: &str) {
     }
 }
 
+/// Stops the build when a scroll area is not a `Scroller`: a mouse held down
+/// would scroll it, rather than drag what is under it.
+fn check_scrollers(path: &str) {
+    let text = std::fs::read_to_string(path).expect("ui/app.slint");
+    let raw: Vec<String> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_end().ends_with("Flickable {") && !line.starts_with("component Scroller "))
+        .map(|(i, line)| format!("  ui/app.slint:{}: {}", i + 1, line.trim()))
+        .collect();
+    assert!(raw.is_empty(), "use Scroller for a scroll area, not Flickable:\n{}", raw.join("\n"));
+}
+
 /// Stops the build when a scrolling list places itself by hand. Its rows end
 /// beside its scroll thumb, so a list given its own `x` or width ran its rows
 /// under the thumb; it takes them from the `Edge` global, or says on the line
@@ -211,7 +225,7 @@ fn check_list_edges(path: &str) {
     let lines: Vec<&str> = text.lines().collect();
     let mut wrong = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let opens = line.trim_end().ends_with("ListView {") || line.trim_end().ends_with("Flickable {");
+        let opens = line.trim_end().ends_with("ListView {") || line.trim_end().ends_with("Scroller {");
         if !opens || line.trim_start().starts_with("//") {
             continue;
         }
@@ -306,7 +320,7 @@ fn check_settings_rows(path: &str) {
     let lines: Vec<&str> = text.lines().collect();
     let first = lines
         .iter()
-        .position(|l| l.contains("root.settings-page == 0: settings-flick := Flickable {"))
+        .position(|l| l.contains("root.settings-page == 0: settings-flick := Scroller {"))
         .expect("ui/app.slint: Settings' first page not found; has it moved?");
     let indent = lines[first].len() - lines[first].trim_start().len();
     // The page ends at the closing brace at its own indent.

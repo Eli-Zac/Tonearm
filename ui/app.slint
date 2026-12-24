@@ -147,6 +147,8 @@ export struct ChapterRow {
 
 export struct ItemData {
     id: int,
+    // Something that plays by itself, so it can be dragged as a song.
+    song: bool,
     // The song, album, playlist or artist id, to tell if it is playing.
     key: string,
     title: string,
@@ -230,6 +232,9 @@ export struct PinRow {
     slot: int,
     // Not tucked away in a closed folder.
     shown: bool,
+    // A playlist of the user's own, or their likes, so a dragged song can be
+    // dropped on it.
+    takes: bool,
 }
 
 // A member of a collaborative playlist, on its Collaborate panel: what
@@ -1809,8 +1814,9 @@ global Opener {
     }
 }
 
-// Dragging rows into a new order, the same in every list that has it: the
-// queue's Next up, Edit order on a playlist page and Quick access. Each row
+// Dragging rows into a new order, the same in both lists that have it: Edit
+// order on a playlist page and Quick access. (A song dragged anywhere else is
+// `SongDrag`'s.) Each row
 // presses through a `DragTouch`; each list has one `DragList`. The row
 // picked up stays where it was, shaded darker; a label with its title
 // rides beside the pointer; a `DropLine` shows where it would land, and a
@@ -1893,6 +1899,28 @@ component DragTouch inherits TouchArea {
             root.tapped();
         }
         root.dropped = false;
+    }
+}
+
+// What is held, riding just right of and under the pointer, inside the window.
+component DragLabel inherits Rectangle {
+    in property <string> text;
+    width: min(words.preferred-width + 20px, 240px);
+    height: 28px;
+    border-radius: 6px;
+    background: Theme.raised;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000080;
+    words := Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -2053,27 +2081,10 @@ component DragList inherits TouchArea {
         root.clear();
     }
 
-    // The held row's title, riding just right of and under the pointer.
-    if root.from >= 0 && root.label != "": Rectangle {
-        x: DragNow.x + 14px;
-        y: DragNow.y + 6px;
-        width: min(label-text.preferred-width + 20px, 240px);
-        height: 28px;
-        border-radius: 6px;
-        background: Theme.raised;
-        drop-shadow-blur: 12px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: #00000080;
-        label-text := Text {
-            x: 10px;
-            width: parent.width - 20px;
-            text: root.label;
-            color: Theme.text;
-            font-size: 13px;
-            font-weight: 500;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+    if root.from >= 0 && root.label != "": DragLabel {
+        x: min(DragNow.x + 14px, root.width - self.width - 8px);
+        y: min(DragNow.y + 6px, root.height - self.height - 8px);
+        text: root.label;
     }
 
     pointer-event(event) => {
@@ -2088,12 +2099,141 @@ component DragList inherits TouchArea {
     }
 }
 
+// Every scroll area: the wheel, a touchpad and a finger scroll it, a mouse held
+// down doesn't, as it drags what is under it.
+component Scroller inherits Flickable {
+    mouse-drag-pan-enabled: false;
+}
+
+// A song being dragged somewhere else in the window. Any row or card showing
+// one starts it (`SongSource`). A `SongDrop` takes the song in, and a
+// `SongGap` between two rows of a list. The window keeps the drag itself, so it
+// goes on when the row it started from is gone, as when a page opens under it.
+export global SongDrag {
+    // What every source carries, as nothing starts no drag. Which song it is
+    // Rust keeps, from `picked`.
+    in property <data-transfer> data;
+    in property <bool> on;
+    in property <string> title;
+    // The list it is a row of, 0 the page's playlist and 1 the queue's Next
+    // up, and which row; -1 for neither.
+    in property <int> list: -1;
+    in property <int> row: -1;
+    // Whether the queue takes it at any place, or only next and last, as the
+    // Party's or another device's does.
+    in property <bool> queue-places;
+    // By the source and id a right click gives `show-menu`.
+    callback picked(source: int, id: int);
+    // Whether it is known which playlists in Quick access take songs.
+    in property <bool> pins-known;
+    // Whether the page is a playlist that takes songs at a place now.
+    pure callback page-takes() -> bool;
+    // Dropped above row `gap` of the list, or under its last. -1 is just the
+    // queue, at no place in it.
+    callback into-queue(gap: int);
+    callback into-page(gap: int);
+    // On Quick access's row `slot`, and held over it.
+    callback into-pin(slot: int);
+    callback hold-pin(slot: int);
+    callback into-studio(side: int);
+    // A list moved under the pointer.
+    callback scrolled();
+}
+
+// Makes what is in it a song that can be dragged, from anywhere on it: a press
+// that stays put still clicks what is under it.
+component SongSource inherits DragArea {
+    in property <int> source;
+    in property <int> song-id;
+    in property <bool> song;
+    enabled: root.song && root.source >= 0;
+    data: SongDrag.data;
+    allow-move: true;
+    changed dragging => {
+        if self.dragging { SongDrag.picked(root.source, root.song-id); }
+    }
+}
+
+// Takes a dragged song in. Lies over what it belongs to, which it takes no
+// clicks from.
+component SongDrop inherits DropArea {
+    in property <bool> takes: true;
+    out property <bool> over: SongDrag.on && self.has-drag;
+    callback put();
+    // The song stayed over it a moment, as to open what it is.
+    callback held();
+    property <bool> was-held;
+    can-drop(event) => { return SongDrag.on && root.takes ? DragAction.move : DragAction.none; }
+    dropped(event) => {
+        root.put();
+        return DragAction.move;
+    }
+    changed over => { root.was-held = false; }
+    Timer {
+        interval: 800ms;
+        running: root.over && !root.was-held;
+        triggered => {
+            root.was-held = true;
+            root.held();
+        }
+    }
+}
+
 // Where a held row would drop: a thin line across the gap in the accent
 // colour. Place its middle on the gap.
 component DropLine inherits Rectangle {
     height: 2px;
     border-radius: 1px;
     background: Theme.accent;
+}
+
+// Over a list's row while a song is dragged: takes it in above or under the
+// row, whichever is nearer, with a line there. Not where the song already is.
+component SongGap inherits DropArea {
+    in property <int> index;
+    // The list, as `SongDrag.list`.
+    in property <int> list;
+    callback put(int);
+    property <int> gap;
+    property <int> own: SongDrag.list == root.list ? SongDrag.row : -1;
+    can-drop(event) => {
+        root.gap = event.position.y > self.height / 2 ? root.index + 1 : root.index;
+        return root.own >= 0 && (root.gap == root.own || root.gap == root.own + 1) ? DragAction.none : DragAction.move;
+    }
+    dropped(event) => {
+        root.put(root.gap);
+        return DragAction.move;
+    }
+    if root.has-drag: DropLine {
+        x: 0;
+        // The first row's whole line, which its list would cut in half.
+        y: root.gap > root.index ? root.height - self.height / 2 : root.index == 0 ? 0px : -self.height / 2;
+        width: root.width;
+    }
+}
+
+// Lies over a list, which scrolls while a song is dragged near its top or
+// bottom.
+component DragScroll inherits Rectangle {
+    in-out property <length> scroll;
+    in property <length> view;
+    in property <length> content;
+    property <length> edge: 48px;
+    property <length> across: Pointer.x - self.absolute-position.x;
+    property <length> down: Pointer.y - self.absolute-position.y;
+    property <int> pull: !SongDrag.on || root.across < 0 || root.across > self.width || root.down < 0 || root.down > self.height ? 0
+        : root.down < root.edge ? -1
+        : root.down > self.height - root.edge ? 1 : 0;
+    Timer {
+        interval: 16ms;
+        running: root.pull != 0;
+        triggered => {
+            root.scroll = root.pull > 0
+                ? max(root.scroll - Lift.scroll-step, min(0px, root.view - root.content))
+                : min(root.scroll + Lift.scroll-step, 0px);
+            SongDrag.scrolled();
+        }
+    }
 }
 
 // Counting down to a release not out yet, as Apple Music's pre-release
@@ -5077,7 +5217,7 @@ component Overlay inherits Rectangle {
                 text: root.action-text;
                 clicked => { root.action(); }
             }
-            body := Flickable {
+            body := Scroller {
                 x: 0;
                 y: parent.top;
                 width: parent.width;
@@ -5771,6 +5911,29 @@ component Face inherits Rectangle {
     }
 }
 
+// The line under a link while the mouse is on it, just below its letters: the
+// baseline sits about a third of the font size below the middle of the line.
+component LinkLine inherits Rectangle {
+    in property <length> line-height;
+    in property <length> font-size;
+    y: round((root.line-height / 1px) / 2 + (root.font-size / 1px) * 0.36 + 1) * 1px;
+    height: 1px;
+}
+
+// The name of a song that can be dragged: underlined while the mouse is on
+// it. It asks where the mouse is rather than taking it from its row, and only
+// while the row has the mouse (`live`).
+component SongName inherits Text {
+    in property <bool> live;
+    if root.live && Pointer.over(root.absolute-position.x, root.absolute-position.y, min(root.width, root.preferred-width), root.height): LinkLine {
+        x: 0;
+        width: min(root.width, root.preferred-width);
+        line-height: root.height;
+        font-size: root.font-size;
+        background: root.color;
+    }
+}
+
 // Text that opens a page when it carries a browse id, such as an artist
 // name in a subtitle. Under the mouse it is underlined and nothing else
 // changes, as every link in the app (see RunLine).
@@ -5787,12 +5950,11 @@ component LinkText inherits Text {
     font-size: 14px;
     overflow: elide;
     vertical-alignment: center;
-    if root.hovered && root.browse != "": Rectangle {
-        // Just below the letters, as RunLine's.
-        y: round((root.height / 1px) / 2 + (root.font-size / 1px) * 0.36 + 1) * 1px;
+    if root.hovered && root.browse != "": LinkLine {
         x: 0;
         width: min(root.width, root.preferred-width);
-        height: 1px;
+        line-height: root.height;
+        font-size: root.font-size;
         background: root.rest-color;
     }
     link := TouchArea {
@@ -5866,14 +6028,11 @@ component RunLine inherits Rectangle {
         font-weight: root.font-weight;
             visible: false;
         }
-        // Under the mouse the link is underlined just below its letters.
-        if (hit.has-hover && !Scroll.active): Rectangle {
+        if (hit.has-hover && !Scroll.active): LinkLine {
             x: 0;
-            // The baseline sits about a third of the font size below the
-            // middle of a centred line.
-            y: round((parent.height / 1px) / 2 + (root.font-size / 1px) * 0.36 + 1) * 1px;
             width: parent.width;
-            height: 1px;
+            line-height: parent.height;
+            font-size: root.font-size;
             background: root.text-color;
         }
         hit := TouchArea {
@@ -6362,6 +6521,12 @@ component ArtRow inherits Rectangle {
     callback open(string);
     callback menu(length, length);
     callback play();
+    // Where its song comes from, as `show-menu` has it, for a row that can be
+    // dragged; -1 for one that can't.
+    in property <int> song-source: -1;
+    // The mouse on its name underlines it.
+    in property <bool> name-live: root.hovered && root.song-source >= 0 && root.item.song;
+    out property <bool> dragged: drag.dragging;
     out property <length> art-w: root.item.wide ? root.art-size * 16 / 9 : root.art-size;
     // The art's play button is under the mouse.
     out property <bool> art-hovered: art-touch.has-hover && root.play-button;
@@ -6380,94 +6545,100 @@ component ArtRow inherits Rectangle {
     border-radius: 8px;
     background: root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
-    if !root.plain && root.letter == "": Art {
-        x: root.art-x;
-        y: (root.height - self.height) / 2;
-        width: root.art-w;
-        height: root.art-size;
-        corner: 6px;
-        source: root.item.art;
-        has: root.item.has-art;
-        round: root.item.round;
-        tile: root.item.tile;
-    }
-    if !root.plain && root.letter != "": Face {
-        x: root.art-x;
-        y: (root.height - self.height) / 2;
-        width: root.art-size;
-        picture: root.item.art;
-        has-picture: root.item.has-art;
-        letter: root.letter;
-        background: root.face-color;
-    }
-    if root.plain: Rectangle {
-        x: root.art-x;
-        y: (root.height - self.height) / 2;
-        width: root.art-w;
-        height: root.art-size;
-        border-radius: 6px;
-        background: root.plain-color;
-    }
     property <bool> starting: Now.starting != "" && Now.starting == root.item.key;
-    if root.playable && (root.hovered || root.is-now || root.starting): Rectangle {
-        x: root.art-x;
-        y: (root.height - self.height) / 2;
-        width: root.art-w;
-        height: root.art-size;
-        border-radius: 6px;
-        background: #00000080;
-        PlayFace {
-            face: root.starting ? 1 : !(root.is-now && Now.playing) ? 0 : root.hovered ? 3 : 2;
-            tone: IconTone.art;
-            role: IconRole.small;
+    drag := SongSource {
+        source: root.song-source;
+        song-id: root.item.id;
+        song: root.item.song;
+        if !root.plain && root.letter == "": Art {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-size;
+            corner: 6px;
+            source: root.item.art;
+            has: root.item.has-art;
+            round: root.item.round;
+            tile: root.item.tile;
         }
-    }
-    @children
-    // Over the list's own touch area, so the art plays while the row opens.
-    art-touch := TouchArea {
-        x: root.art-x;
-        y: (root.height - root.art-size) / 2;
-        width: root.play-button ? root.art-w : 0px;
-        height: root.art-size;
-        enabled: root.play-button;
-        mouse-cursor: root.play-button && !Scroll.active ? pointer : default;
-        clicked => { root.play(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        if !root.plain && root.letter != "": Face {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-size;
+            picture: root.item.art;
+            has-picture: root.item.has-art;
+            letter: root.letter;
+            background: root.face-color;
+        }
+        if root.plain: Rectangle {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-size;
+            border-radius: 6px;
+            background: root.plain-color;
+        }
+        if root.playable && (root.hovered || root.is-now || root.starting): Rectangle {
+            x: root.art-x;
+            y: (root.height - self.height) / 2;
+            width: root.art-w;
+            height: root.art-size;
+            border-radius: 6px;
+            background: #00000080;
+            PlayFace {
+                face: root.starting ? 1 : !(root.is-now && Now.playing) ? 0 : root.hovered ? 3 : 2;
+                tone: IconTone.art;
+                role: IconRole.small;
             }
         }
-    }
-    Text {
-        x: root.words-x;
-        y: root.top;
-        width: max(0px, root.width - self.x - root.end);
-        height: root.title-h;
-        text: root.item.title;
-        color: root.is-now ? Theme.accent : Theme.text;
-        font-size: root.small ? 15px : 16px;
-        font-weight: 500;
-        vertical-alignment: center;
-        overflow: elide;
-        opacity: root.words;
-    }
-    run-line := ItemLine {
-        visible: root.has-line;
-        x: root.words-x;
-        y: root.top + root.title-h;
-        width: max(0px, root.width - self.x - root.end);
-        height: root.line-h;
-        opacity: root.words;
-        item: root.item;
-        line: root.line;
-        runs: root.line == root.item.subtitle ? root.item.runs : [];
-        links: root.links;
-        pinned: root.pinned;
-        badge: root.badge;
-        badge-color: root.badge-color;
-        font-size: root.small ? 13px : 14px;
-        open(b) => { root.open(b); }
-        menu(x, y) => { root.menu(x, y); }
+        @children
+        // Over the list's own touch area, so the art plays while the row opens.
+        art-touch := TouchArea {
+            x: root.art-x;
+            y: (root.height - root.art-size) / 2;
+            width: root.play-button ? root.art-w : 0px;
+            height: root.art-size;
+            enabled: root.play-button;
+            mouse-cursor: root.play-button && !Scroll.active ? pointer : default;
+            clicked => { root.play(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+        SongName {
+            live: root.name-live;
+            x: root.words-x;
+            y: root.top;
+            width: max(0px, root.width - self.x - root.end);
+            height: root.title-h;
+            text: root.item.title;
+            color: root.is-now ? Theme.accent : Theme.text;
+            font-size: root.small ? 15px : 16px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            opacity: root.words;
+        }
+        run-line := ItemLine {
+            visible: root.has-line;
+            x: root.words-x;
+            y: root.top + root.title-h;
+            width: max(0px, root.width - self.x - root.end);
+            height: root.line-h;
+            opacity: root.words;
+            item: root.item;
+            line: root.line;
+            runs: root.line == root.item.subtitle ? root.item.runs : [];
+            links: root.links;
+            pinned: root.pinned;
+            badge: root.badge;
+            badge-color: root.badge-color;
+            font-size: root.small ? 13px : 14px;
+            open(b) => { root.open(b); }
+            menu(x, y) => { root.menu(x, y); }
+        }
     }
 }
 
@@ -6601,6 +6772,7 @@ component StatList inherits VerticalLayout {
             rank: i + 1;
             item: row;
             playable: root.playable;
+            song-source: 9;
             clicked => { root.picked(row.id); }
             open(b) => { root.open(b); }
             menu(x, y) => { root.menu(row.id, x, y); }
@@ -6646,11 +6818,13 @@ component LabRow inherits ArtRow {
     property <bool> pickable: root.enabled && root.song.stage != LabStage.done;
     property <length> column: 108px;
     item: root.song.item;
+    song-source: 11;
     art-x: Edge.row + 36px;
     end: Edge.row + root.column + 12px;
     links: false;
     line: root.song.problem != "" ? root.song.problem : root.song.item.subtitle;
     hovered: touch.has-hover && root.pickable && !Scroll.active;
+    name-live: touch.has-hover && !Scroll.active && root.item.song;
     touch := TouchArea {
         enabled: root.pickable;
         mouse-cursor: root.pickable && !Scroll.active ? pointer : default;
@@ -6692,8 +6866,12 @@ component LabRow inherits ArtRow {
 component StudioSlot inherits ArtRow {
     in property <bool> filled;
     callback clicked;
+    // A song was dropped on it.
+    callback put();
     height: 72px;
     border-radius: 12px;
+    border-width: drop.over ? 2px : 0px;
+    border-color: Theme.accent;
     background: self.hovered ? #ffffff12 : #ffffff0a;
     animate background { duration: Fade.hover; }
     art-x: 12px;
@@ -6711,6 +6889,9 @@ component StudioSlot inherits ArtRow {
         width: root.art-w;
         height: root.height;
         text: Icons.plus;
+    }
+    drop := SongDrop {
+        put => { root.put(); }
     }
 }
 
@@ -6909,7 +7090,7 @@ component CollabMemberRow inherits ArtRow {
     }
 }
 
-component SongRow inherits Rectangle {
+component SongRow inherits SongSource {
     in property <ItemData> item;
     in property <bool> current;
     // 0 draws no number. Otherwise the 1-based track number sits before the title.
@@ -6980,10 +7161,8 @@ component SongRow inherits Rectangle {
     callback drag(length, length);
     callback drop();
     callback loose();
-    // The user's own playlist outside Edit order: a press that moves up or
-    // down asks for Edit order (`lift`), then carries on as its drag.
-    in property <bool> liftable;
-    callback lift();
+    song-id: root.item.id;
+    song: root.item.song && !root.editing;
     property <bool> is-now: Now.is-current(item.key) && !root.mix-hides-now;
     // The mouse over a button or link inside the row leaves the row's own
     // touch area, so each of those says when it has the mouse too.
@@ -7025,7 +7204,7 @@ component SongRow inherits Rectangle {
         y: 0;
         height: root.base;
         border-radius: 10px;
-        background: root.raised ? Lift.background : root.held ? Lift.held : root.current ? #ffffff14 : (root.editing ? edit-touch.has-hover && !Scroll.active : root.hovered) ? Theme.hover : transparent;
+        background: root.raised ? Lift.background : root.held || root.dragging ? Lift.held : root.current ? #ffffff14 : (root.editing ? edit-touch.has-hover && !Scroll.active : root.hovered) ? Theme.hover : transparent;
         drop-shadow-blur: root.raised ? Lift.blur : 0px;
         drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
         drop-shadow-color: root.raised ? Lift.shadow : transparent;
@@ -7034,38 +7213,13 @@ component SongRow inherits Rectangle {
     touch := TouchArea {
         y: 0;
         height: root.base;
-        // Picked up by a drag (see `liftable`): its release plays nothing.
-        property <bool> lifting;
-        mouse-cursor: self.lifting ? DragNow.cursor : root.item.pending ? default : (Scroll.active ? default : pointer);
+        mouse-cursor: root.item.pending ? default : (Scroll.active ? default : pointer);
         clicked => {
-            if !root.item.pending && !self.lifting { root.activated(); }
-            self.lifting = false;
+            if !root.item.pending { root.activated(); }
         }
         pointer-event(event) => {
             if !root.item.pending && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-            }
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                self.lifting = false;
-            }
-            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.lifting && root.editing {
-                root.drop();
-            }
-            if event.kind == PointerEventKind.cancel && self.lifting {
-                self.lifting = false;
-                if root.editing { root.loose(); }
-            }
-        }
-        moved => {
-            if self.pressed && root.liftable && !self.lifting && abs(self.mouse-y - self.pressed-y) > 6px {
-                self.lifting = true;
-                root.lift();
-                root.begin();
-            }
-            if self.pressed && self.lifting && root.editing {
-                DragNow.x = self.absolute-position.x + self.mouse-x;
-                DragNow.y = self.absolute-position.y + self.mouse-y;
-                root.drag(self.mouse-y - self.pressed-y, self.absolute-position.y + self.pressed-y);
             }
         }
     }
@@ -7175,7 +7329,8 @@ component SongRow inherits Rectangle {
             title-line := Rectangle {
                 property <bool> badge: item.explicit && (item.subtitle == "" || root.dense);
                 height: title.preferred-height;
-                title := Text {
+                title := SongName {
+                    live: root.hovered && root.song;
                     x: 0;
                     width: min(self.preferred-width, parent.width - (parent.badge ? 16px + 6px : 0px));
                     text: item.title;
@@ -8335,47 +8490,28 @@ component CoverHover inherits Rectangle {
 // who added it in a Party at its end.
 component QueueRow inherits ArtRow {
     in property <bool> current;
-    // Picked up: it fades where it was, and the panel draws a raised copy
-    // of it above the list.
-    in property <bool> lifted;
-    // The raised copy that follows the pointer.
-    in property <bool> raised;
     // Who in the Party added it; an empty letter for none.
     in property <PartyAdder> adder;
     // A Party guest's row the host doesn't let them move or play: only the
     // menu, for adding songs.
     in property <bool> still;
     callback activated;
-    // A drag, passed on to the list's `DragList`; see `DragTouch`.
-    callback begin();
-    callback drag(length, length);
-    callback drop();
-    callback loose();
     is-now: root.current;
-    // The raised copy only shows, so its line holds no links.
-    links: !root.raised;
+    song-source: 1;
     property <length> adder-room: root.adder.letter != "" ? 42px : 12px;
     property <bool> has-sound: root.item.bpm != "" || root.item.camelot != "";
     end: root.adder-room + (root.has-sound ? sound.width + 10px : 0px);
-    hovered: (touch.has-hover || self.link-hovered) && !Scroll.active && !touch.dragging;
-    background: root.raised ? Lift.background : root.lifted ? Lift.held : root.hovered ? Theme.hover : transparent;
+    hovered: (touch.has-hover || self.link-hovered) && !Scroll.active && !root.dragged;
+    background: root.dragged ? Lift.held : root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
-    // Only the raised copy has a shadow. Skia draws one even with no blur.
-    drop-shadow-blur: root.raised ? Lift.blur : 0px;
-    drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
-    drop-shadow-color: root.raised ? Lift.shadow : transparent;
-    touch := DragTouch {
-        // The raised copy only shows. The row in the list does the work.
-        enabled: !root.raised;
-        still: root.still;
-        mouse-cursor: root.still ? default : self.dragging ? DragNow.cursor : (Scroll.active ? default : pointer);
-        menu(x, y) => { root.menu(x, y); }
-        begin => { root.begin(); }
-        drag(offset, pressed-at) => { root.drag(offset, pressed-at); }
-        drop => { root.drop(); }
-        loose => { root.loose(); }
-        // Only a press that stayed put plays.
-        tapped => { root.activated(); }
+    touch := TouchArea {
+        mouse-cursor: root.still || Scroll.active ? default : pointer;
+        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
     // Its key over its tempo, so they take little of the title's room.
     sound := VerticalLayout {
@@ -8465,6 +8601,8 @@ component KeyCap inherits Rectangle {
 component SuggestRow inherits Rectangle {
     in property <SuggestData> data;
     in property <bool> highlighted;
+    // Its place in the list.
+    in property <int> index;
     callback clicked;
     callback open(string);
     // Right clicked, at this place in the window.
@@ -8473,56 +8611,62 @@ component SuggestRow inherits Rectangle {
     border-radius: 8px;
     background: highlighted || (touch.has-hover && !Scroll.active) ? #ffffff14 : transparent;
     animate background { duration: Fade.hover; }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.clicked(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+    SongSource {
+        source: 5;
+        song-id: root.index;
+        song: root.data.kind == 1 && root.data.item.song;
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.clicked(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
         }
-    }
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 14px;
-        spacing: 12px;
-        if root.data.kind != 1: Icon {
-            width: 20px;
-            text: root.data.kind == 2 ? Icons.recent : Icons.search;
-            tone: IconTone.idle;
-            role: IconRole.control;
-        }
-        if root.data.kind != 1: HorizontalLayout {
-            alignment: start;
-            horizontal-stretch: 1;
-            Text {
-                text: root.data.head;
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 14px;
+            spacing: 12px;
+            if root.data.kind != 1: Icon {
+                width: 20px;
+                text: root.data.kind == 2 ? Icons.recent : Icons.search;
+                tone: IconTone.idle;
+                role: IconRole.control;
             }
-            Text {
-                text: root.data.tail;
-                color: #ffffffcc;
-                font-size: 16px;
-                vertical-alignment: center;
-                overflow: elide;
+            if root.data.kind != 1: HorizontalLayout {
+                alignment: start;
                 horizontal-stretch: 1;
+                Text {
+                    text: root.data.head;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.data.tail;
+                    color: #ffffffcc;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
             }
         }
-    }
-    // An item: the shared row, over the touch area so its links stay
-    // clickable. The row lights itself, so this one draws no fill.
-    if root.data.kind == 1: ArtRow {
-        width: 100%;
-        height: 100%;
-        item: root.data.item;
-        background: transparent;
-        end: 14px;
-        open(b) => { root.open(b); }
-        menu(x, y) => { root.menu(x, y); }
+        // An item: the shared row, over the touch area so its links stay
+        // clickable. The row lights itself, so this one draws no fill.
+        if root.data.kind == 1: ArtRow {
+            width: 100%;
+            height: 100%;
+            item: root.data.item;
+            background: transparent;
+            name-live: touch.has-hover && !Scroll.active && root.data.item.song;
+            end: 14px;
+            open(b) => { root.open(b); }
+            menu(x, y) => { root.menu(x, y); }
+        }
     }
 }
 
@@ -8691,6 +8835,7 @@ component SearchBox inherits Rectangle {
         }
         for row[i] in root.rows: SuggestRow {
             data: row;
+            index: i;
             highlighted: i == root.highlight;
             clicked => { root.pick(i); }
             open(b) => {
@@ -8734,74 +8879,80 @@ component TopResult inherits Rectangle {
         background: (touch.has-hover && !Scroll.active) ? #ffffff0e : transparent;
         animate background { duration: Fade.hover; }
     }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.activated(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+    SongSource {
+        source: 0;
+        song-id: root.item.id;
+        song: root.item.song;
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.activated(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
         }
-    }
-    Art {
-        x: 16px;
-        y: (parent.height - self.height) / 2;
-        width: root.art-w;
-        height: 112px;
-        corner: 8px;
-        source: root.item.art;
-        has: root.item.has-art;
-        tile: root.item.tile;
-        round: root.item.round;
-    }
-    VerticalLayout {
-        x: 16px + root.art-w + 20px;
-        width: parent.width - self.x - 84px;
-        alignment: center;
-        spacing: 6px;
-        Text {
-            text: root.item.title;
-            color: root.is-now ? Theme.accent : Theme.text;
-            font-size: 26px;
-            font-weight: 800;
-            overflow: elide;
+        Art {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: root.art-w;
+            height: 112px;
+            corner: 8px;
+            source: root.item.art;
+            has: root.item.has-art;
+            tile: root.item.tile;
+            round: root.item.round;
         }
-        RunLine {
-            height: 18px;
-            runs: root.item.runs;
-            text: root.item.subtitle;
-            open(b) => { root.open(b); }
-            menu(x, y) => { root.menu(x, y); }
+        VerticalLayout {
+            x: 16px + root.art-w + 20px;
+            width: parent.width - self.x - 84px;
+            alignment: center;
+            spacing: 6px;
+            SongName {
+                live: touch.has-hover && !Scroll.active && root.item.song;
+                text: root.item.title;
+                color: root.is-now ? Theme.accent : Theme.text;
+                font-size: 26px;
+                font-weight: 800;
+                overflow: elide;
+            }
+            RunLine {
+                height: 18px;
+                runs: root.item.runs;
+                text: root.item.subtitle;
+                open(b) => { root.open(b); }
+                menu(x, y) => { root.menu(x, y); }
+            }
         }
-    }
-    // Always there, as the phone's. While this result plays it shows the
-    // bars, and pause once the mouse is on it.
-    Rectangle {
-        x: parent.width - 68px;
-        y: (parent.height - self.height) / 2;
-        width: 48px;
-        height: 48px;
-        border-radius: 24px;
-        background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
-        animate background { duration: Fade.hover; }
-        if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
-            tint: IconColor.dark;
-            running: Now.playing;
-        }
-        if !root.is-now || (play-touch.has-hover && !Scroll.active): Icon {
-            text: root.is-now && Now.playing ? Icons.pause : Icons.play;
-            fill: true;
-            tone: IconTone.dark;
-            role: IconRole.control;
-        }
-        TipSource {
-            tip: root.is-now && Now.playing ? "Pause" : "Play";
-            hovered: (play-touch.has-hover && !Scroll.active);
-            pressed: play-touch.pressed;
-        }
-        play-touch := TouchArea {
-            mouse-cursor: Scroll.active ? default : pointer;
-            clicked => { root.play(); }
+        // Always there, as the phone's. While this result plays it shows the
+        // bars, and pause once the mouse is on it.
+        Rectangle {
+            x: parent.width - 68px;
+            y: (parent.height - self.height) / 2;
+            width: 48px;
+            height: 48px;
+            border-radius: 24px;
+            background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
+            animate background { duration: Fade.hover; }
+            if root.is-now && !(play-touch.has-hover && !Scroll.active): Bars {
+                tint: IconColor.dark;
+                running: Now.playing;
+            }
+            if !root.is-now || (play-touch.has-hover && !Scroll.active): Icon {
+                text: root.is-now && Now.playing ? Icons.pause : Icons.play;
+                fill: true;
+                tone: IconTone.dark;
+                role: IconRole.control;
+            }
+            TipSource {
+                tip: root.is-now && Now.playing ? "Pause" : "Play";
+                hovered: (play-touch.has-hover && !Scroll.active);
+                pressed: play-touch.pressed;
+            }
+            play-touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.play(); }
+            }
         }
     }
 }
@@ -8946,6 +9097,8 @@ component Card inherits Rectangle {
     callback activated;
     // The play button: plays the item at once, or pauses what is playing.
     callback play;
+    // Where its song comes from, as `show-menu` has it.
+    in property <int> song-source;
     property <bool> is-now: Now.is-current(item.key);
     // The mouse has stayed on the card a moment: it may be played soon.
     callback rested;
@@ -8961,180 +9114,186 @@ component Card inherits Rectangle {
     border-radius: 12px;
     background: (touch.has-hover && !Scroll.active) ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.activated(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-            }
-        }
-    }
-    Art {
-        x: 10px;
-        y: 10px;
-        width: 156px;
-        height: 156px;
-        corner: 10px;
-        source: item.art;
-        has: item.has-art;
-        tile: item.tile;
-        round: item.round;
-    }
-    // Why it was picked, in italics over the top of the art, as YouTube
-    // Music's app has it on Daily discover: "Sounds like X by Y". The
-    // bottom corner is the play button's.
-    if item.because != "": Rectangle {
-        x: 10px;
-        y: 10px;
-        width: 156px;
-        height: 64px;
-        border-top-left-radius: 10px;
-        border-top-right-radius: 10px;
-        background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
-        Text {
-            x: 10px;
-            y: 8px;
-            width: parent.width - 20px;
-            text: item.because;
-            color: #ffffff;
-            font-size: 12px;
-            font-italic: true;
-            wrap: word-wrap;
-            overflow: elide;
-            height: 32px;
-        }
-    }
-    // Shows on hover, and stays while its item plays.
-    Rectangle {
-        x: 118px;
-        y: 118px;
-        width: 40px;
-        height: 40px;
-        border-radius: 20px;
-        background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
-        opacity: (touch.has-hover && !Scroll.active) || (play-touch.has-hover && !Scroll.active) || root.is-now
-            || (Now.starting != "" && Now.starting == root.item.key) ? 1 : 0;
-        animate opacity { duration: 150ms; }
-        animate background { duration: Fade.hover; }
-        drop-shadow-blur: 12px;
-        drop-shadow-color: #00000080;
-        drop-shadow-offset-y: 4px;
-        PlayFace {
-            face: Now.starting != "" && Now.starting == root.item.key ? 1
-                : !(root.is-now && Now.playing) ? 0
-                : (play-touch.has-hover && !Scroll.active) ? 3 : 2;
-            tone: IconTone.art;
-            role: IconRole.control;
-        }
-        TipSource {
-            tip: root.is-now && Now.playing ? "Pause" : "Play";
-            hovered: (play-touch.has-hover && !Scroll.active);
-            pressed: play-touch.pressed;
-        }
-        play-touch := TouchArea {
-            mouse-cursor: Scroll.active ? default : pointer;
-            clicked => { root.play(); }
-        }
-    }
-    Text {
-        x: 10px;
-        y: 176px;
-        width: 156px;
-        text: item.title;
-        color: Theme.text;
-        font-size: 16px;
-        font-weight: 600;
-        overflow: elide;
-        horizontal-alignment: item.round ? center : left;
-    }
-    // The line under the title, as every row has it: which service a
-    // playlist lives on, the mixed mark, then "Playlist • …".
-    if !item.round: ItemLine {
-        x: 10px;
-        y: 200px;
-        width: 156px;
-        height: 18px;
-        item: root.item;
-        line: root.item.mixed ? root.item.card-line : root.item.subtitle;
-        runs: root.item.mixed ? root.item.card-runs : root.item.runs;
-        service: root.item.service;
-        open(b) => { root.open(b); }
-        menu(x, y) => { root.menu(x, y); }
-    }
-    if item.round: Text {
-        x: 10px;
-        y: 200px;
-        width: 156px;
-        text: item.subtitle;
-        color: Theme.dim;
-        font-size: 14px;
-        overflow: elide;
-        horizontal-alignment: center;
-    }
-    // Library's sign in cards (tile 4 Spotify, 5 YouTube Music) are not
-    // albums: a banner three cards wide (each sits alone in its row), in
-    // the service's colour, its logo, the words and a button, over
-    // everything above.
-    if item.tile >= 4: Rectangle {
-        x: 6px;
-        y: 6px;
-        width: parent.width - 12px;
-        height: parent.height - 12px;
-        border-radius: 14px;
-        clip: true;
-        // The brand colours the Connections page uses.
-        background: item.tile == 4 ? #1db954 : #ff0000;
-        prompt-touch := TouchArea {
+    SongSource {
+        source: root.song-source;
+        song-id: root.item.id;
+        song: root.item.song;
+        touch := TouchArea {
             mouse-cursor: Scroll.active ? default : pointer;
             clicked => { root.activated(); }
-        }
-        // The logo, large and faint, off the right edge behind the words.
-        Image {
-            x: parent.width - self.width * 0.7;
-            y: (parent.height - self.height) / 2;
-            width: 240px;
-            height: 240px;
-            source: item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
-            colorize: #ffffff;
-            opacity: 0.12;
-        }
-        HorizontalLayout {
-            padding: 24px;
-            spacing: 20px;
-            VerticalLayout {
-                alignment: center;
-                Image {
-                    width: 64px;
-                    height: 64px;
-                    source: item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
-                    colorize: #ffffff;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
-            VerticalLayout {
-                alignment: center;
-                spacing: 6px;
-                horizontal-stretch: 1;
-                Text {
-                    text: item.title;
-                    color: #ffffff;
-                    font-size: 22px;
-                    font-weight: 700;
-                    wrap: word-wrap;
+        }
+        Art {
+            x: 10px;
+            y: 10px;
+            width: 156px;
+            height: 156px;
+            corner: 10px;
+            source: item.art;
+            has: item.has-art;
+            tile: item.tile;
+            round: item.round;
+        }
+        // Why it was picked, in italics over the top of the art, as YouTube
+        // Music's app has it on Daily discover: "Sounds like X by Y". The
+        // bottom corner is the play button's.
+        if item.because != "": Rectangle {
+            x: 10px;
+            y: 10px;
+            width: 156px;
+            height: 64px;
+            border-top-left-radius: 10px;
+            border-top-right-radius: 10px;
+            background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
+            Text {
+                x: 10px;
+                y: 8px;
+                width: parent.width - 20px;
+                text: item.because;
+                color: #ffffff;
+                font-size: 12px;
+                font-italic: true;
+                wrap: word-wrap;
+                overflow: elide;
+                height: 32px;
+            }
+        }
+        // Shows on hover, and stays while its item plays.
+        Rectangle {
+            x: 118px;
+            y: 118px;
+            width: 40px;
+            height: 40px;
+            border-radius: 20px;
+            background: (play-touch.has-hover && !Scroll.active) ? #ff6b84 : Theme.accent;
+            opacity: (touch.has-hover && !Scroll.active) || (play-touch.has-hover && !Scroll.active) || root.is-now
+                || (Now.starting != "" && Now.starting == root.item.key) ? 1 : 0;
+            animate opacity { duration: 150ms; }
+            animate background { duration: Fade.hover; }
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            drop-shadow-offset-y: 4px;
+            PlayFace {
+                face: Now.starting != "" && Now.starting == root.item.key ? 1
+                    : !(root.is-now && Now.playing) ? 0
+                    : (play-touch.has-hover && !Scroll.active) ? 3 : 2;
+                tone: IconTone.art;
+                role: IconRole.control;
+            }
+            TipSource {
+                tip: root.is-now && Now.playing ? "Pause" : "Play";
+                hovered: (play-touch.has-hover && !Scroll.active);
+                pressed: play-touch.pressed;
+            }
+            play-touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.play(); }
+            }
+        }
+        SongName {
+            live: touch.has-hover && !Scroll.active && root.item.song;
+            x: 10px;
+            y: 176px;
+            width: 156px;
+            text: item.title;
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-alignment: item.round ? center : left;
+        }
+        // The line under the title, as every row has it: which service a
+        // playlist lives on, the mixed mark, then "Playlist • …".
+        if !item.round: ItemLine {
+            x: 10px;
+            y: 200px;
+            width: 156px;
+            height: 18px;
+            item: root.item;
+            line: root.item.mixed ? root.item.card-line : root.item.subtitle;
+            runs: root.item.mixed ? root.item.card-runs : root.item.runs;
+            service: root.item.service;
+            open(b) => { root.open(b); }
+            menu(x, y) => { root.menu(x, y); }
+        }
+        if item.round: Text {
+            x: 10px;
+            y: 200px;
+            width: 156px;
+            text: item.subtitle;
+            color: Theme.dim;
+            font-size: 14px;
+            overflow: elide;
+            horizontal-alignment: center;
+        }
+        // Library's sign in cards (tile 4 Spotify, 5 YouTube Music) are not
+        // albums: a banner three cards wide (each sits alone in its row), in
+        // the service's colour, its logo, the words and a button, over
+        // everything above.
+        if item.tile >= 4: Rectangle {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            border-radius: 14px;
+            clip: true;
+            // The brand colours the Connections page uses.
+            background: item.tile == 4 ? #1db954 : #ff0000;
+            prompt-touch := TouchArea {
+                mouse-cursor: Scroll.active ? default : pointer;
+                clicked => { root.activated(); }
+            }
+            // The logo, large and faint, off the right edge behind the words.
+            Image {
+                x: parent.width - self.width * 0.7;
+                y: (parent.height - self.height) / 2;
+                width: 240px;
+                height: 240px;
+                source: item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+                colorize: #ffffff;
+                opacity: 0.12;
+            }
+            HorizontalLayout {
+                padding: 24px;
+                spacing: 20px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 64px;
+                        height: 64px;
+                        source: item.tile == 4 ? @image-url("spotify.svg") : @image-url("youtubemusic.svg");
+                        colorize: #ffffff;
+                    }
                 }
-                Text {
-                    text: item.subtitle;
-                    color: #ffffffd9;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    padding-top: 8px;
-                    PillButton {
-                        text: item.tile == 4 ? "Connect" : "Sign in";
-                        primary: true;
-                        clicked => { root.activated(); }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: item.title;
+                        color: #ffffff;
+                        font-size: 22px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: item.subtitle;
+                        color: #ffffffd9;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        padding-top: 8px;
+                        PillButton {
+                            text: item.tile == 4 ? "Connect" : "Sign in";
+                            primary: true;
+                            clicked => { root.activated(); }
+                        }
                     }
                 }
             }
@@ -9264,7 +9423,7 @@ component SongGrid inherits Rectangle {
     property <length> col-w: max(280px, (root.width - 8px) / 3);
     height: SongGrids.height;
     clip: true;
-    flick := Flickable {
+    flick := Scroller {
         content-width: max(self.width, ceil(root.cards.length / 4) * root.col-w);
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
@@ -9273,6 +9432,7 @@ component SongGrid inherits Rectangle {
             y: mod(i, 4) * root.row-h;
             width: root.col-w - 8px;
             item: card;
+            song-source: 0;
             playable: true;
             play-button: true;
             hovered: (touch.has-hover || self.link-hovered || self.art-hovered) && !Scroll.active;
@@ -9350,59 +9510,65 @@ component VideoCard inherits Rectangle {
         running: (touch.has-hover && !Scroll.active);
         triggered => { root.rested(); }
     }
-    Art {
-        x: root.pad;
-        y: root.pad;
-        width: VideoCards.card-w;
-        height: VideoCards.art-h;
-        corner: 10px;
-        source: card.art;
-        has: card.has-art;
-        tile: card.tile;
-    }
-    Rectangle {
-        x: root.pad;
-        y: root.pad;
-        width: VideoCards.card-w;
-        height: VideoCards.art-h;
-        if root.is-now && Now.playing: Bars {
-            tint: #ffffff;
-            running: true;
+    SongSource {
+        source: 0;
+        song-id: root.card.id;
+        song: root.card.song;
+        Art {
+            x: root.pad;
+            y: root.pad;
+            width: VideoCards.card-w;
+            height: VideoCards.art-h;
+            corner: 10px;
+            source: card.art;
+            has: card.has-art;
+            tile: card.tile;
         }
-        if !(root.is-now && Now.playing): Icon {
-            text: Icons.play;
-            fill: true;
-            tone: IconTone.art;
-            role: IconRole.nav;
-            opacity: (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
-            animate opacity { duration: Fade.hover; }
+        Rectangle {
+            x: root.pad;
+            y: root.pad;
+            width: VideoCards.card-w;
+            height: VideoCards.art-h;
+            if root.is-now && Now.playing: Bars {
+                tint: #ffffff;
+                running: true;
+            }
+            if !(root.is-now && Now.playing): Icon {
+                text: Icons.play;
+                fill: true;
+                tone: IconTone.art;
+                role: IconRole.nav;
+                opacity: (touch.has-hover && !Scroll.active) || root.is-now ? 1 : 0.85;
+                animate opacity { duration: Fade.hover; }
+            }
         }
-    }
-    Text {
-        x: root.pad;
-        y: VideoCards.art-h + 20px;
-        width: VideoCards.card-w;
-        text: card.title;
-        color: root.is-now ? Theme.accent : Theme.text;
-        font-size: 15px;
-        font-weight: 600;
-        overflow: elide;
-    }
-    Text {
-        x: root.pad;
-        y: VideoCards.art-h + 42px;
-        width: VideoCards.card-w;
-        text: card.subtitle;
-        color: Theme.dim;
-        font-size: 13px;
-        overflow: elide;
-    }
-    touch := TouchArea {
-        mouse-cursor: Scroll.active ? default : pointer;
-        clicked => { root.activated(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        SongName {
+            live: touch.has-hover && !Scroll.active && root.card.song;
+            x: root.pad;
+            y: VideoCards.art-h + 20px;
+            width: VideoCards.card-w;
+            text: card.title;
+            color: root.is-now ? Theme.accent : Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            x: root.pad;
+            y: VideoCards.art-h + 42px;
+            width: VideoCards.card-w;
+            text: card.subtitle;
+            color: Theme.dim;
+            font-size: 13px;
+            overflow: elide;
+        }
+        touch := TouchArea {
+            mouse-cursor: Scroll.active ? default : pointer;
+            clicked => { root.activated(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
         }
     }
@@ -9421,7 +9587,7 @@ component VideoCarousel inherits Rectangle {
     callback menu(int, length, length);
     height: VideoCards.line;
     clip: true;
-    flick := Flickable {
+    flick := Scroller {
         content-width: max(self.width, root.cards.length * VideoCards.step);
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
@@ -9471,7 +9637,7 @@ component ChipRow inherits Rectangle {
     callback clicked(int);
     height: 52px;
     clip: true;
-    flick := Flickable {
+    flick := Scroller {
         content-width: max(self.width, strip.preferred-width);
         content-height: self.height;
         strip := HorizontalLayout {
@@ -9817,9 +9983,11 @@ component Carousel inherits Rectangle {
     callback open(string);
     // A card was right clicked: its id and the window coordinates.
     callback menu(int, length, length);
+    // Where its songs come from, as `show-menu` has it.
+    in property <int> song-source;
     height: 236px;
     clip: true;
-    flick := Flickable {
+    flick := Scroller {
         content-width: max(self.width, strip.preferred-width);
         content-height: self.height;
         animate content-x { duration: 300ms; easing: ease-out; }
@@ -9827,6 +9995,7 @@ component Carousel inherits Rectangle {
             alignment: start;
             for card in root.cards: Card {
                 item: card;
+                song-source: root.song-source;
                 activated => { root.activated(card.id); }
                 play => { root.play(card.id); }
                 rested => { root.rested(card.id); }
@@ -11392,6 +11561,8 @@ component NavItem inherits Rectangle {
     // tooltip instead.
     in property <bool> collapsed;
     callback clicked;
+    // Its page takes songs: it opens as one is held over it.
+    in property <bool> takes-songs;
     height: 42px;
     clip: true;
     border-radius: 10px;
@@ -11442,6 +11613,9 @@ component NavItem inherits Rectangle {
         opacity: root.collapsed ? 0 : 1;
         animate opacity { duration: 160ms; }
     }
+    if root.takes-songs: SongDrop {
+        held => { root.clicked(); }
+    }
 }
 
 // An entry in Quick access in the side menu: a shared ArtRow, its art and,
@@ -11488,7 +11662,7 @@ component PinnedItem inherits ArtRow {
     drop-shadow-blur: root.raised ? Lift.blur : 0px;
     drop-shadow-offset-y: root.raised ? Lift.drop : 0px;
     drop-shadow-color: root.raised ? Lift.shadow : transparent;
-    border-width: root.target ? 2px : 0px;
+    border-width: root.target || drop.over ? 2px : 0px;
     border-color: Theme.accent;
     TipSource {
         tip: root.collapsed ? root.item.title : "";
@@ -11539,6 +11713,11 @@ component PinnedItem inherits ArtRow {
         commands: "M 0 0 L 10 0 L 5 6 Z";
         transform-rotation: root.kind.open ? 180deg : 0deg;
         animate transform-rotation { duration: 180ms; easing: ease-out; }
+    }
+    drop := SongDrop {
+        takes: root.kind.shown && (root.kind.folder || root.kind.takes);
+        put => { SongDrag.into-pin(root.kind.slot); }
+        held => { SongDrag.hold-pin(root.kind.slot); }
     }
 }
 
@@ -13205,7 +13384,6 @@ export component AppWindow inherits Window {
     in property <[PartyAdder]> up-next-adders;
     in property <PartyAdder> queue-now-adder;
     // A song dragged from one queue position to another.
-    callback queue-moved(int, int);
     // Colour pulled from the playing cover. It tints the player and panel.
     in property <color> tint: #2b2440;
     property <color> shown-tint: tint;
@@ -13229,10 +13407,9 @@ export component AppWindow inherits Window {
     in property <bool> ro-can-redo;
     in property <bool> ro-saving;
     callback ro-dragged(int, int);
-    // The page is the user's own playlist: dragging one of its songs opens
-    // Edit order with that song already picked up.
+    // The page is the user's own playlist: one of its songs dropped at another
+    // place opens Edit order with it moved there.
     in property <bool> ro-can-lift;
-    callback ro-lift();
     callback ro-undo();
     callback ro-redo();
     callback ro-discard();
@@ -14436,6 +14613,7 @@ export component AppWindow inherits Window {
                 icon: Icons.flask;
                 label: "Tonearm Lab";
                 can-fill: false;
+                takes-songs: true;
                 collapsed: root.menu-collapsed;
                 selected: root.nav == 9;
                 clicked => {
@@ -14457,10 +14635,7 @@ export component AppWindow inherits Window {
                         text: "Quick access";
                         collapsed: root.menu-collapsed;
                     }
-                    pinned-view := Flickable {
-                        // A mouse drag moves a pin, never the list; the
-                        // wheel and touchpad still scroll it.
-                        mouse-drag-pan-enabled: false;
+                    pinned-view := Scroller {
                         content-height: root.pinned-at.length * 64px - 4px;
                         content-y <=> pin-drag.scroll;
                         init => {
@@ -14489,8 +14664,9 @@ export component AppWindow inherits Window {
                             animate y { duration: root.pins-folding ? 260ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                             // A pin in a closed folder fades as it tucks
                             // under it, and takes no clicks there.
-                            opacity: self.kind.shown ? 1 : 0;
-                            animate opacity { duration: root.pins-folding ? 180ms : 0ms; }
+                            // One that takes no songs fades while one is dragged.
+                            opacity: !self.kind.shown ? 0 : SongDrag.on && SongDrag.pins-known && !self.kind.takes && !self.kind.folder ? 0.35 : 1;
+                            animate opacity { duration: root.pins-folding || self.kind.shown ? 180ms : 0ms; }
                             visible: self.opacity > 0;
                             x: 0;
                             width: pinned-view.width;
@@ -14527,6 +14703,15 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+                DragScroll {
+                    x: pinned-view.x;
+                    y: pins.y + pinned-view.y;
+                    width: pinned-view.width;
+                    height: pinned-view.height;
+                    scroll <=> pin-drag.scroll;
+                    view: pinned-view.height;
+                    content: pinned-view.content-height;
                 }
                 // Where the held row would drop, in the 4px between rows.
                 // Over the list rather than in it, so it isn't cut off above
@@ -14684,7 +14869,7 @@ export component AppWindow inherits Window {
                     }
                     // The Syncs page: each synced pair as a row, drawn here
                     // rather than as a page of shelves.
-                    if root.nav == 6: Flickable {
+                    if root.nav == 6: Scroller {
                         width: parent.width;
                         height: parent.height;
                         content-height: sync-column.preferred-height;
@@ -14858,8 +15043,6 @@ export component AppWindow inherits Window {
                                     held: self.editing && row.number - 1 == ro-drag.from;
                                     // Only the playlist's own songs: not the recommended ones under it.
                                     editing: root.ro-open && row.style == 2;
-                                    liftable: root.ro-can-lift && !root.ro-open && row.style == 2;
-                                    lift => { root.ro-lift(); }
                                     was: row.was;
                                     drag(offset, pressed-at) => {
                                         if ro-drag.from < 0 {
@@ -14908,6 +15091,15 @@ export component AppWindow inherits Window {
                                     people => { root.song-people(row.item.id); }
                                     open(b) => { root.open-browse(b); }
                                     menu(x, y) => { root.show-menu(0, row.item.id, x, y); }
+                                }
+                                if SongDrag.on && row.kind == 1 && row.style == 2 && root.ro-can-lift && !root.ro-open && SongDrag.page-takes(): SongGap {
+                                    x: Edge.page - Edge.row;
+                                    y: 0;
+                                    width: parent.width - 2 * (Edge.page - Edge.row) - parent.column-room;
+                                    height: parent.height;
+                                    index: row.number - 1;
+                                    list: 0;
+                                    put(gap) => { SongDrag.into-page(gap); }
                                 }
                                 if row.kind == 21: EpisodeRow {
                                     x: Edge.page - Edge.row;
@@ -15434,6 +15626,15 @@ export component AppWindow inherits Window {
                             root.new-open = true;
                         }
                     }
+                    DragScroll {
+                        x: 0;
+                        y: 0;
+                        width: page-list.width;
+                        height: page-list.height;
+                        scroll <=> root.ro-scroll;
+                        view: page-list.height;
+                        content: page-list.content-height;
+                    }
                     // Edit order: where the song held would drop.
                     if root.ro-open && ro-drag.gap >= 0: DropLine {
                         x: 16px;
@@ -15531,7 +15732,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.nav == 3 && root.settings-page == 0: settings-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 0: settings-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -15661,7 +15862,7 @@ export component AppWindow inherits Window {
 
             // The profile: who is signed in, what you play, and what
             // Tonearm reports to.
-            if root.nav == 5: profile-flick := Flickable {
+            if root.nav == 5: profile-flick := Scroller {
                 // Its content would otherwise set its width, leaving the
                 // rest of the island empty with the scrollbar mid-page.
                 width: 100%;
@@ -15841,6 +16042,7 @@ export component AppWindow inherits Window {
                                 y: 0;
                                 width: parent.width + 2 * Edge.card;
                                 cards: root.profile-played;
+                                song-source: 10;
                                 activated(id) => { root.profile-played-picked(id); }
                                 play(id) => { root.profile-played-play(id); }
                                 open(b) => { root.open-browse(b); }
@@ -15895,7 +16097,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: the YouTube Music sign in.
-            if root.nav == 3 && root.settings-page == 3: customization-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 3: customization-flick := Scroller {
                 // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
@@ -16081,7 +16283,7 @@ export component AppWindow inherits Window {
                     view-height: customization-flick.height;
                 }
             }
-            if root.nav == 3 && root.settings-page == 4: playback-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 4: playback-flick := Scroller {
                 // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
@@ -16213,12 +16415,11 @@ export component AppWindow inherits Window {
                     view-height: playback-flick.height;
                 }
             }
-            if root.nav == 3 && root.settings-page == 15: equaliser-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 15: equaliser-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: equaliser-page.preferred-height;
                 // A drag moves a band.
-                mouse-drag-pan-enabled: false;
                 equaliser-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: 26px;
@@ -16280,7 +16481,7 @@ export component AppWindow inherits Window {
                 }
             }
             // Listening stats, over the profile it opens from.
-            if root.nav == 8: listening-flick := Flickable {
+            if root.nav == 8: listening-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-width: self.width;
@@ -16369,7 +16570,7 @@ export component AppWindow inherits Window {
             }
 
             // Tonearm Lab: work this computer does on songs for everyone.
-            if root.nav == 9: lab-flick := Flickable {
+            if root.nav == 9: lab-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: lab-page.preferred-height;
@@ -16399,6 +16600,7 @@ export component AppWindow inherits Window {
                                 item: root.studio-from;
                                 filled: root.studio-has-from;
                                 clicked => { root.studio-pick(0); }
+                                put => { SongDrag.into-studio(0); }
                             }
                             Icon {
                                 width: 18px;
@@ -16412,6 +16614,7 @@ export component AppWindow inherits Window {
                                 item: root.studio-to;
                                 filled: root.studio-has-to;
                                 clicked => { root.studio-pick(1); }
+                                put => { SongDrag.into-studio(1); }
                             }
                         }
                     }
@@ -16556,6 +16759,16 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                // From the lists up to the studio's places.
+                DragScroll {
+                    x: 0;
+                    y: -lab-flick.content-y;
+                    width: lab-flick.width;
+                    height: lab-flick.height;
+                    scroll <=> lab-flick.content-y;
+                    view: lab-flick.height;
+                    content: lab-flick.content-height;
+                }
                 ScrollThumb {
                     x: lab-flick.width - self.width;
                     y: -lab-flick.content-y;
@@ -16569,7 +16782,7 @@ export component AppWindow inherits Window {
             // Mixes to fix: each reported mix as a card, most reported first.
             // Play hears it as Auto mixes it now; saving it in Edit
             // transition marks it fixed.
-            if root.nav == 7: fix-flick := Flickable {
+            if root.nav == 7: fix-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: fix-page.preferred-height;
@@ -16687,7 +16900,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.nav == 3 && root.settings-page == 12: stealth-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 12: stealth-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: stealth.preferred-height;
@@ -16778,7 +16991,7 @@ export component AppWindow inherits Window {
                     view-height: stealth-flick.height;
                 }
             }
-            if root.nav == 3 && (root.settings-page == 13 || root.settings-page == 14): developer-flick := Flickable {
+            if root.nav == 3 && (root.settings-page == 13 || root.settings-page == 14): developer-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: developer.preferred-height;
@@ -16828,7 +17041,7 @@ export component AppWindow inherits Window {
                     view-height: developer-flick.height;
                 }
             }
-            if root.nav == 3 && root.settings-page == 5: storage-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 5: storage-flick := Scroller {
                 // Fills the panel, as the account page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
@@ -16992,12 +17205,11 @@ export component AppWindow inherits Window {
                 }
             }
             // Settings sub page: each output's own extra delay.
-            if root.nav == 3 && root.settings-page == 17: sound-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 17: sound-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: sound-page.preferred-height;
                 // A drag moves a slider.
-                mouse-drag-pan-enabled: false;
                 sound-page := VerticalLayout {
                     padding: Edge.page;
                     padding-top: 26px;
@@ -17043,7 +17255,7 @@ export component AppWindow inherits Window {
                 }
             }
             // Settings sub page: plays not yet told to Last.fm or YouTube Music.
-            if root.nav == 3 && root.settings-page == 16: waiting-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 16: waiting-flick := Scroller {
                 max-width: 100000px;
                 horizontal-stretch: 1;
                 content-height: waiting-page.preferred-height;
@@ -17094,7 +17306,7 @@ export component AppWindow inherits Window {
                 }
             }
             // Settings sub page: the accounts Tonearm can sign in to.
-            if root.nav == 3 && root.settings-page == 7: accounts-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 7: accounts-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -17164,7 +17376,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: the Tonearm account, signed in with an emailed code or a code another device shows.
-            if root.nav == 3 && root.settings-page == 6: tonearm-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 6: tonearm-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -17401,7 +17613,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: the YouTube Music account.
-            if root.nav == 3 && root.settings-page == 2: account-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 2: account-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -17498,7 +17710,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: Spotify.
-            if root.nav == 3 && root.settings-page == 8: spotify-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 8: spotify-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -17610,7 +17822,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: Last.fm scrobbling.
-            if root.nav == 3 && root.settings-page == 9: lastfm-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 9: lastfm-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -17683,7 +17895,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: AI assistants controlling Tonearm (MCP).
-            if root.nav == 3 && root.settings-page == 11: assistants-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 11: assistants-flick := Scroller {
                 // Fills the panel, as the Discord page does.
                 max-width: 100000px;
                 horizontal-stretch: 1;
@@ -17783,7 +17995,7 @@ export component AppWindow inherits Window {
             }
 
             // Settings sub page: Discord rich presence.
-            if root.nav == 3 && root.settings-page == 10: discord-flick := Flickable {
+            if root.nav == 3 && root.settings-page == 10: discord-flick := Scroller {
                 // Fills the panel. Left alone it takes the cards' cap as
                 // its own width and stops short, scroll bar and all.
                 max-width: 100000px;
@@ -17973,7 +18185,7 @@ export component AppWindow inherits Window {
         // what comes next. Nothing else.
         // The cover runs to the panel's edges, under the heading, and fades
         // into the panel at the bottom where the song's name sits on it.
-        if root.sheet-t < 1: np-flick := Flickable {
+        if root.sheet-t < 1: np-flick := Scroller {
             y: 0;
             width: parent.width;
             height: parent.height;
@@ -18623,6 +18835,30 @@ export component AppWindow inherits Window {
             opacity: root.queue-t;
             width: parent.width;
             height: parent.height - 52px - party-box.preferred-height;
+            // Under the rows: a song dropped by what plays now is next, and
+            // one under the last row last.
+            if SongDrag.on: Rectangle {
+                property <length> last: next-list.y + next-list.content-y + next-list.content-height;
+                property <bool> open: SongDrag.list != 1 || !root.party-locked;
+                over-now := SongDrop {
+                    y: 0;
+                    height: next-list.y;
+                    takes: parent.open;
+                    put => { SongDrag.into-queue(0); }
+                }
+                after-last := SongDrop {
+                    y: next-list.y;
+                    height: parent.height - self.y;
+                    // Over the rows, their gaps take it.
+                    takes: parent.open && (!SongDrag.queue-places || Pointer.y - self.absolute-position.y > parent.last - self.y);
+                    put => { SongDrag.into-queue(root.up-next.length); }
+                }
+                if over-now.over || after-last.over: DropLine {
+                    x: next-list.x;
+                    y: (over-now.over ? next-list.y : min(parent.last, parent.height - self.height)) - self.height / 2;
+                    width: next-list.width;
+                }
+            }
             SectionLabel {
                 x: 20px;
                 y: 0;
@@ -18642,7 +18878,7 @@ export component AppWindow inherits Window {
                 x: parent.width - self.width;
                 y: 92px;
                 height: parent.height - 100px;
-                content-y <=> queue-drag.scroll;
+                content-y <=> next-list.content-y;
                 content-height: next-list.content-height;
                 view-height: next-list.visible-height;
             }
@@ -18652,13 +18888,6 @@ export component AppWindow inherits Window {
                 width: parent.width - Edge.panel - Edge.thumb;
                 height: parent.height - 100px;
                 vertical-scrollbar-policy: always-off;
-                content-y <=> queue-drag.scroll;
-                init => {
-                    queue-drag.view = self.height;
-                    queue-drag.content = self.content-height;
-                }
-                changed height => { queue-drag.view = self.height; }
-                changed content-height => { queue-drag.content = self.content-height; }
                 // A heading takes a row's room, so a held song steps past it
                 // as it steps past a song.
                 for entry[index] in root.up-next: Rectangle {
@@ -18684,25 +18913,32 @@ export component AppWindow inherits Window {
                         open(b) => { root.open-browse(b); }
                         adder: root.up-next-adders[index];
                         still: root.party-locked;
-                        lifted: index == queue-drag.from;
                         activated => {
                             if !root.party-locked {
                                 root.queue-activated(root.up-next-at[index]);
                             }
                         }
                         menu(x, y) => { root.show-menu(1, root.up-next-at[index], x, y); }
-                        begin => { queue-drag.begin(); }
-                        drag(offset, pressed-at) => { queue-drag.grab(index, index * 60px, offset, pressed-at); }
-                        drop => { queue-drag.drop(); }
-                        loose => { queue-drag.let-go(); }
+                    }
+                    if SongDrag.on && SongDrag.queue-places && !root.party-locked: SongGap {
+                        index: index;
+                        list: 1;
+                        put(gap) => { SongDrag.into-queue(gap); }
                     }
                 }
             }
-            // Where the row held would drop, over the list.
-            if queue-drag.gap >= 0: DropLine {
+            DragScroll {
                 x: next-list.x;
-                y: next-list.y + queue-drag.scroll + queue-drag.line-y - self.height / 2;
+                y: next-list.y;
                 width: next-list.width;
+                height: next-list.height;
+                scroll <=> next-list.content-y;
+                view: next-list.height;
+                content: next-list.content-height;
+                // The panel grown taller, or fewer songs: scrolled back in
+                // range, so the list's top isn't left cut off.
+                changed view => { self.scroll = max(self.scroll, min(0px, self.view - self.content)); }
+                changed content => { self.scroll = max(self.scroll, min(0px, self.view - self.content)); }
             }
         }
 
@@ -18961,7 +19197,7 @@ export component AppWindow inherits Window {
                         tip: "Party settings";
                         clicked => { root.party-settings-open = true; }
                     }
-                    Flickable {
+                    Scroller {
                         y: 110px;
                         height: parent.height - 110px;
                         content-height: party-body.preferred-height;
@@ -19124,7 +19360,7 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         vertical-alignment: center;
                     }
-                    Flickable {
+                    Scroller {
                         y: 58px;
                         height: parent.height - 58px;
                         content-height: settings-body.preferred-height;
@@ -19206,7 +19442,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            friends-flick := Flickable {
+            friends-flick := Scroller {
                 y: 56px + root.panel-rise(root.friends-t);
                 width: parent.width;
                 height: parent.height - 56px;
@@ -19550,7 +19786,7 @@ export component AppWindow inherits Window {
                 y: 104px + 18px;
                 text: others == 0 ? "No other devices found" : "Select a device";
             }
-            devices-flick := Flickable {
+            devices-flick := Scroller {
                 x: Edge.panel;
                 y: 104px + 18px + 24px + 6px;
                 width: parent.width - Edge.panel - Edge.thumb;
@@ -19760,7 +19996,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            editor-flick := Flickable {
+            editor-flick := Scroller {
                 y: editor-head.y + editor-head.height;
                 width: parent.width;
                 height: parent.height - self.y;
@@ -20790,7 +21026,7 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
             }
-            chapter-list := Flickable {
+            chapter-list := Scroller {
                 y: 36px;
                 height: parent.height - self.y;
                 // Its rows' hovers reach 12 pixels past the text each side,
@@ -20865,7 +21101,7 @@ export component AppWindow inherits Window {
     }
 
     // Lyrics sit at window level so the scroll animation can reach them.
-    lyrics-view := Flickable {
+    lyrics-view := Scroller {
         property <bool> wide: root.expand-t > 0;
         visible: !root.video-full && ((root.lyrics-t > 0 && root.panel-t > 0) || wide);
         // Fades as the panel closes: drawn at window level, the panel's
@@ -21313,45 +21549,66 @@ export component AppWindow inherits Window {
         Wash { source: root.track-backdrop; on: root.performance-choice == 0; canvas-width: root.width; canvas-height: root.height; }
 
         // left: what is playing. A right click on it opens the song's menu.
-        TouchArea {
+        SongSource {
             x: 0;
             y: 0;
             width: side;
-            height: parent.height;
-            enabled: root.has-track;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                }
-            }
-        }
-        Art {
-            x: 10px;
-            y: (parent.height - self.height) / 2;
-            width: 56px;
-            height: 56px;
-            corner: 6px;
-            // Always the still cover. The animated one plays in Now playing.
-            source: root.track-art;
-            has: root.track-has-art;
-            // The song going out, fading off the new one's cover.
-            if root.cover-fade < 1 && root.fade-has-art: Image {
-                width: 100%;
-                height: 100%;
-                source: root.fade-art;
-                image-fit: cover;
-                opacity: 1 - root.cover-fade-eased;
-            }
-            // The cover opens Now playing, as in other players.
-            TouchArea {
+            source: 2;
+            song: root.has-track;
+            song-touch := TouchArea {
+                x: 0;
+                y: 0;
+                width: side;
+                height: parent.height;
                 enabled: root.has-track;
-                mouse-cursor: Scroll.active ? default : pointer;
-                clicked => { root.show-panel(3); }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                         root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                     }
                 }
+            }
+            Art {
+                x: 10px;
+                y: (parent.height - self.height) / 2;
+                width: 56px;
+                height: 56px;
+                corner: 6px;
+                // Always the still cover. The animated one plays in Now playing.
+                source: root.track-art;
+                has: root.track-has-art;
+                // The song going out, fading off the new one's cover.
+                if root.cover-fade < 1 && root.fade-has-art: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.fade-art;
+                    image-fit: cover;
+                    opacity: 1 - root.cover-fade-eased;
+                }
+                // The cover opens Now playing, as in other players.
+                TouchArea {
+                    enabled: root.has-track;
+                    mouse-cursor: Scroll.active ? default : pointer;
+                    clicked => { root.show-panel(3); }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.show-menu(2, 0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+            }
+            artist-line := RunLine {
+                opacity: root.name-in * lines-shown;
+                visible: lines-shown > 0;
+                x: 78px;
+                y: lines-top + 20px + 10px * (1 - root.name-in);
+                font-size: 13px;
+                font-weight: 500;
+                width: info-width;
+                height: 17px;
+                text: root.has-track ? root.track-artist : "Pick something to play";
+                runs: root.has-track ? root.track-runs : [];
+                open(b) => { root.open-browse(b); }
+                menu(x, y) => { root.show-menu(2, 0, x, y); }
             }
         }
         // The heart sits right after the longest of the lines, as far as
@@ -21395,7 +21652,8 @@ export component AppWindow inherits Window {
             font-size: 12px;
             font-weight: 600;
         }
-        song-title := Text {
+        song-title := SongName {
+            live: song-touch.has-hover && !Scroll.active && root.has-track;
             x: 78px;
             y: lines-top + 10px * (1 - root.name-in);
             width: info-width;
@@ -21433,20 +21691,6 @@ export component AppWindow inherits Window {
             overflow: elide;
             vertical-alignment: center;
             opacity: (1 - root.name-out) * lines-shown;
-        }
-        artist-line := RunLine {
-            opacity: root.name-in * lines-shown;
-            visible: lines-shown > 0;
-            x: 78px;
-            y: lines-top + 20px + 10px * (1 - root.name-in);
-            font-size: 13px;
-            font-weight: 500;
-            width: info-width;
-            height: 17px;
-            text: root.has-track ? root.track-artist : "Pick something to play";
-            runs: root.has-track ? root.track-runs : [];
-            open(b) => { root.open-browse(b); }
-            menu(x, y) => { root.show-menu(2, 0, x, y); }
         }
         // Tempo and key after the heart, where the song lines leave room:
         // they only appear, nothing moves for them. The mix rating's
@@ -21743,6 +21987,12 @@ export component AppWindow inherits Window {
             dot: root.panel == 1;
             tip: root.panel == 1 ? "Hide queue" : "Show queue";
             clicked => { root.show-panel(1); }
+            // A song dropped on it is queued. Held over it, the queue opens.
+            SongDrop {
+                takes: root.panel != 1;
+                put => { SongDrag.into-queue(-1); }
+                held => { root.show-panel(1); }
+            }
         }
         IconButton {
             x: parent.width - 16px - 96px - 28px - 4px - 144px;
@@ -23023,7 +23273,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            if !root.artist-mix-adjusting && root.artist-mix-picks.length > 0: Flickable {
+            if !root.artist-mix-adjusting && root.artist-mix-picks.length > 0: Scroller {
                 horizontal-stretch: 1;
                 content-width: picks-row.preferred-width;
                 picks-row := HorizontalLayout {
@@ -23069,7 +23319,7 @@ export component AppWindow inherits Window {
         }
         // The artists. Bones in the grid's shape while names are found.
         if !root.artist-mix-adjusting: Rectangle {
-            artists-view := Flickable {
+            artists-view := Scroller {
                 y: 100px;
                 height: parent.height - 100px;
                 content-height: (root.artist-mix-loading ? 2 : mix-page.rows) * mix-page.row-height + 140px;
@@ -23171,7 +23421,7 @@ export component AppWindow inherits Window {
         }
         // Adjust: Music discovery as three round buttons, then the filters.
         if root.artist-mix-adjusting: Rectangle {
-            adjust-view := Flickable {
+            adjust-view := Scroller {
                 y: 100px;
                 height: parent.height - 100px;
                 content-height: adjust.preferred-height + 140px;
@@ -23589,7 +23839,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if !root.collab-loading: Flickable {
+        if !root.collab-loading: Scroller {
             height: min(root.collab-members.length * 60px, 300px);
             content-height: root.collab-members.length * 60px;
             VerticalLayout {
@@ -23870,7 +24120,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     // Never less than a few lines, even in a short window.
                     height: min(notes.preferred-height, max(100px, min(340px, root.height - 420px)));
-                    notes-flick := Flickable {
+                    notes-flick := Scroller {
                         content-height: notes.preferred-height;
                         notes := ReleaseNotes {
                             x: 0;
@@ -23994,7 +24244,7 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 Rectangle {
                     vertical-stretch: 1;
-                    setup-flick := Flickable {
+                    setup-flick := Scroller {
                         width: parent.width;
                         height: parent.height;
                         content-height: max(self.height, setup.preferred-height);
@@ -24227,7 +24477,7 @@ export component AppWindow inherits Window {
         about: Choice.about;
         card-width: 440px;
         closed => { Choice.open = false; }
-        list-flick := Flickable {
+        list-flick := Scroller {
             // Every choice when they fit, else as many as leave room round
             // the card, and it scrolls.
             height: min(Choice.options.length * 44px, root.height - 340px);
@@ -24307,14 +24557,6 @@ export component AppWindow inherits Window {
 
     // The drags of the lists whose rows can be put in a new order. Here,
     // among the window's last children, so each can cover the window.
-    // The queue's "Next up", counted in up-next's rows, headings too: Rust
-    // turns the rows into queue places.
-    queue-drag := DragList {
-        step: 60px;
-        label: self.from >= 0 && self.from < root.up-next.length ? root.up-next[self.from].title : "";
-        count: root.up-next.length;
-        reordered(from, to) => { root.queue-moved(from, to); }
-    }
     // Edit order: the playlist's own songs only, never out over the
     // recommended ones under them, and clear of the bar floating at the
     // list's foot.
@@ -24341,6 +24583,12 @@ export component AppWindow inherits Window {
         }
         reordered(from, to) => { root.pinned-moved(from, to); }
         dropped-into(from, onto) => { root.pinned-into(from, onto); }
+    }
+
+    if SongDrag.on: DragLabel {
+        x: min(Pointer.x + 14px, root.width - self.width - 8px);
+        y: min(Pointer.y + 6px, root.height - self.height - 8px);
+        text: SongDrag.title;
     }
 
     // The music video over the whole screen, letterboxed in black. Moving

@@ -12,7 +12,7 @@ use tonearm_core::innertube::model::Item;
 use tonearm_core::innertube::SaveTarget;
 
 /// YouTube Music's id for Liked Music in its list.
-const LIKED: &str = "LM";
+pub(crate) const LIKED: &str = "LM";
 
 struct Picker {
     item: Item,
@@ -103,7 +103,7 @@ impl App {
     /// The song was found in a playlist: when it is the one playing, the
     /// player's tick comes on to match the picker. Only ever on: unticking
     /// waits for Done.
-    fn tick_player_for(&self, item: &Item) {
+    pub(crate) fn tick_player_for(&self, item: &Item) {
         let playing = self.player.borrow().queue.current().and_then(|i| i.video_id.clone());
         if playing.is_some() && playing == item.video_id {
             self.ui.set_in_playlist(true);
@@ -201,11 +201,16 @@ impl App {
             .into_iter()
             .zip(picker.on)
             .filter(|(t, on)| t.contains != *on)
-            .map(|(t, on)| (t, on))
             .collect();
-        if changes.is_empty() {
-            return;
+        if !changes.is_empty() {
+            self.save_changes(item, changes);
         }
+    }
+
+    /// Adds the song to each playlist given with true and takes it out of
+    /// the others, then says what changed.
+    pub(crate) fn save_changes(self: &Rc<Self>, item: Item, changes: Vec<(SaveTarget, bool)>) {
+        let video_id = item.video_id.clone().unwrap_or_default();
         // Liked Music is the like itself, as the heart sets it.
         let mut playlists = Vec::new();
         for (target, on) in changes {
@@ -216,7 +221,7 @@ impl App {
                         self.toggle_like();
                     }
                 } else {
-                    self.lastfm_love_song(&picker.item, on);
+                    self.lastfm_love_song(&item, on);
                     let (client, id) = (self.client.clone(), video_id.clone());
                     self.api.run(move || {
                         let result = client.rate(&id, on);
@@ -282,10 +287,15 @@ impl App {
                     (many, n) => format!("Added to {}, removed from {n}", many.len()),
                 };
                 app.toast_icon(crate::ToastIcon::Playlist, words);
-                tonearm_core::my_playlists::forget();
-                crate::forget_library_page();
-                crate::page_keep::changed();
+                app.playlists_changed();
             });
         });
+    }
+
+    /// What is in the user's playlists changed: lists of them are read again.
+    pub(crate) fn playlists_changed(&self) {
+        tonearm_core::my_playlists::forget();
+        crate::forget_library_page();
+        crate::page_keep::changed();
     }
 }
