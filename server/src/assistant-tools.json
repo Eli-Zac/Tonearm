@@ -649,6 +649,17 @@
             "description": "The song coming in.",
             "type": "string"
           },
+          "vocals": {
+            "description": "Takes the singing out of a song during the mix. Hand over swaps from the old singer to the new one halfway. Only for songs with Enhanced vocals.",
+            "enum": [
+              "Keep both",
+              "Take out old song's",
+              "Take out new song's",
+              "Hand over",
+              "Take out both"
+            ],
+            "type": "string"
+          },
           "volume": {
             "description": "How the volumes cross.",
             "enum": [

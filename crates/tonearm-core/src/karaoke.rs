@@ -17,6 +17,7 @@
 #[cfg(all(windows, feature = "voice-model"))]
 pub(crate) mod best;
 mod map;
+pub mod singing;
 
 use crate::analysis::{hann, Fft};
 use crate::decode::Track;
@@ -343,6 +344,8 @@ pub struct VoiceDown {
     /// Where the slider is, and how loud the singing is on its way there.
     wanted: &'static AtomicU32,
     level: f32,
+    /// Where a mix takes the singing out, whatever the slider says.
+    quiet: Option<(f64, f64)>,
     /// Nothing has played yet since the start, or a seek.
     fresh: bool,
     /// What to take off the samples from the next one on, stereo: the frames
@@ -361,6 +364,7 @@ impl VoiceDown {
             open: Some(open),
             wanted: &LEVEL,
             level: 1.0,
+            quiet: None,
             fresh: true,
             off: Vec::new(),
             tail: 0,
@@ -384,8 +388,38 @@ impl VoiceDown {
         }
     }
 
+    /// For a mix rendered rather than played: by `song`'s better map alone,
+    /// whatever the slider says. Blocks while it gets the map.
+    pub fn rendered(song: &str) -> Result<VoiceDown, String> {
+        static AS_RECORDED: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+        let map = singing::better(song).ok_or("Couldn't get the vocals of these songs")?;
+        let mut down = VoiceDown::new(None, Box::new(|| Err(String::new())));
+        down.open = None;
+        down.wanted = &AS_RECORDED;
+        down.mask.replace(&map)?;
+        Ok(down)
+    }
+
+    /// Takes the singing out between two of the song's own seconds, until it
+    /// starts over.
+    pub fn quieten_between(&mut self, from: f64, to: f64) {
+        self.quiet = Some((from, to));
+        if let Some(open) = self.open.take() {
+            listen(&self.mask, self.song.take(), open, from);
+        }
+    }
+
+    /// How loud the singing is to be `at` seconds into the song.
+    fn wanted_at(&self, at: f64) -> f32 {
+        match self.quiet {
+            Some((from, to)) if (from..to).contains(&at) => 0.0,
+            _ => f32::from_bits(self.wanted.load(Ordering::Relaxed)),
+        }
+    }
+
     /// Starts over, for a seek: the samples that come next don't follow on.
     pub fn restart(&mut self) {
+        self.quiet = None;
         self.off.clear();
         self.tail = 0;
         self.fresh = true;
@@ -398,16 +432,19 @@ impl VoiceDown {
     pub fn run(&mut self, samples: &mut [f32], channels: usize, rate: u32, start: f64, mut done: usize, ended: bool) -> usize {
         let frames = samples.len() / channels;
         while done < frames {
-            let level = f32::from_bits(self.wanted.load(Ordering::Relaxed));
+            let at = start + done as f64 / rate as f64;
+            let level = self.wanted_at(at);
             if level >= 1.0 && self.level >= 1.0 && self.tail == 0 {
                 self.fresh = false;
-                return frames;
+                let Some((from, _)) = self.quiet.filter(|(from, _)| *from > at) else { return frames };
+                done = (((from - start) * rate as f64).ceil() as usize).clamp(done + 1, frames);
+                continue;
             }
             if done + FRAME > frames && !ended {
                 break;
             }
             if let Some(open) = self.open.take() {
-                listen(&self.mask, self.song.take(), open, start + done as f64 / rate as f64);
+                listen(&self.mask, self.song.take(), open, at);
             }
             self.off.resize(FRAME * 2, 0.0);
             if std::mem::take(&mut self.fresh) {
@@ -557,7 +594,6 @@ fn shared(song: &str, above: u8) -> Option<Map> {
 }
 
 /// The better map kept here, as it is sent.
-#[cfg(all(windows, feature = "voice-model"))]
 pub(crate) fn kept_better(song: &str) -> Option<Vec<u8>> {
     offline::voice_map(song).filter(|bytes| Map::read(bytes).is_some_and(|map| map.version >= map::BEST))
 }
@@ -913,6 +949,21 @@ pub(crate) mod tests {
         down.restart();
         let back = played(&mut down, &both, 1024);
         assert!(back[from * 2..] == both[from * 2..], "untouched again once it is back");
+    }
+
+    #[test]
+    fn a_mix_takes_the_voice_out_of_its_own_stretch_alone() {
+        let (both, rest, mut down) = song();
+        turn(&mut down, 1.0);
+        down.quieten_between(3.0, 6.0);
+        let out = played(&mut down, &both, 1024);
+        let part = |from: usize, to: usize| from * RATE as usize * 2..to * RATE as usize * 2;
+        assert!(out[part(0, 3)] == both[part(0, 3)]);
+        assert!(loudest(&out[part(4, 6)], &rest[part(4, 6)]) < 0.002);
+        assert!(loudest(&out[part(7, 9)], &both[part(7, 9)]) < 0.002);
+        // A seek ends it: the song is whole when it plays again.
+        down.restart();
+        assert!(played(&mut down, &both, 1024) == both);
     }
 
     #[test]

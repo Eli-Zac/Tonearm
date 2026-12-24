@@ -4529,6 +4529,8 @@ component MenuRow inherits Rectangle {
 // A button showing the picked option that opens a list of the others.
 component Dropdown inherits Rectangle {
     in property <[string]> options;
+    // Off, it only says its choice.
+    in property <bool> enabled: true;
     in-out property <int> selected;
     callback changed(int);
     // The pointer is on the button.
@@ -4570,6 +4572,7 @@ component Dropdown inherits Rectangle {
     }
     // A chevron pointing down.
     IconBeside {
+        visible: root.enabled;
         x: parent.width - (root.plain ? 34px : 28px);
         label-size: 14px;
         width: 18px;
@@ -4579,6 +4582,7 @@ component Dropdown inherits Rectangle {
         role: IconRole.small;
     }
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => { menu.show(root.absolute-position.x, root.absolute-position.y, root.width, root.height); }
     }
@@ -11799,11 +11803,72 @@ component MixNudge inherits Rectangle {
     }
 }
 
+// Where a song's singing stops or starts in the mix picture: a line down its
+// half with a grip on it, dragged along the mix. `at` and `shown` are across
+// the picture, 0 to 1.
+component MixVocalsHandle inherits TouchArea {
+    // The song coming in's, its grip at the bottom.
+    in property <bool> incoming;
+    in property <float> at;
+    in property <float> card-from;
+    in property <float> card-to;
+    // How far apart the lines it snaps to are, 0 for none.
+    in property <length> snap;
+    in property <length> across;
+    property <length> dragged;
+    property <length> from: root.across * root.card-from;
+    out property <float> shown: root.pressed ? root.dragged / root.across : root.at;
+    // Let go somewhere new, 0 to 1 through the mix.
+    callback dropped(float);
+    // Over the transition's lines, and the arrows.
+    z: 3;
+    x: root.across * root.shown - self.width / 2;
+    width: 30px;
+    mouse-cursor: ew-resize;
+    property <bool> exact;
+    moved => {
+        if root.pressed {
+            let at = root.x + root.mouse-x - root.pressed-x + root.width / 2 - root.from;
+            let snapped = root.exact || root.snap <= 0 ? at : round(at / root.snap) * root.snap;
+            root.dragged = root.from + clamp(snapped, 0px, root.across * (root.card-to - root.card-from));
+        }
+    }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.exact = event.modifiers.shift;
+            root.dragged = root.across * root.at;
+        }
+        if event.kind == PointerEventKind.up && root.dragged != root.across * root.at {
+            root.dropped((root.dragged / root.across - root.card-from) / (root.card-to - root.card-from));
+        }
+    }
+    Rectangle {
+        width: 3px; // centred
+        height: 100%;
+        border-radius: 1.5px;
+        background: #ff7ab6;
+    }
+    Rectangle {
+        x: 0;
+        y: root.incoming ? parent.height - self.height : 0px;
+        height: 24px;
+        border-radius: 8px;
+        background: root.has-hover || root.pressed ? #ff97c6 : #ff7ab6;
+        animate background { duration: Fade.hover; }
+        Icon {
+            text: Icons.lyrics;
+            role: IconRole.small;
+            tone: IconTone.dark;
+        }
+    }
+}
+
 // A part of a transition and how it is set, as a row with a menu.
 component MixChoice inherits Rectangle {
     in property <string> title;
     in property <color> accent;
     in property <[string]> options;
+    in property <bool> enabled: true;
     in-out property <int> selected;
     callback changed(int);
     // Which setting the row is (-1 for none) and the editor's, hovered one:
@@ -11842,13 +11907,14 @@ component MixChoice inherits Rectangle {
     Text {
         x: 26px;
         text: root.title;
-        color: Theme.text;
+        color: root.enabled ? Theme.text : Theme.dim;
         font-size: 15px;
         font-weight: 600;
         vertical-alignment: center;
     }
     menu-button := Dropdown {
         plain: true;
+        enabled: root.enabled;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -12383,6 +12449,8 @@ export component AppWindow inherits Window {
     in property <[string]> mix-filters;
     in property <[string]> mix-effects;
     in property <[string]> mix-loops;
+    // Only what the two songs' vocals maps can do; one option, why nothing.
+    in property <[string]> mix-vocals;
     in property <[string]> mix-lengths;
     in-out property <int> mix-length;
     in-out property <int> mix-volume;
@@ -12390,6 +12458,7 @@ export component AppWindow inherits Window {
     in-out property <int> mix-filter;
     in-out property <int> mix-effect;
     in-out property <int> mix-loop;
+    in-out property <int> mix-vocal;
     in property <bool> mix-beatmatch;
     // The song coming in keeps its key as its speed changes to match.
     in property <bool> mix-key-lock;
@@ -12432,17 +12501,25 @@ export component AppWindow inherits Window {
     // mix repeats it through.
     in property <string> mix-loop-first-path;
     in property <string> mix-loop-rest-path;
+    // A bar for each stretch a song sings, and where the mix takes the old
+    // song's singing out and lets the new one's in, 0 to 1 across the
+    // picture; below 0 where a song keeps its own.
+    in property <string> mix-out-sung;
+    in property <string> mix-in-sung;
+    in property <float> mix-out-sung-until: -1;
+    in property <float> mix-in-sung-from: -1;
 
     // Faint lines down the picture, fixed to the transition: bars, and the
     // beats between them.
     in property <string> mix-bars-path;
     in property <string> mix-centre-path;
     // The setting the pointer is on in the editor, to show only its line:
-    // 0 Volume, 1 EQ, 2 Filter, 3 Effects, 4 Looping, 5 Beatmatching; -1 none.
+    // 0 Volume, 1 EQ, 2 Filter, 3 Effects, 4 Looping, 5 Beatmatching, 6 Vocals;
+    // -1 none.
     in-out property <int> mix-hover: -1;
     // The songs' waveforms fade back while any setting with a line is
     // hovered, so its line stands out; Beatmatching leaves them.
-    property <float> mix-wave-opacity: root.mix-hover >= 0 && root.mix-hover <= 4 ? 0.35 : 1;
+    property <float> mix-wave-opacity: root.mix-hover >= 0 && root.mix-hover != 5 ? 0.35 : 1;
     in property <string> mix-beats-path;
     // A preview's playhead: where it was, 0 to 1 across the picture, how
     // far it moves a second, and when. Below -5 when none plays.
@@ -12462,6 +12539,10 @@ export component AppWindow inherits Window {
     callback mix-filter-picked(int);
     callback mix-effect-picked(int);
     callback mix-loop-picked(int);
+    callback mix-vocals-picked(int);
+    // Where the old song's singing stops (0) or the new one's starts (1), 0
+    // to 1 through the mix.
+    callback mix-vocals-moved(int, float);
     callback mix-length-picked(int);
     callback mix-beatmatch-toggled();
     callback mix-key-lock-toggled();
@@ -19926,6 +20007,56 @@ export component AppWindow inherits Window {
                             shown: in-touch.has-hover && !in-touch.pressed;
                             clicked => { picture.nudge(1, 1); }
                         }
+                        // When each song sings, bright where it is heard and
+                        // faint where the mix takes it out, out to the
+                        // panel's edges as the waveforms are.
+                        property <float> out-sung-until: out-vocals.visible ? clamp(out-vocals.shown, 0, 1) : 1;
+                        property <float> in-sung-from: in-vocals.visible ? clamp(in-vocals.shown, 0, 1) : 0;
+                        Rectangle {
+                            opacity: root.mix-hover < 0 || root.mix-hover == 6 ? 1 : 0.2;
+                            animate opacity { duration: 150ms; }
+                            transform-scale-x: picture.zoom;
+                            Rectangle {
+                                x: -20px;
+                                width: picture.width * picture.out-sung-until + 20px;
+                                clip: true;
+                                MixPath {
+                                    x: picture.out-shown - picture.width - parent.x;
+                                    width: picture.width * 3;
+                                    units-x: root.mix-units * 3; units-y: 230; commands: root.mix-out-sung; fill: #ff7ab6;
+                                }
+                            }
+                            Rectangle {
+                                x: picture.width * picture.out-sung-until;
+                                width: picture.width * (1 - picture.out-sung-until) + 20px;
+                                clip: true;
+                                MixPath {
+                                    x: picture.out-shown - picture.width - parent.x;
+                                    width: picture.width * 3;
+                                    units-x: root.mix-units * 3; units-y: 230; commands: root.mix-out-sung; fill: #ff7ab640;
+                                }
+                            }
+                            Rectangle {
+                                x: picture.width * picture.in-sung-from;
+                                width: picture.width * (1 - picture.in-sung-from) + 20px;
+                                clip: true;
+                                MixPath {
+                                    x: picture.in-shown - picture.width - parent.x;
+                                    width: picture.width * 3;
+                                    units-x: root.mix-units * 3; units-y: 230; commands: root.mix-in-sung; fill: #ff7ab6;
+                                }
+                            }
+                            Rectangle {
+                                x: -20px;
+                                width: picture.width * picture.in-sung-from + 20px;
+                                clip: true;
+                                MixPath {
+                                    x: picture.in-shown - picture.width - parent.x;
+                                    width: picture.width * 3;
+                                    units-x: root.mix-units * 3; units-y: 230; commands: root.mix-in-sung; fill: #ff7ab640;
+                                }
+                            }
+                        }
                         // The loop: its box over the song going out, and the
                         // faint copies of it through the rest of the mix.
                         MixLine {
@@ -19963,6 +20094,30 @@ export component AppWindow inherits Window {
                             height: picture.height - length-pill.height / 2;
                             units-x: root.mix-units; units-y: 230; commands: root.mix-centre-path;
                             stroke: #ffffffb0; stroke-width: 1px;
+                        }
+                        out-vocals := MixVocalsHandle {
+                            visible: root.mix-out-sung-until >= 0;
+                            y: 0;
+                            height: picture.height / 2 - 20px;
+                            at: root.mix-out-sung-until;
+                            card-from: root.mix-card-from;
+                            card-to: root.mix-card-to;
+                            snap: picture.snap-px;
+                            across: picture.width;
+                            dropped(at) => { root.mix-vocals-moved(0, at); }
+                        }
+                        in-vocals := MixVocalsHandle {
+                            incoming: true;
+                            visible: root.mix-in-sung-from >= 0;
+                            y: picture.height / 2 + 20px;
+                            // Its grip clear of the length button.
+                            height: picture.height / 2 - 40px;
+                            at: root.mix-in-sung-from;
+                            card-from: root.mix-card-from;
+                            card-to: root.mix-card-to;
+                            snap: picture.snap-px;
+                            across: picture.width;
+                            dropped(at) => { root.mix-vocals-moved(1, at); }
                         }
                         // The playhead, moved on by the clock between updates.
                         if root.mix-head-at > -5: Rectangle {
@@ -20129,6 +20284,16 @@ export component AppWindow inherits Window {
                             selected <=> root.mix-loop;
                             changed(i) => { root.mix-loop-picked(i); }
                         }
+                        MixChoice {
+                            key: 6;
+                            current <=> root.mix-hover;
+                            title: "Vocals";
+                            accent: #ff7ab6;
+                            options: root.mix-vocals;
+                            enabled: root.mix-vocals.length > 1;
+                            selected <=> root.mix-vocal;
+                            changed(i) => { root.mix-vocals-picked(i); }
+                        }
                         MixToggle {
                             key: 5;
                             current <=> root.mix-hover;
@@ -20144,7 +20309,8 @@ export component AppWindow inherits Window {
                             toggled => { root.mix-key-lock-toggled(); }
                         }
                     }
-                    // Full screen, three across.
+                    // Full screen, two rows of four, so the whole editor fits
+                    // the window as Spotify's does.
                     if root.mix-grown: GridLayout {
                         spacing: 10px;
                         Row {
@@ -20175,6 +20341,16 @@ export component AppWindow inherits Window {
                                 selected <=> root.mix-filter;
                                 changed(i) => { root.mix-filter-picked(i); }
                             }
+                            MixChoice {
+                                key: 6;
+                                current <=> root.mix-hover;
+                                title: "Vocals";
+                                accent: #ff7ab6;
+                                options: root.mix-vocals;
+                                enabled: root.mix-vocals.length > 1;
+                                selected <=> root.mix-vocal;
+                                changed(i) => { root.mix-vocals-picked(i); }
+                            }
                         }
                         Row {
                             MixChoice {
@@ -20195,24 +20371,19 @@ export component AppWindow inherits Window {
                                 selected <=> root.mix-loop;
                                 changed(i) => { root.mix-loop-picked(i); }
                             }
-                            // The two switches share the last cell, so the
-                            // whole editor fits the window as Spotify's does.
-                            HorizontalLayout {
-                                spacing: 10px;
-                                MixToggle {
-                                    key: 5;
-                                    current <=> root.mix-hover;
-                                    title: "Beatmatching";
-                                    on: root.mix-beatmatch;
-                                    enabled: root.mix-can-beatmatch;
-                                    toggled => { root.mix-beatmatch-toggled(); }
-                                }
-                                MixToggle {
-                                    title: "Key lock";
-                                    on: root.mix-key-lock;
-                                    enabled: root.mix-can-beatmatch && root.mix-beatmatch;
-                                    toggled => { root.mix-key-lock-toggled(); }
-                                }
+                            MixToggle {
+                                key: 5;
+                                current <=> root.mix-hover;
+                                title: "Beatmatching";
+                                on: root.mix-beatmatch;
+                                enabled: root.mix-can-beatmatch;
+                                toggled => { root.mix-beatmatch-toggled(); }
+                            }
+                            MixToggle {
+                                title: "Key lock";
+                                on: root.mix-key-lock;
+                                enabled: root.mix-can-beatmatch && root.mix-beatmatch;
+                                toggled => { root.mix-key-lock-toggled(); }
                             }
                         }
                     }

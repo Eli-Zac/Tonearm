@@ -180,6 +180,14 @@ impl Track {
         self.quieten();
     }
 
+    /// Takes the singing out between two of the song's own seconds, until
+    /// it seeks.
+    pub fn quieten_between(&mut self, from: f64, to: f64) {
+        if let Some(voice) = &mut self.voice {
+            voice.quieten_between(from, to);
+        }
+    }
+
     /// Turns the singing down in what has been decoded since.
     fn quieten(&mut self) {
         self.clean = match &mut self.voice {

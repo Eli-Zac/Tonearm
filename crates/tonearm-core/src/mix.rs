@@ -148,6 +148,29 @@ impl Lane {
     }
 }
 
+/// Where in a mix the old song's singing stops and the new song's starts:
+/// seconds of it in a plan, a share of its length (0 to 1) in
+/// `transition::Settings`. None leaves a song's singing as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vocals {
+    pub out_until: Option<f64>,
+    pub in_from: Option<f64>,
+}
+
+impl Vocals {
+    pub fn map(self, f: impl Fn(f64) -> f64) -> Vocals {
+        Vocals { out_until: self.out_until.map(&f), in_from: self.in_from.map(&f) }
+    }
+
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({ "out_until": self.out_until, "in_from": self.in_from })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Vocals {
+        Vocals { out_until: v["out_until"].as_f64(), in_from: v["in_from"].as_f64() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transition {
     /// Where in the song going out it starts, in that song's seconds. None
@@ -170,6 +193,7 @@ pub struct Transition {
     pub loop_roll: bool,
     /// The song coming in keeps its pitch as its speed changes.
     pub key_lock: bool,
+    pub vocals: Vocals,
 }
 
 impl Transition {
@@ -189,7 +213,19 @@ impl Transition {
             out_loop: None,
             loop_roll: false,
             key_lock: false,
+            vocals: Vocals::default(),
         }
+    }
+
+    /// Seconds of itself a song plays in the mix's first `t`.
+    pub(crate) fn played(&self, side: Side, t: f64) -> f64 {
+        let Some(speed) = self.lanes.iter().find(|lane| lane.side == side && lane.param == Param::Speed) else {
+            return t;
+        };
+        const SLICES: usize = 64;
+        let slice = t / SLICES as f64;
+        let at = |i: usize| speed.value(i as f64 * slice).unwrap_or(1.0) as f64;
+        (0..SLICES).map(|i| (at(i) + at(i + 1)) / 2.0 * slice).sum()
     }
 
     /// When the last lane settles.
@@ -228,6 +264,7 @@ impl Transition {
             "out_loop": self.out_loop,
             "loop_roll": self.loop_roll,
             "key_lock": self.key_lock,
+            "vocals": self.vocals.to_json(),
         })
     }
 
@@ -270,6 +307,7 @@ impl Transition {
             out_loop: v["out_loop"].as_f64(),
             loop_roll: v["loop_roll"].as_bool().unwrap_or(false),
             key_lock: v["key_lock"].as_bool().unwrap_or(false),
+            vocals: Vocals::from_json(&v["vocals"]),
         })
     }
 }
@@ -307,6 +345,8 @@ pub trait Stream: Iterator<Item = f32> + Send {
     fn channels(&self) -> usize;
     fn set_speed(&mut self, speed: f64);
     fn seek(&mut self, seconds: f64) -> Result<(), String>;
+    /// Takes the singing out between two of its own seconds, until it seeks.
+    fn quieten(&mut self, _from: f64, _to: f64) {}
 }
 
 impl Stream for crate::decode::Track {
@@ -320,6 +360,10 @@ impl Stream for crate::decode::Track {
 
     fn seek(&mut self, seconds: f64) -> Result<(), String> {
         rodio::Source::try_seek(self, Duration::from_secs_f64(seconds.max(0.0))).map_err(|e| e.to_string())
+    }
+
+    fn quieten(&mut self, from: f64, to: f64) {
+        crate::decode::Track::quieten_between(self, from, to);
     }
 }
 
@@ -1158,6 +1202,8 @@ pub enum Command {
 pub struct Extras {
     fx: Option<Box<FxUnit>>,
     looper: Option<Looper>,
+    /// Seconds of itself the song going out plays before its singing stops.
+    sung: Option<f64>,
 }
 
 impl Command {
@@ -1166,7 +1212,12 @@ impl Command {
         if plan.key_lock {
             deck.lock_key(rate as f64);
         }
+        if let Some(from) = plan.vocals.in_from {
+            deck.stream.quieten(plan.in_from.max(0.0), plan.in_from + plan.played(Side::In, from));
+        }
+        let sung = plan.vocals.out_until.map(|t| plan.played(Side::Out, t));
         let extras = Extras {
+            sung,
             fx: plan.effect.map(|e| Box::new(FxUnit::new(e, rate))),
             looper: plan.out_loop.map(|seconds| Looper::new((seconds * rate as f64).round() as usize, plan.loop_roll)),
         };
@@ -1332,6 +1383,10 @@ impl Mix {
             match command {
                 Command::Start { deck, plan, extras } => {
                     // A newer transition replaces one still waiting.
+                    if let (Some(sung), Some(current)) = (extras.sung, self.current.as_mut()) {
+                        let starts = plan.out_at.unwrap_or(0.0).max(current.position);
+                        current.stream.quieten(starts + sung, f64::INFINITY);
+                    }
                     let old = self.queued.replace((deck, plan, extras)).map(|(d, _, _)| d);
                     self.retire(old);
                 }
@@ -1596,6 +1651,7 @@ mod tests {
             out_loop: Some(1.875),
             loop_roll: true,
             key_lock: true,
+            vocals: Vocals { out_until: Some(4.0), in_from: None },
         };
         assert_eq!(Transition::from_json(&plan.to_json()), Some(plan.clone()));
         for kind in [EffectKind::Reverb, EffectKind::Echo(0.5)] {
@@ -1683,6 +1739,49 @@ mod tests {
 
     fn flat(level: f32, frames: usize) -> Deck {
         Deck::new(Box::new(Flat { level, left: frames, speed: 1.0 }), 1.0)
+    }
+
+    #[test]
+    fn each_song_loses_its_singing_over_its_own_part_of_the_mix() {
+        type Quiet = std::sync::Arc<std::sync::Mutex<Option<(f64, f64)>>>;
+        struct Sung(Flat, Quiet);
+        impl Iterator for Sung {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                self.0.next()
+            }
+        }
+        impl Stream for Sung {
+            fn channels(&self) -> usize {
+                1
+            }
+            fn set_speed(&mut self, _: f64) {}
+            fn seek(&mut self, _: f64) -> Result<(), String> {
+                Ok(())
+            }
+            fn quieten(&mut self, from: f64, to: f64) {
+                *self.1.lock().unwrap() = Some((from, to));
+            }
+        }
+        let sung = || {
+            let quiet = Quiet::default();
+            (Deck::new(Box::new(Sung(Flat { level: 0.1, left: 10_000, speed: 1.0 }, quiet.clone())), 1.0), quiet)
+        };
+        let mixed = || {
+            let ((old, out_quiet), (new, in_quiet)) = (sung(), sung());
+            let mut plan = Transition { out_at: Some(20.0), in_from: 3.0, ..Transition::fade(8.0) };
+            plan.lanes.push(Lane::new(Side::In, Param::Speed, &[(0.0, 1.5, Curve::Linear)]));
+            plan.vocals = Vocals { out_until: Some(4.0), in_from: Some(4.0) };
+            let (mix, tx, _) = mixer(old);
+            tx.send(Command::start(new, plan, 100)).unwrap();
+            mix.take(2).for_each(drop);
+            let (out, inn) = (*out_quiet.lock().unwrap(), *in_quiet.lock().unwrap());
+            (out.unwrap(), inn.unwrap())
+        };
+        let (out, (from, to)) = mixed();
+        assert_eq!(out, (24.0, f64::INFINITY));
+        assert_eq!(from, 3.0);
+        assert!((to - 9.0).abs() < 1e-6, "{to}");
     }
 
     #[test]

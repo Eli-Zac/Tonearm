@@ -177,6 +177,7 @@ fn tools() -> Value {
             "filter": names(&transition::FILTER_CHOICES, "A filter sweep. In is the new song, out the old one."),
             "effect": names(&transition::EFFECT_CHOICES, "An effect on the old song as it goes."),
             "loop": names(&transition::LOOP_CHOICES, "Loops the old song's last beats through the mix."),
+            "vocals": names(&transition::VOCAL_CHOICES, "Takes the singing out of a song during the mix. Hand over swaps from the old singer to the new one halfway. Only for songs with Enhanced vocals."),
             "beat_match": { "type": "boolean", "description": "Lines the beats up, changing the new song's speed." },
             "key_lock": { "type": "boolean", "description": "Keeps the new song's pitch as its speed changes." },
             "starts_at": { "type": "number", "minimum": 0, "description": "Where in the old song the mix starts. Lands on the nearest beat; a section's start suits best." },
@@ -575,6 +576,14 @@ impl Pair {
             let index = index.ok_or_else(|| format!("No {argument} called {name}."))?;
             settings = mix_editor::pick_choice(settings, part, index)?;
         }
+        if let Some(name) = arguments["vocals"].as_str() {
+            let index = place_of(&transition::VOCAL_CHOICES, name).ok_or_else(|| format!("No vocals called {name}."))?;
+            let mapped = transition::Voices::mapped(&self.ids[0], &self.ids[1]);
+            if !mix_editor::can_lose(transition::VOCAL_CHOICES[index].0, &mapped) {
+                return Err("That needs Enhanced vocals, which these songs don't both have.".into());
+            }
+            settings = mix_editor::pick_choice(settings, mix_editor::CHOICE_VOCALS, index)?;
+        }
         let can = self.unmatched(&settings).is_none();
         if arguments["beat_match"].as_bool().is_some_and(|on| on != settings.beatmatch) {
             settings = mix_editor::toggle_beatmatch(settings, can);
@@ -608,6 +617,7 @@ impl Pair {
             "filter": named(&transition::FILTER_CHOICES, settings.filter),
             "effect": named(&transition::EFFECT_CHOICES, settings.effect),
             "loop": named(&transition::LOOP_CHOICES, settings.looping),
+            "vocals": transition::VOCAL_CHOICES[transition::vocal_choice(settings.vocals)].1,
             "beat_matched": settings.beatmatch && unmatched.is_none(),
             "why_not_beat_matched": unmatched,
             "key_lock": settings.key_lock,
@@ -871,6 +881,9 @@ impl Tools {
         // Their lyrics say where they are sung, but a mix does without.
         while ids.iter().any(|id| tonearm_core::vocals::sung(id).is_none()) && since.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(250));
+        }
+        for id in &ids {
+            tonearm_core::karaoke::singing::find(id);
         }
         let seconds = ask(|app| app.mix_length())?;
         let voices = transition::Voices::of(&ids[0], &ids[1]);

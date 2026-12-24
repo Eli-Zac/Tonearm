@@ -173,6 +173,14 @@ fun MixSheet(
         }
     }
 
+    // What the Vocals row offers and where the songs sing.
+    LaunchedEffect(data != null) {
+        if (data == null || !withContext(Dispatchers.IO) { core.mixEditorFindVocals(from, to) }) return@LaunchedEffect
+        val current = settings ?: return@LaunchedEffect
+        runCatching { withContext(Dispatchers.IO) { core.mixEditorView(from, to, current) } }
+            .onSuccess { if (settings == current) data = it }
+    }
+
     // Until both songs are analysed the editor looks again, so the skeleton
     // waveforms give way to the real ones as soon as they are there. A song
     // waiting its turn, or not started yet, counts, not only one being worked
@@ -437,6 +445,7 @@ fun MixSheet(
                         onDrag = { side, delta, exact ->
                             update { current -> core.mixEditorDrag(from, to, current, side.toUInt(), delta, exact) }
                         },
+                        onMoveVocals = { side, at -> update { current -> core.mixEditorMoveVocals(current, side.toUInt(), at) } },
                     )
                     // Preview, in the middle of the picture as on the desktop:
                     // play, or stop while it plays, with an outline running
@@ -472,7 +481,7 @@ fun MixSheet(
                     data?.choices?.firstOrNull()?.let { length ->
                         ChoiceDropdown(
                             length.title, length.options, length.selected.toInt(),
-                            { picked -> update { current -> core.mixEditorChoice(current, 0u, picked.toUInt()) } },
+                            { picked -> update { current -> core.mixEditorChoice(from, to, current, 0u, picked.toUInt()) } },
                             Modifier.align(Alignment.BottomCenter).offset(y = 16.dp),
                             least = 0.dp,
                             solid = true,
@@ -529,14 +538,14 @@ fun MixSheet(
             }
             Spacer(Modifier.height(12.dp))
             if (data == null) {
-                repeat(8) { Bone(Modifier.fillMaxWidth().height(52.dp), Tonearm.panelShape); Spacer(Modifier.height(8.dp)) }
+                repeat(9) { Bone(Modifier.fillMaxWidth().height(52.dp), Tonearm.panelShape); Spacer(Modifier.height(8.dp)) }
                 Spacer(Modifier.height(6.dp))
             } else {
                 data!!.choices.forEachIndexed { index, choice ->
                     // Length is the pill on the picture.
                     if (index == 0) return@forEachIndexed
                     ChoiceRow(choice) { picked ->
-                        update { current -> core.mixEditorChoice(current, index.toUInt(), picked.toUInt()) }
+                        update { current -> core.mixEditorChoice(from, to, current, index.toUInt(), picked.toUInt()) }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -629,8 +638,15 @@ private fun ChoiceRow(choice: MixEditorChoice, onPick: (Int) -> Unit) {
     Box(Modifier.fillMaxWidth().height(52.dp).clip(Tonearm.panelShape).background(Color(0x0AFFFFFF))) {
         Row(Modifier.fillMaxSize().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(3.dp).height(16.dp).clip(Tonearm.barShape).background(Color(choice.accent.toInt())))
-            Title(choice.title, size = 15.sp, modifier = Modifier.padding(start = 9.dp))
+            val live = choice.options.size > 1
+            Title(choice.title, size = 15.sp, color = if (live) Tonearm.text else Tonearm.dim, modifier = Modifier.padding(start = 9.dp))
+            // Nothing to choose: its one option says why.
+            if (!live) {
+                Spacer(Modifier.weight(1f))
+                Dim(choice.options.first(), 14.sp, modifier = Modifier.padding(end = 16.dp), lines = 1)
+            }
         }
+        if (choice.options.size <= 1) return@Box
         // Over the whole row, so a tap anywhere on it opens the choices.
         ChoiceDropdown(choice.title, choice.options, choice.selected.toInt(), onPick, Modifier.fillMaxSize(), plain = true)
     }
@@ -688,6 +704,23 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.skeletonWaveform(to
     }
 }
 
+/** As wide as a finger needs, its grip narrower. */
+private val VOCALS_HANDLE = 44.dp
+
+/**
+ * Where a song's singing stops or starts in the picture: a line down its half
+ * with a grip on it, at the bottom for the song coming in.
+ */
+@Composable
+private fun VocalsHandle(incoming: Boolean, tint: Color, modifier: Modifier) {
+    Box(modifier, contentAlignment = if (incoming) Alignment.BottomCenter else Alignment.TopCenter) {
+        Box(Modifier.width(3.dp).fillMaxHeight().clip(Tonearm.barShape).background(tint))
+        Box(Modifier.size(30.dp, 24.dp).clip(Tonearm.iconShape).background(tint), contentAlignment = Alignment.Center) {
+            Icon(Icons.lyrics, role = IconRole.Small, tone = IconTone.Dark)
+        }
+    }
+}
+
 /** How far a held arrow moves its song each step, in seconds of the mix. */
 private const val FINE_NUDGE_SECONDS = 0.01f
 
@@ -700,6 +733,9 @@ private fun MixPictureView(
     picture: uniffi.tonearm_android.MixPicture,
     playhead: Float,
     onDrag: (Int, Double, Boolean) -> Unit,
+    // Where a song's singing stops or starts, let go somewhere new: its side
+    // and 0 to 1 through the mix.
+    onMoveVocals: (Int, Double) -> Unit,
     // Shown without a drag too, while the Beatmatching row is held.
     showBeats: Boolean = false,
     // Told when a song starts or stops being dragged.
@@ -826,9 +862,14 @@ private fun MixPictureView(
         listOf(
             picture.bars, picture.beats, picture.outWave, picture.outLow, picture.inWave, picture.inLow,
             picture.effect, picture.filter, picture.bass, picture.volume, picture.centre,
-            picture.loopFirst, picture.loopRest,
+            picture.loopFirst, picture.loopRest, picture.outSung, picture.inSung,
         ).map { command -> PathParser().parsePathString(command).toPath() }
     }
+    // Where each song's singing is taken out, across the picture; dragged,
+    // it is under the finger, on the nearest line a song would snap to.
+    var vocalsDragged by remember(picture) { mutableStateOf<Pair<Int, Float>?>(null) }
+    fun vocalsAt(side: Int): Float? =
+        (if (side == 0) picture.outSungUntil else picture.inSungFrom)?.let { at -> vocalsDragged?.takeIf { it.first == side }?.second ?: at }
     Box {
     Canvas(
         Modifier.fillMaxWidth().aspectRatio(340f / 230f).onSizeChanged { size = it }
@@ -943,6 +984,20 @@ private fun MixPictureView(
                     }
                 }
             }
+            // When each song sings, bright where it is heard and faint where
+            // the mix takes it out.
+            for (side in 0..1) {
+                val at = (vocalsAt(side) ?: if (side == 0) 1f else 0f).coerceIn(0f, 1f) * 340f
+                val pink = Color(color.vocals.toInt())
+                val (before, after) = if (side == 0) pink to pink.copy(alpha = 0.25f) else pink.copy(alpha = 0.25f) to pink
+                for ((from, to, tint) in listOf(Triple(0f, at, before), Triple(at, 340f, after))) {
+                    clipRect(from, 0f, to, 230f) {
+                        scale(zoomed, 1f, pivot = Offset(170f, 0f)) {
+                            translate(left = -340f + shown[side].value) { drawPath(paths[13 + side], tint) }
+                        }
+                    }
+                }
+            }
             // The loop: its box over the song going out, and the faint copies
             // of it through the rest of the mix.
             val loop = Color(color.looping.toInt())
@@ -964,8 +1019,41 @@ private fun MixPictureView(
             }
         }
     }
-    // The arrows at the ends of the song tapped.
     val density = LocalDensity.current
+    for (side in 0..1) {
+        val at = vocalsAt(side) ?: continue
+        VocalsHandle(
+            incoming = side == 1,
+            tint = Color(picture.palette.vocals.toInt()),
+            modifier = Modifier
+                .align(if (side == 0) Alignment.TopStart else Alignment.BottomStart)
+                // Clear of the length button at the bottom.
+                .offset(
+                    x = with(density) { (size.width * at).toDp() } - VOCALS_HANDLE / 2,
+                    y = if (side == 0) 0.dp else (-20).dp,
+                )
+                .size(VOCALS_HANDLE, with(density) { (size.height / 2).toDp() } - if (side == 0) 20.dp else 40.dp)
+                .pointerInput(side, picture) {
+                    var finger = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { finger = (vocalsAt(side) ?: 0f) * 340f },
+                        onDragEnd = {
+                            val card = picture.cardTo - picture.cardFrom
+                            vocalsDragged?.let { (_, x) -> onMoveVocals(side, ((x - picture.cardFrom) / card).toDouble()) }
+                        },
+                        onDragCancel = { vocalsDragged = null },
+                    ) { change, amount ->
+                        change.consume()
+                        finger += amount / scaleFactor
+                        val left = picture.cardFrom * 340f
+                        val next = (left + snapped(finger - left)).coerceIn(left, picture.cardTo * 340f) / 340f
+                        if (next != vocalsAt(side)) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                        vocalsDragged = side to next
+                    }
+                },
+        )
+    }
+    // The arrows at the ends of the song tapped.
     for (side in 0..1) {
         val on by animateFloatAsState(if (arrowsFor == side) 1f else 0f, tween(150), label = "arrows")
         if (on <= 0f) continue

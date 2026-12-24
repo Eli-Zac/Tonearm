@@ -4,13 +4,14 @@
 //! picture is returned as SVG path strings so the core has no UI dependency.
 
 use crate::analysis::Analysis;
-use crate::mix::{Param, Side, Transition};
-use crate::transition::{self, Fixed, Preset, Settings};
+use crate::mix::{Param, Side, Transition, Vocals};
+use crate::transition::{self, Fixed, Preset, Settings, VOCAL_CHOICES};
 
 pub const PICTURE_WIDTH: f64 = 340.0;
 pub const PICTURE_HEIGHT: f64 = 230.0;
 const STEPS: usize = 170;
 const FREE_STEP: f64 = 0.5;
+const VOCALS_COLOUR: u32 = 0xffff_7ab6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SongInfo {
@@ -37,6 +38,7 @@ pub struct Palette {
     pub filter: u32,
     pub effect: u32,
     pub looping: u32,
+    pub vocals: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +58,14 @@ pub struct Picture {
     /// the faint copies of it the rest of the mix repeats it through.
     pub loop_first: String,
     pub loop_rest: String,
+    /// A bar under each stretch each song sings, drawn over the same three
+    /// pictures as its waveform.
+    pub out_sung: String,
+    pub in_sung: String,
+    /// Where the old song's singing stops and the new one's starts, 0 to 1
+    /// across the picture. None where a song keeps its singing.
+    pub out_sung_until: Option<f32>,
+    pub in_sung_from: Option<f32>,
     pub bars: String,
     pub beats: String,
     /// The line down the middle, the mix's turning point.
@@ -137,7 +147,7 @@ pub fn picture_data(
     inn: Option<&Analysis>,
     snap_step: f64,
 ) -> Picture {
-    Picture::new(plan, out_length, out, inn, snap_step, PICTURE_WIDTH)
+    Picture::new(plan, out_length, out, inn, snap_step, &transition::Voices::default(), PICTURE_WIDTH)
 }
 
 pub fn incoming_speed(plan: &Transition) -> f64 {
@@ -205,8 +215,9 @@ pub fn editor_data(
     seconds: f64,
     snap_step: f64,
     voices: Option<&transition::Voices>,
+    mapped: &transition::Voices,
 ) -> EditorData {
-    editor_data_at(settings, saved, out, out_length, inn, seconds, snap_step, voices, PICTURE_WIDTH)
+    editor_data_at(settings, saved, out, out_length, inn, seconds, snap_step, voices, mapped, PICTURE_WIDTH)
 }
 
 /// `editor_data` with the picture drawn `width` units across (it is always
@@ -221,6 +232,7 @@ pub fn editor_data_at(
     seconds: f64,
     snap_step: f64,
     voices: Option<&transition::Voices>,
+    mapped: &transition::Voices,
     width: f64,
 ) -> EditorData {
     use transition::*;
@@ -228,7 +240,7 @@ pub fn editor_data_at(
         transition::why_unmatched_riding(out, out_length, inn, seconds, settings.bars, settings.ride).unwrap_or_default();
     // As it will play: a mix not dragged keeps the voices apart.
     let plan = transition::plan_with(settings, out, out_length, inn, seconds, voices);
-    let picture = Picture::new(&plan, out_length, out, inn, snap_step, width);
+    let picture = Picture::new(&plan, out_length, out, inn, snap_step, mapped, width);
     let choices = vec![
         choice("Length", &LENGTH_CHOICES, settings.bars, 0xff8a_8a92),
         choice("Volume", &VOLUME_CHOICES, settings.volume, 0xff4f_b3ff),
@@ -236,6 +248,7 @@ pub fn editor_data_at(
         choice("Filter", &FILTER_CHOICES, settings.filter, 0xffc5_8af9),
         choice("Effects", &EFFECT_CHOICES, settings.effect, 0xffe8_e8ec),
         choice("Looping", &LOOP_CHOICES, settings.looping, 0xffff_9f43),
+        vocals_choice(&settings, mapped),
     ];
     EditorData {
         presets: Preset::OFFERED.iter().map(|p| p.name().to_string()).collect(),
@@ -250,6 +263,30 @@ pub fn editor_data_at(
         to: song_info(inn),
         picture,
     }
+}
+
+/// The places in `VOCAL_CHOICES` the editor offers: those that take singing
+/// out of songs with a better vocals map alone, and the one it has now.
+fn vocal_offers(settings: &Settings, mapped: &transition::Voices) -> Vec<usize> {
+    let now = transition::vocal_choice(settings.vocals);
+    (0..VOCAL_CHOICES.len()).filter(|&i| i == now || can_lose(VOCAL_CHOICES[i].0, mapped)).collect()
+}
+
+/// Whether every song `vocals` takes the singing out of has a better vocals
+/// map.
+pub fn can_lose(vocals: Vocals, mapped: &transition::Voices) -> bool {
+    (vocals.out_until.is_none() || mapped.out.is_some()) && (vocals.in_from.is_none() || mapped.inn.is_some())
+}
+
+/// With nothing to choose, its one option says why.
+fn vocals_choice(settings: &Settings, mapped: &transition::Voices) -> Choice {
+    let offers = vocal_offers(settings, mapped);
+    let options = match offers[..] {
+        [_] => vec!["Needs Enhanced vocals".to_string()],
+        _ => offers.iter().map(|&i| VOCAL_CHOICES[i].1.to_string()).collect(),
+    };
+    let now = transition::vocal_choice(settings.vocals);
+    Choice { title: "Vocals".into(), options, selected: offers.iter().position(|&i| i == now).unwrap_or(0), accent: VOCALS_COLOUR }
 }
 
 fn choice<T: Copy + PartialEq>(title: &str, values: &[(T, &str)], selected: T, accent: u32) -> Choice {
@@ -286,6 +323,7 @@ pub const CHOICE_EQ: usize = 2;
 pub const CHOICE_FILTER: usize = 3;
 pub const CHOICE_EFFECT: usize = 4;
 pub const CHOICE_LOOP: usize = 5;
+pub const CHOICE_VOCALS: usize = 6;
 
 pub fn pick_choice(mut settings: Settings, part: usize, index: usize) -> Result<Settings, String> {
     use transition::*;
@@ -322,10 +360,32 @@ pub fn pick_choice(mut settings: Settings, part: usize, index: usize) -> Result<
             settings.looping = at(&LOOP_CHOICES, index)?;
             settings.preset = Preset::Custom;
         }
+        CHOICE_VOCALS => {
+            settings.vocals = at(&VOCAL_CHOICES, index)?;
+            settings.preset = Preset::Custom;
+        }
         _ => return Err("Unknown transition choice".into()),
     }
     settings.assistant = false;
     Ok(settings)
+}
+
+/// `pick_choice` for the Vocals menu, which lists only what the songs can do.
+pub fn pick_vocals(settings: Settings, index: usize, mapped: &transition::Voices) -> Result<Settings, String> {
+    let offered = vocal_offers(&settings, mapped).get(index).copied();
+    pick_choice(settings, CHOICE_VOCALS, offered.ok_or("Unknown transition choice")?)
+}
+
+/// Moves where the old song's singing stops (`side` 0) or the new one's
+/// starts to `at`, 0 to 1 through the mix.
+pub fn move_vocals(mut settings: Settings, side: usize, at: f64) -> Settings {
+    let point = if side == 0 { &mut settings.vocals.out_until } else { &mut settings.vocals.in_from };
+    if point.is_some() && at.is_finite() {
+        *point = Some(at.clamp(0.0, 1.0));
+        settings.preset = Preset::Custom;
+        settings.assistant = false;
+    }
+    settings
 }
 
 /// Moves the mix so it starts `out_at` seconds into the song going out, and
@@ -534,13 +594,7 @@ fn margin(length: f64) -> f64 {
 /// stay evenly spaced, the new song's beats sit on them, and the middle of
 /// the picture is the middle of the music, where the effects turn.
 pub(crate) fn song_time(plan: &Transition, t: f64) -> f64 {
-    let Some(speed) = plan.lanes.iter().find(|lane| lane.side == Side::Out && lane.param == Param::Speed) else {
-        return t;
-    };
-    const SLICES: usize = 64;
-    let slice = t / SLICES as f64;
-    let at = |i: usize| speed.value(i as f64 * slice).unwrap_or(1.0) as f64;
-    (0..SLICES).map(|i| (at(i) + at(i + 1)) / 2.0 * slice).sum()
+    plan.played(Side::Out, t)
 }
 
 /// The line down the middle of the picture: the turning point of the mix,
@@ -557,6 +611,7 @@ impl Picture {
         out: Option<&Analysis>,
         inn: Option<&Analysis>,
         snap_step: f64,
+        mapped: &transition::Voices,
         w: f64,
     ) -> Self {
         let length = song_time(plan, plan.length);
@@ -571,6 +626,10 @@ impl Picture {
         let (in_wave, in_low) = wave(plan, out_length, from, to, speed, inn, Side::In, w, &passes);
         let out_marks = marks(plan, out_length, from, to, speed, out, Side::Out, w);
         let in_marks = marks(plan, out_length, from, to, speed, inn, Side::In, w);
+        let sung = |spans: &Option<crate::vocals::Sung>, side: Side| {
+            nonempty(spans.as_ref().map_or_else(String::new, |spans| sung_bars(&columns(plan, out_length, from, to, speed, side, w, &passes), spans, side)))
+        };
+        let across = |t: f64| (x(song_time(plan, t)) / w) as f32;
         let (bars, beats) = grid(from, to, snap_step, w);
         let (loop_first, loop_rest) = loops(plan, &passes, from, to, w);
         Self {
@@ -587,6 +646,10 @@ impl Picture {
             effect: lanes(plan, from, to, Param::Send, y, w),
             loop_first,
             loop_rest,
+            out_sung: sung(&mapped.out, Side::Out),
+            in_sung: sung(&mapped.inn, Side::In),
+            out_sung_until: plan.vocals.out_until.map(across),
+            in_sung_from: plan.vocals.in_from.map(across),
             bars,
             beats,
             centre: centre(w),
@@ -607,6 +670,7 @@ impl Picture {
                 filter: 0xffc5_8af9,
                 effect: 0xffe8_e8ec,
                 looping: 0xffff_9f43,
+                vocals: VOCALS_COLOUR,
             },
         }
     }
@@ -830,6 +894,64 @@ fn looped(passes: &[(f64, f64)], length: f64, side: Side, start: f64, a0: f64, a
     (a0 - back, a1 - back)
 }
 
+/// The columns a song is drawn in, over the three pictures its waveform is:
+/// where each is across them, and the seconds of the song it shows.
+fn columns(
+    plan: &Transition,
+    out_length: f64,
+    from: f64,
+    to: f64,
+    speed: f64,
+    side: Side,
+    w: f64,
+    passes: &[(f64, f64)],
+) -> Vec<(f64, f64, f64)> {
+    let start = plan.out_at.unwrap_or(out_length - plan.length);
+    // A column each picture unit, cut on the song's own timeline (every
+    // `width` seconds of the song from its start) rather than the picture's,
+    // so a song dragged along keeps its shape: the same columns of it, only
+    // moved. Cut on the picture's, each move took slightly different pieces
+    // of the song into each column, and the peaks changed.
+    let (base, factor) = match side {
+        Side::Out => (start, 1.0),
+        Side::In => (plan.in_from, if speed > 0.0 { speed } else { 1.0 }),
+    };
+    let at = |t: f64| base + t * factor;
+    let width = (to - from) / w * factor;
+    let left = from - (to - from);
+    let (first, last) = ((at(left) / width).floor() as i64, (at(left + 3.0 * (to - from)) / width).ceil() as i64);
+    (first..last)
+        .filter_map(|k| {
+            let (a0, a1) = (k as f64 * width, (k + 1) as f64 * width);
+            let t = ((a0 + a1) / 2.0 - base) / factor;
+            let x = ((t - from) / (to - from) * w) + w;
+            let (s0, s1) = looped(passes, plan.length, side, start, a0, a1);
+            (0.0..=3.0 * w).contains(&x).then_some((x, s0, s1))
+        })
+        .collect()
+}
+
+/// How tall the bars that show a song singing are, and how far from the line
+/// between the songs.
+const SUNG_HEIGHT: f64 = 8.0;
+const SUNG_GAP: f64 = 16.0;
+
+/// A bar for each run of `columns` that `spans` have singing in.
+fn sung_bars(columns: &[(f64, f64, f64)], spans: &[(f64, f64)], side: Side) -> String {
+    let half = PICTURE_HEIGHT / 2.0;
+    let top = if side == Side::Out { half - SUNG_GAP - SUNG_HEIGHT } else { half + SUNG_GAP };
+    let sings = |&(_, from, to): &(f64, f64, f64)| {
+        let middle = (from + to) / 2.0;
+        spans.iter().any(|&(a, b)| (a..b).contains(&middle))
+    };
+    let mut path = String::new();
+    for run in columns.chunk_by(|a, b| sings(a) == sings(b)).filter(|run| sings(&run[0])) {
+        let (left, right) = (run[0].0 - 0.5, run[run.len() - 1].0 + 0.5);
+        path.push_str(&format!("M {left:.1} {top} L {right:.1} {top} L {right:.1} {0} L {left:.1} {0} Z ", top + SUNG_HEIGHT));
+    }
+    path
+}
+
 fn wave(
     plan: &Transition,
     out_length: f64,
@@ -845,28 +967,8 @@ fn wave(
     let Some(a) = analysis.filter(|a| a.waveform.len() >= 3 && a.length > 0.0) else { return nothing() };
     let frames = a.waveform.len() / 3;
     let rate = frames as f64 / a.length as f64;
-    let start = plan.out_at.unwrap_or(out_length - plan.length);
-    let at = |t: f64| match side {
-        Side::Out => start + t,
-        Side::In => plan.in_from + t * speed,
-    };
-    let step = (to - from) / w;
-    let left = from - (to - from);
-    // A column each picture unit, cut on the song's own timeline (every
-    // `width` seconds of the song from its start) rather than the picture's,
-    // so a song dragged along keeps its shape: the same columns of it, only
-    // moved. Cut on the picture's, each move took slightly different pieces
-    // of the song into each column, and the peaks changed.
-    let (base, factor) = match side {
-        Side::Out => (start, 1.0),
-        Side::In => (plan.in_from, if speed > 0.0 { speed } else { 1.0 }),
-    };
-    let width = step * factor;
-    let (first, last) = ((at(left) / width).floor() as i64, (at(left + 3.0 * (to - from)) / width).ceil() as i64);
-    let mut levels = Vec::with_capacity((last - first).max(0) as usize);
-    for k in first..last {
-        let (a0, a1) = (k as f64 * width, (k + 1) as f64 * width);
-        let (s0, s1) = looped(passes, plan.length, side, start, a0, a1);
+    let mut levels = Vec::new();
+    for (x, s0, s1) in columns(plan, out_length, from, to, speed, side, w, passes) {
         let (f0, f1) = ((s0 * rate).floor() as isize, (s1 * rate).ceil() as isize);
         if f1 <= 0 || f0 >= frames as isize { continue; }
         let (mut all, mut low) = (0u8, 0u8);
@@ -875,9 +977,6 @@ fn wave(
             all = all.max(*bands.iter().max().unwrap_or(&0));
             low = low.max(bands[0]);
         }
-        let t = ((a0 + a1) / 2.0 - base) / factor;
-        let x = ((t - from) / (to - from) * w) + w;
-        if !(0.0..=3.0 * w).contains(&x) { continue; }
         levels.push((x, all as f64 / 255.0, low as f64 / 255.0));
     }
     if levels.is_empty() { return nothing(); }
@@ -1069,6 +1168,8 @@ pub fn save_menu(kept: bool, changed: bool, has_own: bool, verified: Verified, t
 mod tests {
     use super::*;
 
+    const UNMAPPED: transition::Voices = transition::Voices { out: None, inn: None };
+
     fn acts(menu: &SaveMenu) -> Vec<(SaveAct, bool)> {
         menu.choices.iter().map(|c| (c.act, c.enabled)).collect()
     }
@@ -1198,7 +1299,7 @@ mod tests {
         // Two bars at 140 bpm (8 beats of 0.4286 s) ridden to a song at 90
         // bpm, the old song slowing to 0.643 of its speed: 4.17 s.
         let beat = 60.0 / 140.0;
-        let plan = |length: f64, lanes: Vec<Lane>| Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop: None, loop_roll: false, key_lock: true };
+        let plan = |length: f64, lanes: Vec<Lane>| Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop: None, loop_roll: false, key_lock: true, vocals: Default::default() };
         let ridden = plan(4.17, vec![lane(&[(0.0, 1.0, Curve::Linear), (4.17, 0.643, Curve::Linear)])]);
         assert!((song_time(&ridden, 4.17) / beat - 8.0).abs() < 0.01, "{} beats", song_time(&ridden, 4.17) / beat);
         // Not ridden: the clock's.
@@ -1208,7 +1309,7 @@ mod tests {
         assert!((share(3.4) - share(7.0)).abs() < 1e-9 && (share(7.0) - share(28.0)).abs() < 1e-9);
         // Both of its ends on a line of the grid, and the line down the
         // middle on the middle of the card.
-        let picture = Picture::new(&ridden, 200.0, None, None, beat, PICTURE_WIDTH);
+        let picture = Picture::new(&ridden, 200.0, None, None, beat, &UNMAPPED, PICTURE_WIDTH);
         let middle = (picture.card_from + picture.card_to) as f64 / 2.0 * PICTURE_WIDTH;
         assert!((middle - PICTURE_WIDTH / 2.0).abs() < 0.01, "{middle}");
         assert!(picture.centre.starts_with(&format!("M {:.1} 0", PICTURE_WIDTH / 2.0)), "{}", picture.centre);
@@ -1290,11 +1391,11 @@ mod tests {
         let settings = Settings::preset(Preset::Auto);
         let mut saved = settings;
         saved.bars = 4;
-        let view = editor_data(settings, saved, None, 180.0, None, 8.0, 0.5, None);
+        let view = editor_data(settings, saved, None, 180.0, None, 8.0, 0.5, None, &UNMAPPED);
         assert_eq!(view.preset_selected, 0);
         assert!(view.changed);
         assert!(!view.can_beatmatch);
-        assert_eq!(view.choices.len(), 6);
+        assert_eq!(view.choices.len(), 7);
         assert!(view.picture.card_from < view.picture.card_to);
         assert_eq!(view.picture.palette.out_wave, 0xffef_e6dc);
     }
@@ -1335,9 +1436,48 @@ mod tests {
         assert_eq!(looping.looping, LOOP_CHOICES[1].0);
         assert_eq!((looping.bars, looping.volume, looping.eq, looping.filter, looping.effect), (base.bars, base.volume, base.eq, base.filter, base.effect));
         // And they are listed in this order, so a menu's row is its part.
-        let view = editor_data(base, base, None, 180.0, None, 8.0, 0.5, None);
+        let view = editor_data(base, base, None, 180.0, None, 8.0, 0.5, None, &UNMAPPED);
         let titles: Vec<&str> = view.choices.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(&titles[..2], ["Length", "Volume"]);
+    }
+
+    #[test]
+    fn vocals_offer_what_the_songs_maps_can_do() {
+        let blend = Settings::preset(Preset::Blend);
+        let sung = || Some(std::sync::Arc::new(vec![(100.0, 140.0)]));
+        let voices = |out: bool, inn: bool| transition::Voices { out: sung().filter(|_| out), inn: sung().filter(|_| inn) };
+        let row = |settings: &Settings, mapped| vocals_choice(settings, &mapped).options;
+        assert_eq!(row(&blend, voices(false, false)), ["Needs Enhanced vocals"]);
+        assert_eq!(row(&blend, voices(true, false)), ["Keep both", "Take out old song's"]);
+        assert_eq!(row(&blend, voices(true, true)).len(), VOCAL_CHOICES.len());
+        // The second offered is another choice without the old song's map.
+        let new = pick_vocals(blend, 1, &voices(false, true)).unwrap();
+        assert_eq!((new.vocals, new.preset), (Vocals { out_until: None, in_from: Some(1.0) }, Preset::Custom));
+        // A mix made on another device still shows what it does.
+        assert_eq!(row(&new, voices(false, false)), ["Keep both", "Take out new song's"]);
+        assert!(pick_vocals(blend, 1, &voices(false, false)).is_err());
+    }
+
+    #[test]
+    fn the_picture_shows_the_singing_and_where_it_hands_over() {
+        let (out, inn) = (steady(128.0), steady(128.0));
+        let mapped = transition::Voices { out: Some(std::sync::Arc::new(vec![(0.0, 200.0)])), inn: None };
+        let hand_over = pick_choice(Settings::preset(Preset::Blend), CHOICE_VOCALS, 3).unwrap();
+        let picture = |settings| editor_data(settings, settings, Some(&out), 200.0, Some(&inn), 8.0, 0.5, None, &mapped).picture;
+        let shown = picture(hand_over);
+        assert_eq!(shown.out_sung.matches('M').count(), 1);
+        assert_eq!(shown.in_sung, nonempty(String::new()));
+        assert!((shown.out_sung_until.unwrap() - 0.5).abs() < 1e-3 && (shown.in_sung_from.unwrap() - 0.5).abs() < 1e-3);
+        // Dragged to the mix's end, and past it no further.
+        let late = picture(move_vocals(hand_over, 0, 3.0));
+        assert!((late.out_sung_until.unwrap() - late.card_to).abs() < 1e-3);
+        assert_eq!(late.in_sung_from, shown.in_sung_from);
+        // A song that keeps its singing has no point to move.
+        let blend = Settings::preset(Preset::Blend);
+        assert_eq!(move_vocals(blend, 0, 0.3), blend);
+        // A loop's singing goes at once.
+        let looping = picture(Settings { looping: transition::Looping::Beats(4), ..hand_over });
+        assert!((looping.out_sung_until.unwrap() - looping.card_from).abs() < 1e-3);
     }
 
     #[test]
@@ -1410,10 +1550,10 @@ mod tests {
         for preset in [Preset::Auto, Preset::Blend, Preset::Fade] {
             for seconds in [8.0, 16.0] {
                 let settings = Settings::preset(preset);
-                let before = editor_data(settings, settings, Some(&out), 200.0, Some(&inn), seconds, beat, None).picture.span;
+                let before = editor_data(settings, settings, Some(&out), 200.0, Some(&inn), seconds, beat, None, &UNMAPPED).picture.span;
                 for side in [0, 1] {
                     let nudged = drag(settings, side, beat, false, Some(&out), 200.0, Some(&inn), seconds, None).unwrap();
-                    let after = editor_data(nudged, settings, Some(&out), 200.0, Some(&inn), seconds, beat, None).picture.span;
+                    let after = editor_data(nudged, settings, Some(&out), 200.0, Some(&inn), seconds, beat, None, &UNMAPPED).picture.span;
                     assert!((after - before).abs() < 1e-3, "{preset:?} {seconds}s side {side}: {before} then {after}");
                 }
             }
@@ -1435,8 +1575,8 @@ mod tests {
         let moved = shown.out_at.unwrap();
         assert!((moved - at).abs() > 1.0, "the voices moved nothing");
         // The picture is the plan as it plays.
-        let view = editor_data(blend, blend, Some(&out), 200.0, Some(&inn), 8.0, 0.5, Some(&voices));
-        let bare_view = editor_data(blend, blend, Some(&out), 200.0, Some(&inn), 8.0, 0.5, None);
+        let view = editor_data(blend, blend, Some(&out), 200.0, Some(&inn), 8.0, 0.5, Some(&voices), &UNMAPPED);
+        let bare_view = editor_data(blend, blend, Some(&out), 200.0, Some(&inn), 8.0, 0.5, None, &UNMAPPED);
         assert_ne!(view.picture.out_start, bare_view.picture.out_start);
         // Dragged a beat later: a beat later than where it was shown.
         let beat = 60.0 / 128.0;
@@ -1594,7 +1734,7 @@ mod tests {
     }
 
     fn mix(length: f64, lanes: Vec<Lane>, out_loop: Option<f64>) -> Transition {
-        Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop, loop_roll: false, key_lock: true }
+        Transition { out_at: Some(0.0), in_from: 0.0, length, lanes, effect: None, out_loop, loop_roll: false, key_lock: true, vocals: Default::default() }
     }
 
     /// The bass line sits on its song's middle while the song has its bass,
@@ -1604,7 +1744,7 @@ mod tests {
     fn the_bass_line_drops_from_its_songs_middle() {
         let settings = Settings { eq: Eq::BassSwap, ..Settings::preset(Preset::Blend) };
         let plan = transition::plan(settings, None, 100.0, None, 16.0);
-        let bass = Picture::new(&plan, 100.0, None, None, 0.5, 340.0).bass;
+        let bass = Picture::new(&plan, 100.0, None, None, 0.5, &UNMAPPED, 340.0).bass;
         let all = points(&bass);
         let (out, inn) = all.split_at(all.len() / 2);
         assert!((out[0].1 - middle(Side::Out)).abs() < 0.1, "old song's bass starts on its middle: {:?}", out[0]);
@@ -1620,7 +1760,7 @@ mod tests {
     fn filters_draw_a_line_for_each_song_above_or_below_its_middle() {
         let planned = |style| transition::plan(Settings { filter: style, ..Settings::preset(Preset::Blend) }, None, 100.0, None, 16.0);
         let drawn = |style, side| {
-            let path = Picture::new(&planned(style), 100.0, None, None, 0.5, 340.0).filter;
+            let path = Picture::new(&planned(style), 100.0, None, None, 0.5, &UNMAPPED, 340.0).filter;
             let all = points(&path);
             let (out, inn) = all.split_at(all.len() / 2);
             if side == Side::Out { out.to_vec() } else { inn.to_vec() }
@@ -1633,7 +1773,7 @@ mod tests {
         let low = drawn(Filter::LowOut, Side::Out);
         assert!(low.last().unwrap().1 > middle(Side::Out) + 10.0, "a low pass out drops below the middle");
         // None draws nothing.
-        let nothing = Picture::new(&planned(Filter::None), 100.0, None, None, 0.5, 340.0).filter;
+        let nothing = Picture::new(&planned(Filter::None), 100.0, None, None, 0.5, &UNMAPPED, 340.0).filter;
         assert_eq!(nothing, "M 0 0");
     }
 
@@ -1670,7 +1810,7 @@ mod tests {
         let shown = looped(&passes, plan.length, Side::Out, 0.0, 3.1, 3.2);
         assert!((shown.0 - 1.1).abs() < 1e-9, "{shown:?}");
         // Drawn, the boxes get narrower.
-        let rest = points(&Picture::new(&plan, 100.0, None, None, 0.5, 340.0).loop_rest);
+        let rest = points(&Picture::new(&plan, 100.0, None, None, 0.5, &UNMAPPED, 340.0).loop_rest);
         assert!(!rest.is_empty());
     }
 
@@ -1679,7 +1819,7 @@ mod tests {
     /// comes round again; none when it does not loop.
     #[test]
     fn a_loop_draws_its_box_and_the_copies_through_the_mix() {
-        let picture = |out_loop| Picture::new(&mix(8.0, Vec::new(), out_loop), 100.0, None, None, 0.5, 340.0);
+        let picture = |out_loop| Picture::new(&mix(8.0, Vec::new(), out_loop), 100.0, None, None, 0.5, &UNMAPPED, 340.0);
         let none = picture(None);
         assert_eq!((none.loop_first.as_str(), none.loop_rest.as_str()), ("M 0 0", "M 0 0"));
         // 2 seconds of a mix 8 long: the box covers a quarter of the card.

@@ -26,7 +26,8 @@ open in a web view.
 * A queue you can drag to reorder, radio, smart shuffle, and autoplay when
   the queue runs out
 * Automix, which lines up the tempo, key and bars of two songs, and a mix
-  editor for making a transition yourself and sharing it as a link
+  editor for making a transition yourself, taking a song's singing out of it if
+  you like, and sharing it as a link
 * Crossfade, volume levelling, an equaliser and a sleep timer
 * Vocals: turn a song's singing down, or off, as it plays
 * Tonearm DJ, which picks and mixes songs as it goes, and Tonearm Mixes, made

@@ -14,7 +14,7 @@
 //! the whole song, so a song that changes tempo still mixes on the beat.
 
 use crate::analysis::{Analysis, LocalGrid};
-use crate::mix::{Curve, Effect, EffectKind, Lane, Param, Side, Transition};
+use crate::mix::{Curve, Effect, EffectKind, Lane, Param, Side, Transition, Vocals};
 use crate::structure;
 use std::borrow::Cow;
 
@@ -251,6 +251,8 @@ pub struct Settings {
     /// there however Auto or the songs' analyses change; the shifts above
     /// are still kept for older versions, which play them instead.
     pub fixed: Option<Fixed>,
+    /// As shares of the mix, counted in the old song's bars.
+    pub vocals: Vocals,
 }
 
 /// A beat matched mix at exact song times, to the millisecond rather than
@@ -571,6 +573,24 @@ pub const EFFECT_CHOICES: [(Fx, &str); 12] = [
     (Fx::Echo(Fraction::One, Ending::Out), "Echo 1 out end"),
     (Fx::None, "None"),
 ];
+pub const VOCAL_CHOICES: [(Vocals, &str); 5] = [
+    (Vocals { out_until: None, in_from: None }, "Keep both"),
+    (Vocals { out_until: Some(0.0), in_from: None }, "Take out old song's"),
+    (Vocals { out_until: None, in_from: Some(1.0) }, "Take out new song's"),
+    (Vocals { out_until: Some(0.5), in_from: Some(0.5) }, "Hand over"),
+    (Vocals { out_until: Some(0.0), in_from: Some(1.0) }, "Take out both"),
+];
+
+/// The place in `VOCAL_CHOICES` of what `vocals` comes to, its points dragged
+/// or not.
+pub fn vocal_choice(vocals: Vocals) -> usize {
+    let same = |(choice, _): &(Vocals, &str)| *choice == vocals;
+    let alike = |(choice, _): &(Vocals, &str)| {
+        (choice.out_until.is_some(), choice.in_from.is_some()) == (vocals.out_until.is_some(), vocals.in_from.is_some())
+    };
+    VOCAL_CHOICES.iter().position(same).or_else(|| VOCAL_CHOICES.iter().position(alike)).unwrap_or_default()
+}
+
 pub const LOOP_CHOICES: [(Looping, &str); 7] = [
     (Looping::Beats(1), "1 beat loop"),
     (Looping::Beats(2), "2 beat loop"),
@@ -607,6 +627,7 @@ impl Settings {
             ride: false,
             assistant: false,
             fixed: None,
+            vocals: Vocals::default(),
         }
     }
 
@@ -697,6 +718,9 @@ impl Settings {
         if let Some(fixed) = self.fixed {
             out["at"] = fixed.to_json();
         }
+        if self.vocals != Vocals::default() {
+            out["vocals"] = self.vocals.to_json();
+        }
         out.to_string()
     }
 
@@ -743,6 +767,7 @@ impl Settings {
             assistant: v["assistant"].as_bool().unwrap_or(false),
             // Saved before mixes kept exact times: by its shifts.
             fixed: Fixed::from_json(&v["at"]),
+            vocals: Vocals::from_json(&v["vocals"]).map(|at| at.clamp(0.0, 1.0)),
         })
     }
 }
@@ -837,6 +862,13 @@ impl Voices {
     /// The voices of two songs, as far as their lyrics are known.
     pub fn of(out_id: &str, inn_id: &str) -> Voices {
         Voices { out: crate::vocals::sung(out_id), inn: crate::vocals::sung(inn_id) }
+    }
+
+    /// When two songs sing by their better vocals maps, as far as those are
+    /// here: which of them a mix can take the singing out of.
+    pub fn mapped(out_id: &str, inn_id: &str) -> Voices {
+        let sung = crate::karaoke::singing::sung;
+        Voices { out: sung(out_id), inn: sung(inn_id) }
     }
 
     fn known(&self) -> bool {
@@ -2407,6 +2439,7 @@ pub fn plan_with(
     // end (the old one at it, by then fading out). Not over a loop, whose
     // length is in the old song's seconds.
     let ride = matched.filter(|t| settings.ride && !cut && out_loop.is_none() && (t.speed - 1.0).abs() > MOST_STRETCH);
+    let mut vocals = settings.vocals.map(|at| at * length);
     let mut length = length;
     if let Some(t) = ride {
         let end = 1.0 / t.speed;
@@ -2422,11 +2455,11 @@ pub fn plan_with(
         // The mix's points stay on the old song's bars, so the bass swap and
         // the crossfade's middle are on its musical middle, the centre line
         // the editor draws.
-        for lane in &mut lanes {
-            for key in &mut lane.keys {
-                key.at = if smooth { ridden_eased(key.at, length, real, end) } else { ridden(key.at, length, real, end) };
-            }
+        let on_bars = |at: f64| if smooth { ridden_eased(at, length, real, end) } else { ridden(at, length, real, end) };
+        for key in lanes.iter_mut().flat_map(|lane| &mut lane.keys) {
+            key.at = on_bars(key.at);
         }
+        vocals = vocals.map(on_bars);
         lanes.push(Lane::new(Side::Out, Param::Speed, &[(0.0, 1.0, Curve::Linear), (real, end as f32, curve)]));
         lanes.push(Lane::new(Side::In, Param::Speed, &[(0.0, t.speed as f32, Curve::Linear), (real, 1.0, curve)]));
         // So far from their own tempos, both keep their pitch.
@@ -2444,7 +2477,11 @@ pub fn plan_with(
             key_lock = settings.key_lock;
         }
     }
-    Transition { out_at, in_from, length, lanes, effect, out_loop, loop_roll, key_lock }
+    // A loop repeats what it first played, so its singing goes at once.
+    if out_loop.is_some() {
+        vocals.out_until = vocals.out_until.map(|_| 0.0);
+    }
+    Transition { out_at, in_from, length, lanes, effect, out_loop, loop_roll, key_lock, vocals }
 }
 
 /// When, in a ridden mix `real` seconds long, the old song reaches `at`
@@ -3813,6 +3850,14 @@ mod tests {
         s.in_shift = 1.875;
         s.bars = 16;
         assert_eq!(Settings::from_json(&s.to_json()), Some(s));
+        assert!(!s.to_json().contains("vocals"), "nothing new for older versions to read");
+        for (at, (vocals, _)) in VOCAL_CHOICES.into_iter().enumerate() {
+            let sung = Settings { vocals, ..s };
+            assert_eq!(Settings::from_json(&sung.to_json()), Some(sung));
+            assert_eq!(vocal_choice(vocals), at);
+        }
+        let dragged = Vocals { out_until: Some(0.3), in_from: Some(0.7) };
+        assert_eq!(VOCAL_CHOICES[vocal_choice(dragged)].1, "Hand over");
         assert_eq!(Settings::from_json("{}"), None);
         // Saved by an older version, by place in the menus.
         let old = r#"{"preset":"rise","volume":1,"eq":1,"filter":1,"beatmatch":true}"#;

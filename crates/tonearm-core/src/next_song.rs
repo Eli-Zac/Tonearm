@@ -294,6 +294,11 @@ impl PlanCache {
                 return Some(k.planned.clone());
             }
         }
+        for (song, loses_singing) in [(from, planned.1.vocals.out_until), (into, planned.1.vocals.in_from)] {
+            if loses_singing.is_some() {
+                crate::karaoke::singing::find_ahead(song);
+            }
+        }
         self.kept = Some(Kept {
             from: from.to_string(),
             into: into.to_string(),

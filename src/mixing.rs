@@ -433,6 +433,13 @@ impl App {
                 self.analyse_first(id);
             }
         }
+        let songs = [a.to_string(), b.to_string()];
+        self.api.run(move || {
+            // Not a short circuit: both are wanted.
+            if songs.iter().filter(|id| tonearm_core::karaoke::singing::find(id)).count() > 0 {
+                on_ui(|app| app.show_editor());
+            }
+        });
         EDITOR_PLAYED.set(false);
         *self.editing.borrow_mut() = Some(Editing {
             from: from.clone(),
@@ -1014,6 +1021,15 @@ impl App {
         self.update_mix(|settings| tonearm_core::mix_editor::pick_choice(settings, part as usize, index));
     }
 
+    pub fn mix_vocals_picked(self: &Rc<Self>, index: usize) {
+        let mapped = self.editor_mapped();
+        self.update_mix(|settings| tonearm_core::mix_editor::pick_vocals(settings, index, &mapped));
+    }
+
+    pub fn mix_vocals_moved(self: &Rc<Self>, side: usize, at: f64) {
+        self.update_mix(|settings| Ok(tonearm_core::mix_editor::move_vocals(settings, side, at)));
+    }
+
     /// A song dragged along the picture by `seconds` of the transition:
     /// the mix moves within the song going out, or the song coming in
     /// starts from somewhere else in itself.
@@ -1072,6 +1088,13 @@ impl App {
         let editing = self.editing.borrow();
         let e = editing.as_ref()?;
         Some(tonearm_core::transition::Voices::of(e.from.video_id.as_deref()?, e.to.video_id.as_deref()?))
+    }
+
+    /// When each song being edited sings by its better vocals map.
+    fn editor_mapped(&self) -> tonearm_core::transition::Voices {
+        let editing = self.editing.borrow();
+        let id = |item: &Item| item.video_id.clone().unwrap_or_default();
+        editing.as_ref().map_or_else(Default::default, |e| tonearm_core::transition::Voices::mapped(&id(&e.from), &id(&e.to)))
     }
 
     fn editing_length(&self, out: &Option<Rc<Analysis>>) -> f64 {
@@ -1315,6 +1338,7 @@ impl App {
             self.mix_length(),
             snap_step,
             voices.as_ref(),
+            &self.editor_mapped(),
             width,
         );
         ui.set_mix_preset(data.preset_selected);
@@ -1324,6 +1348,9 @@ impl App {
         ui.set_mix_filter(data.choices[3].selected as i32);
         ui.set_mix_effect(data.choices[4].selected as i32);
         ui.set_mix_loop(data.choices[5].selected as i32);
+        let vocals = &data.choices[tonearm_core::mix_editor::CHOICE_VOCALS];
+        ui.set_mix_vocals(ModelRc::new(VecModel::from(vocals.options.iter().map(SharedString::from).collect::<Vec<_>>())));
+        ui.set_mix_vocal(vocals.selected as i32);
         ui.set_mix_beatmatch(s.beatmatch);
         ui.set_mix_key_lock(s.key_lock);
         ui.set_mix_changed(data.changed);
@@ -1363,6 +1390,10 @@ impl App {
         ui.set_mix_fx_path(picture.effect.into());
         ui.set_mix_loop_first_path(picture.loop_first.into());
         ui.set_mix_loop_rest_path(picture.loop_rest.into());
+        ui.set_mix_out_sung(picture.out_sung.into());
+        ui.set_mix_in_sung(picture.in_sung.into());
+        ui.set_mix_out_sung_until(picture.out_sung_until.unwrap_or(-1.0));
+        ui.set_mix_in_sung_from(picture.in_sung_from.unwrap_or(-1.0));
         ui.set_mix_units(width as f32);
         let marks = |list: &[(f32, i32)]| {
             let width = width as f32;

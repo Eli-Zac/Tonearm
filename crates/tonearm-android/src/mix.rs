@@ -82,6 +82,12 @@ pub struct MixSettings {
     /// passed back as it came.
     #[uniffi(default = "")]
     pub fixed: String,
+    /// Where through the mix, 0 to 1, the old song's singing stops and the
+    /// new one's starts; none where a song keeps its own.
+    #[uniffi(default = None)]
+    pub vocals_out: Option<f64>,
+    #[uniffi(default = None)]
+    pub vocals_in: Option<f64>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -113,6 +119,7 @@ pub struct MixPalette {
     pub filter: u32,
     pub effect: u32,
     pub looping: u32,
+    pub vocals: u32,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -132,6 +139,13 @@ pub struct MixPicture {
     /// the faint copies of it the rest of the mix repeats it through.
     pub loop_first: String,
     pub loop_rest: String,
+    /// A bar for each stretch each song sings, over three pictures' width,
+    /// and where the old song's singing stops and the new one's starts, 0 to
+    /// 1 across the picture.
+    pub out_sung: String,
+    pub in_sung: String,
+    pub out_sung_until: Option<f32>,
+    pub in_sung_from: Option<f32>,
     pub bars: String,
     pub beats: String,
     pub centre: String,
@@ -192,6 +206,8 @@ impl From<Settings> for MixSettings {
             timing: settings.timing,
             ride: settings.ride,
             fixed: settings.fixed.map_or_else(String::new, |f| f.to_json().to_string()),
+            vocals_out: settings.vocals.out_until,
+            vocals_in: settings.vocals.in_from,
         }
     }
 }
@@ -229,6 +245,7 @@ impl TryFrom<&MixSettings> for Settings {
             ride: settings.ride,
             assistant: false,
             fixed: serde_json::from_str(&settings.fixed).ok().and_then(|v| Fixed::from_json(&v)),
+            vocals: tonearm_core::mix::Vocals { out_until: settings.vocals_out, in_from: settings.vocals_in },
         })
     }
 }
@@ -268,6 +285,12 @@ fn voices_of(from: &pages::Item, to: &pages::Item) -> Option<transition::Voices>
     Some(transition::Voices::of(from.video_id.as_deref()?, to.video_id.as_deref()?))
 }
 
+/// When each of two songs sings by its better vocals map, as far as those
+/// are here (`mix_editor_find_vocals`).
+fn mapped(from: &pages::Item, to: &pages::Item) -> transition::Voices {
+    transition::Voices::mapped(from.video_id.as_deref().unwrap_or_default(), to.video_id.as_deref().unwrap_or_default())
+}
+
 fn editor_data(
     from: &pages::Item,
     to: &pages::Item,
@@ -280,7 +303,7 @@ fn editor_data(
     let mix_length = tonearm_core::next_song::mix_length(tonearm_core::settings::crossfade());
     let step = tonearm_core::mix_editor::drag_step(&settings, out, out_length, inn, mix_length, false);
     let voices = voices_of(from, to);
-    let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step, voices.as_ref());
+    let data = tonearm_core::mix_editor::editor_data(settings, saved, out, out_length, inn, mix_length, step, voices.as_ref(), &mapped(from, to));
     let ids = from.video_id.as_deref().zip(to.video_id.as_deref());
     let library_mix = ids.and_then(|(a, b)| tonearm_core::library::library_mix(a, b));
     let has_own = ids.is_some_and(|(a, b)| tonearm_core::library::transition(a, b).is_some());
@@ -355,6 +378,10 @@ fn editor_data(
             effect: data.picture.effect,
             loop_first: data.picture.loop_first,
             loop_rest: data.picture.loop_rest,
+            out_sung: data.picture.out_sung,
+            in_sung: data.picture.in_sung,
+            out_sung_until: data.picture.out_sung_until,
+            in_sung_from: data.picture.in_sung_from,
             bars: data.picture.bars,
             beats: data.picture.beats,
             centre: data.picture.centre,
@@ -375,6 +402,7 @@ fn editor_data(
                 filter: data.picture.palette.filter,
                 effect: data.picture.palette.effect,
                 looping: data.picture.palette.looping,
+                vocals: data.picture.palette.vocals,
             },
         },
     }
@@ -626,8 +654,35 @@ impl Tonearm {
         Ok(tonearm_core::mix_editor::pick_preset(current, index as usize, out.as_ref(), inn.as_ref())?.into())
     }
 
-    pub fn mix_editor_choice(&self, settings: MixSettings, part: u32, index: u32) -> Result<MixSettings, TonearmError> {
-        Ok(tonearm_core::mix_editor::pick_choice(Settings::try_from(&settings)?, part as usize, index as usize)?.into())
+    /// The choice at `index` of row `part` of the editor's data.
+    pub fn mix_editor_choice(
+        &self,
+        from: pages::Item,
+        to: pages::Item,
+        settings: MixSettings,
+        part: u32,
+        index: u32,
+    ) -> Result<MixSettings, TonearmError> {
+        use tonearm_core::mix_editor::{pick_choice, pick_vocals, CHOICE_VOCALS};
+        let settings = Settings::try_from(&settings)?;
+        Ok(match part as usize {
+            CHOICE_VOCALS => pick_vocals(settings, index as usize, &mapped(&from, &to))?,
+            part => pick_choice(settings, part, index as usize)?,
+        }
+        .into())
+    }
+
+    /// Gets the songs' better vocals maps, which say what the Vocals row
+    /// offers. Whether either has one. Blocks on the network.
+    pub fn mix_editor_find_vocals(&self, from: pages::Item, to: pages::Item) -> bool {
+        let found = [from, to].map(|song| song.video_id.is_some_and(|id| tonearm_core::karaoke::singing::find(&id)));
+        found.contains(&true)
+    }
+
+    /// Moves where the old song's singing stops (`side` 0) or the new one's
+    /// starts to `at`, 0 to 1 through the mix.
+    pub fn mix_editor_move_vocals(&self, settings: MixSettings, side: u32, at: f64) -> Result<MixSettings, TonearmError> {
+        Ok(tonearm_core::mix_editor::move_vocals(Settings::try_from(&settings)?, side as usize, at).into())
     }
 
     pub fn mix_editor_drag(
