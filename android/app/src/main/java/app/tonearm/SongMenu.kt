@@ -1,12 +1,8 @@
 package app.tonearm
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,7 +17,6 @@ import kotlinx.coroutines.withContext
 import uniffi.tonearm_android.Header
 import uniffi.tonearm_android.Item
 import uniffi.tonearm_android.ItemKind
-import uniffi.tonearm_android.Link
 import uniffi.tonearm_android.MenuAction
 import uniffi.tonearm_android.MenuIcon
 import uniffi.tonearm_android.MenuLine
@@ -134,16 +129,7 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
     }
     val edit = request.edit ?: found
     val ownList = edit != null || (request.edit == null && listId != null && OwnPlaylists.has(listId))
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.island)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 8.dp),
-    ) {
-        // A grab bar, as sheets have.
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
+    SheetFrame(Tonearm.island, bottom = 8.dp) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Art(item.thumb, 48.dp, if (item.round()) CircleShape else Tonearm.artShape(48.dp))
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
@@ -155,53 +141,55 @@ fun ItemMenu(request: MenuRequest, core: Core, host: MenuHost, onClose: () -> Un
             }
         }
         SheetLine()
-        if (placing) {
-            PinPlaces(item, core, host, onClose)
-        } else {
-            // A song up next in the queue: first of all, it can go.
-            request.queueIndex?.let { at ->
-                Column(Modifier.padding(top = 6.dp)) {
-                    MenuEntry(Icons.trash, "Remove from queue") {
-                        onClose()
-                        host.run { core.removeFromQueue(at.toUInt()); null }
-                    }
-                }
-            }
-            // A collaborative playlist's song: its vote, first.
-            VoteEntries(item, core, host, onClose)
-            // Add to playlist closes the menu for its own sheet.
-            Entries(item, lines, core, host, onClose, onPlace = { placing = true }) {
-                onClose()
-                SaveTo.open = item
-            }
-            // Only while this phone plays it: elsewhere, its outputs aren't heard.
-            if (request.nowPlaying && !CarLag.elsewhere) {
-                Column(Modifier.padding(bottom = 6.dp)) {
-                    MenuEntry(Icons.speakerHigh, "Sound sync") {
-                        onClose()
-                        SoundSync.open = true
-                    }
-                }
-            }
-            // The user's own playlist: everything about it (title,
-            // description, visibility, voting, Collaborate, delete) in one
-            // sheet, as the desktop's.
-            if (ownList) {
-                Column(Modifier.padding(bottom = 6.dp)) {
-                    MenuEntry(Icons.edit, "Edit playlist") {
-                        // Still loading: it opens once the page is in.
-                        val header = edit ?: return@MenuEntry
-                        onClose()
-                        host.editPlaylist(header)
-                    }
-                    // Only from the playlist's own page, whose songs it
-                    // reorders in place; Liked Music keeps the order songs
-                    // were liked in.
-                    val id = (edit?.playlistId ?: listId)?.removePrefix("VL")?.takeIf { request.onPage }
-                    if (id != null && id != "LM") {
-                        MenuEntry(Icons.edit, "Edit order") {
+        SheetScroll(Tonearm.island) {
+            if (placing) {
+                PinPlaces(item, core, host, onClose)
+            } else {
+                // A song up next in the queue: first of all, it can go.
+                request.queueIndex?.let { at ->
+                    Column(Modifier.padding(top = 6.dp)) {
+                        MenuEntry(Icons.trash, "Remove from queue") {
                             onClose()
-                            EditOrder.flow.tryEmit(id)
+                            host.run { core.removeFromQueue(at.toUInt()); null }
+                        }
+                    }
+                }
+                // A collaborative playlist's song: its vote, first.
+                VoteEntries(item, core, host, onClose)
+                // Add to playlist closes the menu for its own sheet.
+                Entries(item, lines, core, host, onClose, onPlace = { placing = true }) {
+                    onClose()
+                    SaveTo.open = item
+                }
+                // Only while this phone plays it: elsewhere, its outputs aren't heard.
+                if (request.nowPlaying && !CarLag.elsewhere) {
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        MenuEntry(Icons.speakerHigh, "Sound sync") {
+                            onClose()
+                            SoundSync.open = true
+                        }
+                    }
+                }
+                // The user's own playlist: everything about it (title,
+                // description, visibility, voting, Collaborate, delete) in one
+                // sheet, as the desktop's.
+                if (ownList) {
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        MenuEntry(Icons.edit, "Edit playlist") {
+                            // Still loading: it opens once the page is in.
+                            val header = edit ?: return@MenuEntry
+                            onClose()
+                            host.editPlaylist(header)
+                        }
+                        // Only from the playlist's own page, whose songs it
+                        // reorders in place; Liked Music keeps the order songs
+                        // were liked in.
+                        val id = (edit?.playlistId ?: listId)?.removePrefix("VL")?.takeIf { request.onPage }
+                        if (id != null && id != "LM") {
+                            MenuEntry(Icons.edit, "Edit order") {
+                                onClose()
+                                EditOrder.flow.tryEmit(id)
+                            }
                         }
                     }
                 }

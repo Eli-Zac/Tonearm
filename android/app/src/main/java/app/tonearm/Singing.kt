@@ -4,13 +4,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -128,34 +126,28 @@ fun SingingSheet(controller: MediaController) {
     // Kept for the badge to fade out by.
     var badge by remember { mutableStateOf("") }
     if (singing.badge.isNotEmpty()) badge = singing.badge
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 12.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Title("Vocals", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                AnimatedVisibility(singing.badge.isNotEmpty(), enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
-                    LiveTag(badge, Tonearm.text)
+    SheetFrame(bottom = 12.dp) {
+        SheetScroll {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Title("Vocals", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    AnimatedVisibility(singing.badge.isNotEmpty(), enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
+                        LiveTag(badge, Tonearm.text)
+                    }
                 }
+                if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, modifier = Modifier.padding(top = 2.dp))
+                SeekTrack(
+                    singing.level,
+                    Modifier.padding(top = 12.dp).semantics { contentDescription = "Vocals" },
+                    onDrag = { at -> at?.let(singing::turn) },
+                    onSeek = singing::turn,
+                )
             }
-            if (singing.trouble.isNotEmpty()) Dim(singing.trouble, 13.sp, modifier = Modifier.padding(top = 2.dp))
-            SeekTrack(
-                singing.level,
-                Modifier.padding(top = 12.dp).semantics { contentDescription = "Vocals" },
-                onDrag = { at -> at?.let(singing::turn) },
-                onSeek = singing::turn,
-            )
-        }
-        Singing.share?.let { share ->
-            MenuEntry(Icons.shareNetwork, "Share lyrics") {
-                Singing.open = false
-                share()
+            Singing.share?.let { share ->
+                MenuEntry(Icons.shareNetwork, "Share lyrics") {
+                    Singing.open = false
+                    share()
+                }
             }
         }
     }

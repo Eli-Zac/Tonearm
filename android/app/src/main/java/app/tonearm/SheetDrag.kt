@@ -13,13 +13,16 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -27,6 +30,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
@@ -84,6 +88,53 @@ fun androidx.compose.foundation.layout.BoxScope.Sheet(open: Boolean, onClose: ()
             .graphicsLayer { translationY = off.value * size.height },
     ) {
         DragToClose(open, onClose, content)
+    }
+}
+
+/** What a sheet is drawn on: its rounded top, its grab bar, and [content] from
+ *  the top down, kept clear of the status bar, the keyboard and the navigation
+ *  bar. What may be too tall for that goes in a [SheetScroll]. */
+@Composable
+fun SheetFrame(color: Color = Tonearm.raised, bottom: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .statusBarsPadding()
+            // A strip of the page left to tap, to close it.
+            .padding(top = 24.dp)
+            .fillMaxWidth()
+            .clip(Tonearm.sheetShape)
+            .background(color)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 10.dp, bottom = bottom),
+    ) {
+        GrabBar(Modifier.align(Alignment.CenterHorizontally))
+        content()
+    }
+}
+
+/** The part of a [SheetFrame] that scrolls when the sheet has no room for all
+ *  of it. `color` is the sheet's, for the fade; `inside` is for what scrolls. */
+@Composable
+fun ColumnScope.SheetScroll(color: Color = Tonearm.raised, inside: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
+    FadingScroll(Modifier.weight(1f, fill = false).fillMaxWidth(), color, inside, content)
+
+/** Scrolls its content, with a fade at the bottom while more is below. */
+@Composable
+fun FadingScroll(modifier: Modifier, color: Color = Tonearm.raised, inside: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    Box(modifier) {
+        // Content that fits doesn't stretch when pulled.
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(scroll, enabled = scroll.canScrollForward || scroll.canScrollBackward).then(inside),
+            content = content,
+        )
+        if (scroll.canScrollForward) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, color))),
+            )
+        }
     }
 }
 

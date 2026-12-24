@@ -1,11 +1,8 @@
 package app.tonearm
 
 import android.content.Context
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -13,9 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,21 +66,15 @@ private fun SoundSyncControls(output: SoundOutput, playing: Boolean, modifier: M
 fun SoundSyncSheet() {
     val name = rememberOutputDevice().soundName()
     val output = remember(name) { soundOutputs().firstOrNull { it.name == name } }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 16.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column {
-                Title("Sound sync", size = 20.sp, weight = FontWeight.Bold)
-                Dim("Move the slider until the lyrics land with what you hear.", 13.sp, lines = 2, modifier = Modifier.padding(top = 2.dp))
+    SheetFrame {
+        SheetScroll {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column {
+                    Title("Sound sync", size = 20.sp, weight = FontWeight.Bold)
+                    Dim("Move the slider until the lyrics land with what you hear.", 13.sp, lines = 2, modifier = Modifier.padding(top = 2.dp))
+                }
+                output?.let { SoundSyncControls(it, playing = true) }
             }
-            output?.let { SoundSyncControls(it, playing = true) }
         }
     }
 }

@@ -1,11 +1,7 @@
 package app.tonearm
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -85,18 +81,9 @@ fun EditPlaylistSheet(
             ),
         )
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(top = 10.dp, bottom = 12.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
+    SheetFrame(bottom = 12.dp) {
         Title("Edit playlist", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        SheetScroll(inside = Modifier.padding(horizontal = 20.dp)) {
             TextBox("Title", "Choose a title", title, required = true) { title = it }
             TextBox("Description", "Description", description, singleLine = false) { description = it }
             if (!spotify) {

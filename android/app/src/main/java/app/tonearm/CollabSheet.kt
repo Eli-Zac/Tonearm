@@ -4,10 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -17,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -93,19 +89,11 @@ fun CollabSheet(
             busy = false
         }
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Tonearm.sheetShape)
-            .background(Tonearm.raised)
-            .navigationBarsPadding()
-            .padding(top = 10.dp, bottom = 12.dp),
-    ) {
-        GrabBar(Modifier.align(Alignment.CenterHorizontally))
+    SheetFrame(bottom = 12.dp) {
         Title("Collaborate", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
         val shown = panel
         // Keeps a steady height while it loads, so nothing jumps when it fills.
-        Column(Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 560.dp).verticalScroll(rememberScrollState())) {
+        SheetScroll(inside = Modifier.heightIn(min = 260.dp)) {
             when {
                 failed != null && shown == null -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
                     Dim(failed!!, 15.sp, lines = 3, modifier = Modifier.padding(horizontal = 24.dp))
