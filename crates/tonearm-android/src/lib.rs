@@ -1821,6 +1821,7 @@ impl Tonearm {
                             queue.swap_at(index, |s| s.video_id == song.video_id, instead.clone())
                         };
                         if swapped {
+                            self.party_swapped(&song.video_id, &instead.video_id);
                             self.changed();
                         }
                         instead

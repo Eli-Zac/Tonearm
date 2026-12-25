@@ -17,7 +17,12 @@
 #[cfg(all(not(target_os = "android"), feature = "voice-model"))]
 pub(crate) mod best;
 mod map;
+mod party;
 pub mod singing;
+
+#[cfg(test)]
+pub(crate) use party::SINGING_TEST;
+pub(crate) use party::{sing, stop_singing};
 
 use crate::analysis::{hann, Fft};
 use crate::decode::Track;
@@ -56,9 +61,25 @@ const OVERLAP: f32 = 1.5;
 
 static LEVEL: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
-/// How loud the singing is, from 0 (none) to 1 (as recorded).
+/// How loud the singing is in the song playing, from 0 (none) to 1 (as
+/// recorded).
 pub fn level() -> f32 {
+    party::level_now().filter(|_| !too_slow()).unwrap_or_else(own_level)
+}
+
+/// The slider's own level: `level`, but for a song that somebody in a Party
+/// sings.
+pub(crate) fn own_level() -> f32 {
     f32::from_bits(LEVEL.load(Ordering::Relaxed))
+}
+
+/// `level` for `song`. A file that doesn't say which song it is goes by the
+/// one playing.
+pub(crate) fn level_of(song: Option<&str>) -> f32 {
+    match song {
+        Some(song) => party::level_of(song).filter(|_| !too_slow()).unwrap_or_else(own_level),
+        None => level(),
+    }
 }
 
 /// Set when this device was too slow at it, until Tonearm closes.
@@ -144,19 +165,26 @@ pub struct Vocals {
 /// turned down at all.
 pub fn vocals(song: Option<&str>) -> Option<Vocals> {
     available().then(|| Vocals {
-        level: level(),
+        level: level_of(song),
         trouble: trouble(song).into(),
         badge: badge(song).into(),
         enhanced: enhanced(song),
     })
 }
 
-/// Heard at once, on every song from now on until Tonearm closes.
+/// Heard at once, on every song from now on until Tonearm closes. While
+/// somebody in a Party sings the song playing, on that song alone.
 pub fn set_level(level: f32) {
-    if too_slow() {
-        return;
+    if !too_slow() && !party::set_now(level.clamp(0.0, 1.0)) {
+        set_own_level(level);
     }
-    LEVEL.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+/// `set_level` for the slider's own level, whoever sings the song playing.
+pub(crate) fn set_own_level(level: f32) {
+    if !too_slow() {
+        LEVEL.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// The level the singing was at when it was last turned off by `toggle`.
@@ -407,11 +435,11 @@ impl VoiceDown {
     /// Waits for the start of the mask, if the singing is down, so the song's
     /// first word isn't heard before it. Blocks, `READY` at most.
     pub fn get_ready(&mut self) {
-        if f32::from_bits(self.wanted.load(Ordering::Relaxed)) >= 1.0 {
+        if self.slider() >= 1.0 {
             return;
         }
         if let Some(open) = self.open.take() {
-            listen(&self.mask, self.song.take(), open, 0.0);
+            listen(&self.mask, self.song.clone(), open, 0.0);
         }
         let began = Instant::now();
         while !self.mask.ready() && began.elapsed() < READY {
@@ -436,7 +464,7 @@ impl VoiceDown {
     pub fn quieten_between(&mut self, from: f64, to: f64) {
         self.quiet = Some((from, to));
         if let Some(open) = self.open.take() {
-            listen(&self.mask, self.song.take(), open, from);
+            listen(&self.mask, self.song.clone(), open, from);
         }
     }
 
@@ -446,11 +474,20 @@ impl VoiceDown {
         self.quiet
     }
 
+    /// Where the slider is for this song.
+    fn slider(&self) -> f32 {
+        if std::ptr::eq(self.wanted, &LEVEL) {
+            level_of(self.song.as_deref())
+        } else {
+            f32::from_bits(self.wanted.load(Ordering::Relaxed))
+        }
+    }
+
     /// How loud the singing is to be `at` seconds into the song.
     fn wanted_at(&self, at: f64) -> f32 {
         match self.quiet {
             Some((from, to)) if (from..to).contains(&at) => 0.0,
-            _ => f32::from_bits(self.wanted.load(Ordering::Relaxed)),
+            _ => self.slider(),
         }
     }
 
@@ -481,7 +518,7 @@ impl VoiceDown {
                 break;
             }
             if let Some(open) = self.open.take() {
-                listen(&self.mask, self.song.take(), open, at);
+                listen(&self.mask, self.song.clone(), open, at);
             }
             self.off.resize(FRAME * 2, 0.0);
             if std::mem::take(&mut self.fresh) {
@@ -699,7 +736,7 @@ fn make(mask: &Weak<Mask>, song_id: Option<&str>, open: Open, from: f64) -> Resu
         let began = Instant::now();
         let piece = model.voice(&heard)?;
         if pace.too_slow(began.elapsed(), plays) {
-            set_level(1.0);
+            set_own_level(1.0);
             TOO_SLOW.store(true, Ordering::Relaxed);
             return Err(format!("too slow: {:.1} s for {:.1} s of the song", began.elapsed().as_secs_f32(), plays.as_secs_f32()));
         }

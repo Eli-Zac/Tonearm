@@ -52,6 +52,7 @@ impl Tonearm {
         if !swapped {
             return Ok(());
         }
+        self.party_swapped(&song.video_id, &other.video_id);
         *self.resume_at.lock().unwrap() = Some((other.video_id.clone(), ms));
         self.changed();
         self.play_current()

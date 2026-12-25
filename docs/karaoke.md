@@ -16,6 +16,10 @@ that, which a click starts, or "Waiting" while others were asked for before it.
 While a Tonearm Connect remote, the slider is the playing device's, and the
 level goes along when playback moves (`tonearm-connect.md`).
 
+In a Party's Karaoke mode (`party.md`) a song somebody sings has a level of its
+own, off until the slider is moved while it plays. The slider's level for every
+other song is left alone, so nothing has to be put back after.
+
 ## How
 
 - **The model.** Spleeter's two stem model, its voice half only

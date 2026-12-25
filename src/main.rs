@@ -5283,11 +5283,13 @@ impl App {
     /// Puts `song` in place of the video `video_id` at `index`, if it is
     /// still there (or a video in place of a song, in video mode).
     fn put_song_in(self: &Rc<Self>, index: usize, video_id: &str, song: Item) {
+        let new_id = song.video_id.clone().unwrap_or_default();
         let swapped = {
             let mut player = self.player.borrow_mut();
             player.queue.swap_at(index, |i| i.video_id.as_deref() == Some(video_id), song)
         };
         if swapped {
+            self.party_swapped(video_id, &new_id);
             self.rebuild_queue_model();
         }
     }
@@ -7337,6 +7339,7 @@ impl App {
             let mut player = self.player.borrow_mut();
             let swapped = player.queue.swap_at(index, |i| i.video_id == item.video_id, other);
             if swapped {
+                self.party_swapped(item.video_id.as_deref().unwrap_or_default(), &other_id);
                 player.resume_at = Some((other_id, position));
             }
             swapped

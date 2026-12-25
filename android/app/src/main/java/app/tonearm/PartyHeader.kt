@@ -232,7 +232,7 @@ fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
         PartyFaces(p, ring = Tonearm.bg)
         Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
             Title(p.name, size = 16.sp, weight = FontWeight.Bold)
-            Dim(listOf(p.modeName, partyLine(p)).filter { it.isNotEmpty() }.joinToString(" • "), 13.sp)
+            Dim(listOf(p.modeName, p.turn.ifEmpty { partyLine(p) }).filter { it.isNotEmpty() }.joinToString(" • "), 13.sp)
         }
         Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }

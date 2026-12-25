@@ -13,17 +13,19 @@ pub enum Mode {
     Turns,
     /// The most voted of the songs waiting plays next (`party_votes`).
     Voting,
+    /// Turns, sung by whoever added each song (`party_karaoke`).
+    Karaoke,
 }
 
 /// What the modes do, for the top of the picker.
-pub const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue. Voting plays the song with the most votes next, and votes from more than half the Party skip a song.";
+pub const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue. Voting plays the song with the most votes next, and votes from more than half the Party skip a song. Karaoke takes turns at singing: vocals turn down by themselves, big lyrics show on the host's screen, and the queue says who's up next.";
 
 /// Who queued a song: a guest's name, or None for the host.
 type Owner = Option<String>;
 
 impl Mode {
     /// In the order the picker lists them.
-    pub const ALL: [Mode; 3] = [Mode::Normal, Mode::Turns, Mode::Voting];
+    pub const ALL: [Mode; 4] = [Mode::Normal, Mode::Turns, Mode::Voting, Mode::Karaoke];
 
     pub fn names() -> Vec<String> {
         Self::ALL.iter().map(|m| m.name().to_string()).collect()
@@ -34,6 +36,7 @@ impl Mode {
             Mode::Normal => "Normal",
             Mode::Turns => "Take turns",
             Mode::Voting => "Voting",
+            Mode::Karaoke => "Karaoke",
         }
     }
 
@@ -42,6 +45,7 @@ impl Mode {
             Mode::Normal => "normal",
             Mode::Turns => "turns",
             Mode::Voting => "voting",
+            Mode::Karaoke => "karaoke",
         }
     }
 
@@ -64,16 +68,22 @@ impl Mode {
         Self::ALL.get(index).copied().unwrap_or_default()
     }
 
+    /// Whether nobody gets a second song before everyone waiting has had
+    /// theirs.
+    fn takes_turns(self) -> bool {
+        matches!(self, Mode::Turns | Mode::Karaoke)
+    }
+
     /// Whether guests may put a song next, play one at once or drag the
     /// queue, where the host lets them change what's playing.
     pub fn guests_reorder(self) -> bool {
-        self == Mode::Normal
+        !self.takes_turns()
     }
 
     /// Whether a song the host picks to play takes their turn in the queue
     /// instead of starting at once.
     pub fn host_waits(self) -> bool {
-        matches!(self, Mode::Turns | Mode::Voting)
+        self.takes_turns() || self.by_votes()
     }
 
     /// Whether the votes alone order the queue, so that nobody drags it or puts
@@ -86,16 +96,19 @@ impl Mode {
     /// [`Queue::add_where`]. `owner` says who queued a song.
     pub fn place<T>(self, who: Option<&str>, owner: impl Fn(&T) -> Owner) -> impl FnOnce(Option<&T>, &[T]) -> usize {
         let who = who.map(str::to_string);
-        move |playing, queued| match self {
-            Mode::Normal | Mode::Voting => queued.len(),
-            Mode::Turns => turn_place(&playing.and_then(&owner), &queued.iter().map(&owner).collect::<Vec<_>>(), &who),
+        move |playing, queued| {
+            if self.takes_turns() {
+                turn_place(&playing.and_then(&owner), &queued.iter().map(&owner).collect::<Vec<_>>(), &who)
+            } else {
+                queued.len()
+            }
         }
     }
 
     /// Puts the songs already queued in this mode's order, when the host
     /// switches to it.
     pub fn arrange<T>(self, queue: &mut Queue<T>, owner: impl Fn(&T) -> Owner) {
-        if self == Mode::Turns {
+        if self.takes_turns() {
             let playing = queue.current().and_then(&owner);
             let queued: Vec<Owner> = queue.queued_items().iter().map(&owner).collect();
             queue.order_queued(&turn_order(&playing, &queued));
@@ -160,6 +173,16 @@ mod tests {
         }
         assert_eq!(queue.items(), ["-list", "A1", "B1", "C1", "A2", "B2", "A3", "-rest"]);
         assert_eq!(queue.queued(), 6);
+    }
+
+    #[test]
+    fn karaoke_takes_turns() {
+        let mut queue = playing(&["A0"]);
+        for song in ["A1", "A2", "B1"] {
+            add(Mode::Karaoke, &mut queue, song);
+        }
+        assert_eq!(queue.items(), ["A0", "B1", "A1", "A2"]);
+        assert!(Mode::Karaoke.host_waits() && !Mode::Karaoke.guests_reorder());
     }
 
     #[test]

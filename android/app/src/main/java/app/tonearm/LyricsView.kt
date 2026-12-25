@@ -183,8 +183,13 @@ fun LyricsPane(
         val lines = lyrics?.lines.orEmpty().withIndex().filter { it.value.text.isNotBlank() }
         if (lines.isNotEmpty()) onShare(lines.map { it.value.text.trim() }, lines.indexOfLast { it.index <= line }.coerceAtLeast(0))
     }
+    val room = rememberRoomLine()
     Box(modifier) {
-        LyricsViews(state, controller, time, share, Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize()) {
+            // Its room stays while a song nobody sings plays, so the lyrics never move.
+            if (room != null) Title(room, size = 18.sp, weight = FontWeight.Bold, modifier = Modifier.height(32.dp))
+            LyricsViews(state, controller, time, share, Modifier.weight(1f).fillMaxWidth())
+        }
         val shareSung = lyrics?.let { { share(if (it.synced) lineAt(it, time.longValue) else 0) } }
         val singing = rememberSinging(controller)
         if (singing.available) {
@@ -198,6 +203,28 @@ fun LyricsPane(
             ) { Icon(Icons.shareNetwork, role = IconRole.Secondary, tone = IconTone.Idle) }
         }
     }
+}
+
+/** Whose turn it is to sing in a Party's Karaoke, or null outside it. The
+ *  screen stays on meanwhile, to sing from. */
+@Composable
+private fun rememberRoomLine(): String? {
+    val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
+    val view = androidx.compose.ui.platform.LocalView.current
+    var line by remember { mutableStateOf(core.partyRoomLine()) }
+    LaunchedEffect(core) {
+        while (true) {
+            delay(400)
+            line = core.partyRoomLine()
+        }
+    }
+    if (line != null) {
+        DisposableEffect(view) {
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = false }
+        }
+    }
+    return line
 }
 
 @Composable

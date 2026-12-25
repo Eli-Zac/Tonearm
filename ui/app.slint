@@ -13941,6 +13941,10 @@ export component AppWindow inherits Window {
     in-out property <int> party-mode;
     in property <[string]> party-modes;
     in property <string> party-mode-about;
+    // Karaoke's: whose turn it is, over the queue to this device's user and
+    // over the big lyrics to the room.
+    in property <string> party-turn;
+    in property <string> party-room-line;
     // A guest where the host or the mode only lets others add songs: the
     // queue is to look at.
     in property <bool> party-locked;
@@ -14473,6 +14477,14 @@ export component AppWindow inherits Window {
     // once a Party starts here).
     public function open-panel(which: int) {
         if root.panel != which { root.show-panel(which); }
+    }
+
+    // For Rust: the expanded Now playing, over whatever panel is open.
+    public function open-big-lyrics() {
+        if !root.beside-expanded(root.panel) {
+            root.show-panel(3);
+        }
+        root.np-expanded = true;
     }
 
     function show-panel(which: int) {
@@ -19007,7 +19019,8 @@ export component AppWindow inherits Window {
                     width: parent.width - self.x - 40px;
                     text: root.party-note != "" ? root.party-note
                         : (root.party-mode > 0 ? root.party-modes[root.party-mode] + " • " : "")
-                            + (!root.party-host && root.party-playing != "" ? root.party-playing
+                            + (root.party-turn != "" ? root.party-turn
+                                : !root.party-host && root.party-playing != "" ? root.party-playing
                                 : root.party-members.length <= 1 ? "Just you so far" : root.party-members.length + " people");
                     color: Theme.dim;
                     font-size: 13px;
@@ -21338,6 +21351,23 @@ export component AppWindow inherits Window {
             follow-pointer: true;
             clicked => { root.np-expanded = !root.np-expanded; }
         }
+    }
+
+    // Whose turn it is to sing, in the room over the big lyrics, level with
+    // the view's buttons and in line with the words.
+    if root.expand-t > 0 && root.party-room-line != "": Text {
+        x: lyrics-view.x + 20px;
+        y: top-bar + 12px;
+        width: lyrics-view.width - 20px - 88px;
+        height: 36px;
+        visible: !root.video-full;
+        opacity: root.expand-t;
+        text: root.party-room-line;
+        color: Theme.text;
+        font-size: 20px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
     }
 
     // Lyrics sit at window level so the scroll animation can reach them.

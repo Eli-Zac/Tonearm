@@ -25,6 +25,7 @@ use tonearm_core::connect_link::PartySetting;
 use tonearm_core::innertube::model::Item;
 use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_mode::{self, Mode};
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
@@ -82,7 +83,9 @@ pub(crate) struct Here {
     /// The votes while the mode is Voting: kept here by the device playing
     /// the Party, from its state on every other.
     votes: Votes,
-    /// A guest's: the host's last state and the clock run from it.
+    karaoke: Karaoke,
+    /// A guest's: the host's last state and the clock run from it. A host's
+    /// while another of the account's devices plays the Party.
     state: Value,
     clock: Option<Clock>,
     /// A guest's own queue while the host's shows. None until the host's
@@ -344,6 +347,7 @@ impl App {
             shared_pause: true,
             mode: Mode::default(),
             votes: Votes::default(),
+            karaoke: Karaoke::default(),
             state: Value::Null,
             clock: None,
             own: None,
@@ -412,6 +416,8 @@ impl App {
         let own = here.and_then(|h| h.own);
         self.ui.set_party_listening(false);
         self.ui.set_party_line("".into());
+        self.ui.set_party_turn("".into());
+        self.ui.set_party_room_line("".into());
         self.ui.set_party_locked(false);
         if let Some(own) = own {
             self.party_own_back(own);
@@ -509,6 +515,7 @@ impl App {
             match setting {
                 PartySetting::SharedPause(on) => here.shared_pause = on,
                 PartySetting::Mode(mode) => {
+                    here.karaoke.picked(here.mode, mode);
                     here.mode = mode;
                     here.votes = Votes::default();
                     mode.arrange(&mut self.player.borrow_mut().queue, |item| here.owner(item));
@@ -634,6 +641,41 @@ impl App {
     /// Whether this computer plays a Party it hosts whose votes order the queue.
     pub(crate) fn party_by_votes(&self) -> bool {
         self.party.borrow().as_ref().is_some_and(|h| h.ticket.host && h.mode.by_votes()) && self.connect_holds_party()
+    }
+
+    /// A video in the queue plays as its song, or the other way: it still
+    /// belongs to whoever added it.
+    pub(crate) fn party_swapped(&self, old: &str, new: &str) {
+        let mut party = self.party.borrow_mut();
+        let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
+        if let Some(name) = here.adders.get(old).cloned() {
+            here.adders.insert(new.to_string(), name);
+        }
+    }
+
+    /// Goes by the state just made here, or a guest's from the host, for
+    /// Karaoke: vocals, whose turn it is and the big lyrics.
+    fn party_sing(self: &Rc<Self>, made_here: Option<&Value>) {
+        // A mix's preview is to be heard as it is.
+        let previewing = self.held.borrow().is_some();
+        let beat = {
+            let mut party = self.party.borrow_mut();
+            let Some(Here { karaoke, state, members, ticket, local, .. }) = party.as_mut() else { return };
+            let plays = made_here.is_some() && !previewing || *local;
+            let beat = karaoke.beat(made_here.unwrap_or(state), members, &ticket.member_id, plays);
+            if beat.changed {
+                self.ui.set_party_turn(karaoke.line().into());
+                self.ui.set_party_room_line(karaoke.room_line().into());
+            }
+            beat
+        };
+        if let Some(say) = beat.say {
+            self.toast(say);
+        }
+        if beat.open_lyrics && !self.ui.get_video_full() {
+            self.ui.invoke_open_big_lyrics();
+            self.load_lyrics();
+        }
     }
 
     /// The host's picks for the TV, while this computer hosts. None for a
@@ -912,12 +954,15 @@ impl App {
         if host && self.connect_holds_party() {
             self.party_count_votes();
             let state = self.party_state();
+            self.party_sing(Some(&state));
             let mut party = self.party.borrow_mut();
             if let Some(here) = party.as_mut() {
                 if here.pacer.due(&state) {
                     here.live.send_state(state);
                 }
             }
+        } else {
+            self.party_sing(None);
         }
     }
 
@@ -965,6 +1010,7 @@ impl App {
                 let adders = party::state_songs(&state).into_iter().filter_map(|(item, by)| Some((item.video_id?, by?)));
                 if let Some(here) = self.party.borrow_mut().as_mut() {
                     here.adders.extend(adders);
+                    here.state = state;
                 }
                 self.sync_up_next();
             }

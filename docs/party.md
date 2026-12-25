@@ -45,7 +45,20 @@ commit messages. It is separate from joining a Spotify Jam
   travels in the host's `state` as `mode` (missing or unknown = normal), so
   the room needs no change, and the browser page says it over Up next. The host's settings changed on
   another of the account's devices go to the one playing the Party
-  (`PartySetting`). Planned next: Karaoke, Party DJ.
+  (`PartySetting`). Planned next: Party DJ.
+- **Karaoke** (a Party mode, core `party_karaoke.rs`): *Take turns*, where
+  whoever added a song sings it, the host included. Each device works it out
+  from the host's `state` alone. The singing of every song somebody chose is
+  off where the Party's music plays (the host, and guests listening along),
+  made ready as the song is opened ahead of its turn; the radio's, autoplay's
+  and Tonearm DJ's songs, and a mix's preview, keep theirs. A song whose
+  singing can't be turned down plays as it is. The Vocals slider moves the
+  song playing alone and its own level is never touched (`karaoke.md`). The
+  Party's line over the queue and the line over the big lyrics say whose turn
+  it is and who is next, and a guest is told once when they are next and when
+  it is their turn, in a browser too. The big lyrics open by themselves once,
+  on the device playing the Party, as the mode is picked or with the first song
+  after.
 - **Members:** a list of everyone in the Party, host first. The host can
   remove a member.
 - **Leave and end:** a guest can leave. The host can end the Party, which

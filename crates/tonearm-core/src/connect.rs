@@ -240,7 +240,7 @@ fn event(v: &Value) -> Option<Event> {
             playing: v["playing"].as_bool().unwrap_or(false),
             position_ms: v["position_ms"].as_u64().unwrap_or(0),
             at_srv: v["at_srv"].as_u64(),
-            vocals: v["session"]["vocals"].as_f64().or_else(|| v["state"]["vocals"]["level"].as_f64()).map(|level| level as f32),
+            vocals: v["session"]["vocals"].as_f64().map(|level| level as f32).or_else(|| crate::connect_link::own_vocals(&v["state"])),
         }),
         "take_over_cancelled" => Event::TakeOverCancelled,
         "released" => Event::Released { to: text(v, "to") },
@@ -408,7 +408,7 @@ impl Connect {
         // Beside what the session saves: the level is only kept until
         // Tonearm closes, but goes with a move.
         if session.is_object() {
-            session["vocals"] = json!(crate::karaoke::level());
+            session["vocals"] = json!(crate::karaoke::own_level());
         }
         let mut message =
             json!({ "type": "hand_off", "session": session, "playing": playing, "position_ms": position_ms });
@@ -569,6 +569,11 @@ mod tests {
         assert_eq!(hand.session.repeat, crate::session::Repeat::All);
         assert_eq!(hand.vocals, Some(0.5));
         assert_eq!(hand.start_ms(Some(500_000)), 42_000);
+        // The song somebody in a Party sang is not how the rest are to sound.
+        let mut sung = message.clone();
+        sung["state"]["vocals"] = json!({"level": 0.0, "own": 1.0});
+        let Some(Event::TakeOver(hand)) = event(&sung) else { panic!() };
+        assert_eq!(hand.vocals, Some(1.0));
         // A state with no song is nothing to take over.
         assert!(event(&json!({"type": "take_over", "session": null, "state": {"playing": false}})).is_none());
     }

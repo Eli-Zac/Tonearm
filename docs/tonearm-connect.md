@@ -125,6 +125,8 @@ its volume keys, its volume slider and a watch's to the computer.
 down. A remote's slider shows that and sets it with `volume {vocals}`, at most
 every 300 ms through a drag. The level goes with a move too, as `vocals` in the
 `hand_off`'s session, so the new device plays on with the vocals as they were.
+In a Party's Karaoke, `level` is the song's own and `own` the slider's for every
+other song, which is the one that moves.
 
 `stream` is where the song plays from, for Developer options' part of the line
 under the seek bar: `source`, with `failed` and `trouble` or `switched` for the

@@ -340,8 +340,16 @@ pub fn state(
         "stream": crate::play_status::shared(song.video_id.as_deref()),
         "vocals": karaoke::vocals(song.video_id.as_deref()).map(|v| json!({
             "level": v.level, "trouble": v.trouble, "badge": v.badge, "enhanced": v.enhanced,
+            "own": Some(karaoke::own_level()).filter(|own| *own != v.level),
         })),
     })
+}
+
+/// The slider's own level on the device whose `state` this is, which it says
+/// apart while somebody in a Party sings the song playing.
+pub(crate) fn own_vocals(state: &Value) -> Option<f32> {
+    let vocals = &state["vocals"];
+    vocals["own"].as_f64().or_else(|| vocals["level"].as_f64()).map(|level| level as f32)
 }
 
 /// The most of a device's `heard_ms` that is believed.
@@ -970,7 +978,7 @@ impl Link {
                 Event::GiveUp { to_name, .. } => todo.push(Todo::GiveUp { to_name }),
                 Event::TakeOver(hand) => {
                     if let Some(level) = hand.vocals {
-                        karaoke::set_level(level);
+                        karaoke::set_own_level(level);
                     }
                     todo.push(Todo::TakeOver(hand));
                 }
@@ -1122,10 +1130,10 @@ impl Link {
                     }
                     self.volume_set.show_in(&mut remote.state);
                     self.vocals_set.show_in(&mut remote.state);
-                    // However playback comes here next, it sounds as the
-                    // slider shows.
-                    if let Some(vocals) = remote.vocals() {
-                        karaoke::set_level(vocals.level);
+                    // However playback comes here next, it sounds as it does
+                    // there.
+                    if let Some(level) = own_vocals(&remote.state) {
+                        karaoke::set_own_level(level);
                     }
                     self.remote = Some(remote);
                 }

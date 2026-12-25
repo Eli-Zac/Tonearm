@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use tonearm_core::audio::{self, Input};
 use tonearm_core::connect_link::PartySetting;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_mode::{self, Mode};
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
@@ -69,6 +70,9 @@ pub struct PartyView {
     pub mode: u32,
     /// Its name, for the bar over the queue. Empty for the normal one.
     pub mode_name: String,
+    /// Karaoke's: whose turn it is, to this phone's own user. Empty when
+    /// there is nothing to say.
+    pub turn: String,
     /// "Pause for everyone": a guest's pause pauses the whole Party. Off,
     /// a guest's pause is only their own.
     pub shared_pause: bool,
@@ -91,6 +95,7 @@ struct Here {
     /// The votes while the mode is Voting: kept here by the phone playing the
     /// Party, from its state on every other device.
     votes: Votes,
+    karaoke: Karaoke,
     playing: String,
     note: String,
     /// A guest's view of the host: the last state, the clock run from it,
@@ -235,6 +240,8 @@ static LOCAL_GENERATION: AtomicU64 = AtomicU64::new(1 << 62);
 static OWN_MS: AtomicU64 = AtomicU64::new(0);
 /// The host's state should go again whatever it is: just connected again.
 static RESEND: AtomicBool = AtomicBool::new(false);
+/// Karaoke wants the lyrics open over whatever shows, once.
+static OPEN_LYRICS: AtomicBool = AtomicBool::new(false);
 /// Bumped on every change the queue's header shows.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 /// What to tell the user once: "Sam added Guide Light", "The host ended the Party".
@@ -417,6 +424,7 @@ impl Tonearm {
             can_drag: (here.ticket.host || here.may_reorder()) && !here.mode.by_votes(),
             mode: here.mode.index() as u32,
             mode_name: if here.mode == Mode::Normal { String::new() } else { here.mode.name().into() },
+            turn: here.karaoke.line(),
             shared_pause: here.shared_pause,
             playing: here.playing.clone(),
             note: here.note.clone(),
@@ -426,6 +434,17 @@ impl Tonearm {
     /// Changes when anything `party()` shows changes.
     pub fn party_version(&self) -> u64 {
         VERSION.load(Ordering::SeqCst)
+    }
+
+    /// Whose turn it is to sing, over the lyrics to everyone in the room:
+    /// empty for a song nobody sings, None when the Party isn't Karaoke.
+    pub fn party_room_line(&self) -> Option<String> {
+        PARTY.lock().unwrap().as_ref().filter(|h| h.mode == Mode::Karaoke).map(|h| h.karaoke.room_line())
+    }
+
+    /// Whether Karaoke wants the lyrics opened now. True once.
+    pub fn party_opens_lyrics(&self) -> bool {
+        OPEN_LYRICS.swap(false, Ordering::SeqCst)
     }
 
     /// What to tell the user, once each.
@@ -648,6 +667,7 @@ impl Tonearm {
             match setting {
                 PartySetting::SharedPause(on) => here.shared_pause = on,
                 PartySetting::Mode(mode) => {
+                    here.karaoke.picked(here.mode, mode);
                     here.mode = mode;
                     here.votes = Votes::default();
                 }
@@ -716,6 +736,38 @@ impl Tonearm {
             }
         }
         added
+    }
+
+    /// A video in the queue plays as its song, or the other way: it still
+    /// belongs to whoever added it.
+    pub(crate) fn party_swapped(&self, old: &str, new: &str) {
+        if let Some(map) = ADDERS.lock().unwrap().as_mut() {
+            if let Some(name) = map.get(old).cloned() {
+                map.insert(new.to_string(), name);
+            }
+        }
+    }
+
+    /// Goes by the state just made here, or else the one another device sent,
+    /// for Karaoke: vocals, whose turn it is and the big lyrics.
+    fn party_sing(&self, made_here: Option<&Value>) {
+        // A mix's preview is to be heard as it is.
+        let previewing = self.held.lock().unwrap().is_some();
+        let beat = {
+            let mut party = PARTY.lock().unwrap();
+            let Some(Here { karaoke, state, members, ticket, local, .. }) = party.as_mut() else { return };
+            let plays = made_here.is_some() && !previewing || *local;
+            karaoke.beat(made_here.unwrap_or(state), members, &ticket.member_id, plays)
+        };
+        if beat.changed {
+            bump();
+        }
+        if let Some(say) = beat.say {
+            note(say);
+        }
+        if beat.open_lyrics {
+            OPEN_LYRICS.store(true, Ordering::SeqCst);
+        }
     }
 
     /// A guest who listens on this phone: the host's song in this phone's
@@ -1116,6 +1168,7 @@ impl Tonearm {
             shared_pause: true,
             mode: Mode::default(),
             votes: Votes::default(),
+            karaoke: Karaoke::default(),
             playing: String::new(),
             note: String::new(),
             state: Value::Null,
@@ -1170,9 +1223,12 @@ impl Tonearm {
                     pacer.reset();
                 }
                 let state = self.party_state();
+                self.party_sing(Some(&state));
                 if pacer.due(&state) {
                     live.send_state(state);
                 }
+            } else {
+                self.party_sing(None);
             }
         }
     }

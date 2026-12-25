@@ -73,6 +73,7 @@
     .now .art { width: 72px; height: 72px; border-radius: 8px; }
     .now .what { min-width: 0; flex: 1; }
     .now .label { color: var(--dim); font-size: 13px; }
+    .now .label.mine { color: var(--accent); font-weight: 600; }
     .now .title { font-weight: 800; font-size: 18px; line-height: 1.3; }
     .now .by { color: var(--dim); font-size: 14px; }
     .bar { height: 4px; border-radius: 2px; background: #ffffff1f; margin-top: 14px; overflow: hidden; }
@@ -198,7 +199,7 @@
       <h2 id="results-title">Results</h2>
       <ul class="list" id="results"></ul>
     </div>
-    <h2>Up next</h2>
+    <h2 id="next-title">Up next</h2>
     <p class="mode" id="mode" hidden></p>
     <ul class="list" id="next"></ul>
   </div>
@@ -433,7 +434,16 @@
       $("name").textContent = "Thanks for listening";
     }
 
+    // The name this guest's songs go under, as the host's app numbers two
+    // guests of one name (`adder_name` in the core's party.rs).
+    let myName = "";
+    let myTurn = "";
+
     function showMembers(members) {
+      const at = members.findIndex((m) => m.id === seat.member);
+      const same = members.slice(0, Math.max(at, 0)).filter((m) => m.name === seat.name).length;
+      myName = same ? `${seat.name} ${same + 1}` : seat.name;
+      showTurn();
       const host = members.find((m) => m.host);
       const here = members.filter((m) => m.online).length;
       $("g-sub").textContent = `${host ? `Hosted by ${host.name} · ` : ""}${here} here · you're ${seat.name}`;
@@ -449,9 +459,27 @@
     const MODES = {
       turns: "Taking turns. Everyone's next song gets a fair spot.",
       voting: "The song with the most votes plays next.",
+      karaoke: "Karaoke. Add a song to sing it. Everyone gets a turn.",
     };
 
     let heard = ""; // the state as the host sent it
+
+    // Karaoke's turns, over the song playing and the ones to come: whoever
+    // added a song sings it. This guest's own is also said once.
+    function showTurn() {
+      const song = state && state.song;
+      const karaoke = Boolean(song) && state.mode === "karaoke";
+      const next = karaoke && state.next && state.next[0];
+      const [now, coming] = [karaoke && song.added_by, next && next.added_by];
+      const [mineNow, mineNext] = [now && now === myName, coming && coming === myName];
+      const playing = !song || state.playing ? "Playing now" : "Paused";
+      $("now-label").textContent = mineNow ? "Your turn to sing" : now ? `${now}'s turn` : playing;
+      $("now-label").classList.toggle("mine", Boolean(mineNow));
+      $("next-title").textContent = mineNext ? "You're up next" : coming ? `Up next: ${coming}` : "Up next";
+      const turn = mineNow ? `now ${song.video_id}` : mineNext ? `next ${next.video_id}` : "";
+      if (turn && turn !== myTurn) toast(mineNow ? "Your turn to sing" : "You're up next");
+      myTurn = turn;
+    }
 
     function setState(s, at) {
       state = s || null;
@@ -507,7 +535,7 @@
       $("mode").hidden = !mode;
       showSkip();
       const song = state && state.song;
-      $("now-label").textContent = !song ? "Playing now" : state.playing ? "Playing now" : "Paused";
+      showTurn();
       $("now-title").textContent = song ? song.title : "Nothing yet";
       $("now-by").textContent = song ? by(song) + (song.added_by ? ` · added by ${song.added_by}` : "") : "";
       if (song && song.art) {

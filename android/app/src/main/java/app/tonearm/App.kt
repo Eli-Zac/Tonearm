@@ -279,6 +279,13 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 runCatching { core.takeCastNote() }.getOrNull()?.let { toast = it }
                 // "Sam added Guide Light", "The host ended the Party".
                 runCatching { core.partyNotes() }.getOrNull()?.lastOrNull()?.let { toast = it }
+                // Karaoke's big lyrics, from under the sheet it was picked in.
+                if (runCatching { core.partyOpensLyrics() }.getOrDefault(false)) {
+                    partyUi.sheet = false
+                    queueOpen = false
+                    panel = Panel.Lyrics
+                    nowPlayingOpen = true
+                }
                 Stealth.refresh(core)
                 runCatching { core.takeStealthNote() }.getOrNull()?.let { toast = it }
                 rateMix = runCatching { core.mixAsking() }.getOrNull()

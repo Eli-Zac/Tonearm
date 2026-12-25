@@ -455,6 +455,7 @@ impl Tonearm {
                     if let Some(next) = worker.fade.lock().unwrap().as_mut().filter(|n| n.token == token) {
                         next.video_id = instead.video_id.clone();
                     }
+                    worker.party_swapped(&video_id, &instead.video_id);
                     worker.changed();
                     video_id = instead.video_id;
                     if let Some(path) = offline::local_file(&video_id) {

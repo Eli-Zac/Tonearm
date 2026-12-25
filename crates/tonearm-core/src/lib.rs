@@ -67,6 +67,7 @@ pub mod sound_sync;
 pub mod onboarding;
 pub mod live;
 pub mod party;
+pub mod party_karaoke;
 pub mod party_mode;
 pub mod party_sync;
 pub mod party_votes;
