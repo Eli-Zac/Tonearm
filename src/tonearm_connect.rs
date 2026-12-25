@@ -404,6 +404,7 @@ impl App {
             Command::Party(setting) => self.party_setting(setting),
             Command::PartyVote(vote) => self.party_own_vote(&vote),
             Command::PartyTakeOut(who) => self.party_take_out_all(&who),
+            Command::PartyAdd { from, from_name, args } => self.party_command(&from, &from_name, "add", &args),
             // The device that asked says so: nothing pops up here.
             Command::Add { item, next: true } if !self.party_by_votes() => {
                 self.put_next(item);

@@ -29,7 +29,7 @@ use crate::party_votes::Vote;
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Something for the app to do, from the hub.
 #[derive(Debug)]
@@ -132,6 +132,57 @@ fn holder(device: &str, you: &str, devices: &[Device], gone: std::time::Duration
     devices.iter().filter(|d| d.can_play).map(|d| d.id.as_str()).min() == Some(you)
 }
 
+/// How long a guest's add is kept in case the device that plays the Party
+/// missed it: the minute or so before the hub notices it gone, and
+/// [`SEAT_WAIT`] until another takes over.
+const KEEP_ADDS: std::time::Duration = std::time::Duration::from_secs(150);
+/// The most of them kept, well under the hub's 50 messages in 10 s.
+const MOST_ADDS: usize = 30;
+
+/// What guests added to a hosted Party, as a device that doesn't play it
+/// heard them. Once the one that does has been gone, they go to it when it is
+/// back, or to whichever took over.
+#[derive(Default)]
+struct KeptAdds {
+    /// Each with when it was heard, as [`Command::PartyAdd`] travels.
+    adds: VecDeque<(std::time::Instant, Value)>,
+    /// The device playing the Party has been gone, so may have missed them.
+    missed: bool,
+}
+
+impl KeptAdds {
+    fn keep(&mut self, add: Value) {
+        if self.adds.len() == MOST_ADDS {
+            self.adds.pop_front();
+        }
+        self.adds.push_back((std::time::Instant::now(), add));
+    }
+
+    /// Lets go of the old ones, and of those whose songs the device playing
+    /// the Party has, by its `state`.
+    fn settle(&mut self, state: Option<&Value>) {
+        self.adds.retain(|(at, _)| at.elapsed() < KEEP_ADDS);
+        if self.adds.is_empty() {
+            return;
+        }
+        let there: HashSet<String> = state.map(party::state_songs).unwrap_or_default().into_iter().filter_map(|(item, _)| item.video_id).collect();
+        let has = |item: &Item| item.video_id.as_ref().is_some_and(|id| there.contains(id));
+        self.adds.retain(|(_, add)| !crate::party_list::added(&add["args"]).iter().all(has));
+    }
+
+    /// The adds to hand over now, with the device that plays the Party `gone`,
+    /// and this one playing it instead (`here`) or not. One it has already is
+    /// passed over as any add is.
+    fn due(&mut self, gone: bool, here: bool) -> Vec<Value> {
+        self.missed |= gone;
+        if !self.missed || (gone && !here) {
+            return Vec::new();
+        }
+        self.missed = false;
+        self.adds.drain(..).map(|(_, add)| add).collect()
+    }
+}
+
 /// Whether two seats are the same place in the same Party.
 fn same_party(a: Option<&Seat>, b: Option<&Seat>) -> bool {
     match (a, b) {
@@ -191,6 +242,9 @@ pub enum Command {
     /// The songs this person queued go too, the host said on such a device as
     /// they removed them from the Party.
     PartyTakeOut(crate::party::Adder),
+    /// A guest's `add`, with who sent it, that the device playing the Party
+    /// may have missed (see [`Link::keep_party_add`]).
+    PartyAdd { from: String, from_name: String, args: Value },
 }
 
 /// A setting of the Party this account hosts, kept by the device playing it.
@@ -231,12 +285,23 @@ impl Command {
         if let Some(who) = crate::party::Adder::of(&args["party_take_out"]).filter(|_| name == "volume") {
             return Some(Command::PartyTakeOut(who));
         }
+        if let Some(add) = Command::party_add(&args["party_add"]).filter(|_| name == "volume") {
+            return Some(add);
+        }
         if name == "play_item" {
             if let Some(list) = list_from(args) {
                 return Some(list);
             }
         }
         Command::parse(name, args)
+    }
+
+    fn party_add(add: &Value) -> Option<Command> {
+        Some(Command::PartyAdd {
+            from: add["from"].as_str()?.to_string(),
+            from_name: add["from_name"].as_str()?.to_string(),
+            args: add["args"].clone(),
+        })
     }
 
     pub fn parse(name: &str, args: &Value) -> Option<Command> {
@@ -643,6 +708,7 @@ pub struct Link {
     party: Option<Seat>,
     /// The seat's device while it is offline, and since when.
     seat_gone: Option<(String, std::time::Instant)>,
+    kept_adds: KeptAdds,
     /// This device changed the Party while the hub couldn't hear it: it is
     /// sent once welcomed, in place of what the hub kept.
     party_unsent: bool,
@@ -756,6 +822,7 @@ impl Link {
             giving_up: None,
             party: None,
             seat_gone: None,
+            kept_adds: KeptAdds::default(),
             party_unsent: false,
             stealth: false,
             stealth_unsent: false,
@@ -794,6 +861,7 @@ impl Link {
             return;
         }
         self.party = seat;
+        self.kept_adds = KeptAdds::default();
         if self.live_now {
             self.send_party();
         } else {
@@ -921,6 +989,28 @@ impl Link {
         }
         todo.push(Todo::Party(seat.as_ref().map(|s| s.ticket.clone())));
         self.party = seat;
+        self.kept_adds = KeptAdds::default();
+    }
+
+    /// A guest's `add` in the hosted Party, heard while another device plays
+    /// it: kept a while in case that one is offline and misses it.
+    pub fn keep_party_add(&mut self, from: &str, from_name: &str, args: &Value) {
+        self.kept_adds.keep(json!({ "from": from, "from_name": from_name, "args": args }));
+    }
+
+    /// Hands over the adds kept, once the device they were for is back or
+    /// another plays the Party: this one, as commands of its own.
+    fn give_kept_adds(&mut self, todo: &mut Vec<Todo>) {
+        let Some(device) = self.party.as_ref().filter(|s| s.ticket.host && self.live_now).map(|s| s.device.clone()) else { return };
+        self.kept_adds.settle(self.states.get(&device));
+        let here = self.holds_party();
+        for add in self.kept_adds.due(self.seat_gone.is_some(), here) {
+            if here {
+                todo.extend(Command::party_add(&add).map(Todo::Command));
+            } else {
+                self.live.command(&device, "volume", json!({ "party_add": add }));
+            }
+        }
     }
 
     /// Keeps `seat_gone` true to who is online.
@@ -1051,6 +1141,7 @@ impl Link {
             }
         }
         self.watch_seat();
+        self.give_kept_adds(&mut todo);
         todo
     }
 
@@ -1755,6 +1846,45 @@ mod tests {
         // No device known to have played it: none to wait for.
         assert!(holder("", "b", &online, moment));
         assert!(!holder("", "c", &online, moment));
+    }
+
+    #[test]
+    fn adds_the_playing_device_missed_are_handed_over_once() {
+        let add = |id: &str| json!({ "from": "m1", "from_name": "Sam", "args": { "item": { "video_id": id }, "next": false } });
+        let mut kept = KeptAdds::default();
+        // Online all along, the device carried them out itself.
+        kept.keep(add("a"));
+        assert!(kept.due(false, false).is_empty());
+        // Gone: kept until it is back, less what its last state had.
+        kept.keep(add("b"));
+        kept.settle(Some(&json!({ "song": { "video_id": "x" }, "next": [{ "video_id": "a" }] })));
+        assert!(kept.due(true, false).is_empty());
+        kept.keep(add("c"));
+        assert_eq!(kept.due(false, false), [add("b"), add("c")]);
+        assert!(kept.due(false, false).is_empty());
+        // This device took over while the other was still away.
+        kept.keep(add("d"));
+        assert_eq!(kept.due(true, true), [add("d")]);
+        // Kept no longer than they can matter, and no more than fit.
+        kept.keep(add("e"));
+        if let Some(long_ago) = std::time::Instant::now().checked_sub(KEEP_ADDS) {
+            kept.adds[0].0 = long_ago;
+            kept.settle(None);
+            assert!(kept.adds.is_empty());
+        }
+        for n in 0..MOST_ADDS + 5 {
+            kept.keep(add(&n.to_string()));
+        }
+        assert_eq!((kept.adds.len(), &kept.adds[0].1), (MOST_ADDS, &add("5")));
+    }
+
+    #[test]
+    fn only_a_device_may_hand_over_an_add() {
+        let args = json!({ "party_add": { "from": "m1", "from_name": "Sam", "args": { "item": { "video_id": "a" } } } });
+        let Some(Command::PartyAdd { from, from_name, args: add }) = Command::from_device("volume", &args) else { panic!() };
+        assert_eq!((from.as_str(), from_name.as_str(), add["item"]["video_id"].as_str()), ("m1", "Sam", Some("a")));
+        assert!(Command::parse("volume", &args).is_none());
+        assert!(Command::from_device("volume", &json!({ "party_add": {} })).is_none());
     }
 
     #[test]

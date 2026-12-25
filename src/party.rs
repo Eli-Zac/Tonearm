@@ -2085,8 +2085,12 @@ impl App {
 
     /// Carries out a guest's request, as host. Only on the account's device
     /// that plays the Party: the others hear the request too.
-    fn party_command(self: &Rc<Self>, from: &str, from_name: &str, command: &str, args: &Value) {
+    pub(crate) fn party_command(self: &Rc<Self>, from: &str, from_name: &str, command: &str, args: &Value) {
         if !self.connect_holds_party() {
+            // The one that plays it may be offline for a moment.
+            if let Some(linked) = self.connect.borrow_mut().as_mut().filter(|_| command == "add") {
+                linked.link.keep_party_add(from, from_name, args);
+            }
             return;
         }
         let Some((who, reorder, next, now)) = self.party.borrow().as_ref().map(|h| {

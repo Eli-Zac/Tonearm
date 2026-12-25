@@ -1627,6 +1627,8 @@ impl Tonearm {
                     // that plays the Party carries it out.
                     if ticket.host && crate::connect::holds_party() {
                         self.party_command(live, &from, &from_name, &command, &args);
+                    } else if ticket.host && command == "add" {
+                        crate::connect::keep_party_add(&from, &from_name, &args);
                     }
                     bump();
                     return true;
@@ -1713,6 +1715,15 @@ impl Tonearm {
             here.votes.put_in(&mut state);
         }
         state
+    }
+
+    /// A guest's add that another of the account's devices heard while this
+    /// phone was offline, or this one kept before it played the Party.
+    pub(crate) fn party_missed_add(&self, from: &str, from_name: &str, args: &Value) {
+        let live = PARTY.lock().unwrap().as_ref().filter(|h| h.ticket.host).map(|h| h.live.clone());
+        if let Some(live) = live.filter(|_| crate::connect::holds_party()) {
+            self.party_command(&live, from, from_name, "add", args);
+        }
     }
 
     /// Carries out a guest's request, as host.

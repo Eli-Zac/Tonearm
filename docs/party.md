@@ -446,7 +446,9 @@ all of them are in it, and it carries on when playback moves.
   did; once that one has been offline for a minute, the online device that
   can play with the lowest id. The others are Connect remotes for it as without a Party,
   keep the Party header, and pick up who added each song from the room's
-  state, so the avatars move with playback.
+  state, so the avatars move with playback. They also keep what guests add
+  for a couple of minutes: when the playing device was offline, it is handed
+  those once it is back, or the device that takes over uses them.
 - **As a guest.** Every device shows the host's songs, so none sends a
   Connect state or becomes another's remote. Listening along stays each
   device's own choice.
