@@ -77,8 +77,26 @@ commit messages. It is separate from joining a Spotify Jam
   to autoplay. The picker says when this host can't use it (no Tonearm
   account, not allowed on it, too little listened to), and a DJ that runs out
   of songs hands back to Normal and says why.
+- **Playing a list:** the songs people queued are never lost to it.
+  - The host in Normal: the list plays at once, the queued songs stay next,
+    then the rest of the list. A Party started while a list plays keeps it the
+    same way.
+  - The host in a mode where songs wait their turn: the song picked joins the
+    queue as theirs, and the rest of its list takes the place of the list
+    behind the queue.
+  - A guest: asked whether to add the first song or all of them (100 at most),
+    or to play it now for everyone where they may (core `party_list`). One
+    song tapped is only that song, with nothing asked. Of a whole list, five
+    songs keep their place; songs others add after go before the rest.
+  - A song queued already isn't added again: the guest is told how far off it
+    is, and in Voting it counts as their vote.
+- **Clear:** the host's queue has a Clear button. With other people's songs
+  waiting it asks whether they go too.
+- **Whose songs:** the list behind the queued songs has its own heading and
+  nobody's face. Guests can take out songs they queued themselves.
 - **Members:** a list of everyone in the Party, host first. The host can
-  remove a member.
+  remove a member, and is then asked whether to keep the songs they queued.
+  Someone who leaves by themselves leaves their songs.
 - **Leave and end:** a guest can leave. The host can end the Party, which
   ends it for everyone. A Party also ends when the host has been gone for a
   while (see "The server").
@@ -168,25 +186,28 @@ Each song carries `added_by` when a Party member added it, or the host's
 name when the host queued it or played the list it is from. The next 30
 songs are sent. The host sends it when anything other than the place in
 the song changes, when the place jumps (a seek), and every 15 seconds
-(core `party::Pacer`).
+(core `party::Pacer`). `queued` is how many of `next` somebody queued; the
+rest are the list behind them.
 
-From a guest: `add {item, next}`, `search {id, query}` and `vote {video_id,
-skip, on}`, and when allowed `play`, `pause`, `next`,
+From a guest: `add {item, items, next}` (`items` for part of a list, whose
+first is `item`), `search {id, query}`, `take_out {item}` (a song they queued
+themselves, which the host checks) and `vote {video_id, skip, on}`, and when
+allowed `play`, `pause`, `next`,
 `previous`, `seek {ms}`, `move {from, to, video_id}` and `play_item {item,
 index}`. `from`, `to` and `index` are places among the next songs (0 is the
 song after the one playing); the host checks the song there is still the
 one the guest saw (`video_id`, or the item's) before acting. `play_item`
 without a matching `index` (a song picked anywhere else in the app) plays
 the song next, then skips to it. The room refuses everything but `add`,
-`search` and `vote`
-while the host doesn't let others change what's playing.
+`search`, `take_out` and `vote` while the host doesn't let others change
+what's playing.
 
 From the room: `state` (passed on to the guests), `members` (on every join
 and leave), `command` (a guest's request, passed to the host), `removed` (to
 a member the host removed), `ended`.
 
 The room keeps only the latest state and the members. Nothing about what was
-played is stored after the Party ends. If the host's socket is gone for 10
+played is stored after the Party ends. If the host's socket is gone for 30
 minutes the room tells everyone `ended` and deletes itself. A Party ends
 after 12 hours whatever happens.
 

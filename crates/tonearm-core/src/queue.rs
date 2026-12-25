@@ -1426,13 +1426,15 @@ mod tests {
         q.set_shuffle(true, |a, b| a == b);
         assert_eq!(&q.items()[..4], &[0, 1, 2, 3]);
         assert_eq!(q.current(), Some(&3));
-        // A song added while shuffled stays, at the end.
-        q.add(99, |&s| s == 99);
+        // Of the songs added while shuffled, one gone past doesn't come back,
+        // and one waiting stays next.
+        q.add(98, |&s| s == 98);
         q.go(10);
+        q.add(99, |&s| s == 99);
         let playing = *q.current().unwrap();
         q.set_shuffle(false, |a, b| a == b);
         let mut expected: Vec<usize> = (0..20).collect();
-        expected.push(99);
+        expected.insert(playing + 1, 99);
         assert_eq!(q.items(), &expected[..]);
         assert_eq!(q.current(), Some(&playing));
         // A new list with shuffle on starts at the song picked.
