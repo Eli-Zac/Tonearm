@@ -1959,7 +1959,9 @@ impl Tonearm {
             self.end_mix_preview();
         }
         let added = self.queue_by_hand(song.clone(), None, false);
-        let fills = songs.len() > 1 && !self.queue.lock().unwrap().dj();
+        // A Spotify playlist's other songs may still be on their way.
+        let more = songs.len() > 1 || playlist_id.as_deref().is_some_and(|id| self.spotify_left(id) > 0);
+        let fills = more && !self.queue.lock().unwrap().dj();
         if fills {
             self.stop_spotify_filling();
             self.queue.lock().unwrap().fill_behind(songs.to_vec(), index, |a, b| a.video_id == b.video_id);

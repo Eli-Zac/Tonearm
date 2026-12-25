@@ -122,6 +122,13 @@ impl Played {
     }
 }
 
+/// What a guest is told of a Spotify list with `count` songs still being
+/// looked for, which can't go to the Party.
+pub fn still_matching(count: usize) -> String {
+    let are = if count == 1 { "is" } else { "are" };
+    format!("{} {are} still being found on YouTube Music, so only the others can be added", songs(count))
+}
+
 /// Why a guest can't hear a mix from its own place.
 pub const NO_MIX: &str = "Leave the Party to hear this mix";
 
@@ -180,6 +187,12 @@ mod tests {
         let waiting = Played::Waiting { rest: false }.told("Hey", 2);
         assert_eq!(waiting, "Hey is in the Party's queue already. The rest of the list (1 song) wasn't added.");
         assert!(Played::Asked.told("Hey", 3).starts_with("Nothing plays yet"));
+    }
+
+    #[test]
+    fn songs_not_found_yet_are_counted() {
+        assert!(still_matching(1).starts_with("1 song is still being found"));
+        assert!(still_matching(12).starts_with("12 songs are still being found"));
     }
 
     #[test]

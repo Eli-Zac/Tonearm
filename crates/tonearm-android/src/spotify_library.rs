@@ -168,6 +168,22 @@ impl Tonearm {
         state.playing.as_ref().is_some_and(|p| p.job.lock().unwrap().left() > 0)
     }
 
+    /// How many of a Spotify playlist's songs are still to be looked for.
+    pub(crate) fn spotify_left(&self, id: &str) -> usize {
+        let state = self.spotify.lock().unwrap();
+        state.jobs.get(id).map_or(0, |job| job.lock().unwrap().left())
+    }
+
+    /// Whether a Party's host waits for their turn to hear the song `id`, with
+    /// the rest of its list behind the queue.
+    fn spotify_waits(&self, id: &str) -> bool {
+        if !crate::party::host_mode().host_waits() {
+            return false;
+        }
+        let queue = self.queue.lock().unwrap();
+        !queue.dj() && queue.queued_items().iter().any(|s| s.video_id == id)
+    }
+
     /// Matching is only worth its data for the playlist looked at or played.
     fn spotify_wanted(&self, job: &Job) -> bool {
         let state = self.spotify.lock().unwrap();
@@ -344,7 +360,7 @@ impl Tonearm {
                 "Nothing here was found on YouTube Music yet"
             })
         })?;
-        let (songs, at, placed) = {
+        let (songs, at, mut placed) = {
             let matching = job.lock().unwrap();
             let mut ready: Vec<(usize, crate::Song)> = (0..count)
                 .filter(|&i| matching.matched(i))
@@ -368,10 +384,25 @@ impl Tonearm {
             return Ok(());
         }
         self.start_list(songs, at as u32, Some(id.clone()), false, mixed)?;
-        // A Party guest's or a remote's pick went to the other device.
-        let here = self.remote_view().is_none()
-            && self.current_song().is_some_and(|s| s.video_id == chosen);
-        if here {
+        if crate::party::guest() {
+            let left = self.spotify_left(&id);
+            if left > 0 {
+                crate::party::note(tonearm_core::party_list::still_matching(left));
+            }
+            return Ok(());
+        }
+        // A remote's pick went to the other device.
+        let own = self.remote_view().is_none();
+        let plays = own && self.current_song().is_some_and(|s| s.video_id == chosen);
+        let waits = own && !plays && self.spotify_waits(&chosen);
+        if waits && !shuffle && !self.queue.lock().unwrap().shuffle() {
+            // The list carries on from the song picked: those before it,
+            // found later, stay out as the ones found already do.
+            for before in 0..first {
+                placed.entry(before).or_default();
+            }
+        }
+        if plays || waits {
             self.spotify.lock().unwrap().playing = Some(Playing { job: job.clone(), placed, shuffled: shuffle });
             self.spotify_run(&job);
             self.spotify_fill();
