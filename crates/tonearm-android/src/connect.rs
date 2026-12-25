@@ -173,6 +173,12 @@ pub(crate) fn party_vote(vote: &tonearm_core::party_votes::Vote) -> bool {
     LINK.lock().unwrap().as_mut().is_some_and(|link| link.party_vote(vote))
 }
 
+/// Has the account's device that plays the hosted Party take out the songs
+/// `name` queued. False when that is this phone.
+pub(crate) fn party_take_out(who: &tonearm_core::party::Adder) -> bool {
+    LINK.lock().unwrap().as_mut().is_some_and(|link| link.party_take_out(who))
+}
+
 /// Whether this phone does the host's part of a Party: always, unless
 /// another of the account's devices plays it.
 pub(crate) fn holds_party() -> bool {
@@ -518,6 +524,7 @@ impl Tonearm {
             Command::EndPreview => self.end_mix_preview(),
             Command::Party(setting) => self.party_setting(setting),
             Command::PartyVote(vote) => self.party_own_vote(&vote),
+            Command::PartyTakeOut(who) => self.party_take_out_all(&who),
             Command::Add { item, next } if item.title.is_empty() && item.video_id.is_some() => look_up_and_add(item, next),
             Command::Add { item, next } => self.add_item(item, next),
             // Remove from queue on a remote: still that song at that place.

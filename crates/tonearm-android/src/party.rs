@@ -730,8 +730,12 @@ impl Tonearm {
         let member = party.members.iter().find(|m| m.id == member_id)?;
         let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
         let who = party::adder_for(&adders, &party.members, &member_id, &member.name);
-        let count = queued.iter().filter(|id| adders.get(*id).is_some_and(|a| a.same(&who))).count();
-        if !here || count == 0 {
+        let count = if here {
+            queued.iter().filter(|id| adders.get(*id).is_some_and(|a| a.same(&who))).count()
+        } else {
+            party::queued_by(&party.state, &who)
+        };
+        if count == 0 {
             return None;
         }
         let (title, options) = party_list::songs_choices(&who.name, count);
@@ -777,15 +781,9 @@ impl Tonearm {
             }
             Some(Asked::Clear) => self.party_clear_now(choice == 0),
             Some(Asked::Songs(who)) if choice == 1 => {
-                let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
-                let mut queue = self.queue.lock().unwrap();
-                while let Some(at) = queue.find_queued(|s| adders.get(&s.video_id).is_some_and(|a| a.same(&who))) {
-                    if !queue.remove(at, |a, b| a.video_id == b.video_id) {
-                        break;
-                    }
+                if !crate::connect::party_take_out(&who) {
+                    self.party_take_out_all(&who);
                 }
-                drop(queue);
-                self.changed();
             }
             _ => {}
         }
@@ -821,6 +819,19 @@ impl Tonearm {
         self.queue.lock().unwrap().clear(|song| keep && owner(song).is_some());
         self.changed();
         note("Queue cleared");
+    }
+
+    /// Takes out the songs `who` queued.
+    pub(crate) fn party_take_out_all(&self, who: &Adder) {
+        let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
+        let mut queue = self.queue.lock().unwrap();
+        while let Some(at) = queue.find_queued(|s| adders.get(&s.video_id).is_some_and(|a| a.same(who))) {
+            if !queue.remove(at, |a, b| a.video_id == b.video_id) {
+                break;
+            }
+        }
+        drop(queue);
+        self.changed();
     }
 
     /// The host's queue as this guest sees it.

@@ -490,6 +490,12 @@ pub fn queued(state: &Value) -> usize {
     state["queued"].as_u64().map_or(next, |n| (n as usize).min(next))
 }
 
+/// How many of the songs queued in a host's state `who` added.
+pub fn queued_by(state: &Value, who: &Adder) -> usize {
+    let songs = state["next"].as_array().into_iter().flatten().take(queued(state));
+    songs.filter(|song| Adder::of(song).is_some_and(|by| by.same(who))).count()
+}
+
 /// Who the song at `at` in the host's queue shows as added by: whoever
 /// `added` it, or else the host, `host`, when they chose it.
 pub fn shown_adder<T>(queue: &Queue<T>, at: usize, added: Option<Adder>, host: Option<&Adder>) -> Option<Adder> {
@@ -1268,6 +1274,18 @@ mod tests {
         assert!(!host_away(&[member(true, true), member(false, false)]));
         // Not welcomed yet: nobody known to be away.
         assert!(!host_away(&[]));
+    }
+
+    #[test]
+    fn a_members_queued_songs_are_counted_from_the_state() {
+        let by = |name: &str| json!({ "video_id": "v", "added_by": name });
+        let who = |name: &str| Adder { id: String::new(), name: name.into() };
+        let mut state = json!({ "song": by("Sam"), "next": [by("Sam"), by("Ana"), by("Sam")], "queued": 2 });
+        assert_eq!((queued_by(&state, &who("Sam")), queued_by(&state, &who("Eli"))), (1, 0));
+        // An older host doesn't say how many are queued.
+        state["queued"] = Value::Null;
+        assert_eq!(queued_by(&state, &who("Sam")), 2);
+        assert_eq!(queued_by(&Value::Null, &who("Sam")), 0);
     }
 
     #[test]

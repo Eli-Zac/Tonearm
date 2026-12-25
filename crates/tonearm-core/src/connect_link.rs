@@ -188,6 +188,9 @@ pub enum Command {
     Party(PartySetting),
     /// The host's own vote in their Party, from such a device.
     PartyVote(Vote),
+    /// The songs this person queued go too, the host said on such a device as
+    /// they removed them from the Party.
+    PartyTakeOut(crate::party::Adder),
 }
 
 /// A setting of the Party this account hosts, kept by the device playing it.
@@ -224,6 +227,9 @@ impl Command {
         }
         if let Some(vote) = Vote::from_args(&args["party_vote"]).filter(|_| name == "volume") {
             return Some(Command::PartyVote(vote));
+        }
+        if let Some(who) = crate::party::Adder::of(&args["party_take_out"]).filter(|_| name == "volume") {
+            return Some(Command::PartyTakeOut(who));
         }
         if name == "play_item" {
             if let Some(list) = list_from(args) {
@@ -887,6 +893,12 @@ impl Link {
     /// when this is that device: the app then counts it itself.
     pub fn party_vote(&mut self, vote: &Vote) -> bool {
         self.tell_party_device(json!({ "party_vote": vote.to_args() }))
+    }
+
+    /// Has the device playing the hosted Party take out the songs `who`
+    /// queued. False when this is that device: the app then does it itself.
+    pub fn party_take_out(&mut self, who: &crate::party::Adder) -> bool {
+        self.tell_party_device(json!({ "party_take_out": { "added_by": who.name, "added_by_id": who.id } }))
     }
 
     fn tell_party_device(&mut self, args: Value) -> bool {
@@ -1615,6 +1627,9 @@ mod tests {
         let vote = Vote { video_id: "a".into(), skip: false, on: true };
         let args = json!({ "party_vote": vote.to_args() });
         assert!(matches!(Command::from_device("volume", &args), Some(Command::PartyVote(read)) if read == vote));
+        assert!(Command::parse("volume", &args).is_none());
+        let args = json!({ "party_take_out": { "added_by": "Sam", "added_by_id": "m1" } });
+        assert!(matches!(Command::from_device("volume", &args), Some(Command::PartyTakeOut(who)) if who.name == "Sam" && who.id == "m1"));
         assert!(Command::parse("volume", &args).is_none());
         assert!(matches!(Command::from_device("volume", &json!({ "level": 0.5 })), Some(Command::Volume(_))));
     }

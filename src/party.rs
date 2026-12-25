@@ -821,8 +821,12 @@ impl App {
             let Some(who) = party.members.iter().find(|m| m.id == id).map(|m| party::adder_for(&party.adders, &party.members, &id, &m.name)) else {
                 return;
             };
-            let count = self.player.borrow().queue.queued_items().iter().filter(|i| party.adder(i).is_some_and(|a| a.same(&who))).count();
-            if !here || count == 0 {
+            let count = if here {
+                self.player.borrow().queue.queued_items().iter().filter(|i| party.adder(i).is_some_and(|a| a.same(&who))).count()
+            } else {
+                party::queued_by(&party.state, &who)
+            };
+            if count == 0 {
                 return;
             }
             let asks = party_list::songs_choices(&who.name, count);
@@ -999,7 +1003,7 @@ impl App {
     }
 
     /// Takes out the songs `who` queued.
-    fn party_take_out_all(self: &Rc<Self>, who: &Adder) {
+    pub(crate) fn party_take_out_all(self: &Rc<Self>, who: &Adder) {
         loop {
             let found = {
                 let (party, player) = (self.party.borrow(), self.player.borrow());
@@ -1028,7 +1032,10 @@ impl App {
             }
             Some(Asked::Songs(who)) if choice == 1 => {
                 drop(party);
-                return self.party_take_out_all(&who);
+                if !self.connect.borrow_mut().as_mut().is_some_and(|l| l.link.party_take_out(&who)) {
+                    self.party_take_out_all(&who);
+                }
+                return;
             }
             _ => return,
         };
