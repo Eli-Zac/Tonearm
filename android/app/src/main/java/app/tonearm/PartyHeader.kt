@@ -365,10 +365,14 @@ fun PartySheet(core: Core, ui: PartyUi) {
                 }
             }
             val modes = remember { core.partyModes() }
-            ChoiceSetting(
-                "Party mode", modes.about, modes.names, p.mode.toInt(),
-                Modifier.padding(horizontal = 20.dp, vertical = 10.dp), enabled = p.host,
-            ) { scope.launch(Dispatchers.IO) { core.partySetMode(it.toUInt()) } }
+            // One that can't be used here is refused: the row says the mode there is again.
+            var refused by remember { mutableIntStateOf(0) }
+            key(refused) {
+                ChoiceSetting(
+                    "Party mode", modes.about, modes.names, p.mode.toInt(),
+                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp), enabled = p.host,
+                ) { scope.launch(Dispatchers.IO) { if (!core.partySetMode(it.toUInt())) refused++ } }
+            }
             PartyLabel("Members • ${partyLine(p)}", top = 8.dp)
             p.members.forEach { m ->
                 Row(

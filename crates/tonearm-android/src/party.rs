@@ -151,7 +151,7 @@ pub(crate) fn by_votes() -> bool {
 }
 
 /// The mode of the Party this phone hosts. Normal outside one.
-fn host_mode() -> Mode {
+pub(crate) fn host_mode() -> Mode {
     PARTY.lock().unwrap().as_ref().filter(|h| h.ticket.host).map(|h| h.mode).unwrap_or_default()
 }
 
@@ -327,7 +327,7 @@ fn own_name() -> Option<String> {
 }
 
 /// Who queued a song, for the mode's turns: a guest, or None for the host.
-fn owners() -> impl Fn(&Song) -> Option<String> {
+pub(crate) fn owners() -> impl Fn(&Song) -> Option<String> {
     let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
     let host = own_name();
     move |song| adders.get(&song.video_id).filter(|name| host.as_ref() != Some(name)).cloned()
@@ -635,12 +635,20 @@ impl Tonearm {
     }
 
     pub fn party_modes(&self) -> PartyModes {
-        PartyModes { names: Mode::names(), about: party_mode::ABOUT.into() }
+        PartyModes { names: Mode::names(), about: party_mode::about() }
     }
 
     /// The host's pick of the Party's mode, by its place in `party_modes`.
-    pub fn party_set_mode(&self, index: u32) {
-        self.party_set(PartySetting::Mode(Mode::at(index as usize)));
+    /// False when it can't be used here, which a note says.
+    pub fn party_set_mode(&self, index: u32) -> bool {
+        let mode = Mode::at(index as usize);
+        if let Some(why) = mode.unavailable() {
+            note(why);
+            bump();
+            return false;
+        }
+        self.party_set(PartySetting::Mode(mode));
+        true
     }
 
     pub fn party_remove(&self, member_id: String) {
@@ -667,6 +675,9 @@ impl Tonearm {
             match setting {
                 PartySetting::SharedPause(on) => here.shared_pause = on,
                 PartySetting::Mode(mode) => {
+                    if mode == Mode::Dj {
+                        crate::live_dj::party_dj_picked();
+                    }
                     here.karaoke.picked(here.mode, mode);
                     here.mode = mode;
                     here.votes = Votes::default();
@@ -1178,6 +1189,10 @@ impl Tonearm {
             muted: false,
             came_in: None,
         });
+        if ticket.host {
+            // Whether Party DJ can be used, for the picker to say.
+            std::thread::spawn(tonearm_core::dj::live::check_access);
+        }
         if !ticket.host {
             // The host's music is the one playing now. Theirs waits, paused,
             // and the place it was left at is kept to put it back.

@@ -3,11 +3,24 @@
 //! `tonearm_core::dj::live`.
 
 use crate::{resume, song, Song, Tonearm, TonearmError};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use tonearm_core::dj::live::{self, Answered, Ask, Discover, Queued, Style};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tonearm_core::connect_link::PartySetting;
+use tonearm_core::dj::live::{self, Answered, Ask, Choice, Discover, Queued, Style};
 use tonearm_core::dj_cover;
 use tonearm_core::innertube::model::Item;
+use tonearm_core::party_mode::Mode;
+
+/// Where the queue came from before Party DJ took over: its playlist,
+/// whether it mixed, and its line.
+type Before = (Option<String>, bool, Option<crate::playing_from::PlayingFrom>);
+static BEFORE: Mutex<Option<Before>> = Mutex::new(None);
+/// The host has just picked Party DJ, rather than it carrying on.
+static PICKED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn party_dj_picked() {
+    PICKED.store(true, Ordering::SeqCst);
+}
 
 impl Queued for Song {
     fn item(&self) -> Item {
@@ -93,7 +106,7 @@ impl Tonearm {
     pub fn dj_state(&self) -> DjState {
         let (dj, picking) = {
             let queue = self.queue.lock().unwrap();
-            (queue.dj(), queue.wants_pick())
+            (queue.dj(), queue.picking())
         };
         if self.remote_view().is_some() || !dj {
             DjState::Off
@@ -133,6 +146,16 @@ impl Tonearm {
         if self.connect_remote_view().is_some() {
             return Err(format!("Move playback to this phone to use {} here", live::NAME).into());
         }
+        // While Party DJ plays, the songs people queued stay: the set takes
+        // the style, and moves on.
+        if self.queue.lock().unwrap().party_dj() {
+            live::restyle(&self.client, style)?;
+            let mut queue = self.queue.lock().unwrap();
+            self.desk.lock().unwrap().switch(&mut queue);
+            drop(queue);
+            self.changed();
+            return Ok(());
+        }
         let before = self.request.load(Ordering::SeqCst);
         let pick = live::begin(&self.client, style)?;
         if self.request.load(Ordering::SeqCst) != before {
@@ -148,33 +171,93 @@ impl Tonearm {
         self.desk.lock().unwrap().start();
     }
 
+    /// Starts or ends Party DJ, as the Party this phone hosts and plays has
+    /// it. The queue thread calls it often.
+    pub(crate) fn dj_for_party(self: &Arc<Self>) {
+        let hosted = crate::party::host_mode() == Mode::Dj;
+        let (on, dj, empty) = {
+            let queue = self.queue.lock().unwrap();
+            (queue.party_dj(), queue.dj(), queue.items().is_empty())
+        };
+        // An editor's preview plays its pair alone.
+        if on == hosted || self.held.lock().unwrap().is_some() {
+            return;
+        }
+        if on {
+            self.desk.lock().unwrap().end_party();
+            let before = BEFORE.lock().unwrap().take();
+            if self.queue.lock().unwrap().end_party_dj(|a, b| a.video_id == b.video_id) {
+                let (origin, mix, from) = before.unwrap_or_default();
+                *self.playlist_origin.lock().unwrap() = origin;
+                self.mix_mode.store(mix, Ordering::SeqCst);
+                self.keep_playing_from(from);
+            }
+        } else {
+            if self.connect_remote_view().is_some() || !crate::connect::holds_party() {
+                return;
+            }
+            let picked = PICKED.swap(false, Ordering::SeqCst);
+            if picked && !live::songs_kept() {
+                crate::party::note(live::GETTING_READY);
+            }
+            if empty {
+                if picked {
+                    let me = self.clone();
+                    std::thread::spawn(move || {
+                        if let Err(why) = me.dj_begin(live::last_style()) {
+                            crate::party::note(why.to_string());
+                        }
+                    });
+                }
+                return;
+            }
+            self.queue.lock().unwrap().start_party_dj(!picked);
+            if !dj {
+                self.stop_spotify_filling();
+                let origin = self.playlist_origin.lock().unwrap().replace(live::ID.into());
+                let mix = self.mix_mode.swap(true, Ordering::SeqCst);
+                *BEFORE.lock().unwrap() = Some((origin, mix, self.from.lock().unwrap().clone()));
+                self.keep_playing_from(crate::playing_from::playing_from_page(live::ID.into(), live::NAME.into()));
+                self.dj_took_over();
+            }
+            let queue = self.queue.lock().unwrap();
+            self.desk.lock().unwrap().start_party(&queue);
+        }
+        self.plans.lock().unwrap().forget();
+        self.analyze_when_needed();
+        self.changed();
+    }
+
     /// Asks for the next pick if the queue wants one. The queue thread calls
     /// it often. A set put back waits for play first.
     pub(crate) fn dj_check(self: &Arc<Self>) {
         if !self.queue.lock().unwrap().dj() || (self.waiting().is_some() && !self.desk.lock().unwrap().wanted()) {
             return;
         }
+        let owner = crate::party::owners();
         let (ask, taken) = {
             let mut queue = self.queue.lock().unwrap();
             let before = queue.items().len();
-            let ask = self.desk.lock().unwrap().ask(&mut queue);
+            let ask = self.desk.lock().unwrap().ask(&mut queue, owner);
             (ask, queue.items().len() != before)
         };
         if taken {
             self.changed();
         }
-        let Some(mut ask) = ask else { return };
-        let since = std::mem::take(&mut ask.since);
+        let Some(ask) = ask else { return };
         let me = self.clone();
         std::thread::spawn(move || {
-            let pick = live::next(&me.client, &ask.after, since)
-                .and_then(|pick| song(&pick.item).ok_or_else(|| "Nothing to play".to_string()));
+            let pick = live::next(&me.client, &ask)
+                .and_then(|choice| choice.song(|pick| song(&pick.item).ok_or_else(|| "Nothing to play".to_string())));
             me.dj_picked(ask, pick);
         });
     }
 
-    fn dj_picked(&self, ask: Ask, pick: Result<Song, String>) {
+    fn dj_picked(&self, ask: Ask, pick: Result<Choice<Song>, String>) {
+        let mut over = None;
         let from = {
+            // Not while the queue moves on to a song by its place.
+            let _turn = self.turn.lock().unwrap();
             let mut queue = self.queue.lock().unwrap();
             let answered = self.desk.lock().unwrap().answer(&mut queue, ask, pick);
             match answered {
@@ -182,13 +265,18 @@ impl Tonearm {
                     queue.extend([song]);
                     go.then(|| queue.index())
                 }
-                Answered::Late => None,
+                Answered::Led | Answered::Late => None,
                 Answered::Over(why) => {
                     crate::playing::log(&format!("{} stopped: {why}", live::NAME));
+                    over = Some(why);
                     None
                 }
             }
         };
+        if let Some(why) = over.filter(|_| crate::party::host_mode() == Mode::Dj) {
+            crate::party::note(why);
+            self.party_setting(PartySetting::Mode(Mode::Normal));
+        }
         self.changed();
         if let Some(from) = from.filter(|_| self.remote_view().is_none()) {
             crate::playing::log("song change: Tonearm DJ's pick came in");

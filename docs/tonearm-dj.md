@@ -124,6 +124,8 @@ first; the set then picks from the last of them.
 - **Steering**: it keeps to one vibe for a while, then moves to the one most
   like it. Two skips in a row turn it sooner, and **Switch it up** (the
   queue's row, the player bar, Now playing on the phone) turns it at once.
+- **For a Party**: Party DJ, one of the Party's modes, has the set suit
+  everyone there and work in the songs they add (`docs/party.md`).
 - **A voice, later**: every pick carries why it was made (`Because`), which
   is what a DJ who talks would say.
 - **Accounts**: it needs a Tonearm account; signed out, the card explains

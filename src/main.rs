@@ -5097,7 +5097,7 @@ impl App {
         }
         self.ui.set_dj_playing(player.queue.dj());
         // A remote's Next is the other device's.
-        self.ui.set_dj_picking(player.queue.wants_pick() && !self.party_showing() && !self.connect_showing());
+        self.ui.set_dj_picking(player.queue.picking() && !self.party_showing() && !self.connect_showing());
         // Nothing after this song yet, but a radio is on its way for it.
         self.ui.set_up_next_loading(rows.is_empty() && player.extending);
         player.up_next.set_vec(rows);
@@ -5841,7 +5841,7 @@ impl App {
                 _ => 0.0,
             };
             Some(session::Session {
-                queue: player.queue.kept().to_vec(),
+                queue: player.queue.kept(),
                 index: player.queue.index(),
                 position,
                 volume: self.local_volume(),

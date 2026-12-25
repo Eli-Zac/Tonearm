@@ -2007,6 +2007,7 @@ fn watch(tonearm: Weak<Tonearm>) {
                 if guest {
                     continue;
                 }
+                tonearm.dj_for_party();
                 tonearm.dj_check();
                 let status = &tonearm.audio.status;
                 tonearm.save_session(status.state.load(Ordering::SeqCst));

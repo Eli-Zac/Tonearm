@@ -45,7 +45,7 @@ commit messages. It is separate from joining a Spotify Jam
   travels in the host's `state` as `mode` (missing or unknown = normal), so
   the room needs no change, and the browser page says it over Up next. The host's settings changed on
   another of the account's devices go to the one playing the Party
-  (`PartySetting`). Planned next: Party DJ.
+  (`PartySetting`).
 - **Karaoke** (a Party mode, core `party_karaoke.rs`): *Take turns*, where
   whoever added a song sings it, the host included. Each device works it out
   from the host's `state` alone. The singing of every song somebody chose is
@@ -59,6 +59,24 @@ commit messages. It is separate from joining a Spotify Jam
   it is their turn, in a browser too. The big lyrics open by themselves once,
   on the device playing the Party, as the mode is picked or with the first song
   after.
+- **Party DJ** (a Party mode, `dj/live/crowd.rs`): Tonearm DJ keeps the music
+  going and mixes it, for everyone in the Party. The songs people add wait in
+  turns, as in Take turns, and the DJ picks of its own accord only while
+  nobody's song waits. When the song playing can't be beat matched into the
+  song next, one of the DJ's that mixes with both leads into it; at most two
+  of the DJ's play in all the time a song waits (`MOST_AHEAD`), and songs
+  waiting already as the mode comes on play straight. Everyone counts the
+  same however many songs they add: the host by their own DJ's taste, a guest
+  by the artists of the songs they added here that weren't skipped, and
+  whoever the last picks suited least a little more. Songs like the added
+  ones (their radio, analysed already) are there to pick from too. Nobody's
+  listening elsewhere is read or sent, and no AI is asked. Switching to it
+  puts the list playing aside and switching away puts it back after the
+  songs waiting; a DJ set playing already just carries on. After a restart it
+  carries on too, but the list put aside is gone: switching away then goes on
+  to autoplay. The picker says when this host can't use it (no Tonearm
+  account, not allowed on it, too little listened to), and a DJ that runs out
+  of songs hands back to Normal and says why.
 - **Members:** a list of everyone in the Party, host first. The host can
   remove a member.
 - **Leave and end:** a guest can leave. The host can end the Party, which

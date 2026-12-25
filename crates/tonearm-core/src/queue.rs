@@ -113,6 +113,23 @@ pub struct Queue<T> {
     autoplay: Option<usize>,
     /// Tonearm DJ is playing: the songs after the queued ones are its picks.
     dj: bool,
+    /// The song next is Tonearm DJ's too, leading into the first of the
+    /// queued ones (`lead`). Only ever with one queued after it.
+    led: bool,
+    /// Party DJ is on: what it put aside.
+    aside: Option<Aside<T>>,
+}
+
+/// The list playing when Party DJ came on, to carry on with after.
+#[derive(Clone, Debug)]
+struct Aside<T> {
+    /// Tonearm DJ was playing already, and plays on after.
+    own: bool,
+    rest: Vec<T>,
+    /// Where in `rest` autoplay's songs begin.
+    autoplay: Option<usize>,
+    unshuffled: Option<Vec<T>>,
+    repeat: Repeat,
 }
 
 impl<T> Default for Queue<T> {
@@ -127,6 +144,8 @@ impl<T> Default for Queue<T> {
             unshuffled: None,
             autoplay: None,
             dj: false,
+            led: false,
+            aside: None,
         }
     }
 }
@@ -234,6 +253,16 @@ impl<T: Clone> Queue<T> {
         }
         self.items[index] = new;
         true
+    }
+
+    /// The queue as a session keeps it: Tonearm DJ's picks are left out, to
+    /// be picked again.
+    pub fn kept(&self) -> Vec<T> {
+        if !self.dj {
+            return self.items.clone();
+        }
+        let (next, queued) = ((self.index + 1).min(self.items.len()), self.queued_start());
+        [&self.items[..next], &self.items[queued..self.queued_end()]].concat()
     }
 
     /// Whether the order from before shuffle is kept, to put back when
@@ -377,6 +406,8 @@ impl<T> Queue<T> {
         self.end = self.index + 1;
         self.autoplay = None;
         self.dj = false;
+        self.led = false;
+        self.aside = None;
         self.items = items;
     }
 
@@ -398,12 +429,6 @@ impl<T> Queue<T> {
         }
     }
 
-    /// The queue as a session keeps it: Tonearm DJ's picks are left out, to
-    /// be picked again.
-    pub fn kept(&self) -> &[T] {
-        if self.dj { &self.items[..self.queued_end()] } else { &self.items }
-    }
-
     /// Tonearm DJ takes up a queue put back from `kept`: what is to come
     /// are the songs the user queued.
     pub fn resume_dj(&mut self) {
@@ -421,16 +446,107 @@ impl<T> Queue<T> {
         self.dj
     }
 
+    /// Party DJ comes on: Tonearm DJ takes over from the song playing, and
+    /// the rest of the list is put aside. With Tonearm DJ playing already it
+    /// plays on, and after Party DJ too, unless it plays for Party DJ
+    /// `again`, after a restart.
+    pub fn start_party_dj(&mut self, again: bool) {
+        if self.aside.is_some() {
+            return;
+        }
+        let end = self.queued_end();
+        let mut aside = Aside { own: self.dj && !again, rest: Vec::new(), autoplay: None, unshuffled: None, repeat: self.repeat };
+        if !self.dj {
+            aside.autoplay = self.autoplay.map(|a| a.saturating_sub(end));
+            aside.rest = self.items.split_off(end);
+            aside.unshuffled = self.unshuffled.take();
+            self.start_dj();
+        }
+        self.aside = Some(aside);
+    }
+
+    /// Party DJ goes off: the songs queued stay, and the list put aside
+    /// carries on after them, less the songs heard or queued meanwhile.
+    /// False when Tonearm DJ plays on.
+    pub fn end_party_dj(&mut self, same: impl Fn(&T, &T) -> bool) -> bool {
+        let Some(aside) = self.aside.take().filter(|a| !a.own) else { return false };
+        self.take_picks();
+        self.dj = false;
+        self.repeat = aside.repeat;
+        self.unshuffled = aside.unshuffled;
+        let mut autoplay = None;
+        for (at, item) in aside.rest.into_iter().enumerate() {
+            if aside.autoplay.is_some_and(|a| at >= a) {
+                autoplay.get_or_insert(self.items.len());
+            }
+            if !self.items.iter().any(|q| same(q, &item)) {
+                self.items.push(item);
+            }
+        }
+        self.autoplay = autoplay;
+        true
+    }
+
+    /// Whether Party DJ is on.
+    pub fn party_dj(&self) -> bool {
+        self.aside.is_some()
+    }
+
+    /// Tonearm DJ's song to lead from the one playing into the first of the
+    /// queued ones. Nothing without one queued, or with one leading already.
+    pub fn lead(&mut self, item: T) {
+        if self.dj && !self.led && self.queued() > 0 {
+            self.items.insert(self.index + 1, item);
+            self.end += 1;
+            self.led = true;
+        }
+    }
+
+    /// Whether the song next is one that `lead` put there.
+    pub fn led(&self) -> bool {
+        self.led
+    }
+
+    fn drop_lead(&mut self) -> Option<T> {
+        std::mem::take(&mut self.led).then(|| {
+            self.end = self.queued_end() - 1;
+            self.items.remove(self.index + 1)
+        })
+    }
+
+    /// With no queued song left to lead into, the lead is a pick as any
+    /// other.
+    fn check_lead(&mut self) {
+        if self.led && self.queued_end() <= self.index + 2 {
+            self.led = false;
+            self.end = self.index + 1;
+        }
+    }
+
     /// Whether Tonearm DJ should pick a song now: one is always ready, so
     /// that it can be mixed into.
     pub fn wants_pick(&self) -> bool {
         self.dj && !self.items.is_empty() && self.queued_end() == self.items.len()
     }
 
+    /// Whether Next has nothing to go to until Tonearm DJ's pick is in.
+    pub fn picking(&self) -> bool {
+        self.dj && self.index + 1 == self.items.len()
+    }
+
     /// Takes the DJ's picks out, to be picked again: one mixes out of the
     /// song before it, and that has changed.
     pub fn take_picks(&mut self) -> Vec<T> {
-        if self.dj { self.items.split_off(self.queued_end()) } else { Vec::new() }
+        if !self.dj {
+            return Vec::new();
+        }
+        let last = self.items.split_off(self.queued_end());
+        last.into_iter().chain(self.drop_lead()).collect()
+    }
+
+    /// The place of the first song the user queued, or where it would be.
+    fn queued_start(&self) -> usize {
+        (self.index + 1 + self.led as usize).min(self.queued_end())
     }
 
     /// The place after the last song the user queued: where Add to queue
@@ -451,7 +567,7 @@ impl<T> Queue<T> {
     /// How many songs the user queued are still to come, right after the
     /// song playing: the queue view's "Next in queue".
     pub fn queued(&self) -> usize {
-        self.queued_end().saturating_sub(self.index + 1)
+        self.queued_end() - self.queued_start()
     }
 
     pub fn items(&self) -> &[T] {
@@ -460,8 +576,7 @@ impl<T> Queue<T> {
 
     /// The songs the user queued that are still to come.
     pub fn queued_items(&self) -> &[T] {
-        let end = self.queued_end();
-        &self.items[(self.index + 1).min(end)..end]
+        &self.items[self.queued_start()..self.queued_end()]
     }
 
     /// Makes the song at `at`, further on in the list, the last of the ones
@@ -478,7 +593,7 @@ impl<T> Queue<T> {
 
     /// Puts the songs the user queued in `order`, their places now.
     pub fn order_queued(&mut self, order: &[usize]) {
-        let (start, end) = (self.index + 1, self.queued_end());
+        let (start, end) = (self.queued_start(), self.queued_end());
         if start >= end || order.len() != end - start {
             return;
         }
@@ -517,7 +632,7 @@ impl<T> Queue<T> {
     /// Whether the user chose the song at `at`: queued it, or played the
     /// list it is from. Not one autoplay added or Tonearm DJ picked.
     pub fn chosen(&self, at: usize) -> bool {
-        let queued = at > self.index && at < self.queued_end();
+        let queued = at >= self.queued_start() && at < self.queued_end();
         queued || (!self.dj && at < self.autoplay.unwrap_or(self.items.len()))
     }
 
@@ -531,12 +646,16 @@ impl<T> Queue<T> {
     /// part with nothing in it is left out.
     pub fn parts(&self) -> Vec<(Part, std::ops::Range<usize>)> {
         let (queued, autoplay) = (self.queued_end(), self.autoplay_start());
+        let next = self.index + 1;
+        if self.led {
+            return vec![(Part::Dj, next..next + 1), (Part::Queued, next + 1..queued)];
+        }
         let after = if self.dj {
             [(Part::Dj, queued..self.items.len()), (Part::List, 0..0)]
         } else {
             [(Part::List, queued..autoplay), (Part::Autoplay, autoplay..self.items.len())]
         };
-        std::iter::once((Part::Queued, (self.index + 1).min(queued)..queued))
+        std::iter::once((Part::Queued, next.min(queued)..queued))
             .chain(after)
             .filter(|(part, places)| *part == Part::Dj || !places.is_empty())
             .collect()
@@ -559,6 +678,10 @@ impl<T> Queue<T> {
     /// playing stays the one playing; one put among the songs the user
     /// queued counts as one of them.
     pub fn insert(&mut self, at: usize, item: T) {
+        // Put before the song it leads into, a lead leads nowhere.
+        if at == self.index + 1 {
+            self.drop_lead();
+        }
         let at = at.min(self.items.len());
         let end = self.queued_end();
         if !self.items.is_empty() && at <= self.index {
@@ -573,6 +696,10 @@ impl<T> Queue<T> {
     /// user queued that it skips past count as played.
     pub fn go(&mut self, index: usize) {
         if index < self.items.len() {
+            if index < self.index {
+                self.drop_lead();
+            }
+            self.led &= index == self.index;
             self.end = self.queued_end().max(index + 1);
             self.index = index;
         }
@@ -591,6 +718,7 @@ impl<T> Queue<T> {
         }
         if self.items.get(self.index + 1).is_some_and(&same) {
             // Next already, now as one the user queued.
+            self.led = false;
             self.end = self.queued_end().max(self.index + 2);
             return Added::AlreadyNext;
         }
@@ -620,11 +748,11 @@ impl<T> Queue<T> {
             return Added::Playing;
         }
         let end = self.queued_end();
-        if self.items[self.index + 1..end].iter().any(&same) {
+        if self.items[self.queued_start()..end].iter().any(&same) {
             return Added::AlreadyQueued;
         }
         self.take_away(&same);
-        let at = (self.index + 1 + place(self.current(), self.queued_items())).min(self.queued_end());
+        let at = (self.queued_start() + place(self.current(), self.queued_items())).min(self.queued_end());
         self.insert(at, item);
         // Put at the end of the user's songs, it is one of them.
         self.end = self.end.max(at + 1);
@@ -655,6 +783,7 @@ impl<T> Queue<T> {
             return;
         };
         let end = self.queued_end();
+        self.led &= at != self.index + 1;
         self.items.remove(at);
         self.shift_autoplay(at, false);
         if at < self.index {
@@ -663,6 +792,7 @@ impl<T> Queue<T> {
         if at < end {
             self.end = end - 1;
         }
+        self.check_lead();
     }
 
     /// Takes the song at `at` out of the queue: Remove from queue. Never the
@@ -673,6 +803,7 @@ impl<T> Queue<T> {
             return false;
         }
         let end = self.queued_end();
+        self.led &= at != self.index + 1;
         let gone = self.items.remove(at);
         self.shift_autoplay(at, false);
         if let Some(order) = self.unshuffled.as_mut() {
@@ -686,6 +817,7 @@ impl<T> Queue<T> {
         if at < end {
             self.end = end - 1;
         }
+        self.check_lead();
         true
     }
 
@@ -693,10 +825,23 @@ impl<T> Queue<T> {
     /// song playing stays the one playing, wherever it ends up. A song
     /// dragged among the ones the user queued becomes one of them, and one
     /// dragged out of them one of the list's.
-    pub fn move_item(&mut self, from: usize, to: usize) {
+    pub fn move_item(&mut self, mut from: usize, mut to: usize) {
         let len = self.items.len();
         if from >= len || to >= len || from == to {
             return;
+        }
+        let lead = self.index + 1;
+        if self.led && from == lead {
+            return;
+        }
+        // Moved to before the song it leads into, a lead leads nowhere.
+        if self.led && (from < lead || to <= lead) {
+            self.drop_lead();
+            from -= usize::from(from > lead);
+            to -= usize::from(to > lead);
+            if from == to {
+                return;
+            }
         }
         let mut end = self.queued_end();
         let was_queued = from > self.index && from < end;
@@ -730,6 +875,7 @@ impl<T> Queue<T> {
         } else {
             index
         };
+        self.check_lead();
     }
 
     /// The next button.
@@ -896,7 +1042,7 @@ mod tests {
         // Put back after a restart, the songs queued are still to come.
         q.add(11, |i| *i == 11);
         q.extend([22]);
-        let (kept, index) = (q.kept().to_vec(), q.index());
+        let (kept, index) = (q.kept(), q.index());
         q.restore(kept, index, false);
         q.resume_dj();
         assert_eq!(q.items(), &[1, 2, 9, 10, 21, 11][..]);
@@ -904,6 +1050,129 @@ mod tests {
         // A list played ends it.
         q.set(vec![1, 2], 0);
         assert!(!q.dj() && q.take_picks().is_empty());
+    }
+
+    #[test]
+    fn a_lead_is_the_djs_and_comes_before_the_songs_queued() {
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1], 0);
+        q.start_dj();
+        q.lead(20);
+        assert!(!q.led(), "nothing to lead into");
+        q.add(9, |i| *i == 9);
+        q.lead(20);
+        assert_eq!((q.items(), q.queued_items()), (&[1, 20, 9][..], &[9][..]));
+        assert_eq!(q.parts(), vec![(Part::Dj, 1..2), (Part::Queued, 2..3)]);
+        assert_eq!([1, 2].map(|at| q.chosen(at)), [false, true]);
+        assert_eq!(q.kept(), [1, 9]);
+        // Songs added go after it, and an order given leaves it be.
+        q.add_where(10, |i| *i == 10, |_, queued| {
+            assert_eq!(queued, [9]);
+            0
+        });
+        assert_eq!(q.items(), [1, 20, 10, 9]);
+        q.order_queued(&[1, 0]);
+        assert_eq!(q.items(), [1, 20, 9, 10]);
+        // Playing, it is over, and the queued songs are next.
+        q.go(1);
+        assert!(!q.led());
+        assert_eq!((q.queued_items(), q.queued()), (&[9, 10][..], 2));
+    }
+
+    #[test]
+    fn a_lead_goes_when_it_leads_nowhere() {
+        let led = || {
+            let mut q: Queue<u32> = Queue::default();
+            q.set(vec![0, 1], 1);
+            q.start_dj();
+            q.add(9, |i| *i == 9);
+            q.add(10, |i| *i == 10);
+            q.lead(20);
+            q
+        };
+        let same = |a: &u32, b: &u32| a == b;
+        // Something put, or dragged, right after the song playing.
+        let mut q = led();
+        q.play_next(7, |i| *i == 7);
+        assert_eq!((q.items(), q.led(), q.queued()), (&[0, 1, 7, 9, 10][..], false, 3));
+        let mut q = led();
+        q.move_item(4, 2);
+        assert_eq!((q.items(), q.led(), q.queued()), (&[0, 1, 10, 9][..], false, 2));
+        let mut q = led();
+        q.go(0);
+        assert_eq!((q.items(), q.led()), (&[0, 1, 9, 10][..], false));
+        // Dragged among the queued songs behind it, it stays.
+        let mut q = led();
+        q.move_item(3, 4);
+        assert_eq!((q.items(), q.led(), q.queued()), (&[0, 1, 20, 10, 9][..], true, 2));
+        // The songs queued taken out: a pick as any other.
+        assert!(q.remove(4, same) && q.led());
+        assert!(q.remove(3, same));
+        assert_eq!((q.items(), q.led(), q.queued()), (&[0, 1, 20][..], false, 0));
+        assert_eq!(q.parts(), vec![(Part::Dj, 2..3)]);
+        // Asked for by somebody, it is theirs.
+        let mut q = led();
+        assert_eq!(q.add(20, |i| *i == 20), Added::Added);
+        assert_eq!((q.items(), q.led(), q.queued()), (&[0, 1, 9, 10, 20][..], false, 3));
+        let mut q = led();
+        assert_eq!(q.play_next(20, |i| *i == 20), Added::AlreadyNext);
+        assert_eq!((q.led(), q.queued()), (false, 3));
+        assert_eq!(led().take_picks(), [20]);
+    }
+
+    #[test]
+    fn party_dj_puts_the_list_aside_and_back() {
+        let same = |a: &u32, b: &u32| a == b;
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2, 3, 4], 0);
+        q.extend_autoplay([5, 6]);
+        q.set_repeat(Repeat::All);
+        q.add(9, |i| *i == 9);
+        q.start_party_dj(false);
+        assert_eq!((q.items(), q.repeat), (&[1, 9][..], Repeat::Off));
+        assert!(q.dj() && q.party_dj());
+        // 3 is asked for, and heard, meanwhile; the DJ plays 20.
+        q.lead(20);
+        q.add(3, |i| *i == 3);
+        q.go(3);
+        q.extend([21]);
+        q.add(10, |i| *i == 10);
+        assert!(q.end_party_dj(same));
+        assert_eq!(q.items(), [1, 20, 9, 3, 10, 2, 4, 5, 6]);
+        assert_eq!((q.current(), q.queued(), q.repeat), (Some(&3), 1, Repeat::All));
+        assert_eq!(q.parts(), vec![(Part::Queued, 4..5), (Part::List, 5..7), (Part::Autoplay, 7..9)]);
+        assert!(!q.dj() && !q.end_party_dj(same));
+    }
+
+    #[test]
+    fn party_dj_gives_shuffle_its_order_back() {
+        let same = |a: &u32, b: &u32| a == b;
+        let mut q: Queue<u32> = Queue::default();
+        q.set((0..9).collect(), 0);
+        q.set_shuffle(true, same);
+        q.start_party_dj(false);
+        q.add(20, |i| *i == 20);
+        q.end_party_dj(same);
+        q.set_shuffle(false, same);
+        assert_eq!(q.items(), [0, 20, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn tonearm_dj_already_playing_plays_on_after_party_dj() {
+        let same = |a: &u32, b: &u32| a == b;
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1], 0);
+        q.start_dj();
+        q.start_party_dj(false);
+        assert!(q.party_dj() && !q.end_party_dj(same));
+        assert!(q.dj() && !q.party_dj());
+        // Put back after a restart, it was Party DJ's.
+        q.start_party_dj(true);
+        assert!(q.end_party_dj(same) && q.wants_autoplay());
+        // A new list ends it all.
+        q.start_party_dj(false);
+        q.set(vec![4, 5], 0);
+        assert!(!q.party_dj() && !q.dj());
     }
 
     #[test]

@@ -18,6 +18,10 @@ use crate::queue::Queue;
 use std::collections::VecDeque;
 use std::time::Duration;
 
+mod crowd;
+
+pub use crowd::{Add, Choice, For};
+
 /// Its browse id: one of Tonearm Mixes', so it always plays mixed.
 pub const ID: &str = "tonearm:dj:live";
 /// What it is called, everywhere it is named.
@@ -170,9 +174,17 @@ pub struct Since {
     pub switch: bool,
 }
 
-/// The next song, to follow `after`. After a restart the set begins again,
+/// The next song, to follow the ask's `after`. After a restart the set begins again,
 /// in the style it had.
-pub fn next(client: &Client, after: &Item, since: Since) -> Result<Pick, String> {
+pub fn next(client: &Client, ask: &Ask) -> Result<Choice<Pick>, String> {
+    let choice = next_in_set(client, ask);
+    if let Some(party) = &ask.party {
+        crowd::widen(client, &party.adds);
+    }
+    choice
+}
+
+fn next_in_set(client: &Client, Ask { after, since, party, .. }: &Ask) -> Result<Choice<Pick>, String> {
     let mut playing = playing();
     if playing.is_none() {
         *playing = Some(Set::start(client, last_style())?);
@@ -187,7 +199,19 @@ pub fn next(client: &Client, after: &Item, since: Since) -> Result<Pick, String>
     if since.switch {
         set.change();
     }
-    set.next(Some(after)).ok_or_else(|| format!("{NAME} has played everything it had"))
+    set.listen(party.as_ref().unwrap_or(&For::default()));
+    if let Some(into) = party.as_ref().and_then(|p| p.into.as_ref()) {
+        return Ok(set.lead(after, into, crowd::beat_match));
+    }
+    set.next(Some(after)).map(Choice::Play).ok_or_else(|| format!("{NAME} has played everything it had"))
+}
+
+/// Has the set playing begin again in another style, for the next pick on.
+pub fn restyle(client: &Client, style: Style) -> Result<(), String> {
+    let set = Set::start(client, style)?;
+    crate::store::save_soon(STYLE, &set.style.to_json());
+    *playing() = Some(set);
+    Ok(())
 }
 
 /// A song as an app's queue holds it.
@@ -208,6 +232,15 @@ pub struct Ask {
     number: u64,
     pub after: Item,
     pub since: Since,
+    /// Who it is for, while Party DJ is on.
+    pub party: Option<For>,
+}
+
+impl Ask {
+    /// Whether it asks for a song to lead into the one next.
+    pub fn leads(&self) -> bool {
+        self.party.as_ref().is_some_and(|p| p.into.is_some())
+    }
 }
 
 /// What came of an answer.
@@ -216,7 +249,10 @@ pub enum Answered<T> {
     /// The song to add to the end of the queue. With `go`, "Switch it up"
     /// or Next was waiting for it: move on.
     Play { song: T, go: bool },
-    /// Too late, as the queue has changed: ask again.
+    /// Party DJ's lead into a song waiting is in the queue.
+    Led,
+    /// Nothing to add for now, as the queue has changed or the songs in it
+    /// mix as they are.
     Late,
     /// Nothing to add; the DJ has stopped, for this reason.
     Over(String),
@@ -237,12 +273,24 @@ pub struct Desk {
     hurried: Option<String>,
     /// The song playing is left for "Switch it up", which is no skip.
     leaving: bool,
+    /// What it keeps for a Party, while Party DJ is on.
+    party: Option<crowd::Party>,
 }
 
 impl Desk {
     /// A set starts: nothing before it counts.
     pub fn start(&mut self) {
         *self = Desk { asked: self.asked + 1, ..Desk::default() };
+    }
+
+    /// Party DJ comes on.
+    pub fn start_party<T: Queued>(&mut self, queue: &Queue<T>) {
+        self.party = Some(crowd::Party::start(queue));
+    }
+
+    /// Party DJ goes off. Tonearm DJ may play on.
+    pub fn end_party(&mut self) {
+        self.party = None;
     }
 
     /// The song playing is over, `heard` seconds into its `length`. One left
@@ -252,6 +300,9 @@ impl Desk {
         let skipped = heard < length / 2.0 && !std::mem::take(&mut self.leaving);
         // Told once, though a change of song can pass here twice.
         if self.since.over.last().is_none_or(|(last, _)| last.video_id != item.video_id) {
+            if let Some(party) = &mut self.party {
+                party.over(&item, skipped);
+            }
             self.since.over.push((item, skipped));
         }
     }
@@ -286,8 +337,9 @@ impl Desk {
 
     /// The pick to ask for now, if one is wanted: call it whenever the queue
     /// has changed. A pick waiting that no longer follows the song it was
-    /// made for is taken out of the queue first.
-    pub fn ask<T: Queued>(&mut self, queue: &mut Queue<T>) -> Option<Ask> {
+    /// made for is taken out of the queue first. `owner` says which guest of
+    /// a Party added a song.
+    pub fn ask<T: Queued>(&mut self, queue: &mut Queue<T>, owner: impl Fn(&T) -> Option<String>) -> Option<Ask> {
         let id = |song: Option<&T>| song.and_then(|s| s.item().video_id);
         let last = queue.items().len().checked_sub(1)?;
         if queue.dj() && queue.queued_end() <= last {
@@ -296,25 +348,47 @@ impl Desk {
                 self.take(queue);
             }
         }
-        if self.asking || !queue.wants_pick() {
+        if queue.led() && !self.party.as_ref().is_some_and(|p| p.leads(queue)) {
+            self.take(queue);
+        }
+        if let Some(party) = self.party.as_mut().filter(|_| queue.dj()) {
+            party.watch(queue, owner);
+        }
+        if self.asking {
             return None;
         }
+        // For a Party, the DJ picks of its own accord only with nobody's
+        // song waiting; else it may lead into the next.
+        let waiting = self.party.is_some() && queue.queued() > 0 && !self.since.switch;
+        let into = match &mut self.party {
+            Some(party) if waiting && queue.dj() => Some(party.into(queue)?),
+            _ if waiting || !queue.wants_pick() => return None,
+            _ => None,
+        };
+        let after = if into.is_some() { queue.current() } else { queue.items().last() }?.item();
         self.asking = true;
         self.asked += 1;
-        let after = queue.items().last()?.item();
-        Some(Ask { number: self.asked, after, since: std::mem::take(&mut self.since) })
+        let party = self.party.as_ref().map(|p| p.asks(queue, into));
+        Some(Ask { number: self.asked, after, since: std::mem::take(&mut self.since), party })
     }
 
     /// Takes what `next` gave for `ask`, with the pick as this app's queue
     /// holds a song.
-    pub fn answer<T: Queued>(&mut self, queue: &mut Queue<T>, ask: Ask, pick: Result<T, String>) -> Answered<T> {
+    pub fn answer<T: Queued>(&mut self, queue: &mut Queue<T>, ask: Ask, pick: Result<Choice<T>, String>) -> Answered<T> {
         // Another set has started since.
         if ask.number != self.asked || !queue.dj() {
             return Answered::Late;
         }
         self.asking = false;
         let song = match pick {
-            Ok(song) => song,
+            Ok(Choice::Play(song)) => song,
+            Ok(Choice::Straight) => return Answered::Late,
+            Ok(Choice::Unsure) => {
+                if let Some(party) = &mut self.party {
+                    party.unsure();
+                }
+                return Answered::Late;
+            }
             Err(why) => {
                 self.switching = None;
                 self.hurried = None;
@@ -322,12 +396,27 @@ impl Desk {
                 return Answered::Over(why);
             }
         };
+        if let Some(into) = ask.party.as_ref().and_then(|p| p.into.as_ref()) {
+            let id = |song: Option<&T>| song.and_then(|s| s.item().video_id);
+            let party = self.party.as_mut().filter(|_| !queue.led() && !self.since.switch);
+            let fits = id(queue.current()) == ask.after.video_id && id(queue.queued_items().first()) == into.video_id;
+            let Some(party) = party.filter(|_| fits) else {
+                self.since.gone.push(song.item());
+                return Answered::Late;
+            };
+            party.put(&song.item());
+            queue.lead(song);
+            return Answered::Led;
+        }
         let follows = queue.items().last().and_then(|s| s.item().video_id);
         if !queue.wants_pick() || follows != ask.after.video_id || self.since.switch {
             self.since.gone.push(song.item());
             return Answered::Late;
         }
         self.follows = follows;
+        if let Some(party) = &mut self.party {
+            party.put(&song.item());
+        }
         let playing = queue.current().and_then(|s| s.item().video_id);
         let hurried = self.hurried.take();
         self.leaving = playing.is_some() && self.switching.take() == playing;
@@ -356,6 +445,30 @@ pub fn card() -> Item {
 /// Whether this device may use Tonearm DJ: it needs a Tonearm account.
 pub fn open() -> bool {
     crate::account::token().is_some()
+}
+
+const SIGN_IN: &str = "Sign in to your Tonearm account to use Tonearm DJ";
+const NOT_ALLOWED: &str = "Tonearm DJ isn't available on your account";
+const TOO_FEW: &str = "Tonearm DJ needs to know your taste first. Play some songs you like, then try again.";
+
+/// Why Tonearm DJ can't play here, as far as is known without asking
+/// anyone. Reads files.
+pub fn unavailable() -> Option<&'static str> {
+    if !open() {
+        Some(SIGN_IN)
+    } else if !crate::store::load_switch(ACCESS, true) {
+        Some(NOT_ALLOWED)
+    } else {
+        Gathered::load().filter(|g| g.songs.len() < FEWEST).map(|_| TOO_FEW)
+    }
+}
+
+/// Asks the server whether this account may use it, for `unavailable` to
+/// know. Waits for the answer a moment.
+pub fn check_access() {
+    if open() {
+        ask_access()();
+    }
 }
 
 /// Whether the server let this account use it, as last heard.
@@ -442,6 +555,8 @@ pub struct Set {
     picked: usize,
     new: usize,
     dice: Dice,
+    /// The guests of the Party it plays for.
+    crowd: crowd::Crowd,
 }
 
 impl Set {
@@ -449,14 +564,14 @@ impl Set {
     /// to show.
     pub fn start(client: &Client, style: Style) -> Result<Set, String> {
         if !open() {
-            return Err(format!("Sign in to your Tonearm account to use {NAME}"));
+            return Err(SIGN_IN.into());
         }
         let seed = chrono::Utc::now().timestamp_millis().to_string();
         // Asked while the songs are got.
         let allowed = ask_access();
         let songs = crate_at_hand(client);
         if !allowed() {
-            return Err(format!("{NAME} isn't available on your account"));
+            return Err(NOT_ALLOWED.into());
         }
         let mut set = Set::of(songs, style, &seed)?;
         // Played in the last day: they have had their turn.
@@ -481,7 +596,7 @@ impl Set {
             .collect();
         if open.len() < FEWEST {
             return Err(if named.is_empty() {
-                format!("{NAME} needs to know your taste first. Play some songs you like, then try again.")
+                TOO_FEW.into()
             } else {
                 format!("Not enough songs for {} yet", named.join(" and "))
             });
@@ -504,6 +619,7 @@ impl Set {
             picked: 0,
             new: 0,
             dice,
+            crowd: crowd::Crowd::default(),
         })
     }
 
@@ -528,19 +644,32 @@ impl Set {
         if let Some(id) = after.and_then(|i| i.video_id.clone()) {
             self.heard.insert(id);
         }
+        let open = self.candidates();
+        if open.is_empty() {
+            return None;
+        }
+        let all = self.songs.clone();
+        // What each is worth whatever it follows.
+        let suits: HashMap<usize, f32> = open.iter().map(|&n| (n, self.suits(&all, n))).collect();
+        let chosen = look_ahead(&all, last.as_ref(), &open, &suits);
+        Some(self.take(chosen, last.as_ref()))
+    }
+
+    /// The songs the next pick is one of, the set turned first when it is
+    /// time. None once every song has been played.
+    fn candidates(&mut self) -> Vec<usize> {
         if self.in_vibe >= VIBE_SONGS {
             self.turn(true);
         }
         let mut open = self.left();
-        if open.is_empty() {
-            return None;
-        }
         let rested: Vec<usize> = open.iter().copied().filter(|&n| !self.recent.contains(&self.songs.songs[n].artist)).collect();
         if !rested.is_empty() {
             open = rested;
         }
+        let brought: Vec<usize> = open.iter().copied().filter(|n| self.crowd.brought.contains(n)).collect();
         open = self.style.of_these(&self.songs, open, WAYS);
-        let all = self.songs.clone();
+        open.extend(brought.into_iter().filter(|n| !open.contains(n)).collect::<Vec<_>>());
+        let all = &self.songs;
         // Two vibes rarely mix well, which would keep the set where it was.
         if self.turned {
             let there: Vec<usize> = open.iter().copied().filter(|n| all.members[self.vibe].1.contains(n)).collect();
@@ -548,12 +677,15 @@ impl Set {
                 open = there;
             }
         }
-        // What each is worth whatever it follows.
-        let suits: HashMap<usize, f32> = open.iter().map(|&n| (n, self.suits(&all, n))).collect();
-        let chosen = look_ahead(&all, last.as_ref(), &open, &suits);
+        open
+    }
+
+    /// Picks a song, to follow `last`.
+    fn take(&mut self, chosen: usize, last: Option<&Song>) -> Pick {
+        let all = self.songs.clone();
         let song = &all.songs[chosen];
         let id = self.id(chosen).to_string();
-        let because = match &last {
+        let because = match last {
             _ if self.picked == 0 => Because::Opens,
             _ if self.turned => Because::Turns,
             Some(last) if verified(last, song) => Because::Verified,
@@ -571,22 +703,29 @@ impl Set {
         // The mixes made by hand out of it, for the pick after.
         crate::mix_library::want(&id);
         self.heard.insert(id);
-        Some(Pick { item: song.item.clone(), because })
+        self.crowd.picked(&song.artist, tags(&all, song));
+        Pick { item: song.item.clone(), because }
     }
 
     /// What a song costs the set whatever it follows: how little you play
-    /// it, how far it is from the vibe, how the share of new songs stands.
+    /// it, how far it is from the vibe, how the share of new songs stands, and
+    /// for a Party how little it suits the guests.
     fn suits(&mut self, all: &Crate, n: usize) -> f32 {
         let song = &all.songs[n];
         let (scene, mine) = &all.members[self.vibe];
         let vibe = if mine.contains(&n) { 0.0 } else { 1.0 - dj_scenes::cosine(tags(all, song), &all.scenes[*scene].tags) };
         // New songs are owed while there are fewer than asked for.
         let owed = self.style.discover.share() - self.new as f32 / self.picked.max(1) as f32;
-        let share = if song.new { -owed } else { owed };
+        let share = match song.new {
+            _ if self.crowd.brought.contains(&n) => 0.0,
+            true => -owed,
+            false => owed,
+        };
         let taste = if song.new { 0.5 } else { song.liked };
         // The set breathes: up and back down over a dozen songs.
         let swell = 0.55 + 0.2 * (self.picked as f32 / 12.0 * std::f32::consts::TAU).sin();
-        vibe * 2.0 + share * 2.0 - taste * 1.2
+        self.crowd.cost(vibe * 2.0 - taste * 1.2, &song.artist, tags(all, song))
+            + share * 2.0
             + (song.energy - swell).abs()
             + self.against.get(&song.artist).copied().unwrap_or(0.0)
             + 0.4 * self.dice.roll()
@@ -623,12 +762,14 @@ impl Set {
         let here = &all.scenes[all.members[self.vibe].0].tags;
         let was = self.vibe;
         let to = weighed(&all, &left, &mut self.dice, |m| {
-            let like = dj_scenes::cosine(here, &all.scenes[all.members[m].0].tags);
-            match m == was {
+            let there = &all.scenes[all.members[m].0].tags;
+            let like = dj_scenes::cosine(here, there);
+            let leaning = match m == was {
                 true => 0.0,
                 false if gently => 0.1 + like,
                 false => 1.1 - like,
-            }
+            };
+            leaning * self.crowd.fits(there)
         });
         if let Some(to) = to.filter(|to| *to != was) {
             self.vibe = to;
@@ -696,15 +837,20 @@ fn weighed(all: &Crate, open: &[usize], dice: &mut Dice, leaning: impl Fn(usize)
 /// against them. None with no analysis.
 fn placed(all: &Crate, item: &Item) -> Option<Song> {
     let id = item.video_id.as_ref()?;
-    let artist = history::fold(&first_artist(item).0);
     if let Some(s) = all.songs.iter().find(|s| s.item.video_id.as_ref() == Some(id)) {
-        return Some(Song { item: item.clone(), feel: s.feel, energy: s.energy, liked: s.liked, artist: s.artist.clone(), new: s.new, known: s.known });
+        return Some(Song { item: item.clone(), ..s.clone() });
     }
-    let mut feel = library::feels(std::slice::from_ref(id)).remove(id).filter(|f| f.bpm > 0.0)?;
+    let feel = library::feels(std::slice::from_ref(id)).remove(id).filter(|f| f.bpm > 0.0)?;
+    Some(measured(all, item, feel))
+}
+
+/// A song that isn't one of the crate's, measured against them.
+fn measured(all: &Crate, item: &Item, mut feel: Feel) -> Song {
     let share = |below: usize, of: usize| below as f32 / of.max(1) as f32;
     let fullness = share(all.songs.iter().filter(|s| s.feel.fullness < feel.fullness).count(), all.songs.len());
     feel.drums = share(all.drums.partition_point(|d| *d < feel.drums), all.drums.len());
-    Some(Song { item: item.clone(), energy: energy(fullness, feel.bpm), feel, liked: 0.0, artist, new: false, known: 0.0 })
+    let artist = history::fold(&first_artist(item).0);
+    Song { item: item.clone(), energy: energy(fullness, feel.bpm), feel, liked: 0.0, artist, new: false, known: 0.0 }
 }
 
 /// What a pair costs: how badly it mixes, less for a mix made by hand.
@@ -809,7 +955,7 @@ mod tests {
         })
     }
 
-    fn set(style: Style) -> Set {
+    pub(super) fn set(style: Style) -> Set {
         Set::of(songs(), style, "seed").unwrap()
     }
 
@@ -925,11 +1071,11 @@ mod tests {
         assert_eq!(set.picked, 1);
     }
 
-    fn named(id: &str) -> Item {
+    pub(super) fn named(id: &str) -> Item {
         Item { title: id.into(), video_id: Some(id.into()), ..Item::default() }
     }
 
-    fn dj_queue(ids: &[&str]) -> Queue<Item> {
+    pub(super) fn dj_queue(ids: &[&str]) -> Queue<Item> {
         let mut queue = Queue::default();
         queue.set(ids.iter().map(|id| named(id)).collect(), 0);
         queue.start_dj();
@@ -940,17 +1086,17 @@ mod tests {
     fn the_desk_keeps_one_pick_ready() {
         let (mut desk, mut queue) = (Desk::default(), dj_queue(&["a"]));
         desk.start();
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert_eq!(ask.after.title, "a");
         // Only one ask at a time.
-        assert!(desk.ask(&mut queue).is_none());
-        assert_eq!(desk.answer(&mut queue, ask, Ok(named("b"))), Answered::Play { song: named("b"), go: false });
+        assert!(desk.ask(&mut queue, |_| None).is_none());
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("b")))), Answered::Play { song: named("b"), go: false });
         queue.extend([named("b")]);
-        assert!(desk.ask(&mut queue).is_none());
+        assert!(desk.ask(&mut queue, |_| None).is_none());
         // Skipped into it: the next pick is told.
         desk.over(&named("a"), 20.0, 200.0);
         queue.go(1);
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert_eq!((ask.after.title.as_str(), ask.since.over[0].1), ("b", true));
     }
 
@@ -958,17 +1104,17 @@ mod tests {
     fn a_song_queued_has_the_pick_made_again() {
         let (mut desk, mut queue) = (Desk::default(), dj_queue(&["a"]));
         desk.start();
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         // Queued while the pick was on its way: it comes too late.
         queue.add(named("mine"), |_| false);
-        assert_eq!(desk.answer(&mut queue, ask, Ok(named("b"))), Answered::Late);
-        let ask = desk.ask(&mut queue).unwrap();
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("b")))), Answered::Late);
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert_eq!((ask.after.title.as_str(), ask.since.gone[0].title.as_str()), ("mine", "b"));
-        assert!(matches!(desk.answer(&mut queue, ask, Ok(named("c"))), Answered::Play { .. }));
+        assert!(matches!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("c")))), Answered::Play { .. }));
         queue.extend([named("c")]);
         // And once it was in.
         queue.add(named("too"), |_| false);
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert_eq!((ask.after.title.as_str(), ask.since.gone[0].title.as_str()), ("too", "c"));
         assert_eq!(queue.items().len(), 3);
     }
@@ -978,13 +1124,13 @@ mod tests {
         let (mut desk, mut queue) = (Desk::default(), dj_queue(&["a"]));
         desk.start();
         for pick in ["b", "c"] {
-            let ask = desk.ask(&mut queue).unwrap();
-            assert!(matches!(desk.answer(&mut queue, ask, Ok(named(pick))), Answered::Play { .. }));
+            let ask = desk.ask(&mut queue, |_| None).unwrap();
+            assert!(matches!(desk.answer(&mut queue, ask, Ok(Choice::Play(named(pick)))), Answered::Play { .. }));
             queue.extend([named(pick)]);
             queue.go(queue.items().len() - 2 + usize::from(pick == "b"));
         }
         queue.go(0);
-        assert!(desk.ask(&mut queue).is_none());
+        assert!(desk.ask(&mut queue, |_| None).is_none());
         assert_eq!(queue.items().len(), 3);
     }
 
@@ -992,36 +1138,36 @@ mod tests {
     fn switching_it_up_moves_on_once_picked() {
         let (mut desk, mut queue) = (Desk::default(), dj_queue(&["a"]));
         desk.start();
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         // Asked while a pick was on its way: that one is too late.
         assert!(desk.switch(&mut queue));
-        assert_eq!(desk.answer(&mut queue, ask, Ok(named("b"))), Answered::Late);
-        let ask = desk.ask(&mut queue).unwrap();
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("b")))), Answered::Late);
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert!(ask.since.switch);
-        assert_eq!(desk.answer(&mut queue, ask, Ok(named("c"))), Answered::Play { song: named("c"), go: true });
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("c")))), Answered::Play { song: named("c"), go: true });
         assert!(!desk.switching());
         // Left early for it, but no skip.
         desk.over(&named("a"), 20.0, 200.0);
         queue.extend([named("c")]);
         queue.go(1);
-        assert!(!desk.ask(&mut queue).unwrap().since.over[0].1);
+        assert!(!desk.ask(&mut queue, |_| None).unwrap().since.over[0].1);
     }
 
     #[test]
     fn next_before_the_pick_is_in_waits_for_it() {
         let (mut desk, mut queue) = (Desk::default(), dj_queue(&["a"]));
         desk.start();
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert_eq!(queue.next(), crate::queue::Step::Stop);
         desk.hurry(&queue);
-        assert_eq!(desk.answer(&mut queue, ask, Ok(named("b"))), Answered::Play { song: named("b"), go: true });
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("b")))), Answered::Play { song: named("b"), go: true });
     }
 
     #[test]
     fn a_dj_with_nothing_left_hands_over() {
         let (mut desk, mut queue) = (Desk::default(), dj_queue(&["a"]));
         desk.start();
-        let ask = desk.ask(&mut queue).unwrap();
+        let ask = desk.ask(&mut queue, |_| None).unwrap();
         assert_eq!(desk.answer(&mut queue, ask, Err("none".into())), Answered::Over("none".into()));
         assert!(!queue.dj() && queue.wants_autoplay());
     }

@@ -114,6 +114,7 @@ impl Mix {
 }
 
 /// A song that can go in a mix, with what the mix is chosen by.
+#[derive(Clone)]
 struct Song {
     item: Item,
     feel: Feel,
@@ -572,6 +573,7 @@ struct Pool<'a> {
 
 /// The songs there are to pick from, all analysed: those you play and new
 /// ones like them, by scene.
+#[derive(Clone)]
 struct Crate {
     songs: Vec<Song>,
     scenes: Vec<Scene>,

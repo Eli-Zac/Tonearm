@@ -411,7 +411,10 @@ impl Tonearm {
                 if let (Some((index, video_id)), Some((token, _))) = (target, opened) {
                     // Planning took a while: a song skipped to meanwhile wins.
                     let _turn = self.turn.lock().unwrap();
-                    if self.loading.load(Ordering::SeqCst) || self.queue.lock().unwrap().follows() != Some(index) {
+                    let queue = self.queue.lock().unwrap();
+                    let still = queue.follows() == Some(index) && queue.items().get(index).is_some_and(|s| s.video_id == video_id);
+                    drop(queue);
+                    if self.loading.load(Ordering::SeqCst) || !still {
                         return;
                     }
                     self.fade.lock().unwrap().take();

@@ -1,6 +1,7 @@
 //! A Party's modes (docs/party.md): how the queue decides whose song is
 //! next. The host picks one at any time; it travels in the host's state.
 
+use crate::dj::live;
 use crate::queue::Queue;
 use serde_json::Value;
 
@@ -15,17 +16,28 @@ pub enum Mode {
     Voting,
     /// Turns, sung by whoever added each song (`party_karaoke`).
     Karaoke,
+    /// Tonearm DJ plays for the Party, with the songs people add worked in,
+    /// taking turns.
+    Dj,
 }
 
 /// What the modes do, for the top of the picker.
-pub const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue. Voting plays the song with the most votes next, and votes from more than half the Party skip a song. Karaoke takes turns at singing: vocals turn down by themselves, big lyrics show on the host's screen, and the queue says who's up next.";
+const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue. Voting plays the song with the most votes next, and votes from more than half the Party skip a song. Karaoke takes turns at singing: vocals turn down by themselves, big lyrics show on the host's screen, and the queue says who's up next. Party DJ has Tonearm DJ keep the music going and mix it, picking songs that suit everyone in the Party, with the songs people add worked in.";
+
+/// The picker's words, with why a mode can't be used here. Reads files.
+pub fn about() -> String {
+    match Mode::Dj.unavailable() {
+        Some(why) => format!("{ABOUT}\n\nParty DJ can't be used here yet. {why}{}", if why.ends_with('.') { "" } else { "." }),
+        None => ABOUT.into(),
+    }
+}
 
 /// Who queued a song: a guest's name, or None for the host.
 type Owner = Option<String>;
 
 impl Mode {
     /// In the order the picker lists them.
-    pub const ALL: [Mode; 4] = [Mode::Normal, Mode::Turns, Mode::Voting, Mode::Karaoke];
+    pub const ALL: [Mode; 5] = [Mode::Normal, Mode::Turns, Mode::Voting, Mode::Karaoke, Mode::Dj];
 
     pub fn names() -> Vec<String> {
         Self::ALL.iter().map(|m| m.name().to_string()).collect()
@@ -37,6 +49,7 @@ impl Mode {
             Mode::Turns => "Take turns",
             Mode::Voting => "Voting",
             Mode::Karaoke => "Karaoke",
+            Mode::Dj => "Party DJ",
         }
     }
 
@@ -46,6 +59,7 @@ impl Mode {
             Mode::Turns => "turns",
             Mode::Voting => "voting",
             Mode::Karaoke => "karaoke",
+            Mode::Dj => "dj",
         }
     }
 
@@ -68,10 +82,15 @@ impl Mode {
         Self::ALL.get(index).copied().unwrap_or_default()
     }
 
+    /// Why this host can't use it, for them to read. Reads files.
+    pub fn unavailable(self) -> Option<&'static str> {
+        if self == Mode::Dj { live::unavailable() } else { None }
+    }
+
     /// Whether nobody gets a second song before everyone waiting has had
     /// theirs.
     fn takes_turns(self) -> bool {
-        matches!(self, Mode::Turns | Mode::Karaoke)
+        matches!(self, Mode::Turns | Mode::Karaoke | Mode::Dj)
     }
 
     /// Whether guests may put a song next, play one at once or drag the

@@ -7,8 +7,10 @@ use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-use tonearm_core::dj::live::{self, Answered, Ask, Desk, Discover, Style};
+use tonearm_core::connect_link::PartySetting;
+use tonearm_core::dj::live::{self, Answered, Ask, Choice, Desk, Discover, Style};
 use tonearm_core::dj_cover;
+use tonearm_core::party_mode::Mode;
 use tonearm_core::queue::Repeat;
 
 type Item = innertube::model::Item;
@@ -22,6 +24,8 @@ pub(crate) struct LiveDj {
     gathering: Timer,
     /// The queue panel's row while it plays, in place of its picks.
     row: Option<ItemData>,
+    /// Where the queue came from before Party DJ took over.
+    before: Option<PlayingFrom>,
 }
 
 thread_local! {
@@ -107,6 +111,9 @@ impl App {
         if self.dj_elsewhere() {
             return;
         }
+        if self.player.borrow().queue.party_dj() {
+            return self.dj_restyle(style);
+        }
         self.set_starting(live::ID);
         let before = self.playing_from.borrow().clone();
         let client = self.client.clone();
@@ -126,6 +133,92 @@ impl App {
                 }
             });
         });
+    }
+
+    /// A set started while Party DJ plays keeps the songs people queued: the
+    /// one playing takes the style, and moves on.
+    fn dj_restyle(self: &Rc<Self>, style: Style) {
+        self.set_starting(live::ID);
+        let client = self.client.clone();
+        self.api.run(move || {
+            let done = live::restyle(&client, style);
+            on_ui(move |app| {
+                app.set_starting("");
+                match done {
+                    Ok(()) => {
+                        DJ.with_borrow_mut(|dj| {
+                            if let Some(row) = &mut dj.row {
+                                row.subtitle = live::last_style().line().into();
+                            }
+                        });
+                        app.dj_switch();
+                    }
+                    Err(why) => app.toast_problem(why),
+                }
+            });
+        });
+    }
+
+    /// Starts or ends Party DJ, as the Party this computer hosts and plays
+    /// has it, and keeps its picks coming. Each beat of the Party's timer,
+    /// and with `picked` as the host picks it.
+    pub(crate) fn dj_for_party(self: &Rc<Self>, picked: bool) {
+        // An editor's preview plays its pair alone.
+        if self.held.borrow().is_some() {
+            return;
+        }
+        let hosted = self.party_mode_here() == Mode::Dj;
+        let (on, dj, empty) = {
+            let queue = &self.player.borrow().queue;
+            (queue.party_dj(), queue.dj(), queue.items().is_empty())
+        };
+        if on && hosted {
+            if !self.connect_showing() && self.dj_check() {
+                self.prefetch_next();
+            }
+            return;
+        }
+        if on {
+            let before = DJ.with_borrow_mut(|dj| {
+                dj.desk.end_party();
+                dj.before.take()
+            });
+            let (stopped, repeat) = {
+                let queue = &mut self.player.borrow_mut().queue;
+                (queue.end_party_dj(|a, b| a.video_id == b.video_id), queue.repeat)
+            };
+            if stopped {
+                self.keep_playing_from(before.unwrap_or_default());
+                self.ui.set_repeat(repeat.number());
+                self.show_now();
+            }
+            self.dj_show_switching();
+        } else if hosted && !self.connect_showing() && self.connect_holds_party() {
+            if picked && !live::songs_kept() {
+                self.toast(live::GETTING_READY);
+            }
+            if empty {
+                if picked {
+                    self.dj_start(live::last_style());
+                }
+                return;
+            }
+            self.player.borrow_mut().queue.start_party_dj(!picked);
+            if !dj {
+                let from = self.playing_from.borrow().clone();
+                DJ.with_borrow_mut(|dj| dj.before = Some(from));
+                self.keep_playing_from(PlayingFrom::page(live::ID, live::NAME));
+                self.dj_took_over();
+                self.show_now();
+            }
+            let player = self.player.borrow();
+            DJ.with_borrow_mut(|dj| dj.desk.start_party(&player.queue));
+        } else {
+            return;
+        }
+        self.rebuild_queue_model();
+        self.extend_with_radio();
+        self.prefetch_next();
     }
 
     /// Says why it can't start here, when another device or a Party's host
@@ -165,27 +258,32 @@ impl App {
     }
 
     /// Asks for the next pick if the queue wants one. Called whenever what
-    /// follows the playing song may have changed.
-    pub(crate) fn dj_check(self: &Rc<Self>) {
+    /// follows the playing song may have changed. Whether a pick was taken
+    /// out, as it no longer fits.
+    pub(crate) fn dj_check(self: &Rc<Self>) -> bool {
         let (ask, taken) = {
             let mut player = self.player.borrow_mut();
             let before = player.queue.items().len();
-            let ask = DJ.with_borrow_mut(|dj| dj.desk.ask(&mut player.queue));
+            let ask = DJ.with_borrow_mut(|dj| dj.desk.ask(&mut player.queue, |item| self.party_owner(item)));
             (ask, player.queue.items().len() != before)
         };
         if taken {
             self.rebuild_queue_model();
         }
-        let Some(mut ask) = ask else { return };
-        let since = std::mem::take(&mut ask.since);
+        let Some(ask) = ask else { return taken };
         let client = self.client.clone();
         self.api.run(move || {
-            let pick = live::next(&client, &ask.after, since).map(|pick| pick.item);
+            let pick = live::next(&client, &ask).and_then(|choice| choice.song(|pick| Ok(pick.item)));
             on_ui(move |app| app.dj_picked(ask, pick));
         });
+        taken
     }
 
-    fn dj_picked(self: &Rc<Self>, ask: Ask, pick: Result<Item, String>) {
+    fn dj_picked(self: &Rc<Self>, ask: Ask, mut pick: Result<Choice<Item>, String>) {
+        // The song picked by hand is on its way in, by its place.
+        if ask.leads() && self.hand_fade.borrow().is_some() {
+            pick = Ok(Choice::Straight);
+        }
         let answered = {
             let mut player = self.player.borrow_mut();
             DJ.with_borrow_mut(|dj| dj.desk.answer(&mut player.queue, ask, pick))
@@ -197,9 +295,16 @@ impl App {
                     self.change_by("Tonearm DJ's pick came in").next();
                 }
             }
+            Answered::Led => {
+                self.rebuild_queue_model();
+                self.prefetch_next();
+            }
             Answered::Late => {}
             Answered::Over(why) => {
                 self.toast(why);
+                if self.party_mode_here() == Mode::Dj {
+                    self.party_setting(PartySetting::Mode(Mode::Normal));
+                }
                 self.sync_up_next();
                 self.extend_with_radio();
             }

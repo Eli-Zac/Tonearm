@@ -363,7 +363,7 @@ impl App {
         self.ui.set_party_shared_pause(true);
         let modes: Vec<slint::SharedString> = Mode::names().into_iter().map(Into::into).collect();
         self.ui.set_party_modes(ModelRc::new(VecModel::from(modes)));
-        self.ui.set_party_mode_about(party_mode::ABOUT.into());
+        self.party_about_modes();
         self.ui.set_party_mode(0);
         self.party_show_votes();
         self.show_party_tv();
@@ -436,6 +436,7 @@ impl App {
             self.ui.invoke_open_panel(1);
         }
         self.party_show_votes();
+        self.dj_for_party(false);
         // The adders' avatars go with the Party.
         self.sync_up_next();
         self.friends_party_changed();
@@ -494,7 +495,33 @@ impl App {
 
     /// The host's pick of the Party's mode.
     pub(crate) fn party_set_mode(self: &Rc<Self>, mode: Mode) {
+        if let Some(why) = mode.unavailable() {
+            let now = self.party.borrow().as_ref().map(|h| h.mode).unwrap_or_default();
+            self.ui.set_party_mode(now.index() as i32);
+            self.toast_problem(why);
+            return;
+        }
         self.party_set(PartySetting::Mode(mode));
+    }
+
+    /// The picker's words on the modes, once it is known which can be used.
+    fn party_about_modes(&self) {
+        self.api.run(|| {
+            tonearm_core::dj::live::check_access();
+            let about = party_mode::about();
+            on_ui(move |app| app.ui.set_party_mode_about(about.into()));
+        });
+    }
+
+    /// The mode of the Party this computer's account hosts. Normal outside
+    /// one.
+    pub(crate) fn party_mode_here(&self) -> Mode {
+        self.party.borrow().as_ref().filter(|h| h.ticket.host).map(|h| h.mode).unwrap_or_default()
+    }
+
+    /// Which guest queued a song.
+    pub(crate) fn party_owner(&self, item: &Item) -> Option<String> {
+        self.party.borrow().as_ref()?.owner(item)
     }
 
     /// Changes one of the host's settings, on the account's device that
@@ -527,6 +554,7 @@ impl App {
             PartySetting::Mode(mode) => {
                 self.ui.set_party_mode(mode.index() as i32);
                 self.party_show_votes();
+                self.dj_for_party(true);
                 self.rebuild_queue_model();
                 self.prefetch_next();
             }
@@ -948,6 +976,7 @@ impl App {
         }
         // A guest listening here keeps the host's song going.
         self.party_follow();
+        self.dj_for_party(false);
         // The host's state, when it changed or now and then, from the
         // account's device that plays the Party.
         let host = self.party.borrow().as_ref().is_some_and(|h| h.ticket.host);
@@ -1128,8 +1157,10 @@ impl App {
     /// The guest's own queue and song again, paused where they were.
     pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
         self.keep_playing_from(own.playing_from);
-        let index = own.queue.index();
         self.player.borrow_mut().queue = own.queue;
+        // The Party it played for may be over since.
+        self.dj_for_party(false);
+        let index = self.player.borrow().queue.index();
         self.rebuild_queue_model();
         if self.player.borrow().queue.items().is_empty() {
             // Nothing of its own: the player as a fresh start shows it.
