@@ -466,7 +466,10 @@ impl App {
                     (at, player.queue.current().is_some_and(same))
                 };
                 match at {
-                    Some(at) => self.play_index(at),
+                    Some(at) => {
+                        let at = self.party_bring(at);
+                        self.play_index(at);
+                    }
                     None if playing_now => {}
                     None if self.player.borrow().queue.items().is_empty() => self.set_queue(vec![item], 0),
                     None => {

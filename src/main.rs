@@ -4069,6 +4069,10 @@ impl App {
                 page.radio_on_click || matches!(page.places[id], Place::Card(..) | Place::Extra(_)),
             )
         };
+        // One song tapped is all a Party's guest sends of its list.
+        if item.video_id.is_some() && self.party_guest_play(&item) {
+            return;
+        }
         if item.video_id.is_some() && !radio {
             let songs = self.page_songs();
             let index = songs.iter().position(|(i, _)| *i == id).unwrap_or(0);
@@ -4882,8 +4886,26 @@ impl App {
         shuffle: bool,
         at: Option<f32>,
     ) {
-        // Any other pick ends the set-aside queue: what was picked wins.
         let preview = self.preview_start.take();
+        // A Party guest's pick goes to the Party; their own queue stays.
+        if self.party_guest() {
+            // The host decides when it plays, so nothing here waits for it.
+            self.set_starting("");
+            if preview || at.is_some() {
+                self.toast(tonearm_core::party_list::NO_MIX);
+            } else {
+                self.party_guest_list(&items, index);
+            }
+            return;
+        }
+        // Not a mix played from its own place, nor the DJ.
+        let waits = !preview && at.is_none() && from.key != live::ID && self.party_host_waits();
+        if waits && self.connect_holds_party() {
+            self.set_starting("");
+            self.party_host_pick(items, index, from);
+            return;
+        }
+        // Any other pick ends the set-aside queue: what was picked wins.
         if !preview {
             if let Some(held) = self.held.borrow_mut().take() {
                 self.player.borrow_mut().queue.repeat = held.session.repeat;
@@ -4893,23 +4915,14 @@ impl App {
         tonearm_core::queue_log::note(&format!("picked here ({})", from.key), items.len(), items.get(index).map_or("", |i| i.title.as_str()));
         let artist = items.get(index).and_then(|i| i.artists.first()).and_then(|(_, id)| id.as_deref());
         tonearm_core::list_order::started(Some(&from.key), artist);
-        // A Party guest's pick goes to the Party; their own queue stays.
-        if let Some(item) = items.get(index) {
+        if !items.is_empty() {
             // A remote's list goes with where to start and whether it mixes,
             // so a transition's play button starts there too.
             let mix = from.key == tonearm_connect::CONNECT_MIX_KEY || self.mixed_playlists.borrow().contains(&from.key);
-            if self.party_guest_play(item) {
-                // The host decides when it plays, so nothing here waits for it.
-                self.set_starting("");
-                return;
-            }
-            // Not a mix played from its own place, nor the DJ.
-            if !preview && at.is_none() && from.key != live::ID && self.party_host_waits() {
-                self.set_starting("");
-                self.add_to_queue(item.clone());
-                return;
-            }
             if self.connect_play_list(&items, index, &from.key, at, mix, preview) {
+                if waits {
+                    self.set_starting("");
+                }
                 return;
             }
         }
@@ -4950,11 +4963,14 @@ impl App {
         // Only songs with something to play go in; the place moves with them.
         let index = items.iter().take(index).filter(|i| i.video_id.is_some()).count();
         let items: Vec<Item> = items.into_iter().filter(|i| i.video_id.is_some()).collect();
+        let hosts = !preview && self.party_hosts_here();
         let index = {
             let mut player = self.player.borrow_mut();
             // A new list: nothing in it was queued by hand. With shuffle on
             // the chosen song plays first and the rest follow mixed.
-            if shuffle {
+            if hosts {
+                player.queue.start_keeping(items, index, !shuffle, at.is_some(), same_item);
+            } else if shuffle {
                 player.queue.start(items, index);
             } else {
                 player.queue.replace(items, index);
@@ -4969,6 +4985,9 @@ impl App {
         };
         if dj {
             self.dj_took_over();
+        }
+        if hosts {
+            self.party_list_started();
         }
         self.rebuild_queue_model();
         self.play_index(index);
@@ -5851,6 +5870,7 @@ impl App {
                     .filter(|from| from != tonearm_connect::CONNECT_MIX_KEY)
                     .unwrap_or_default(),
                 mix: self.mix_mode(),
+                queued: player.queue.queued(),
             })
         }
     }
@@ -5879,6 +5899,7 @@ impl App {
             let index = saved.queue.iter().take(saved.index).filter(|i| i.video_id.is_some()).count();
             let items = saved.queue.into_iter().filter(|i| i.video_id.is_some()).collect();
             player.queue.restore(items, index, saved.shuffle);
+            player.queue.count_queued(saved.queued);
             player.resume_at = None;
             index
         };
@@ -10990,7 +11011,8 @@ translate: Cell::new(load_translate()),
     on!(on_lyrics_width_changed, |app| app.rewrap_lyrics());
     on!(on_queue_activated, |app, index| {
         if !app.party_remote_pick(index as usize) && !app.connect_remote_pick(index as usize) {
-            app.change_by("picked in the queue").play_index(index as usize);
+            let index = app.party_bring(index as usize);
+            app.change_by("picked in the queue").play_index(index);
         }
     });
     on!(on_load_more, |app| app.load_more());
@@ -11171,6 +11193,8 @@ translate: Cell::new(load_translate()),
     on!(on_party_join, |app, text| app.party_join(text.to_string()));
     on!(on_party_copy_link, |app| app.party_copy_link());
     on!(on_party_end, |app| app.party_end());
+    on!(on_party_clear, |app| app.party_clear());
+    on!(on_party_picked, |app, choice| app.party_picked(choice as usize));
     on!(on_party_listen, |app, here| app.party_listen(here));
     on!(on_party_ask_join, |app, here| app.party_ask_join(here));
     on!(on_party_set_others, |app, on| app.party_set_others(on));

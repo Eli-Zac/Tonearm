@@ -972,7 +972,7 @@ impl App {
             return None;
         }
         let title = item.title.clone();
-        let refused = self.queue_by_hand(item, None).err();
+        let refused = self.queue_by_hand(item, None, false).err();
         if let Some(told) = refused {
             return Some((None, told.to_string()));
         }

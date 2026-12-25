@@ -230,6 +230,8 @@ pub struct HostState {
     /// The host's line under the seek bar: "Quality: Normal AAC 128 kbps",
     /// "Mixing", "Buffering". Empty when it shows none.
     pub status: String,
+    /// How many of `next` somebody queued, ahead of the rest of the list.
+    pub queued: usize,
 }
 
 /// The mix a host plays from its song into the next one: which song comes
@@ -424,6 +426,7 @@ impl HostState {
             "mix_ms": self.mix_span_ms.map(|(from, _)| from),
             "mix_end_ms": self.mix_span_ms.map(|(_, to)| to),
             "status": self.status,
+            "queued": self.queued,
         })
     }
 }
@@ -1088,6 +1091,7 @@ mod tests {
                 mix,
                 mix_span_ms: Some((192_000, 200_000)),
                 status: "Normal quality".into(),
+                queued: 1,
             }
             .to_json();
             state["at"] = json!(1);
@@ -1137,7 +1141,7 @@ mod tests {
     #[test]
     fn pause_for_everyone_travels_in_the_state() {
         let state = |shared_pause| {
-            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mode: Default::default(), mix: None, mix_span_ms: None, status: String::new() }
+            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mode: Default::default(), mix: None, mix_span_ms: None, status: String::new(), queued: 0 }
                 .to_json()
         };
         assert!(shared_pause(&state(true)));

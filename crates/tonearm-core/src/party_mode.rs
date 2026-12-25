@@ -104,8 +104,8 @@ impl Mode {
         !self.takes_turns()
     }
 
-    /// Whether a song the host picks to play takes their turn in the queue
-    /// instead of starting at once.
+    /// Whether a song picked to play, by the host or a guest who may change
+    /// what's playing, joins the queue instead of starting at once.
     pub fn host_waits(self) -> bool {
         self.takes_turns() || self.by_votes()
     }
@@ -117,14 +117,18 @@ impl Mode {
     }
 
     /// Where Add to queue puts `who`'s song among the queued ones, for
-    /// [`Queue::add_where`]. `owner` says who queued a song.
-    pub fn place<T>(self, who: Option<&str>, owner: impl Fn(&T) -> Owner) -> impl FnOnce(Option<&T>, &[T]) -> usize {
+    /// [`Queue::add_where`]. `owner` says who queued a song, and `batch`
+    /// that the song is one of a whole list added at once.
+    pub fn place<T>(self, who: Option<&str>, batch: bool, owner: impl Fn(&T) -> Owner) -> impl FnOnce(Option<&T>, &[T]) -> usize {
         let who = who.map(str::to_string);
         move |playing, queued| {
+            let owners: Vec<Owner> = queued.iter().map(&owner).collect();
             if self.takes_turns() {
-                turn_place(&playing.and_then(&owner), &queued.iter().map(&owner).collect::<Vec<_>>(), &who)
+                turn_place(&playing.and_then(&owner), &owners, &who)
+            } else if batch || self.by_votes() {
+                owners.len()
             } else {
-                queued.len()
+                before_batch(&owners, &who)
             }
         }
     }
@@ -157,6 +161,23 @@ fn turn_place(playing: &Owner, queued: &[Owner], who: &Owner) -> usize {
     queued.len()
 }
 
+/// This many songs in a row from one person are a batch, which others' songs
+/// go ahead of.
+const BATCH: usize = 5;
+
+/// Where `who`'s song goes among the `queued` ones: at the end, but ahead of
+/// anyone else's batch, so that nobody's list fills the night.
+fn before_batch(queued: &[Owner], who: &Owner) -> usize {
+    let mut at = 0;
+    for run in queued.chunk_by(|a, b| a == b) {
+        if run.len() >= BATCH && run[0] != *who {
+            return at;
+        }
+        at += run.len();
+    }
+    at
+}
+
 /// The places of `queued` in turn order, as if added one by one.
 fn turn_order(playing: &Owner, queued: &[Owner]) -> Vec<usize> {
     let mut order: Vec<usize> = Vec::with_capacity(queued.len());
@@ -180,7 +201,7 @@ mod tests {
 
     fn add(mode: Mode, queue: &mut Queue<&'static str>, song: &'static str) -> Added {
         let who = owner(&song);
-        queue.add_where(song, |s| *s == song, mode.place(who.as_deref(), owner))
+        queue.add_where(song, |s| *s == song, mode.place(who.as_deref(), false, owner))
     }
 
     fn playing(list: &[&'static str]) -> Queue<&'static str> {
@@ -197,6 +218,35 @@ mod tests {
         }
         assert_eq!(queue.items(), ["-list", "A1", "B1", "C1", "A2", "B2", "A3", "-rest"]);
         assert_eq!(queue.queued(), 6);
+    }
+
+    #[test]
+    fn single_songs_go_ahead_of_somebodys_batch() {
+        let mut queue = playing(&["-list", "-rest"]);
+        add(Mode::Normal, &mut queue, "B0");
+        for song in ["A1", "A2", "A3", "A4", "A5"] {
+            queue.add_where(song, |s| *s == song, Mode::Normal.place(Some("A"), true, owner));
+        }
+        for song in ["B1", "C1", "A6", "B2"] {
+            add(Mode::Normal, &mut queue, song);
+        }
+        assert_eq!(queue.queued_items(), ["B0", "B1", "C1", "B2", "A1", "A2", "A3", "A4", "A5", "A6"]);
+        // Another batch waits behind the first.
+        for song in ["D1", "D2", "D3", "D4", "D5"] {
+            queue.add_where(song, |s| *s == song, Mode::Normal.place(Some("D"), true, owner));
+        }
+        add(Mode::Normal, &mut queue, "C2");
+        assert_eq!(queue.queued_items()[4], "C2");
+        assert_eq!(queue.queued_items()[10..], ["A6", "D1", "D2", "D3", "D4", "D5"]);
+    }
+
+    #[test]
+    fn a_few_songs_from_one_person_are_no_batch() {
+        let mut queue = playing(&["-list"]);
+        for song in ["A1", "A2", "A3", "A4", "B1"] {
+            add(Mode::Normal, &mut queue, song);
+        }
+        assert_eq!(queue.queued_items(), ["A1", "A2", "A3", "A4", "B1"]);
     }
 
     #[test]

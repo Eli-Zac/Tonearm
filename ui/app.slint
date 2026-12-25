@@ -13976,6 +13976,25 @@ export component AppWindow inherits Window {
     callback party-copy-link();
     // The host ends the Party; a guest leaves it.
     callback party-end();
+    // The host's Clear over the queue, and a question the Party asks, in the
+    // window's picker.
+    callback party-clear();
+    callback party-picked(int);
+    public function party-choose(title: string, options: [string]) {
+        Choice.owner = "party";
+        Choice.title = title;
+        Choice.about = "";
+        Choice.options = options;
+        Choice.option-abouts = [];
+        Choice.selected = -1;
+        Choice.open = true;
+    }
+    property <int> party-picks: Choice.picks;
+    changed party-picks => {
+        if Choice.owner == "party" {
+            root.party-picked(Choice.picked);
+        }
+    }
     callback party-set-others(bool);
     callback party-set-shared-pause(bool);
     callback party-set-mode(int);
@@ -19130,6 +19149,13 @@ export component AppWindow inherits Window {
                         x: Edge.row;
                         y: parent.height - self.height - 4px;
                         text: entry.title;
+                    }
+                    if index == 0 && root.party-host && !root.queue-fixed && root.up-next-at[index] == -1 && root.up-next-at[1] != -2: PillButton {
+                        x: parent.width - self.width - Edge.row;
+                        y: parent.height - self.height - 4px;
+                        text: "Clear";
+                        small: true;
+                        clicked => { root.party-clear(); }
                     }
                     if root.up-next-at[index] == -2: DjRow {
                         x: 0;

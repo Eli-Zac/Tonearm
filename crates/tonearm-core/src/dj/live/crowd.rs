@@ -371,7 +371,7 @@ mod tests {
 
     fn add(queue: &mut Queue<Item>, title: &str) {
         let who = owner(&named(title));
-        let place = crate::party_mode::Mode::Dj.place(who.as_deref(), owner);
+        let place = crate::party_mode::Mode::Dj.place(who.as_deref(), false, owner);
         queue.add_where(named(title), |s| s.title == title, place);
     }
 

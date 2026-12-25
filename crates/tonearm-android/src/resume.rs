@@ -70,6 +70,7 @@ impl Tonearm {
         {
             let mut queue = self.queue.lock().unwrap();
             queue.restore(songs, start, saved.shuffle);
+            queue.count_queued(saved.queued);
             queue.repeat = saved.repeat;
             if saved.from == tonearm_core::dj::live::ID {
                 queue.resume_dj();
@@ -165,6 +166,7 @@ impl Tonearm {
                 repeat: queue.repeat,
                 from: self.playlist_origin.lock().unwrap().clone().unwrap_or_default(),
                 mix: self.mix_mode.load(Ordering::SeqCst),
+                queued: queue.queued(),
             })
         }
     }
