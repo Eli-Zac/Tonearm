@@ -1,18 +1,32 @@
-// Snow that falls over the start of the landing page and settles along the
-// top of `ledge`. The mouse ploughs it: pushed snow gathers into snowballs,
+// Snow that falls over the start of the landing page onto a deep blanket along
+// the top of `ledge`. The mouse ploughs it: pushed snow gathers into snowballs,
 // which grow as they roll, tip off the ends, and can be picked up and thrown.
+// Three put one on another are a snowman, who walks about; a fourth is too
+// many, and they fall in a heap.
+
+import { BALL, LIGHT, ball as ballPaper, blanket, underside } from "./paper.js";
+import { dress } from "./snowman.js";
 
 const COLUMN = 4; // px across, for each height kept of the settled snow
-const DEEPEST = 34;
-const REPOSE = 0.6; // the steepest slope the snow holds
+const DEEPEST = 72;
+const CLEAR = 22; // left between the snow and the words above it
+const BULGE = 5; // how far it hangs past the ledge's ends
+const REPOSE = 0.45; // the steepest slope the snow holds
+const SOFT = 5; // columns to each side that a height is drawn with
 const HAND = 15; // the mouse's radius against the snow
-const BIGGEST = 34; // a snowball's radius
-const BALLS = 8;
-const GRAVITY = 1500;
+const PUSH = 200; // px/s, a slower hand is reaching for a ball, not pushing it
+const BIGGEST = 24; // a snowball's radius
+const BALLS = 12; // lying about, besides those stacked, before no more are made
+const TALLEST = 3;
+const GRAVITY = 480;
+const HARD = 560; // px/s, a hit that breaks snowballs: a fall of 330 px
+const FASTEST = 700; // px/s, for a ball thrown
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 const area = (r) => Math.PI * r * r;
 const radius = (a) => Math.sqrt(a / Math.PI);
+/** How much of the way to go in `dt`, for something nearing its goal at `rate` a second. */
+const ease = (rate, dt) => 1 - Math.exp(-rate * dt);
 
 export function snow(ledge) {
   const canvas = document.createElement("canvas");
@@ -20,13 +34,21 @@ export function snow(ledge) {
   canvas.setAttribute("aria-hidden", "true");
   document.body.append(canvas);
   const g = canvas.getContext("2d");
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent");
 
   let width = 0, height = 0;
+  let below = 0; // how far down a falling ball is followed, a screen past the ledge
+  let floor = 0; // where the flakes have faded out
   let left = 0, right = 0, top = 0, corner = 0; // the ledge, on the page
+  let deepest = DEEPEST;
+  let opened = 0; // seconds since the page did
   let heights = new Float32Array(0);
+  let shown = new Float32Array(0); // the heights as drawn, on their way there
   let flakes = [];
   let balls = [];
-  const hand = { x: 0, y: 0, vx: 0, vy: 0, at: 0, holding: null, scooped: 0 };
+  let melting = []; // broken balls, sinking into the snow
+  let spray = [];
+  const hand = { x: 0, y: 0, vx: 0, vy: 0, at: 0, reach: 0, over: null, holding: null, gripX: 0, gripY: 0, grabbed: false, scooped: 0 };
 
   // ------------------------------------------------------------- the ledge
 
@@ -38,32 +60,62 @@ export function snow(ledge) {
     const into = corner - Math.min(x - left, right - x);
     return into <= 0 ? top : top + corner - Math.sqrt(Math.max(0, corner * corner - into * into));
   };
-  const surface = (x) => base(x) - heights[column(x)];
-  /** The most snow that stays at a column: it thins out towards the ends. */
-  const holds = (i) => Math.min(DEEPEST, 2 + Math.min(i, heights.length - 1 - i) * COLUMN * REPOSE);
+  const surface = (x) => base(x) - shown[column(x)];
+  /** The most snow that stays at a column: the ends round off. */
+  const holds = (i) => {
+    const into = Math.min(1, (Math.min(i, heights.length - 1 - i) + 0.5) * COLUMN / (deepest * 0.9));
+    return deepest * Math.sqrt(1 - (1 - into) ** 2.4);
+  };
+  /** The dunes snow falls into and settles back to: a few long swells. */
+  const swells = (i) => {
+    const x = i * COLUMN;
+    return holds(i) * (0.7 + 0.14 * Math.sin(x / 88 + 3.6) + 0.1 * Math.sin(x / 141 + 0.9) + 0.05 * Math.sin(x / 47));
+  };
+  let dunes = new Float32Array(0);
+  const dune = (i) => dunes[i];
 
-  /** Spreads `amount` (px²) of snow in a soft mound around `x`. */
-  function settle(x, amount, reach = 8) {
+  /** Spreads `amount` (px²) of snow in a soft mound around `x`, no higher than `most`. */
+  function settle(x, amount, reach, most = holds) {
     const at = column(x);
     let weights = 0;
     for (let i = -reach; i <= reach; i++) weights += 1 + Math.cos((Math.PI * i) / (reach + 1));
     for (let i = -reach; i <= reach; i++) {
       const to = at + i;
       if (to < 0 || to >= heights.length) continue;
-      heights[to] = Math.min(holds(to), heights[to] + ((1 + Math.cos((Math.PI * i) / (reach + 1))) / weights) * (amount / COLUMN));
+      heights[to] = Math.min(Math.max(heights[to], most(to)), heights[to] + ((1 + Math.cos((Math.PI * i) / (reach + 1))) / weights) * (amount / COLUMN));
     }
   }
 
-  /** Lets snow slide where it stands too steep, and slowly soften elsewhere. */
+  /** Lets snow slide where it stands too steep, and slowly go back to dunes elsewhere. */
   function slump(dt) {
-    const step = COLUMN * REPOSE;
     for (let i = 1; i < heights.length; i++) {
-      const over = heights[i] - heights[i - 1];
-      const slide = over * dt * 1.2 + Math.max(0, Math.abs(over) - step) * 0.25 * Math.sign(over);
+      const over = heights[i] - dunes[i] - heights[i - 1] + dunes[i - 1];
+      const slide = over * 0.3 * dt + Math.max(0, Math.abs(over) - COLUMN * REPOSE) * 0.5 * ease(8, dt) * Math.sign(over);
       heights[i] -= slide;
       heights[i - 1] += slide;
     }
+    // Drawn a little behind, and rounded off; slower still as the page opens.
+    const nearer = ease(Math.min(6, 0.8 + opened), dt);
+    for (let i = 0; i < heights.length; i++) {
+      heights[i] = Math.min(heights[i], holds(i));
+      let sum = 0;
+      for (let j = -SOFT; j <= SOFT; j++) sum += heights[clamp(i + j, 0, heights.length - 1)];
+      const rounded = sum / (2 * SOFT + 1);
+      const end = holds(i) / deepest; // left as they are at the round ends
+      shown[i] += (heights[i] + (rounded - heights[i]) * end ** 6 - shown[i]) * nearer;
+    }
   }
+
+  /** Makes the canvas end at `bottom`. */
+  function reach(bottom) {
+    const scale = canvas.width / width;
+    height = bottom;
+    canvas.style.height = `${height}px`;
+    canvas.height = height * scale;
+    g.setTransform(scale, 0, 0, scale, 0, 0);
+  }
+
+  const stretched = (old, length) => Float32Array.from({ length }, (_, i) => old[Math.floor((i * old.length) / length)] ?? 0);
 
   function fit() {
     const scale = Math.min(devicePixelRatio, 2);
@@ -73,152 +125,312 @@ export function snow(ledge) {
     top = box.top + scrollY;
     corner = parseFloat(getComputedStyle(ledge).borderTopLeftRadius) || 0;
     width = document.documentElement.clientWidth;
-    height = Math.round(top + 220);
-    canvas.style.height = `${height}px`;
+    deepest = clamp(parseFloat(getComputedStyle(ledge.closest(".clip")).marginTop) - CLEAR, 24, DEEPEST);
+    floor = Math.round(top + 220);
+    below = Math.round(Math.min(top + Math.max(innerHeight, 220), document.body.offsetHeight));
     canvas.width = width * scale;
-    canvas.height = height * scale;
-    g.setTransform(scale, 0, 0, scale, 0, 0);
+    reach(floor);
 
-    const old = heights;
-    heights = new Float32Array(Math.max(1, Math.round((right - left) / COLUMN)));
-    if (old.length) heights.forEach((_, i) => (heights[i] = old[Math.floor((i * old.length) / heights.length)]));
+    const columns = Math.max(1, Math.round((right - left) / COLUMN));
+    const first = !heights.length;
+    heights = stretched(heights, columns);
+    shown = stretched(shown, columns);
+    dunes = heights.map((_, i) => swells(i));
+    if (first) heights.set(dunes);
 
-    const count = clamp(Math.round(width / 11), 34, 120);
+    const count = clamp(Math.round(width / 15), 30, 100);
     flakes.length = Math.min(flakes.length, count);
-    while (flakes.length < count) flakes.push(flake(Math.random() * height));
+    while (flakes.length < count) flakes.push(flake(Math.random() * floor));
   }
 
-  // ------------------------------------------------------------ what moves
+  // ------------------------------------------------------------- the flakes
+
+  /** A flake's torn shape, about 1 px from its middle to its edge. */
+  function scrap() {
+    const path = new Path2D();
+    const corners = 4 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < corners; i++) {
+      const angle = ((i + Math.random() * 0.6) / corners) * 6.28, far = 0.6 + Math.random() * 0.7;
+      path.lineTo(Math.cos(angle) * far, Math.sin(angle) * far);
+    }
+    path.closePath();
+    return path;
+  }
+
+  function drawScrap({ scrap, x, y }, size, angle) {
+    g.save();
+    g.translate(x, y);
+    g.rotate(angle);
+    g.scale(size, size);
+    g.fill(scrap);
+    g.restore();
+  }
 
   /** `near` runs from 0 far away, small, slow and faint, to 1 close by. */
   function flake(y) {
-    return { x: Math.random() * width, y, near: Math.random(), sway: Math.random() * 6.28 };
+    return { x: Math.random() * width, y, near: Math.random(), sway: Math.random() * 6.28, scrap: scrap() };
   }
 
   function fall(f, dt, now) {
-    f.y += (20 + 34 * f.near) * dt;
-    f.x += Math.sin(now / 1700 + f.sway) * (4 + 8 * f.near) * dt;
+    f.y += (11 + 19 * f.near) * dt;
+    f.x += Math.sin(now / 2600 + f.sway) * (5 + 10 * f.near) * dt;
     const landed = inside(f.x) && f.y > surface(f.x);
     // One that starts below the ledge's top, on a page just opened, is put back quietly.
-    if (landed && f.y < top + 12) settle(f.x, 60 + 90 * f.near);
-    if (landed || f.y > height) Object.assign(f, flake(-5));
+    if (landed && f.y < top + 12) settle(f.x, 150 + 200 * f.near, 12, dune);
+    if (landed || f.y > floor) Object.assign(f, flake(-5));
   }
 
-  /** A puff of loose snow, thrown up and gone in a moment. */
-  let spray = [];
-  function puff(x, y, vx, vy, count) {
+  /** A puff of loose snow, thrown up and drifting off. */
+  function puff(x, y, vx, count) {
     for (let i = 0; i < count && spray.length < 160; i++) {
       spray.push({
-        x, y, life: 1, r: 0.8 + Math.random() * 1.8,
-        vx: vx * (0.3 + Math.random() * 0.6) + (Math.random() - 0.5) * 130,
-        vy: vy * 0.4 - Math.random() * 170,
+        x, y, life: 1, r: 0.9 + Math.random() * 1.8, scrap: scrap(),
+        vx: vx * (0.3 + Math.random() * 0.6) + (Math.random() - 0.5) * 110,
+        vy: -Math.random() * 120,
       });
     }
   }
 
-  function burst(ball) {
-    puff(ball.x, ball.y, ball.vx * 0.4, 0, Math.round(10 + ball.r));
-    if (inside(ball.x)) settle(ball.x, area(ball.r), Math.round((ball.r * 2) / COLUMN));
-    ball.gone = true;
+  function drift(s, dt) {
+    s.vx *= Math.exp(-1.6 * dt);
+    s.vy += (70 - s.vy) * ease(1.6, dt);
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.life -= dt * 0.7;
   }
 
-  function move(ball, dt) {
-    if (ball === hand.holding) {
-      ball.x = hand.x;
-      ball.y = hand.y;
-      return;
+  // ------------------------------------------------------------- the stacks
+
+  const above = (ball) => balls.find((b) => b.on === ball);
+  /** Every ball of the stack `ball` is in, from the bottom up. */
+  function stack(ball) {
+    while (ball.on) ball = ball.on;
+    const all = [];
+    for (let b = ball; b; b = above(b)) all.push(b);
+    return all;
+  }
+  const alone = (ball) => !ball.gone && !ball.on && !above(ball) && ball !== hand.holding;
+
+  /** The whole stack `ball` is in sinks into a pile of snow. */
+  function burst(ball) {
+    const all = stack(ball);
+    let amount = 0;
+    for (const b of all) {
+      puff(b.x, b.y, b.vx * 0.4, Math.round(6 + b.r * 0.6));
+      amount += area(b.full);
+      b.gone = true;
+      melting.push(b);
     }
-    const before = ball.x;
+    if (inside(ball.x)) settle(ball.x, amount, Math.max(8, Math.ceil(amount / (COLUMN * 28))));
+  }
+
+  function melt(ball, dt) {
+    ball.r *= Math.exp(-3.2 * dt);
+    ball.vx *= Math.exp(-3 * dt);
     ball.vy += GRAVITY * dt;
     ball.x += ball.vx * dt;
     ball.y += ball.vy * dt;
-    if (ball.y > height + ball.r || ball.x < -ball.r || ball.x > width + ball.r) ball.gone = true;
-    // Below the ledge's top it has gone past an end, and keeps falling.
     if (!inside(ball.x) || ball.y > base(ball.x) + 4) return;
-
-    const ground = surface(ball.x);
-    if (ball.y + ball.r < ground) return;
-    if (ball.vy > 620) return burst(ball);
-    ball.y = ground - ball.r;
-    ball.vy = 0;
-
-    const reach = Math.max(8, ball.r * 0.8);
-    const slope = (surface(clamp(ball.x + reach, left + 1, right - 1)) - surface(clamp(ball.x - reach, left + 1, right - 1))) / (2 * reach);
-    ball.vx += slope * GRAVITY * 0.35 * dt;
-    ball.vx *= Math.exp(-1.5 * dt);
-    if (Math.abs(ball.vx) < 5 && Math.abs(slope) < 0.25) ball.vx = 0;
-    const rolled = ball.x - before;
-    ball.turn += rolled / ball.r;
-
-    // Rolling picks up the snow under it and leaves a track.
-    if (Math.abs(rolled) > 0.05 && ball.r < BIGGEST) {
-      let taken = 0;
-      for (let i = column(ball.x - ball.r * 0.6); i <= column(ball.x + ball.r * 0.6); i++) {
-        const take = Math.min(heights[i], Math.abs(rolled) * 0.07);
-        heights[i] -= take;
-        taken += take * COLUMN;
-      }
-      ball.r = Math.min(BIGGEST, radius(area(ball.r) + taken));
+    const ground = surface(ball.x) - ball.r * 0.6;
+    if (ball.y > ground) {
+      ball.y += (ground - ball.y) * ease(10, dt);
+      ball.vy *= Math.exp(-30 * dt);
     }
   }
 
-  /** Two balls that meet share their speed, and stand apart. */
-  function part(a, b) {
+  /** A ball let go of meets the others: one it comes down on carries it. */
+  function meet(ball) {
+    const own = stack(ball);
+    for (const other of balls) {
+      const dx = ball.x - other.x, dy = ball.y - other.y, near = ball.r + other.r;
+      if (own.includes(other) || other.gone || Math.hypot(dx, dy) > near) continue;
+      const theirs = stack(other);
+      if (theirs[0] === hand.holding) continue;
+      const lands = !above(other) && Math.abs(dx) < near * 0.6 && dy < other.r * 0.5;
+      const smashed = Math.hypot(ball.vx, ball.vy) > HARD;
+      if (smashed || (lands && own.length + theirs.length > TALLEST)) {
+        burst(other);
+        return burst(ball);
+      }
+      if (!lands) continue;
+      Object.assign(ball, { on: other, lean: dx, lift: dy + seat(other, ball), vx: 0, vy: 0, loose: false });
+      if (own.length + theirs.length === TALLEST) {
+        Object.assign(theirs[0], { way: Math.random() < 0.5 ? -1 : 1, pace: 0, rock: 0, step: 0, mood: -0.5, dressed: 0 });
+        puff(ball.x, ball.y, 0, 8);
+      }
+      return;
+    }
+  }
+
+  /** How far over `under` a ball sits, a little sunk into it. */
+  const seat = (under, ball) => (under.r + ball.r) * 0.84;
+
+  /** Keeps the balls of a stack on the one at its foot, leaning as it is moved. */
+  function carry([foot, ...rest], dt) {
+    let under = foot;
+    for (const ball of rest) {
+      ball.lean = clamp((ball.lean - foot.vx * dt * 0.25) * Math.exp(-5 * dt), -under.r * 1.2, under.r * 1.2);
+      ball.lift *= Math.exp(-7 * dt);
+      ball.x = under.x + ball.lean;
+      ball.y = under.y - seat(under, ball) + ball.lift;
+      under = ball;
+    }
+  }
+
+  /** A snowman's stroll: some steps, a look out of the page, some more. */
+  function walk(man, dt) {
+    man.mood -= dt;
+    if (man.mood < -3) man.mood = 6 + Math.random() * 9;
+    const room = man.r + corner * 0.5;
+    if (man.x < left + room) man.way = 1;
+    if (man.x > right - room) man.way = -1;
+    // He goes round the other way when the hand is close.
+    if (Math.hypot(hand.x - man.x, hand.y - man.y) < man.r + HAND) man.way = Math.sign(man.x - hand.x) || 1;
+    const strolls = man.mood > 0;
+    man.pace += ((strolls ? man.way : 0) - man.pace) * ease(1.8, dt);
+    man.rock += ((strolls ? 1 : 0) - man.rock) * ease(1.8, dt);
+    man.x += man.pace * (8 + man.r * 0.35) * dt;
+    man.step += man.rock * 3.4 * dt;
+  }
+
+  // -------------------------------------------------------------- the balls
+
+  /** The held ball trails the hand, and keeps its own speed when let go. */
+  function follow(ball, dt) {
+    const dx = (hand.x + hand.gripX - ball.x) * ease(13, dt), dy = (hand.y + hand.gripY - ball.y) * ease(13, dt);
+    ball.x += dx;
+    ball.y += dy;
+    ball.vx += (clamp(dx / dt, -FASTEST, FASTEST) - ball.vx) * ease(16, dt);
+    ball.vy += (clamp(dy / dt, -FASTEST, FASTEST) - ball.vy) * ease(16, dt);
+    if (stack(ball).length < TALLEST) return;
+    ball.pace -= ball.pace * ease(4, dt);
+    ball.rock += (1 - ball.rock) * ease(4, dt);
+    ball.step += dt * 6; // he kicks
+  }
+
+  function move(ball, dt) {
+    if (ball.gone) return;
+    ball.r += (ball.full - ball.r) * ease(4, dt);
+    if (ball.on) return;
+    if (ball === hand.holding) return follow(ball, dt);
+    const before = ball.x;
+    ball.vx += (ball.push - ball.vx) * ease(ball.push ? 5 : 0, dt);
+    ball.push *= Math.exp(-6 * dt);
+    if (Math.abs(ball.push) < 10) ball.push = 0;
+    ball.vy += GRAVITY * dt;
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
+    const all = stack(ball);
+    const tall = 2 * BIGGEST * TALLEST;
+    if (ball.y > below + tall || ball.x < -ball.r || ball.x > width + ball.r) return all.forEach((b) => (b.gone = true));
+    if (ball.loose) meet(ball);
+    // Below the ledge's top it has gone past an end, and keeps falling.
+    if (ball.on || ball.gone || !inside(ball.x) || ball.y > base(ball.x) + 4) return;
+
+    const ground = surface(ball.x) - ball.r;
+    if (ball.y < ground) return;
+    if (ball.vy > HARD) return burst(ball);
+    // The snow gives, and lifts it back.
+    ball.vy *= Math.exp(-30 * dt);
+    ball.y += (ground - ball.y) * ease(9, dt);
+    ball.loose = false;
+    if (all.length > 1) {
+      ball.vx *= Math.exp(-6 * dt);
+      if (all.length === TALLEST) walk(ball, dt);
+      return;
+    }
+    roll(ball, dt);
+    ball.turn += (ball.x - before) / ball.r;
+    gather(ball, Math.abs(ball.x - before));
+  }
+
+  function roll(ball, dt) {
+    const reach = Math.max(8, ball.r * 0.8);
+    const slope = (surface(clamp(ball.x + reach, left + 1, right - 1)) - surface(clamp(ball.x - reach, left + 1, right - 1))) / (2 * reach);
+    ball.vx += Math.sign(slope) * Math.max(0, Math.abs(slope) - 0.2) * GRAVITY * 0.5 * dt;
+    // One the hand is reaching for waits for it.
+    const awaited = ball === hand.over && Math.hypot(hand.vx, hand.vy) < PUSH;
+    ball.vx *= Math.exp((awaited ? -8 : -1) * dt);
+  }
+
+  /** Rolling picks up the snow under the ball and leaves a track. */
+  function gather(ball, rolled) {
+    if (ball.full >= BIGGEST) return;
+    let taken = 0;
+    for (let i = column(ball.x - ball.r * 0.6); i <= column(ball.x + ball.r * 0.6); i++) {
+      const take = Math.min(heights[i], rolled * 0.07);
+      heights[i] -= take;
+      taken += take * COLUMN;
+    }
+    ball.full = Math.min(BIGGEST, radius(area(ball.full) + taken));
+  }
+
+  /** Two balls that meet share their speed, and drift apart. A stack stands
+   *  where it is, and a snowman turns back. */
+  function part(a, b, dt) {
+    if (a.on || b.on || a.gone || b.gone || a === hand.holding || b === hand.holding) return;
     const dx = b.x - a.x, dy = b.y - a.y;
     const apart = Math.hypot(dx, dy) || 1;
-    const over = a.r + b.r - apart;
-    if (over <= 0 || a === hand.holding || b === hand.holding) return;
-    a.x -= ((dx / apart) * over) / 2;
-    b.x += ((dx / apart) * over) / 2;
-    if ((b.vx - a.vx) * dx < 0) [a.vx, b.vx] = [b.vx * 0.8, a.vx * 0.8];
+    if (apart >= a.r + b.r) return;
+    const over = (dx / apart) * (a.r + b.r - apart) * ease(12, dt);
+    const firmA = !!above(a), firmB = !!above(b);
+    const share = firmA === firmB ? 0.5 : firmA ? 0 : 1;
+    a.x -= over * share;
+    b.x += over * (1 - share);
+    b.way = Math.sign(dx) || 1;
+    a.way = -b.way;
+    if ((b.vx - a.vx) * dx >= 0) return;
+    if (firmA || firmB) [a.vx, b.vx] = [firmA ? 0 : -a.vx * 0.4, firmB ? 0 : -b.vx * 0.4];
+    else [a.vx, b.vx] = [b.vx * 0.8, a.vx * 0.8];
   }
 
   // -------------------------------------------------------------- the hand
 
   /** Ploughs the snow where the hand is, `way` the direction it goes. */
   function plough(x, y, way) {
-    if (y > top + HAND || y < top - DEEPEST - HAND) return;
+    if (y > top + HAND || y < top - deepest - HAND) return;
     let taken = 0;
     for (let i = column(x - HAND); i <= column(x + HAND); i++) {
       const off = middle(i) - x;
       if (Math.abs(off) >= HAND) continue;
       const under = y + Math.sqrt(HAND * HAND - off * off);
-      const left_ = clamp(base(middle(i)) - under, 0, DEEPEST);
-      if (heights[i] <= left_) continue;
-      taken += (heights[i] - left_) * COLUMN;
-      heights[i] = left_;
+      const stays = clamp(base(middle(i)) - under, 0, deepest);
+      if (heights[i] <= stays) continue;
+      taken += (heights[i] - stays) * COLUMN;
+      heights[i] = stays;
     }
     if (!taken) return;
-    if (Math.random() < 0.3) puff(x + way * HAND, y, hand.vx * 0.3, 0, 1);
+    if (Math.random() < 0.3) puff(x + way * HAND, y, hand.vx * 0.3, 1);
 
     // Most goes into the ball being pushed, the rest heaps up ahead.
     const ahead = x + way * (HAND + 6);
-    const ball = balls.find((b) => (b.x - x) * way > 0 && Math.abs(b.x - x) < HAND + b.r + 10 && b.r < BIGGEST);
+    const ball = balls.find((b) => alone(b) && (b.x - x) * way > 0 && Math.abs(b.x - x) < HAND + b.r + 10 && b.full < BIGGEST);
     if (ball) {
-      ball.r = Math.min(BIGGEST, radius(area(ball.r) + taken * 0.5));
-      taken *= 0.4;
-    } else {
-      hand.scooped += taken * 0.5;
-      taken *= 0.5;
+      ball.full = Math.min(BIGGEST, radius(area(ball.full) + taken * 0.12));
+      taken *= 0.8;
+    } else if (balls.filter(alone).length < BALLS) {
+      hand.scooped += taken * 0.12;
+      taken *= 0.8;
       if (hand.scooped > area(7) && inside(ahead)) {
-        const r = radius(hand.scooped);
-        balls.push({ x: x + way * (HAND + r), y: surface(ahead) - r, vx: hand.vx * 0.5, vy: 0, r, turn: 0 });
+        const full = radius(hand.scooped);
+        balls.push({ x: x + way * (HAND + full), y: surface(ahead), vx: 0, vy: 0, push: hand.vx * 0.5, r: 1, full, turn: 0, on: null });
         hand.scooped = 0;
-        if (balls.length > BALLS) burst(balls[0]);
       }
     }
-    if (inside(ahead)) settle(ahead, taken, 4);
+    if (inside(ahead)) settle(ahead, taken, 6);
   }
 
-  /** Pushes a ball the hand has run into. */
+  /** The ball under the hand, the nearest if there are a few. */
+  function touched() {
+    const far = (b) => Math.hypot(b.x - hand.x, b.y - hand.y) - b.r;
+    const [ball] = balls.filter((b) => !b.gone && far(b) < hand.reach).sort((a, b) => far(a) - far(b));
+    return ball ?? null;
+  }
+
+  /** Sets a ball going that the hand has run into. */
   function shove(ball) {
-    const dx = ball.x - hand.x, dy = ball.y - hand.y;
-    const apart = Math.hypot(dx, dy) || 1;
-    const over = ball.r + HAND * 0.5 - apart;
-    if (over <= 0) return;
-    ball.x += (dx / apart) * over;
-    ball.vx = clamp(hand.vx, -900, 900) * 0.9;
-    if (hand.vy < -250) ball.vy = clamp(hand.vy, -800, 0) * 0.7;
+    if (!alone(ball) || Math.abs(hand.vx) < PUSH) return;
+    if (Math.hypot(ball.x - hand.x, ball.y - hand.y) < ball.r + HAND) ball.push = clamp(hand.vx, -450, 450);
   }
 
   function moved(e) {
@@ -228,12 +440,13 @@ export function snow(ledge) {
     hand.y = e.pageY;
     const dx = hand.x - from.x, dy = hand.y - from.y;
     const fresh = seconds < 0.12; // else the mouse has just come back
-    hand.vx = fresh ? hand.vx * 0.5 + (dx / seconds) * 0.5 : 0;
-    hand.vy = fresh ? hand.vy * 0.5 + (dy / seconds) * 0.5 : 0;
+    const nearer = ease(45, seconds);
+    hand.vx = fresh ? hand.vx + (dx / seconds - hand.vx) * nearer : 0;
+    hand.vy = fresh ? hand.vy + (dy / seconds - hand.vy) * nearer : 0;
     hand.at = e.timeStamp;
-    const over = balls.some((b) => Math.hypot(b.x - hand.x, b.y - hand.y) < b.r);
-    document.documentElement.style.cursor = hand.holding ? "grabbing" : over ? "grab" : "";
-    if (!fresh || hand.holding) return;
+    hand.reach = e.pointerType === "touch" ? 20 : 10;
+    // Going up or down it is on its way through, not sweeping the ledge.
+    if (!fresh || hand.holding || Math.abs(hand.vy) > Math.abs(hand.vx) * 0.6) return;
     const steps = Math.min(60, Math.ceil(Math.hypot(dx, dy) / COLUMN));
     for (let i = 1; i <= steps; i++) {
       plough(from.x + (dx * i) / steps, from.y + (dy * i) / steps, Math.sign(dx) || 1);
@@ -241,113 +454,158 @@ export function snow(ledge) {
     balls.forEach(shove);
   }
 
+  /** Takes hold of a ball, with those standing on it. */
   function pressed(e) {
-    hand.holding = balls.find((b) => Math.hypot(b.x - e.pageX, b.y - e.pageY) < b.r + 4) ?? null;
-    if (hand.holding) e.preventDefault(); // no text picked while throwing
+    Object.assign(hand, { x: e.pageX, y: e.pageY, vx: 0, vy: 0, at: e.timeStamp, reach: e.pointerType === "touch" ? 20 : 10 });
+    const ball = touched();
+    hand.holding = ball;
+    hand.grabbed = !!ball;
+    if (!ball) return;
+    Object.assign(ball, { on: null, vx: 0, vy: 0, push: 0 });
+    hand.gripX = ball.x - hand.x;
+    hand.gripY = ball.y - hand.y;
   }
 
-  function released(e) {
-    const ball = hand.holding;
-    if (!ball) return;
+  function released() {
+    if (!hand.holding) return;
+    hand.holding.loose = true;
     hand.holding = null;
-    document.documentElement.style.cursor = "";
-    const still = e.timeStamp - hand.at > 90;
-    ball.vx = still ? 0 : clamp(hand.vx, -1400, 1400);
-    ball.vy = still ? 0 : clamp(hand.vy, -1100, 1100);
+    setTimeout(() => (hand.grabbed = false), 50); // after its click
+  }
+
+  /** Keeps the page from scrolling, picking text or following a link with a
+   *  ball in the hand. */
+  function ours(e) {
+    if (!hand.grabbed) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  /** The hand between its moves: it slows, and balls come and go under it. */
+  function rest(dt) {
+    hand.vx *= Math.exp(-6 * dt);
+    hand.vy *= Math.exp(-6 * dt);
+    hand.over = touched();
+    const cursor = hand.holding ? "grabbing" : hand.over ? "grab" : "";
+    const { style } = document.documentElement;
+    if (style.cursor !== cursor) style.cursor = cursor;
   }
 
   // --------------------------------------------------------------- drawing
 
-  function draw(now) {
-    g.clearRect(0, 0, width, height);
-    for (const f of flakes) {
-      const fade = clamp((height - f.y) / 200, 0, 1);
-      const x = f.x, r = 1.2 + 2 * f.near;
-      g.globalAlpha = fade * (0.25 + 0.5 * f.near);
-      g.fillStyle = "#fff";
-      g.beginPath();
-      g.arc(x, f.y, r, 0, 6.29);
-      g.fill();
-    }
-    g.globalAlpha = 1;
+  const paper = g.createPattern(blanket(), "repeat");
+  const round = ballPaper(), shadow = underside();
 
-    const white = g.createLinearGradient(0, top - DEEPEST, 0, top + corner);
-    white.addColorStop(0, "#ffffff");
-    white.addColorStop(1, "#cfdcee");
-    g.fillStyle = white;
+  function drawBall(ball) {
+    const size = (2 * ball.r) / BALL;
+    g.save();
+    g.translate(ball.x, ball.y);
+    g.scale(size, size);
+    g.drawImage(shadow, -BALL / 2, -BALL / 2);
+    g.rotate(ball.turn);
+    g.globalCompositeOperation = "destination-over";
+    g.drawImage(round, -BALL / 2, -BALL / 2);
+    g.restore();
+  }
+
+  /** A snowman rocks from side to side about his foot, lifting a little with each step. */
+  function drawMan(all, dt) {
+    const [foot, body, head] = all;
+    const swing = Math.sin(foot.step) * foot.rock;
+    const ground = foot.y + foot.r;
+    foot.dressed += (1 - foot.dressed) * ease(3, dt);
+    g.save();
+    g.translate(foot.x, ground - swing * swing * foot.r * 0.1);
+    g.rotate(swing * 0.05);
+    g.translate(-foot.x, -ground);
+    all.forEach(drawBall);
+    g.globalAlpha = foot.dressed;
+    dress(g, body, head, foot.pace, swing * 0.2, accent);
+    g.restore();
+  }
+
+  /** Hangs over the ledge's top in an uneven wave, lower at its ends. */
+  const hem = (x) => {
+    const end = Math.max(0, 1 - Math.min(x - left, right - x) / (corner * 3 + 1));
+    return top + 4 + 1.8 * Math.sin(x / 43) + 1.2 * Math.sin(x / 23 + 2) + corner * end * end;
+  };
+
+  function drawBlanket() {
+    const last = shown.length - 1;
+    // Where it has been cleared, the ledge's bare top shows.
+    const lower = (i) => base(middle(i)) + (hem(middle(i)) - base(middle(i))) * Math.min(1, shown[i] / 8);
+    const upper = (i) => base(middle(i)) - shown[i];
+    const out = (i) => BULGE * Math.min(1, shown[i] / 12);
+    g.fillStyle = paper;
     g.beginPath();
-    g.moveTo(left, base(left));
-    for (let i = 0; i < heights.length; i++) {
-      const x = middle(i), y = base(x) - heights[i];
-      const nextX = i + 1 < heights.length ? middle(i + 1) : right;
-      const nextY = i + 1 < heights.length ? base(nextX) - heights[i + 1] : base(right);
-      g.quadraticCurveTo(x, y, (x + nextX) / 2, (y + nextY) / 2);
-    }
-    g.lineTo(right, base(right));
-    for (let i = heights.length - 1; i >= 0; i--) g.lineTo(middle(i), base(middle(i)) + Math.min(1, heights[i]));
+    g.moveTo(left, lower(0));
+    g.bezierCurveTo(left - out(0) * 1.3, lower(0), left - out(0) * 1.3, upper(0), middle(1), upper(1));
+    for (let i = 1; i < last; i++) g.quadraticCurveTo(middle(i), upper(i), (middle(i) + middle(i + 1)) / 2, (upper(i) + upper(i + 1)) / 2);
+    g.bezierCurveTo(right + out(last) * 1.3, upper(last), right + out(last) * 1.3, lower(last), right, lower(last));
+    for (let i = last; i >= 0; i--) g.lineTo(middle(i), lower(i));
     g.closePath();
     g.fill();
+  }
 
-    for (const ball of balls) {
-      g.save();
-      g.translate(ball.x, ball.y);
-      const shade = g.createRadialGradient(-ball.r * 0.35, -ball.r * 0.4, ball.r * 0.1, 0, 0, ball.r);
-      shade.addColorStop(0, "#ffffff");
-      shade.addColorStop(0.65, "#eaf1fa");
-      shade.addColorStop(1, "#b9cae0");
-      g.fillStyle = shade;
-      g.beginPath();
-      g.arc(0, 0, ball.r, 0, 6.29);
-      g.fill();
-      // Faint creases, going round with it.
-      g.rotate(ball.turn);
-      g.strokeStyle = "#8fa8c84d";
-      g.lineWidth = Math.max(1, ball.r * 0.06);
-      g.lineCap = "round";
-      for (const [far, from, long] of [[0.72, 0.3, 0.7], [0.5, 2.2, 0.9], [0.78, 3.9, 0.5], [0.3, 5, 1.1]]) {
-        g.beginPath();
-        g.arc(0, 0, far * ball.r, from, from + long);
-        g.stroke();
-      }
-      g.restore();
+  function draw(dt) {
+    g.clearRect(0, 0, width, height);
+    g.fillStyle = LIGHT;
+    for (const f of flakes) {
+      g.globalAlpha = clamp((floor - f.y) / 200, 0, 1) * (0.35 + 0.5 * f.near);
+      drawScrap(f, 1 + 1.3 * f.near, f.sway + f.y / 90);
+    }
+    g.globalAlpha = 1;
+    melting.forEach(drawBall);
+    drawBlanket();
+
+    // The one in the hand goes over the rest.
+    const feet = balls.filter((b) => !b.on).sort((a, b) => (a === hand.holding) - (b === hand.holding));
+    for (const foot of feet) {
+      const all = stack(foot);
+      if (all.length === TALLEST) drawMan(all, dt);
+      else all.forEach(drawBall);
     }
 
-    g.fillStyle = "#fff";
+    g.fillStyle = LIGHT;
     for (const s of spray) {
-      g.globalAlpha = s.life * 0.9;
-      g.beginPath();
-      g.arc(s.x, s.y, s.r, 0, 6.29);
-      g.fill();
+      g.globalAlpha = s.life * s.life * 0.9;
+      drawScrap(s, s.r, s.life * 4);
     }
     g.globalAlpha = 1;
   }
 
   let frame = 0, last = 0;
   function step(now) {
-    const dt = Math.min(0.04, (now - last) / 1000);
+    const dt = clamp((now - last) / 1000, 0.001, 0.04);
     last = now;
+    opened += dt;
+    rest(dt);
     for (const f of flakes) fall(f, dt, now);
     for (const ball of balls) move(ball, dt);
-    for (let i = 0; i < balls.length; i++) for (let j = 0; j < i; j++) part(balls[j], balls[i]);
+    for (let i = 0; i < balls.length; i++) for (let j = 0; j < i; j++) part(balls[j], balls[i], dt);
     balls = balls.filter((b) => !b.gone);
-    for (const s of spray) {
-      s.vy += GRAVITY * 0.5 * dt;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.life -= dt * 1.6;
-    }
+    for (const ball of balls) if (!ball.on) carry(stack(ball), dt);
+    for (const ball of melting) melt(ball, dt);
+    melting = melting.filter((b) => b.r > 0.5);
+    for (const s of spray) drift(s, dt);
     spray = spray.filter((s) => s.life > 0);
     slump(dt);
-    draw(now);
+    // Only as tall as it needs to be: a big canvas is slow to draw.
+    const bottom = [...balls, ...melting].some((b) => b.y > top + BIGGEST) ? below : floor;
+    if (height !== bottom) reach(bottom);
+    draw(dt);
     frame = requestAnimationFrame(step);
   }
 
+  // A finger going sideways sweeps the snow; up and down it scrolls as ever.
+  ledge.closest(".hero").style.touchAction = "pan-y pinch-zoom";
   fit();
   new ResizeObserver(fit).observe(document.body);
   addEventListener("pointermove", moved, { passive: true });
   addEventListener("pointerdown", pressed);
   addEventListener("pointerup", released);
   addEventListener("pointercancel", released);
+  for (const type of ["mousedown", "touchstart", "click"]) addEventListener(type, ours, { capture: true, passive: false });
   // Falls only while the start of the page is on screen.
   new IntersectionObserver(([entry]) => {
     cancelAnimationFrame(frame);
