@@ -26,7 +26,7 @@ use tonearm_core::innertube::model::Item;
 use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_karaoke::Karaoke;
-use tonearm_core::party_list::{self, Asked, Pick};
+use tonearm_core::party_list::{self, Asked, Pick, Played};
 use tonearm_core::party_mode::Mode;
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
@@ -890,6 +890,26 @@ impl App {
         }
         if let Some(id) = player.queue.current().and_then(|i| i.video_id.clone()) {
             self.party_added(id, None);
+        }
+    }
+
+    /// What playing a list of `count` songs from `first` will come to, asked
+    /// just before it is done.
+    pub(crate) fn party_played(&self, first: &Item, count: usize) -> Played {
+        let waiting = || self.party_waiting(first.video_id.as_deref().unwrap_or_default());
+        let guest = self.party.borrow().as_ref().filter(|h| !h.ticket.host).map(|h| (h.picks_now(), h.own.is_some()));
+        match guest {
+            Some(_) if count > 1 => Played::Asked,
+            Some((true, _)) => Played::Now,
+            // Until the host's songs show, the queue here is the guest's own.
+            Some((_, shown)) if shown && waiting() => Played::Waiting { rest: false },
+            Some(_) => Played::Queued { rest: false },
+            None if !self.party_host_waits() => Played::Now,
+            None => {
+                // Tonearm DJ picks what comes after the queued songs itself.
+                let rest = self.party_mode_here() != Mode::Dj && !self.player.borrow().queue.dj();
+                if waiting() { Played::Waiting { rest } } else { Played::Queued { rest } }
+            }
         }
     }
 

@@ -1051,10 +1051,7 @@ impl Tools {
                 let first = &songs[0];
                 let by = first.artists.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
                 let song = if by.is_empty() { first.title.clone() } else { format!("{} by {by}", first.title) };
-                let told = match songs.len() {
-                    1 => format!("Playing {song}."),
-                    n => format!("Playing {n} songs, starting with {song}."),
-                };
+                let count = songs.len();
                 // One album or playlist shows as what is playing, as its own
                 // play button has it.
                 let mix = flag("mix", false);
@@ -1063,12 +1060,14 @@ impl Tools {
                     [id] => self.known(id).as_ref().map(PlayingFrom::item).unwrap_or_else(|| PlayingFrom::keyed(&page_id(id))),
                     _ => PlayingFrom::default(),
                 };
-                ask(move |app| {
+                let played = ask(move |app| {
+                    let played = app.party_played(&songs[0], count);
                     let mixes = app.mixed_playlists.borrow().contains(&from.key);
                     let from = if mix && !mixes { from.with_key(crate::tonearm_connect::CONNECT_MIX_KEY) } else { from };
                     app.change_by("assistant").start_queue(songs, 0, from, false, None);
+                    played
                 })?;
-                Ok(told)
+                Ok(played.told(&song, count))
             }
             "add_to_queue" => {
                 let ids = ids_in(arguments);

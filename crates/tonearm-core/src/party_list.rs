@@ -89,6 +89,39 @@ pub fn fills_in(first: &str) -> String {
     format!("Added {first} to the queue. The rest of the list plays when nobody's songs are waiting.")
 }
 
+/// What playing songs comes to in a Party, for an assistant to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Played {
+    /// They play at once, as outside a Party.
+    Now,
+    /// The first joins the queue, and with `rest` the others play behind it.
+    Queued { rest: bool },
+    /// As `Queued`, with the first in the queue already.
+    Waiting { rest: bool },
+    /// A guest is asked how much of the list to add.
+    Asked,
+}
+
+impl Played {
+    /// For `count` songs whose first is `first`.
+    pub fn told(self, first: &str, count: usize) -> String {
+        let others = |rest: bool| match (count.saturating_sub(1), rest) {
+            (0, _) => String::new(),
+            (n, true) => format!(" The rest of the list ({}) plays when nobody's songs are waiting.", songs(n)),
+            (n, false) => format!(" The rest of the list ({}) wasn't added.", songs(n)),
+        };
+        match self {
+            Played::Now if count == 1 => format!("Playing {first}."),
+            Played::Now => format!("Playing {count} songs, starting with {first}."),
+            Played::Queued { rest } => format!("Added {first} to the Party's queue, where it waits to play.{}", others(rest)),
+            Played::Waiting { rest } => format!("{first} is in the Party's queue already.{}", others(rest)),
+            Played::Asked => {
+                format!("Nothing plays yet: the user is a guest in a Party, and is asked on screen how much of the list ({}) to add.", songs(count))
+            }
+        }
+    }
+}
+
 /// Why a guest can't hear a mix from its own place.
 pub const NO_MIX: &str = "Leave the Party to hear this mix";
 
@@ -135,6 +168,18 @@ mod tests {
         assert_eq!((now[0]["type"].as_str(), now[0]["item"]["video_id"].as_str()), (Some("play_item"), Some("v0")));
         assert_eq!(added(&now[1]).len(), 2);
         assert!(Pick::Now.messages(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn an_assistant_says_what_came_of_playing() {
+        assert_eq!(Played::Now.told("Hey", 1), "Playing Hey.");
+        assert_eq!(Played::Now.told("Hey", 3), "Playing 3 songs, starting with Hey.");
+        assert_eq!(Played::Queued { rest: false }.told("Hey", 1), "Added Hey to the Party's queue, where it waits to play.");
+        let behind = Played::Queued { rest: true }.told("Hey", 3);
+        assert!(behind.ends_with("The rest of the list (2 songs) plays when nobody's songs are waiting."));
+        let waiting = Played::Waiting { rest: false }.told("Hey", 2);
+        assert_eq!(waiting, "Hey is in the Party's queue already. The rest of the list (1 song) wasn't added.");
+        assert!(Played::Asked.told("Hey", 3).starts_with("Nothing plays yet"));
     }
 
     #[test]
