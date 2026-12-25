@@ -2119,7 +2119,9 @@ fn matched(
         return None;
     }
     if let Some(fixed) = settings.fixed {
-        return Some(fixed.timing());
+        // Where each song starts was set by ear, their speed never was: a mix
+        // from before way 18 takes the one that keeps the drums together.
+        return Some(if settings.timing < 18 { held(&read_as(18, out), &read_as(18, inn), fixed.timing()) } else { fixed.timing() });
     }
     matched_by(settings, settings.anchor(), out, out_length, inn, seconds, voices)
 }
@@ -3015,6 +3017,12 @@ mod tests {
         let (by_17, by_18) = (at_speed(17, &out, &inn, t), at_speed(18, &out, &inn, t));
         assert!((by_17.speed - 1.0).abs() > 0.002, "{}", by_17.speed);
         assert!((by_18.speed - 1.0).abs() < 0.0005, "{}", by_18.speed);
+        // A mix saved with the tilted speed takes the held one, starting where
+        // it was set; one saved since keeps what it has.
+        let saved = |timing| Settings { timing, fixed: Some(Fixed::of(by_17)), ..Settings::preset(Preset::Blend) };
+        let plays = |timing| matched(&saved(timing), &out, 200.0, &inn, 8.0, None).unwrap();
+        assert_eq!(plays(17), by_18);
+        assert_eq!(plays(18), by_17);
         // Without drums to tell by, it stays as fitted.
         inn.waveform.clear();
         assert_eq!(at_speed(18, &out, &inn, t).speed, by_17.speed);
@@ -4463,6 +4471,14 @@ mod tests {
                 Some((t.speed, ms))
             };
             println!("{from}>{to} by 17 {:.5?} by {TIMING} {:.5?}", by(17), by(TIMING));
+        }
+        println!("saved mixes that take another speed:");
+        for (from, to, json) in crate::library::transitions() {
+            let (Some(a), Some(b)) = (crate::library::analysis(&from), crate::library::analysis(&to)) else { continue };
+            let Some((settings, fixed)) = Settings::from_json(&json).and_then(|s| Some((s, s.fixed?.timing()))) else { continue };
+            let Some(now) = matched(&settings, &a, a.length as f64, &b, 8.0, None).filter(|t| t.speed != fixed.speed) else { continue };
+            let slid = |t: &Timing| drum_slide(&a, &b, t).map(|s| (s * 1000.0).round());
+            println!("{from}>{to} {:.5} -> {:.5}, drums slide {:?} -> {:?} ms over {:.0} s", fixed.speed, now.speed, slid(&fixed), slid(&now), now.length);
         }
     }
 
