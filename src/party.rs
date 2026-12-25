@@ -13,7 +13,7 @@
 //! under a generation of its own so the queue's end-of-song, crossfade and
 //! history code never sees it. The host's speaker plays on as well.
 
-use crate::{on_ui, App};
+use crate::{on_ui, App, Repeat};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use std::collections::{HashMap, HashSet};
@@ -44,13 +44,13 @@ impl Here {
     }
 
     /// Who in the Party added a song, by name.
-    fn adder(&self, item: &Item) -> Option<String> {
-        self.adders.get(item.video_id.as_ref()?).cloned()
+    fn adder(&self, item: &Item) -> Option<&String> {
+        self.adders.get(item.video_id.as_ref()?)
     }
 
     /// Who queued a song, for the mode's turns: a guest, or None for the host.
     fn owner(&self, item: &Item) -> Option<String> {
-        self.adder(item).filter(|name| party::host_name(&self.members) != Some(name))
+        self.adder(item).filter(|name| party::host_name(&self.members) != Some(name.as_str())).cloned()
     }
 
     pub(crate) fn ticket(&self) -> &Ticket {
@@ -678,7 +678,7 @@ impl App {
             let before = votes.clone();
             votes.members(&here.members);
             let queue = &mut self.player.borrow_mut().queue;
-            let adder = |item: &Item| party_votes::voter_named(&here.members, here.adder(item).as_deref());
+            let adder = |item: &Item| party_votes::voter_named(&here.members, here.adder(item).map(String::as_str));
             let moved = votes.arrange(queue, |item: &Item| item.video_id.as_deref(), adder);
             let skipped = votes.skip_passed().then(|| queue.current().map(|i| i.title.clone()).unwrap_or_default());
             let changed = votes != before;
@@ -1058,7 +1058,7 @@ impl App {
         let party = self.party.borrow();
         let here = party.as_ref()?;
         let host = party::host_name(&here.members).filter(|_| here.ticket.host && self.connect_holds_party());
-        party::shown_adder(queue, at, here.adder(queue.items().get(at)?), host)
+        party::shown_adder(queue, at, here.adder(queue.items().get(at)?).cloned(), host)
     }
 
     /// The Party this computer hosts, for a cast's screen: its name, code
