@@ -242,7 +242,7 @@ static OPENING: Mutex<Option<String>> = Mutex::new(None);
 /// Engine generations for the host's songs start here, far from the queue's
 /// own count, so the queue's thread never mistakes one for the other.
 static LOCAL_GENERATION: AtomicU64 = AtomicU64::new(1 << 62);
-/// Where the guest's own song stood when they joined, to put back on leaving.
+/// Where the guest's own song stood when it was put aside, to put back on leaving.
 static OWN_MS: AtomicU64 = AtomicU64::new(0);
 /// The host's state should go again whatever it is: just connected again.
 static RESEND: AtomicBool = AtomicBool::new(false);
@@ -1117,6 +1117,31 @@ impl Tonearm {
         }
     }
 
+    /// Whether this phone's engine is on the host's song now. Not so once
+    /// the guest played their own while the host had nothing on.
+    fn party_sounds(&self) -> bool {
+        let generation = self.audio.status.generation.load(Ordering::SeqCst);
+        LOADED.lock().unwrap().as_ref().is_some_and(|l| !l.failed && l.generation == generation)
+    }
+
+    /// Stops the guest's own song, one still loading too, and keeps its
+    /// place to put it back. Takes the queue's lock: never call it holding
+    /// PARTY.
+    fn party_put_own_aside(&self) {
+        self.stand_down();
+        let status = &self.audio.status;
+        let own_ms = match self.waiting() {
+            Some((_, ms)) => ms,
+            None if matches!(status.state.load(Ordering::SeqCst), audio::PLAYING | audio::PAUSED)
+                && status.generation.load(Ordering::SeqCst) == self.generation.load(Ordering::SeqCst) =>
+            {
+                status.position_ms.load(Ordering::SeqCst)
+            }
+            None => 0,
+        };
+        OWN_MS.store(own_ms, Ordering::SeqCst);
+    }
+
     /// The guest's own song back where it was left, paused, after the
     /// engine played the host's.
     fn party_restore_own(&self) {
@@ -1215,18 +1240,7 @@ impl Tonearm {
         if !ticket.host {
             // The host's music is the one playing now. Theirs waits, paused,
             // and the place it was left at is kept to put it back.
-            let status = &self.audio.status;
-            let own_ms = match self.waiting() {
-                Some((_, ms)) => ms,
-                None if matches!(status.state.load(Ordering::SeqCst), audio::PLAYING | audio::PAUSED)
-                    && status.generation.load(Ordering::SeqCst) == self.generation.load(Ordering::SeqCst) =>
-                {
-                    status.position_ms.load(Ordering::SeqCst)
-                }
-                None => 0,
-            };
-            OWN_MS.store(own_ms, Ordering::SeqCst);
-            self.pause_here();
+            self.party_put_own_aside();
             note(format!("You joined {}", ticket.name));
         }
         bump();
@@ -1276,10 +1290,14 @@ impl Tonearm {
         let mut host_state = None;
         // Who added the songs to come, when a host's app reopened.
         let mut reopened = None;
+        // The host's first song came, to a guest: whether they had silenced
+        // this phone.
+        let began;
         {
             let mut party = PARTY.lock().unwrap();
             let Some(here) = party.as_mut() else { return false };
             let before = songs_key(here);
+            let nothing_on = here.songs.is_empty();
             match event {
                 Event::Welcome { name, others_control, members, state } => {
                     here.ticket.name = name;
@@ -1353,6 +1371,14 @@ impl Tonearm {
                 }
             }
             moved = songs_key(here) != before;
+            began = (!ticket.host && nothing_on && !here.songs.is_empty()).then_some(here.muted);
+        }
+        if let Some(muted) = began.filter(|_| !self.party_sounds()) {
+            self.party_put_own_aside();
+            // Only their own song was stopped, not the Party's sound here.
+            if let Some(here) = PARTY.lock().unwrap().as_mut() {
+                here.muted = muted;
+            }
         }
         // Another of the account's devices plays the Party: who added its
         // songs, for the avatars, and for when it moves here.
