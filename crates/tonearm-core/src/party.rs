@@ -83,6 +83,20 @@ pub struct Member {
     pub online: bool,
 }
 
+impl Member {
+    /// The line under their name in the member list.
+    pub fn line(&self) -> String {
+        match (self.host, self.online, self.added) {
+            (true, true, _) => "Host".into(),
+            (true, false, _) => "Host, away".into(),
+            (false, false, _) => "Away".into(),
+            (false, true, 0) => "Joined".into(),
+            (false, true, 1) => "Added 1 song".into(),
+            (false, true, n) => format!("Added {n} songs"),
+        }
+    }
+}
+
 /// The song's cover as another device can fetch it: a web link. A download's
 /// cover is a file on this device, so its web link is sent in its place.
 fn shared_art(item: &crate::innertube::model::Item) -> String {
@@ -801,8 +815,9 @@ fn event(v: &Value) -> Option<Event> {
 
 /// The live connection to a Party's room (a [`live::Socket`]). It reconnects
 /// by itself until the Party ends, this device is removed, or it is dropped.
-/// Messages sent while it is reconnecting are dropped, except the host's
-/// latest `state`, which is sent again on reconnecting.
+/// Of the messages sent while it is reconnecting, those that still count go
+/// once connected. After each Welcome, the device that plays the Party sends
+/// a fresh state itself.
 pub struct Live {
     socket: Socket,
     /// The Party's link, to stop offering it once the Party is over.
@@ -839,7 +854,7 @@ impl Live {
             token: ticket.token.clone(),
             name: "party",
             hello: None,
-            resend: &["state"],
+            resend: &[],
             ends: &["removed", "ended"],
         });
         Live { socket, link: link(&ticket.code) }
@@ -1007,6 +1022,17 @@ mod tests {
         assert_eq!(shown(1, Some("Sam")).as_deref(), Some("Sam"));
         assert_eq!(shown(2, None), None);
         assert_eq!(shown_adder(&queue, 0, None, None), None);
+    }
+
+    #[test]
+    fn a_members_line_says_who_is_away() {
+        let line = |host, online, added| Member { id: "1".into(), name: "Sam".into(), host, added, online }.line();
+        assert_eq!(line(true, true, 0), "Host");
+        assert_eq!(line(true, false, 0), "Host, away");
+        assert_eq!(line(false, false, 2), "Away");
+        assert_eq!(line(false, true, 0), "Joined");
+        assert_eq!(line(false, true, 1), "Added 1 song");
+        assert_eq!(line(false, true, 3), "Added 3 songs");
     }
 
     #[test]

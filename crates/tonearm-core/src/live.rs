@@ -13,6 +13,7 @@
 use crate::account;
 use crate::party_sync::{mono_ms, ClockSync};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +34,7 @@ pub struct Options {
     /// Sent first on every connection, before anything else.
     pub hello: Option<Value>,
     /// Message types this device sends whose latest copy is sent again on
-    /// reconnecting (a host's or active device's `state`), so nobody misses
+    /// reconnecting (an active device's `state`), so nobody misses
     /// a change made while it was away.
     pub resend: &'static [&'static str],
     /// Message types from the server after which the connection is over for
@@ -143,8 +144,8 @@ impl Socket {
         self.clock.sync.lock().ok()?.server_now()
     }
 
-    /// Sends one message. While reconnecting it is dropped, unless its type
-    /// is one of `Options::resend`, whose latest copy goes once connected.
+    /// Sends one message. While reconnecting it waits, and goes once
+    /// connected if it still means something then (see [`after_reconnect`]).
     pub fn send(&self, message: Value) {
         let _ = self.out.send(message);
     }
@@ -259,17 +260,37 @@ enum Stop {
     Done,
 }
 
+/// What still goes, of the messages sent while there was no connection: only
+/// the newest `state`, and nothing that was about the moment it was pressed
+/// in (a skip, a pause, a drag), in a Party or as a Tonearm Connect command.
+fn after_reconnect(queued: Vec<Value>) -> Vec<Value> {
+    let newest = queued.iter().rposition(|m| m["type"] == "state");
+    let late = |m: &Value| {
+        let kind = m["type"].as_str().unwrap_or_default();
+        let asked = if kind == "command" { m["command"].as_str().unwrap_or_default() } else { kind };
+        matches!(asked, "next" | "previous" | "seek" | "play" | "pause") || matches!(kind, "move" | "play_item")
+    };
+    queued
+        .into_iter()
+        .enumerate()
+        .filter(|(at, m)| if m["type"] == "state" { Some(*at) == newest } else { !late(m) })
+        .map(|(_, m)| m)
+        .collect()
+}
+
 /// What lasts from one connection to the next.
 struct Kept {
     /// The latest of each `Options::resend` type sent.
     resend: Vec<(String, Value)>,
+    /// Sent while there was no connection, and still to go.
+    waiting: VecDeque<Value>,
     /// Cleared for good when the server turns out not to know time requests.
     timing: bool,
 }
 
 fn run(options: Options, outgoing: Receiver<Value>, incoming: Inbox, stop: Arc<AtomicBool>, clock: Arc<Timing>) {
     let mut wait = Duration::from_secs(1);
-    let mut kept = Kept { resend: Vec::new(), timing: true };
+    let mut kept = Kept { resend: Vec::new(), waiting: VecDeque::new(), timing: true };
     let mut first = true;
     while !stop.load(Ordering::Relaxed) {
         if !first {
@@ -386,6 +407,8 @@ fn connection(
             return Stop::Retry(e);
         }
     }
+    let queued: Vec<Value> = kept.waiting.drain(..).chain(outgoing.try_iter()).collect();
+    kept.waiting = after_reconnect(queued).into();
     let mut pinged = Instant::now();
     // When anything last came in. The server answers every ping, so a
     // connection that stays quiet well past one is gone.
@@ -401,7 +424,7 @@ fn connection(
             return Stop::Done;
         }
         loop {
-            match outgoing.try_recv() {
+            match kept.waiting.pop_front().map_or_else(|| outgoing.try_recv(), Ok) {
                 Ok(message) => {
                     let kind = message["type"].as_str().unwrap_or_default().to_string();
                     if options.resend.contains(&kind.as_str()) {
@@ -507,6 +530,43 @@ fn connection(
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn only_what_still_counts_goes_after_a_reconnect() {
+        let queued = vec![
+            json!({"type": "state", "state": 1}),
+            json!({"type": "next"}),
+            json!({"type": "add", "item": "a"}),
+            json!({"type": "next"}),
+            json!({"type": "previous"}),
+            json!({"type": "seek", "ms": 1}),
+            json!({"type": "play"}),
+            json!({"type": "pause"}),
+            json!({"type": "move", "from": 0, "to": 1}),
+            json!({"type": "play_item", "item": "b"}),
+            json!({"type": "vote", "video_id": "a"}),
+            json!({"type": "state", "state": 2}),
+            json!({"type": "add", "item": "b"}),
+            json!({"type": "leave"}),
+        ];
+        let left = [
+            json!({"type": "add", "item": "a"}),
+            json!({"type": "vote", "video_id": "a"}),
+            json!({"type": "state", "state": 2}),
+            json!({"type": "add", "item": "b"}),
+            json!({"type": "leave"}),
+        ];
+        assert_eq!(after_reconnect(queued), left);
+        assert!(after_reconnect(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_remotes_late_skips_go_and_the_rest_stays() {
+        let command = |name: &str| json!({"type": "command", "to": "d1", "command": name, "args": {}});
+        let queued = vec![command("next"), command("next"), command("add"), command("volume"), json!({"type": "party", "party": null})];
+        let left = [command("add"), command("volume"), json!({"type": "party", "party": null})];
+        assert_eq!(after_reconnect(queued), left);
+    }
 
     /// A phone that lost its signal sees no error: its connection just goes
     /// quiet. A server that accepts and then never answers is that, and the
