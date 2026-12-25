@@ -2070,12 +2070,13 @@ impl App {
     /// Whether a song the host picks to play takes their turn in the
     /// Party's queue, here or on the account's device this one controls.
     pub(crate) fn party_host_waits(&self) -> bool {
-        self.party.borrow().as_ref().is_some_and(|h| h.ticket.host && h.mode.host_waits())
-            && !self.player.borrow().queue.items().is_empty()
-            // With nothing on there is no turn to wait for.
-            && (self.connect_showing()
-                || self.connect_holds_party()
-                    && matches!(self.audio.status.state.load(Ordering::SeqCst), audio::PLAYING | audio::LOADING | audio::PAUSED))
+        let mode = self.party_mode_here();
+        let Some(current) = self.player.borrow().queue.current().cloned() else { return false };
+        if self.connect_showing() {
+            return mode.host_waits();
+        }
+        let on = matches!(self.audio.status.state.load(Ordering::SeqCst), audio::PLAYING | audio::LOADING | audio::PAUSED);
+        self.connect_holds_party() && mode.pick_waits(on, self.party_owner(&current))
     }
 
     /// A guest's line under the Party's name: what the host plays.

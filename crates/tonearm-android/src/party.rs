@@ -2015,12 +2015,12 @@ impl Tonearm {
     /// Whether a song the host picks to play takes their turn in the queue,
     /// here or on the account's device this phone controls.
     fn host_pick_waits(&self) -> bool {
-        host_mode().host_waits()
-            && (self.connect_remote_view().is_some()
-                // With nothing on there is no turn to wait for.
-                || (crate::connect::holds_party()
-                    && !self.queue.lock().unwrap().items().is_empty()
-                    && matches!(self.playback().state, crate::PlayState::Playing | crate::PlayState::Loading | crate::PlayState::Paused)))
+        if self.connect_remote_view().is_some() {
+            return host_mode().host_waits();
+        }
+        let Some(current) = self.queue.lock().unwrap().current().cloned() else { return false };
+        let on = matches!(self.playback().state, crate::PlayState::Playing | crate::PlayState::Loading | crate::PlayState::Paused);
+        crate::connect::holds_party() && host_mode().pick_waits(on, owners()(&current))
     }
 
     /// Puts the host's pick in the queue as their turn, and the rest of its

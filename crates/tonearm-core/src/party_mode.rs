@@ -118,6 +118,13 @@ impl Mode {
         self.takes_turns() || self.by_votes()
     }
 
+    /// Whether a song the host picks now waits: with nothing `on` there is
+    /// no turn to wait for, unless the song up is a guest's, as after a
+    /// restart. `playing` says whose that is.
+    pub fn pick_waits(self, on: bool, playing: Owner) -> bool {
+        self.host_waits() && (on || playing.is_some())
+    }
+
     /// Whether the votes alone order the queue, so that nobody drags it or puts
     /// a song next, the host neither.
     pub fn by_votes(self) -> bool {
@@ -265,6 +272,8 @@ mod tests {
         }
         assert_eq!(queue.items(), ["A0", "B1", "A1", "A2"]);
         assert!(Mode::Karaoke.host_waits() && !Mode::Karaoke.guests_reorder());
+        assert!(!Mode::Turns.pick_waits(false, None) && Mode::Turns.pick_waits(true, None));
+        assert!(Mode::Turns.pick_waits(false, Some("sam".into())) && !Mode::Normal.pick_waits(true, Some("sam".into())));
     }
 
     #[test]
