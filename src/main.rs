@@ -6519,10 +6519,10 @@ impl App {
         let playing = self.playing_id()?;
         // A plan about to play is kept, not swapped (see `plan_at`).
         let position = self.audio.status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
-        // A preview is planned from where it starts, as the editor drew it:
-        // restarted from near or past its mix, the playhead would have the
-        // plan fitted into the time left, and the mix would play elsewhere.
-        let position = self.preview_start(&playing, next_id).map_or(position, |start| position.min(start));
+        // A preview plays the mix as drawn, never fitted into the time left:
+        // `preview_realign` moves the song to just before it instead.
+        let preview_start = self.preview_start(&playing, next_id);
+        let position = preview_start.map_or(position, |start| position.min(start));
         self.planned.borrow_mut().plan_at(&playing, next_id, m, Some((position, duration)), || {
             let out = self.analysis_of(&playing);
             let inn = self.analysis_of(next_id);
@@ -6547,7 +6547,11 @@ impl App {
             }
             let voices = tonearm_core::transition::Voices::of(&playing, next_id);
             let pair = next_song::Pair { out: out.as_deref(), inn: inn.as_deref(), saved, preview, voices: Some(&voices) };
-            next_song::plan_next_at(m, &pair, duration, position)
+            if preview_start.is_some() {
+                next_song::plan_next(m, &pair, duration)
+            } else {
+                next_song::plan_next_at(m, &pair, duration, position)
+            }
         })
     }
 
@@ -6600,7 +6604,7 @@ impl App {
         let status = &self.audio.status;
         // Where a seek is going, not the place before it, which could be
         // where the mix starts.
-        let position = self.seek_hold.apply(status.position_ms.load(Ordering::SeqCst), true) as f32 / 1000.0;
+        let position = self.seek_hold.heading(status.position_ms.load(Ordering::SeqCst)) as f32 / 1000.0;
         // Before the mix is planned from them.
         self.check_fits(generation);
         // Both songs analyzed ahead of everything else, even streamed:

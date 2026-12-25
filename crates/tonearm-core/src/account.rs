@@ -377,6 +377,9 @@ pub(crate) fn call_coded(method: &str, path: &str, token: Option<&str>, body: Op
         std::thread::sleep(Duration::from_millis(1500));
         result = send();
     }
+    if let Ok(answer) | Err(ureq::Error::Status(_, answer)) = &result {
+        crate::season::note_time(answer);
+    }
     match result {
         Ok(response) => response.into_json::<Value>().map_err(|e| (0, e.to_string())),
         Err(ureq::Error::Status(code, response)) => {

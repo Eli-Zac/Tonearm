@@ -279,7 +279,7 @@ impl Tonearm {
         let status = &self.audio.status;
         // Where a seek is going, not the place before it, which could be
         // where the mix starts.
-        let position = self.seek_hold.apply(status.position_ms.load(Ordering::SeqCst), true) as f32 / 1000.0;
+        let position = self.seek_hold.heading(status.position_ms.load(Ordering::SeqCst)) as f32 / 1000.0;
         if let (Some((_, video_id)), true) = (&target, duration > 0.0) {
             let Some(current) = self.current_song() else {
                 return;

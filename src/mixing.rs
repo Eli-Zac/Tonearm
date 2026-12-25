@@ -714,6 +714,7 @@ impl App {
         let length = out.as_ref().map_or(credits(from).1 as f64, |x| x.length as f64);
         let voices = transition::Voices::of(&a, &b);
         let run = tonearm_core::mix_editor::preview_run(chosen, out.as_deref(), length, inn.as_deref(), self.mix_length(), Some(&voices));
+        eprintln!("preview: {a} into {b} at {:.1} s, from {:.1}, analysed {} {}", run.out_start, run.start, out.is_some(), inn.is_some());
         *self.preview_track.borrow_mut() = Some(PreviewTrack {
             from: a.clone(),
             to: b.clone(),

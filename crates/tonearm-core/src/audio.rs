@@ -262,6 +262,14 @@ impl SeekHold {
         }
         h.target + if playing && !h.start { h.since.elapsed().as_millis() as u64 } else { 0 }
     }
+
+    /// The position to time a mix by while playing: where a seek is going.
+    /// A song's own start isn't waited for, as one slow to show would hold
+    /// the mix back.
+    pub fn heading(&self, reported: u64) -> u64 {
+        let starting = self.held.lock().unwrap().as_ref().is_some_and(|h| h.start);
+        if starting { reported } else { self.apply(reported, true) }
+    }
 }
 
 /// Whether play or pause was last asked for, for what is shown. The engine
@@ -2540,6 +2548,7 @@ fn a_seek_while_a_song_is_found_moves_its_start() {
     hold.open_at(90_000);
     assert!(hold.move_start(60_000));
     assert_eq!(hold.apply(0, false), 60_000, "shown there while it loads");
+    assert_eq!(hold.heading(63_000), 63_000, "a mix goes by where the song has got to");
     assert_eq!(hold.take_start(), Some(60_000));
     assert!(!hold.move_start(5_000), "open now");
     hold.open_at(90_000);

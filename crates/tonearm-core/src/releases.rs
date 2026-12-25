@@ -74,7 +74,7 @@ pub fn latest_matching(
     repo: &str,
     wanted: impl Fn(&str) -> bool,
 ) -> Result<Release, String> {
-    let body: serde_json::Value = http
+    let answer = http
         .get(&format!(
             "https://api.github.com/repos/{repo}/releases/latest"
         ))
@@ -86,9 +86,9 @@ pub fn latest_matching(
             ureq::Error::Status(404, _) => "No releases are published yet.".to_string(),
             ureq::Error::Status(code, _) => format!("GitHub answered with HTTP {code}"),
             e => format!("Could not reach GitHub: {e}"),
-        })?
-        .into_json()
-        .map_err(|e| format!("Bad answer from GitHub: {e}"))?;
+        })?;
+    crate::season::note_time(&answer);
+    let body: serde_json::Value = answer.into_json().map_err(|e| format!("Bad answer from GitHub: {e}"))?;
     let tag = body["tag_name"].as_str().ok_or("The release has no tag")?;
     let file = body["assets"]
         .as_array()
