@@ -8,6 +8,7 @@ const style = document.createElement("style");
 style.textContent = `
   .fairy-lights { position: absolute; left: 0; right: 0; top: 0; height: 40px; background: url(/christmas/fairy-lights.svg) repeat-x center top; pointer-events: none; }
   .top > .fairy-lights { top: 100%; }
+  #guest { padding-top: 26px; }
   .snow { position: absolute; left: 0; top: 0; width: 100%; z-index: 5; pointer-events: none; }
 `;
 document.head.append(style);

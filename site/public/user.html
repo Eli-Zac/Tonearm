@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#08080a">
-  <title>Add a friend · Tonearm</title>
+  <title>Add a friend • Tonearm</title>
   <link rel="icon" href="/logo.svg">
   <script type="module" src="/season.js"></script>
   <style>
@@ -81,7 +81,7 @@
     function show(user) {
       $("name").textContent = user.display_name;
       $("username").textContent = `@${user.username}`;
-      document.title = `${user.display_name} · Tonearm`;
+      document.title = `${user.display_name} • Tonearm`;
       const picture = $("picture");
       if (user.picture) {
         const img = new Image();

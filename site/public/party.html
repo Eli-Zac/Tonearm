@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#08080a">
-  <title>Join the Party · Tonearm</title>
+  <title>Join the Party • Tonearm</title>
   <link rel="icon" href="/logo.svg">
   <script type="module" src="/season.js"></script>
   <style>
@@ -47,7 +47,7 @@
     .playing .label { color: var(--dim); font-size: 13px; }
     .playing .title { font-weight: 600; }
     .code { color: var(--dim); font-size: 14px; margin: 18px 0 0; }
-    .code b { color: var(--text); letter-spacing: 0.08em; }
+    .code b { white-space: nowrap; color: var(--text); letter-spacing: 0.08em; }
     .gone { color: var(--dim); }
     .or { color: var(--dim); font-size: 13px; margin: 16px 0 6px; }
     .ask { text-align: left; margin-top: 16px; }
@@ -244,7 +244,7 @@
       (song.subtitle || (song.artists || []).join(", "))
         .split(" • ")
         .filter((part) => !/\b(plays|views)$/i.test(part))
-        .join(" · ");
+        .join(" • ");
     function time(ms) {
       const s = Math.max(0, Math.floor(ms / 1000));
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -267,11 +267,11 @@
 
     function showSummary(p) {
       $("name").textContent = p.name;
-      document.title = `${p.name} · Tonearm`;
-      $("host").textContent = `Hosted by ${p.host} · ${p.members} ${p.members === 1 ? "person" : "people"}`;
+      document.title = `${p.name} • Tonearm`;
+      $("host").textContent = `Hosted by ${p.host} • ${p.members} ${p.members === 1 ? "person" : "people"}`;
       const song = p.state && p.state.song;
       if (song && song.title) {
-        $("title").textContent = by(song) ? `${song.title} · ${by(song)}` : song.title;
+        $("title").textContent = by(song) ? `${song.title} • ${by(song)}` : song.title;
         if (song.art) {
           const img = document.createElement("img");
           img.className = "art";
@@ -399,7 +399,7 @@
           failures = 0;
           $("status").textContent = "";
           $("g-name").textContent = m.name;
-          document.title = `${m.name} · Tonearm`;
+          document.title = `${m.name} • Tonearm`;
           showMembers(m.members || []);
           setControl(m.others_control);
           setState(m.state, m.state_at);
@@ -462,7 +462,7 @@
       showTurn();
       const host = members.find((m) => m.host);
       const here = members.filter((m) => m.online).length;
-      $("g-sub").textContent = `${host ? `Hosted by ${host.name} · ` : ""}${here} here · you're ${seat.name}`;
+      $("g-sub").textContent = `${host ? `Hosted by ${host.name} • ` : ""}${here} here • you're ${seat.name}`;
     }
 
     function setControl(on) {
@@ -548,7 +548,7 @@
       $("skip").hidden = !votes || votes.needed < 2;
       if ($("skip").hidden) return;
       const mine = votes.voters.includes(me());
-      $("skip").textContent = `Vote to skip · ${votes.voters.length} of ${votes.needed}`;
+      $("skip").textContent = `Vote to skip • ${votes.voters.length} of ${votes.needed}`;
       $("skip").className = mine ? "skip mine" : "skip";
       $("skip").setAttribute("aria-pressed", mine);
     }
@@ -562,7 +562,7 @@
       const song = state && state.song;
       showTurn();
       $("now-title").textContent = song ? song.title : "Nothing yet";
-      $("now-by").textContent = song ? by(song) + (song.added_by ? ` · added by ${song.added_by}` : "") : "";
+      $("now-by").textContent = song ? by(song) + (song.added_by ? ` • added by ${song.added_by}` : "") : "";
       if (song && song.art) {
         $("now-art").src = song.art;
         $("now-art").hidden = false;
@@ -633,7 +633,7 @@
       if (queued && item.added_by) {
         const adder = document.createElement("span");
         adder.className = "adder";
-        adder.textContent = ` · ${item.added_by}`;
+        adder.textContent = ` • ${item.added_by}`;
         line.append(adder);
       }
       what.append(title, line);
