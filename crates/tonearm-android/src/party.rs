@@ -1301,6 +1301,12 @@ impl Tonearm {
                                 live.send(party::others_control(false));
                             }
                         }
+                        // Another device plays it, or did until a moment
+                        // ago: as it stands, for when it moves here.
+                        if state.is_object() && !crate::connect::holds_party() {
+                            host_state = Some(state.clone());
+                            take_state(here, state, true);
+                        }
                         RESEND.store(true, Ordering::SeqCst);
                     } else {
                         take_state(here, state, true);

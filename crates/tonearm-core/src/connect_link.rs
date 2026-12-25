@@ -111,14 +111,22 @@ fn seat_from(v: &Value) -> Option<Seat> {
     (!ticket.code.is_empty() && !ticket.token.is_empty()).then(|| Seat { ticket, device: text("device") })
 }
 
+/// How long the device that plays a hosted Party may be gone before an idle
+/// one takes over: a phone changing networks is back well within it.
+const SEAT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Whether device `you` plays a hosted Party that `device` last played,
-/// with `devices` online: that device, or while it is offline, the online
-/// device that can play with the lowest id, so exactly one does.
-fn holder(device: &str, you: &str, devices: &[Device]) -> bool {
+/// with `devices` online: that device, or once it has been `gone` for
+/// [`SEAT_WAIT`], the online device that can play with the lowest id, so at
+/// most one does. With no `device` known there is none to wait for.
+fn holder(device: &str, you: &str, devices: &[Device], gone: std::time::Duration) -> bool {
     if device == you {
         return true;
     }
     if devices.iter().any(|d| d.id == device) {
+        return false;
+    }
+    if !device.is_empty() && gone < SEAT_WAIT {
         return false;
     }
     devices.iter().filter(|d| d.can_play).map(|d| d.id.as_str()).min() == Some(you)
@@ -627,6 +635,8 @@ pub struct Link {
     giving_up: Option<bool>,
     /// The Party the account is in, as far as this device knows.
     party: Option<Seat>,
+    /// The seat's device while it is offline, and since when.
+    seat_gone: Option<(String, std::time::Instant)>,
     /// This device changed the Party while the hub couldn't hear it: it is
     /// sent once welcomed, in place of what the hub kept.
     party_unsent: bool,
@@ -739,6 +749,7 @@ impl Link {
             remote: None,
             giving_up: None,
             party: None,
+            seat_gone: None,
             party_unsent: false,
             stealth: false,
             stealth_unsent: false,
@@ -849,14 +860,19 @@ impl Link {
     /// Whether this device does the host's part of the account's Party:
     /// sends what plays and carries out the guests' requests. Only one
     /// device does: the one that plays for the account (it is no remote),
-    /// or, while none does, the one that last did. True outside a hosted
-    /// Party, and before the hub has said anything.
+    /// or, while none does, the one that last did (another only once that
+    /// one has been gone for [`SEAT_WAIT`]). True outside a hosted Party,
+    /// and before the hub has said anything.
     pub fn holds_party(&self) -> bool {
         if self.remote.is_some() {
             return false;
         }
         match &self.party {
-            Some(seat) if seat.ticket.host && self.live_now => holder(&seat.device, &self.you, &self.devices),
+            Some(seat) if seat.ticket.host && self.live_now => {
+                let since = self.seat_gone.as_ref().filter(|(id, _)| *id == seat.device);
+                let gone = since.map_or(std::time::Duration::ZERO, |(_, at)| at.elapsed());
+                holder(&seat.device, &self.you, &self.devices, gone)
+            }
             _ => true,
         }
     }
@@ -893,6 +909,16 @@ impl Link {
         }
         todo.push(Todo::Party(seat.as_ref().map(|s| s.ticket.clone())));
         self.party = seat;
+    }
+
+    /// Keeps `seat_gone` true to who is online.
+    fn watch_seat(&mut self) {
+        let device = self.party.as_ref().map(|s| s.device.clone()).unwrap_or_default();
+        if self.devices.iter().any(|d| d.id == device) {
+            self.seat_gone = None;
+        } else if self.seat_gone.as_ref().is_none_or(|(id, _)| *id != device) {
+            self.seat_gone = Some((device, std::time::Instant::now()));
+        }
     }
 
     /// Connected and welcomed.
@@ -1012,6 +1038,7 @@ impl Link {
                 Event::AssistantCall { id, tool, arguments } => todo.push(Todo::AssistantCall { id, tool, arguments }),
             }
         }
+        self.watch_seat();
         todo
     }
 
@@ -1699,12 +1726,20 @@ mod tests {
         };
         let online = [device("b", true), device("c", true), device("a", false)];
         // The one that played it last, while it is online.
-        assert!(holder("c", "c", &online));
-        assert!(!holder("c", "b", &online));
-        // Gone: the lowest id of those that can play, and no other.
-        assert!(holder("gone", "b", &online));
-        assert!(!holder("gone", "c", &online));
-        assert!(!holder("gone", "a", &online));
+        let moment = std::time::Duration::from_secs(1);
+        for gone in [moment, SEAT_WAIT] {
+            assert!(holder("c", "c", &online, gone));
+            assert!(!holder("c", "b", &online, gone));
+        }
+        // Gone a moment: nobody takes over yet.
+        assert!(!holder("gone", "b", &online, moment));
+        // Gone for good: the lowest id of those that can play, and no other.
+        assert!(holder("gone", "b", &online, SEAT_WAIT));
+        assert!(!holder("gone", "c", &online, SEAT_WAIT));
+        assert!(!holder("gone", "a", &online, SEAT_WAIT));
+        // No device known to have played it: none to wait for.
+        assert!(holder("", "b", &online, moment));
+        assert!(!holder("", "c", &online, moment));
     }
 
     #[test]

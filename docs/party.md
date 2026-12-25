@@ -404,8 +404,8 @@ all of them are in it, and it carries on when playback moves.
   `connect_link::Link::holds_party`. That is the device that plays for the
   account (Connect's active device), which claims the seat when it starts
   playing or playback moves to it; while none plays, the one that last
-  did; while that one is offline, the online device that can play with
-  the lowest id. The others are Connect remotes for it as without a Party,
+  did; once that one has been offline for a minute, the online device that
+  can play with the lowest id. The others are Connect remotes for it as without a Party,
   keep the Party header, and pick up who added each song from the room's
   state, so the avatars move with playback.
 - **As a guest.** Every device shows the host's songs, so none sends a
