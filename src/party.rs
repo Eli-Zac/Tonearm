@@ -903,7 +903,7 @@ impl App {
 
     /// As host, the place to play the queued song at `at` from, with nobody's
     /// songs skipped on the way to it.
-    pub(crate) fn party_bring(&self, at: usize) -> usize {
+    pub(crate) fn party_bring(self: &Rc<Self>, at: usize) -> usize {
         if !self.party_hosts_here() {
             return at;
         }
