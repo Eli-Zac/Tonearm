@@ -60,6 +60,17 @@ pub struct Ticket {
     pub host: bool,
 }
 
+impl Ticket {
+    /// What someone in this Party is told on opening a link to the Party `code`.
+    pub fn already_in(&self, code: &str) -> String {
+        match (self.code == code, self.host) {
+            (true, _) => format!("You're already in {}", self.name),
+            (false, true) => format!("You're hosting {}. End it first to join another Party", self.name),
+            (false, false) => format!("You're in {}. Leave it first to join another Party", self.name),
+        }
+    }
+}
+
 /// What anyone can see of a Party before joining.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
@@ -974,6 +985,14 @@ fn party_event(incoming: Incoming) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_opened_during_a_party_says_what_is_in_the_way() {
+        let ticket = |host| Ticket { code: "K7Q-M4P".into(), name: "Eli's Party".into(), member_id: "m".into(), token: "t".into(), host };
+        assert_eq!(ticket(true).already_in("K7Q-M4P"), "You're already in Eli's Party");
+        assert_eq!(ticket(true).already_in("AAA-BBB"), "You're hosting Eli's Party. End it first to join another Party");
+        assert_eq!(ticket(false).already_in("AAA-BBB"), "You're in Eli's Party. Leave it first to join another Party");
+    }
 
     #[test]
     fn listening_here_is_kept_for_that_party_alone() {

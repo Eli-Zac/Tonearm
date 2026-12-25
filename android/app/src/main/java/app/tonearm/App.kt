@@ -238,7 +238,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     LaunchedEffect(linked) {
         if (linked == null) return@LaunchedEffect
         PartyLinks.pending = null
-        if (core.party() == null) partyUi.ask(core, linked) { toast = it }
+        partyUi.ask(core, linked) { toast = it }
     }
     // An invite to a collaborative playlist opened or shared to the app,
     // or pasted in search: its invite, or the playlist when there is

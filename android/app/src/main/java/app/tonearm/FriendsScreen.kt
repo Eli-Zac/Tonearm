@@ -542,7 +542,7 @@ fun FriendsPopups(core: Core, partyUi: PartyUi, modifier: Modifier = Modifier, o
     LaunchedEffect(Unit) {
         while (true) {
             withContext(Dispatchers.IO) { core.friendsTakeJoin() }?.let { link ->
-                if (core.party() == null) partyUi.ask(core, link) { onToast(it) }
+                partyUi.ask(core, link) { onToast(it) }
             }
             delay(1000)
         }

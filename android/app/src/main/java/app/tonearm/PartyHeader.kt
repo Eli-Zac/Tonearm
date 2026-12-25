@@ -156,9 +156,14 @@ class PartyUi {
 
     /** Looks at the Party in `text` (a code or a link) without joining it,
      *  and shows the join sheet. A bad code or an ended Party says what
-     *  joining it would have said, to `onError`, and shows no sheet. */
+     *  joining it would have said, to `onError`, and shows no sheet, as does
+     *  being in a Party already. */
     fun ask(core: Core, text: String, onError: (String) -> Unit = { error = it }) {
         if (busy) return
+        core.partyAlready(text)?.let {
+            onError(it)
+            return
+        }
         busy = true
         error = ""
         scope.launch {

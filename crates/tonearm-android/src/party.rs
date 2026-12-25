@@ -423,10 +423,10 @@ impl Tonearm {
 
     /// Joins a Party by its code, or a link to it. Blocks on the network.
     pub fn party_join(self: Arc<Self>, code: String, name: String) -> Result<(), TonearmError> {
-        if PARTY.lock().unwrap().is_some() {
-            return Ok(());
-        }
         let code = party::code_from(&code).ok_or_else(|| "That isn't a Party code or link".to_string())?;
+        if let Some(ticket) = ticket() {
+            return if ticket.code == code { Ok(()) } else { Err(ticket.already_in(&code).into()) };
+        }
         let ticket = party::join(&code, &name)?;
         self.party_enter(ticket, false);
         Ok(())
@@ -438,6 +438,13 @@ impl Tonearm {
         let code = party::code_from(&code).ok_or_else(|| "That isn't a Party code or link".to_string())?;
         let s = party::summary(&code)?;
         Ok(PartyLook { code: s.code, host: s.host, members: s.members })
+    }
+
+    /// What to say to a code or link opened while in a Party already, which
+    /// changes nothing. None when not in one.
+    pub fn party_already(&self, code: String) -> Option<String> {
+        let ticket = ticket()?;
+        Some(ticket.already_in(&party::code_from(&code).unwrap_or_default()))
     }
 
     /// The Party code in a scan or a pasted link, or None if it isn't one.
