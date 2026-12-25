@@ -1,6 +1,7 @@
 use crate::{pages, song, Song, Tonearm, TonearmError};
 use std::sync::atomic::Ordering;
 use tonearm_core::analysis::Analysis;
+use tonearm_core::queue::Queue;
 use tonearm_core::transition::{self, Settings};
 
 /// The queue and the place in it, set aside while the editor's preview plays
@@ -848,9 +849,9 @@ impl Tonearm {
     /// Puts the queue set aside for a preview back, paused at its place.
     /// Whether it was playing, or None with none set aside.
     pub(crate) fn put_held_back(&self) -> Option<bool> {
-        // `held` stays until the queue is back: till then the player has the
-        // preview's pair, which the Party's votes must not go by.
-        let (session, playing) = self.held.lock().unwrap().as_ref().map(|h| (h.session.clone(), h.playing))?;
+        if self.held.lock().unwrap().is_none() {
+            return None;
+        }
         {
             // A song of the pair still being found must not start after.
             let _turn = self.turn.lock().unwrap();
@@ -859,9 +860,23 @@ impl Tonearm {
             self.audio.stop();
             self.loading.store(false, Ordering::SeqCst);
         }
+        // Locked until the queue is back: till then the player has the
+        // preview's pair, which the Party's votes must not go by, and a song
+        // added now waits to go in the queue itself (see `with_own_queue`).
+        let mut held = self.held.lock().unwrap();
+        let Held { session, playing } = held.take()?;
         self.apply_session(session);
-        self.held.lock().unwrap().take();
         Some(playing)
+    }
+
+    /// Does `change` to the queue the user has: during a preview, the one set
+    /// aside for it, so songs added meanwhile are there when it comes back.
+    pub(crate) fn with_own_queue<R>(&self, change: impl FnOnce(&mut Queue<Song>) -> R) -> R {
+        let mut held = self.held.lock().unwrap();
+        match held.as_mut() {
+            Some(held) => held.session.change_queue(crate::resume::from_saved, crate::resume::to_saved, change),
+            None => change(&mut self.queue.lock().unwrap()),
+        }
     }
 
     /// Sets the queue aside for a preview of the pair alone.

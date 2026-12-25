@@ -88,6 +88,8 @@ commit messages. It is separate from joining a Spotify Jam
     or to play it now for everyone where they may (core `party_list`). One
     song tapped is only that song, with nothing asked. Of a whole list, five
     songs keep their place; songs others add after go before the rest.
+  - Songs added while the host previews a mix (phone) go in the queue set aside
+    for it, and are there when it comes back.
   - A song queued already isn't added again: the guest is told how far off it
     is, and in Voting it counts as their vote.
 - **Clear:** the host's queue has a Clear button. With other people's songs
@@ -293,8 +295,9 @@ has come:
   two choices: "Play from Eli's speaker" (the default) or "Play on this
   phone". Join joins and applies the choice; Not now, Back or a tap outside
   joins nothing. A bad code or an ended Party gives the error joining would
-  have, and no sheet. It can change any time from the Party's ⋯ menu ("Play
-  on this phone"). Listening here, the core's `party_follow` (on the Party's
+  have, and no sheet, and so does a link opened while in a Party already. It
+  can change any time from the Party's ⋯ menu ("Play on this phone"), and is
+  kept for when the app reopens during the Party, silent until play is pressed. Listening here, the core's `party_follow` (on the Party's
   thread) opens the host's song in the guest's own engine, past the queue,
   at the host's place, and keeps it playing or paused as the host is,
   seeking when it drifts more than 2.5 seconds. The queue thread leaves the

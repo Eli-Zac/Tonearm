@@ -115,15 +115,28 @@ impl Session {
         })
     }
 
-    /// Runs `change` on the queue as it will come back, and keeps what it
-    /// did: for songs added while the session is set aside.
-    pub fn change_queue<R>(&mut self, change: impl FnOnce(&mut Queue<Item>) -> R) -> R {
-        let mut queue = Queue::default();
-        queue.restore(std::mem::take(&mut self.queue), self.index, self.shuffle);
+    /// Puts the session's songs in `queue`, as an app's own songs from
+    /// `read`, with the ones queued by hand still next.
+    pub fn put_in<T: Clone>(&self, queue: &mut Queue<T>, read: impl Fn(&Item) -> Option<T>) {
+        let before = self.queue.iter().take(self.index).filter(|item| read(item).is_some()).count();
+        let songs: Vec<T> = self.queue.iter().filter_map(|item| read(item)).collect();
+        queue.restore(songs, before, self.shuffle);
         queue.count_queued(self.queued);
         queue.repeat = self.repeat;
+    }
+
+    /// Changes the queue of a session set aside, as `change` would the one
+    /// playing. `write` is `read` the other way.
+    pub fn change_queue<T: Clone, R>(
+        &mut self,
+        read: impl Fn(&Item) -> Option<T>,
+        write: impl Fn(&T) -> Item,
+        change: impl FnOnce(&mut Queue<T>) -> R,
+    ) -> R {
+        let mut queue = Queue::default();
+        self.put_in(&mut queue, read);
         let out = change(&mut queue);
-        self.queue = queue.items().to_vec();
+        self.queue = queue.items().iter().map(|song| write(song)).collect();
         self.index = queue.index();
         self.queued = queue.queued();
         self.repeat = queue.repeat;
@@ -181,16 +194,22 @@ mod tests {
     }
 
     #[test]
-    fn songs_added_while_set_aside_wait_in_the_queue() {
-        let mut held = Session { queue: (0..5).map(song).collect(), index: 1, queued: 1, repeat: Repeat::One, ..Session::default() };
-        held.change_queue(|queue| {
-            queue.add(song(8), |s| s.title == "Song 8");
-            queue.play_next(song(9), |s| s.title == "Song 9");
+    fn songs_added_to_a_session_set_aside_are_next_when_it_comes_back() {
+        // The first has no id: an app can't play it, and leaves it out.
+        let mut session = Session { queue: (0..5).map(song).collect(), index: 2, queued: 1, repeat: Repeat::One, ..Session::default() };
+        session.queue[0].video_id = None;
+        let read = |item: &Item| item.video_id.clone();
+        let write = |id: &String| Item { video_id: Some(id.clone()), ..Item::default() };
+        let added = session.change_queue(read, write, |queue| {
             queue.set_repeat(Repeat::Off);
+            queue.add("new".to_string(), |id| id == "new")
         });
-        let titles: Vec<&str> = held.queue.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Song 0", "Song 1", "Song 9", "Song 2", "Song 8", "Song 3", "Song 4"]);
-        assert_eq!((held.index, held.queued, held.repeat), (1, 3, Repeat::Off));
+        assert_eq!(added, crate::queue::Added::Added);
+        assert_eq!((session.index, session.queued, session.repeat), (1, 2, Repeat::Off));
+        let mut queue = Queue::default();
+        session.put_in(&mut queue, read);
+        assert_eq!(queue.items(), ["v1", "v2", "v3", "new", "v4"]);
+        assert_eq!((queue.current().map(String::as_str), queue.queued()), (Some("v2"), 2));
     }
 
     #[test]

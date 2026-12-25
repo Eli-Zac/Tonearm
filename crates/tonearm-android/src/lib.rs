@@ -863,8 +863,15 @@ impl Tonearm {
         // and a queue set aside for one: what was picked wins.
         self.preview_mix.lock().unwrap().take();
         if !preview {
+            let keeps = party::hosts_here();
             if let Some(held) = self.held.lock().unwrap().take() {
-                self.queue.lock().unwrap().repeat = held.session.repeat;
+                let mut queue = self.queue.lock().unwrap();
+                if keeps {
+                    // The songs people queued in it stay next (`start_keeping`).
+                    held.session.put_in(&mut queue, resume::from_saved);
+                } else {
+                    queue.repeat = held.session.repeat;
+                }
             }
         }
         if self.connect_play_list(&songs, index as usize, None, mix, None, preview) {

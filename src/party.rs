@@ -744,7 +744,7 @@ impl App {
                 self.ui.set_party_turn(karaoke.line().into());
                 let [name, between, next] = karaoke.room_parts();
                 self.ui.set_party_room_name(name.into());
-                self.ui.set_party_room_rest(rest.into());
+                self.ui.set_party_room_rest((between + &next).into());
             }
             beat
         };

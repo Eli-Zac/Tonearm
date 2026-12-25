@@ -960,7 +960,7 @@ impl App {
     /// Runs `change` on the queue set aside for a preview. None without one.
     pub(crate) fn change_held<R>(&self, change: impl FnOnce(&mut Queue<Item>) -> R) -> Option<R> {
         let mut held = self.held.borrow_mut();
-        held.as_mut().map(|held| held.session.change_queue(change))
+        held.as_mut().map(|held| held.session.change_queue(|item| Some(item.clone()), Item::clone, change))
     }
 
     /// The editor closed: the queue set aside comes back, with its song at

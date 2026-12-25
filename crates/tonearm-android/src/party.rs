@@ -944,7 +944,7 @@ impl Tonearm {
         let mode = host_mode();
         let id = song.video_id.clone();
         let place = mode.place(by, batch, owners());
-        let added = self.queue.lock().unwrap().add_where(song, |s| s.video_id == id, place);
+        let added = self.with_own_queue(|queue| queue.add_where(song, |s| s.video_id == id, place));
         if matches!(added, Added::Started | Added::Added) {
             match by {
                 Some(name) => adder_set(&id, name),
@@ -1742,8 +1742,7 @@ impl Tonearm {
 
     /// Whether a song plays now or is queued already: whoever added it did.
     fn party_waiting(&self, id: &str) -> bool {
-        let queue = self.queue.lock().unwrap();
-        queue.current().into_iter().chain(queue.queued_items()).any(|s| s.video_id == id)
+        self.with_own_queue(|queue| queue.current().into_iter().chain(queue.queued_items()).any(|s| s.video_id == id))
     }
 
     /// Adds a guest's songs, as host, with their avatar on the rows: next, or
@@ -1752,13 +1751,12 @@ impl Tonearm {
     fn party_add(&self, live: &Live, from: &str, from_name: &str, args: &Value, next: bool) {
         let songs: Vec<Song> = party_list::added(args).iter().filter_map(song).collect();
         let Some(name) = shown_name(from, from_name) else { return };
-        {
-            // Repeating one song would keep theirs from ever playing.
-            let mut queue = self.queue.lock().unwrap();
+        // Repeating one song would keep theirs from ever playing.
+        self.with_own_queue(|queue| {
             if queue.repeat == Repeat::One {
                 queue.set_repeat(Repeat::Off);
             }
-        }
+        });
         let batch = songs.len() > 1;
         let (mut first, mut count, mut starts) = (String::new(), 0, false);
         for song in songs {
@@ -1768,7 +1766,7 @@ impl Tonearm {
             }
             let added = if next {
                 adder_set(&id, &name);
-                self.queue.lock().unwrap().play_next(song, |s| s.video_id == id)
+                self.with_own_queue(|queue| queue.play_next(song, |s| s.video_id == id))
             } else {
                 self.queue_by_hand(song, Some(&name), batch)
             };

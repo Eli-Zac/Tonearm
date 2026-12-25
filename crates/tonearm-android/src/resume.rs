@@ -305,7 +305,7 @@ pub(crate) fn to_saved(song: &Song) -> Item {
     }
 }
 
-fn from_saved(item: &Item) -> Option<Song> {
+pub(crate) fn from_saved(item: &Item) -> Option<Song> {
     let mut song = song(item)?;
     if song.album_id.as_deref() == Some("") {
         song.album_id = None;
