@@ -1719,6 +1719,8 @@ internal fun ChoiceSetting(
     options: List<String>,
     selectedIndex: Int,
     modifier: Modifier = Modifier,
+    /** What each choice does, under its name. None, and they are names alone. */
+    abouts: List<String> = emptyList(),
     /** Off, it is someone else's to change and only says its choice. */
     enabled: Boolean = true,
     onPick: (Int) -> Unit,
@@ -1745,7 +1747,7 @@ internal fun ChoiceSetting(
         if (enabled) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
     if (open) {
-        ChoicePicker(title, about, options, selected, onDismiss = { open = false }) {
+        ChoicePicker(title, about, options, selected, abouts, onDismiss = { open = false }) {
             selected = it
             open = false
             onPick(it)
@@ -1764,6 +1766,7 @@ internal fun ChoicePicker(
     about: String?,
     options: List<String>,
     selected: Int,
+    abouts: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onPick: (Int) -> Unit,
 ) {
@@ -1785,7 +1788,7 @@ internal fun ChoicePicker(
                 options.forEachIndexed { i, name ->
                     val on = i == selected
                     Row(
-                        Modifier.fillMaxWidth().height(52.dp).clickable { onPick(i) }.padding(horizontal = 24.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { onPick(i) }.padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // A radio button: a ring, filled in the middle when picked.
@@ -1795,11 +1798,13 @@ internal fun ChoicePicker(
                         ) {
                             if (on) Box(Modifier.size(10.dp).clip(CircleShape).background(Tonearm.accent))
                         }
-                        Text(
-                            name, color = Tonearm.text, fontFamily = Tonearm.font,
-                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp,
-                            modifier = Modifier.padding(start = 18.dp),
-                        )
+                        Column(Modifier.padding(start = 18.dp)) {
+                            Text(
+                                name, color = Tonearm.text, fontFamily = Tonearm.font,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp,
+                            )
+                            abouts.getOrNull(i)?.let { Dim(it, 13.sp, lines = 3) }
+                        }
                     }
                 }
             }

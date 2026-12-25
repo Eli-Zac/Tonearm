@@ -21,17 +21,6 @@ pub enum Mode {
     Dj,
 }
 
-/// What the modes do, for the top of the picker.
-const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue. Voting plays the song with the most votes next, and votes from more than half the Party skip a song. Karaoke takes turns at singing: vocals turn down by themselves, big lyrics show on the host's screen, and the queue says who's up next. Party DJ has Tonearm DJ keep the music going and mix it, picking songs that suit everyone in the Party, with the songs people add worked in.";
-
-/// The picker's words, with why a mode can't be used here. Reads files.
-pub fn about() -> String {
-    match Mode::Dj.unavailable() {
-        Some(why) => format!("{ABOUT}\n\nParty DJ can't be used here yet. {why}{}", if why.ends_with('.') { "" } else { "." }),
-        None => ABOUT.into(),
-    }
-}
-
 /// Who queued a song: a guest's name, or None for the host.
 type Owner = Option<String>;
 
@@ -41,6 +30,22 @@ impl Mode {
 
     pub fn names() -> Vec<String> {
         Self::ALL.iter().map(|m| m.name().to_string()).collect()
+    }
+
+    /// What each does, or why it can't be used here, under its name in the
+    /// picker. Reads files.
+    pub fn abouts() -> Vec<String> {
+        Self::ALL.iter().map(|m| m.unavailable().unwrap_or(m.about()).to_string()).collect()
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Mode::Normal => "Songs play in the order people add them.",
+            Mode::Turns => "Everyone's next song gets a fair spot, the host's too.",
+            Mode::Voting => "The most voted song plays next. Enough votes skip one.",
+            Mode::Karaoke => "Whoever added a song sings it, with the vocals off.",
+            Mode::Dj => "Tonearm DJ mixes for everyone, with your songs worked in.",
+        }
     }
 
     pub fn name(self) -> &'static str {

@@ -26,7 +26,7 @@ use tonearm_core::innertube::model::Item;
 use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_karaoke::Karaoke;
-use tonearm_core::party_mode::{self, Mode};
+use tonearm_core::party_mode::Mode;
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::Queue;
@@ -508,8 +508,11 @@ impl App {
     fn party_about_modes(&self) {
         self.api.run(|| {
             tonearm_core::dj::live::check_access();
-            let about = party_mode::about();
-            on_ui(move |app| app.ui.set_party_mode_about(about.into()));
+            let abouts = Mode::abouts();
+            on_ui(move |app| {
+                let abouts: Vec<slint::SharedString> = abouts.into_iter().map(Into::into).collect();
+                app.ui.set_party_mode_abouts(ModelRc::new(VecModel::from(abouts)));
+            });
         });
     }
 

@@ -4836,6 +4836,7 @@ global Choice {
     in-out property <string> title;
     in-out property <string> about;
     in-out property <[string]> options;
+    in-out property <[string]> option-abouts;
     in-out property <int> selected;
 }
 
@@ -4847,6 +4848,8 @@ component ChoiceSetting inherits Rectangle {
     in property <string> title;
     in property <string> about;
     in property <[string]> options;
+    // What each choice does, under its name. None, and they are names alone.
+    in property <[string]> option-abouts;
     in-out property <int> selected;
     callback changed(int);
     // Someone else's to change: it only says its choice.
@@ -4921,6 +4924,7 @@ component ChoiceSetting inherits Rectangle {
             Choice.title = root.title;
             Choice.about = root.about;
             Choice.options = root.options;
+            Choice.option-abouts = root.option-abouts;
             Choice.selected = root.selected;
             Choice.open = true;
         }
@@ -13940,7 +13944,7 @@ export component AppWindow inherits Window {
     // How the queue decides whose song is next, among `party-modes`.
     in-out property <int> party-mode;
     in property <[string]> party-modes;
-    in property <string> party-mode-about;
+    in property <[string]> party-mode-abouts;
     // Karaoke's: whose turn it is, over the queue to this device's user and
     // over the big lyrics to the room.
     in property <string> party-turn;
@@ -19541,8 +19545,8 @@ export component AppWindow inherits Window {
                             }
                             ChoiceSetting {
                                 title: "Party mode";
-                                about: root.party-mode-about;
                                 options: root.party-modes;
+                                option-abouts: root.party-mode-abouts;
                                 selected <=> root.party-mode;
                                 inset: 0px;
                                 fixed: !root.party-host;
@@ -24774,11 +24778,10 @@ export component AppWindow inherits Window {
         list-flick := Scroller {
             // Every choice when they fit, else as many as leave room round
             // the card, and it scrolls.
-            height: min(Choice.options.length * 44px, root.height - 340px);
-            content-height: Choice.options.length * 44px;
-            VerticalLayout {
+            height: min(choices.preferred-height, root.height - (Choice.about == "" ? 240px : 340px));
+            content-height: choices.preferred-height;
+            choices := VerticalLayout {
                 for option[i] in Choice.options: Rectangle {
-                    height: 44px;
                     border-radius: 8px;
                     background: (row.has-hover && !Scroll.active) ? Theme.hover : transparent;
                     animate background { duration: Fade.hover; }
@@ -24801,16 +24804,25 @@ export component AppWindow inherits Window {
                             visible: i == Choice.selected;
                         }
                     }
-                    Text {
-                        x: Edge.box + 20px + 16px;
-                        width: parent.width - self.x - Edge.box;
-                        height: parent.height;
-                        text: option;
-                        color: Theme.text;
-                        font-size: 15px;
-                        font-weight: i == Choice.selected ? 600 : 400;
-                        vertical-alignment: center;
-                        overflow: elide;
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-left: Edge.box + 20px + 16px;
+                        padding-right: Edge.box;
+                        Text {
+                            height: 20px;
+                            text: option;
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: i == Choice.selected ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if i < Choice.option-abouts.length: Text {
+                            text: Choice.option-abouts[i];
+                            color: Theme.dim;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
                     }
                     row := TouchArea {
                         mouse-cursor: Scroll.active ? default : pointer;

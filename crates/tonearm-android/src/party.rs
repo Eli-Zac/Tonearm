@@ -25,7 +25,7 @@ use tonearm_core::audio::{self, Input};
 use tonearm_core::connect_link::PartySetting;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_karaoke::Karaoke;
-use tonearm_core::party_mode::{self, Mode};
+use tonearm_core::party_mode::Mode;
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::{Added, Queue};
@@ -122,7 +122,8 @@ impl Here {
 #[derive(uniffi::Record, Clone)]
 pub struct PartyModes {
     pub names: Vec<String>,
-    pub about: String,
+    /// What each does.
+    pub abouts: Vec<String>,
 }
 
 /// The votes on a waiting song.
@@ -635,7 +636,7 @@ impl Tonearm {
     }
 
     pub fn party_modes(&self) -> PartyModes {
-        PartyModes { names: Mode::names(), about: party_mode::about() }
+        PartyModes { names: Mode::names(), abouts: Mode::abouts() }
     }
 
     /// The host's pick of the Party's mode, by its place in `party_modes`.

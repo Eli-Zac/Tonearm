@@ -369,8 +369,8 @@ fun PartySheet(core: Core, ui: PartyUi) {
             var refused by remember { mutableIntStateOf(0) }
             key(refused) {
                 ChoiceSetting(
-                    "Party mode", modes.about, modes.names, p.mode.toInt(),
-                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp), enabled = p.host,
+                    "Party mode", "", modes.names, p.mode.toInt(),
+                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp), modes.abouts, enabled = p.host,
                 ) { scope.launch(Dispatchers.IO) { if (!core.partySetMode(it.toUInt())) refused++ } }
             }
             PartyLabel("Members • ${partyLine(p)}", top = 8.dp)
