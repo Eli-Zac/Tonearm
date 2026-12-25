@@ -72,9 +72,10 @@ commit messages. It is separate from joining a Spotify Jam
   ones (their radio, analysed already) are there to pick from too. Nobody's
   listening elsewhere is read or sent, and no AI is asked. Switching to it
   puts the list playing aside and switching away puts it back after the
-  songs waiting; a DJ set playing already just carries on. After a restart it
-  carries on too, but the list put aside is gone: switching away then goes on
-  to autoplay. The picker says when this host can't use it (no Tonearm
+  songs waiting; a DJ set playing already just carries on. A saved
+  session, and one moved to another device, keeps that list and not the DJ's
+  set, so a Party over by the time the app is back leaves the list; with the
+  Party still on, it goes aside again. The picker says when this host can't use it (no Tonearm
   account, not allowed on it, too little listened to), and a DJ that runs out
   of songs hands back to Normal and says why.
 - **Playing a list:** the songs people queued are never lost to it.
@@ -83,7 +84,8 @@ commit messages. It is separate from joining a Spotify Jam
     same way.
   - The host in a mode where songs wait their turn: the song picked joins the
     queue as theirs, and the rest of its list takes the place of the list
-    behind the queue.
+    behind the queue, or of a Tonearm DJ set of the host's own. Under Party DJ
+    the song joins and the DJ stays.
   - A guest: asked whether to add the first song or all of them (100 at most),
     or to play it now for everyone where they may (core `party_list`). One
     song tapped is only that song, added with nothing asked; its menu has

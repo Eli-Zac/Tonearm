@@ -4769,7 +4769,7 @@ impl App {
         if item.browse_id.as_deref() == Some(live::ID) {
             self.remember(&item, 0.5);
             // Signed out, the picker says it needs an account.
-            if live::open() { self.dj_start(live::last_style()) } else { self.dj_show() }
+            if live::open() { self.dj_start(live::last_style(), false) } else { self.dj_show() }
             return;
         }
         let from = PlayingFrom::item(&item);
@@ -5897,17 +5897,16 @@ impl App {
                 }
                 _ => 0.0,
             };
+            let from = self.kept_from().key;
             Some(session::Session {
-                queue: player.queue.kept(),
+                queue: player.queue.kept(same_item),
                 index: player.queue.index(),
                 position,
                 volume: self.local_volume(),
                 shuffle: player.queue.shuffle(),
-                repeat: player.queue.repeat,
-                from: Some(self.playing_from.borrow().key.clone())
-                    .filter(|from| from != tonearm_connect::CONNECT_MIX_KEY)
-                    .unwrap_or_default(),
-                mix: self.mix_mode(),
+                repeat: player.queue.kept_repeat(),
+                mix: self.mixes(&from),
+                from: Some(from).filter(|from| from != tonearm_connect::CONNECT_MIX_KEY).unwrap_or_default(),
                 queued: player.queue.queued(),
             })
         }
@@ -6542,8 +6541,12 @@ impl App {
 
     /// Whether the queue was started from a playlist with mix mode on.
     fn mix_mode(&self) -> bool {
-        let from = self.playing_from.borrow();
-        from.key == tonearm_connect::CONNECT_MIX_KEY || self.mixed_playlists.borrow().contains(&from.key)
+        self.mixes(&self.playing_from.borrow().key)
+    }
+
+    /// Whether a queue from `key` plays mixed.
+    fn mixes(&self, key: &str) -> bool {
+        key == tonearm_connect::CONNECT_MIX_KEY || self.mixed_playlists.borrow().contains(key)
     }
 
     /// How the playing song runs into the next one: gapless, a Basic or

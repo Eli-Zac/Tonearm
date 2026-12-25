@@ -774,7 +774,7 @@ impl Tonearm {
         // playlist, and answered 400.
         let dj = [&item.browse_id, &item.playlist_id].into_iter().flatten().find(|id| tonearm_core::dj::is_dj(id));
         if dj.is_some_and(|id| id == tonearm_core::dj::live::ID) {
-            return self.dj_begin(tonearm_core::dj::live::last_style());
+            return self.dj_begin(tonearm_core::dj::live::last_style(), false);
         }
         if let Some(id) = dj.cloned() {
             let page = tonearm_core::dj::page(&id)?;

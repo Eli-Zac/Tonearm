@@ -51,7 +51,9 @@ impl Tonearm {
     pub(crate) fn restore(&self) {
         let Some(saved) = Session::load() else { return };
         // Read first, as `apply_session` clears the saved line too.
-        let from = playing_from::saved();
+        let live = tonearm_core::dj::live::ID;
+        // Party DJ's line isn't the list's that comes back.
+        let from = playing_from::saved().filter(|from| from.key != live || saved.from == live);
         self.apply_session(saved);
         self.keep_playing_from(from);
     }
@@ -151,21 +153,26 @@ impl Tonearm {
             if queue.items().is_empty() {
                 return None;
             }
-            let mut items: Vec<Item> = queue.kept().iter().map(to_saved).collect();
+            let mut items: Vec<Item> = queue.kept(|a, b| a.video_id == b.video_id).iter().map(to_saved).collect();
             if let (Some(length), Some(current)) = (measured, items.get_mut(queue.index())) {
                 if current.duration.is_empty() {
                     current.duration = length;
                 }
             }
+            let (from, mix) = if queue.lent() {
+                crate::live_dj::before()
+            } else {
+                (self.playlist_origin.lock().unwrap().clone(), self.mix_mode.load(Ordering::SeqCst))
+            };
             Some(Session {
                 queue: items,
                 index: queue.index(),
                 position: position_ms as f32 / 1000.0,
                 volume: 1.0,
                 shuffle: queue.shuffle(),
-                repeat: queue.repeat,
-                from: self.playlist_origin.lock().unwrap().clone().unwrap_or_default(),
-                mix: self.mix_mode.load(Ordering::SeqCst),
+                repeat: queue.kept_repeat(),
+                from: from.unwrap_or_default(),
+                mix,
                 queued: queue.queued(),
             })
         }

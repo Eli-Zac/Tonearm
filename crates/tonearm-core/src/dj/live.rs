@@ -384,10 +384,14 @@ impl Desk {
     /// holds a song.
     pub fn answer<T: Queued>(&mut self, queue: &mut Queue<T>, ask: Ask, pick: Result<Choice<T>, String>) -> Answered<T> {
         // Another set has started since.
-        if ask.number != self.asked || !queue.dj() {
+        if ask.number != self.asked {
             return Answered::Late;
         }
         self.asking = false;
+        // Its queue may only be put aside, and be back.
+        if !queue.dj() {
+            return Answered::Late;
+        }
         let song = match pick {
             Ok(Choice::Play(song)) => song,
             Ok(Choice::Straight) => return Answered::Late,

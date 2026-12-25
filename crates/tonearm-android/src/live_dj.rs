@@ -18,6 +18,11 @@ static BEFORE: Mutex<Option<Before>> = Mutex::new(None);
 /// The host has just picked Party DJ, rather than it carrying on.
 static PICKED: AtomicBool = AtomicBool::new(false);
 
+/// The playlist the queue came from before, and whether it mixed.
+pub(crate) fn before() -> (Option<String>, bool) {
+    BEFORE.lock().unwrap().as_ref().map(|(origin, mix, _)| (origin.clone(), *mix)).unwrap_or_default()
+}
+
 pub(crate) fn party_dj_picked() {
     PICKED.store(true, Ordering::SeqCst);
 }
@@ -99,7 +104,7 @@ impl Tonearm {
 
     /// The picker's Start. Blocks until the first song is found.
     pub fn dj_start(&self, genres: Vec<String>, level: u32) -> Result<(), TonearmError> {
-        self.dj_begin(Style { genres, discover: Discover::ALL.get(level as usize).copied().unwrap_or_default() })
+        self.dj_begin(Style { genres, discover: Discover::ALL.get(level as usize).copied().unwrap_or_default() }, false)
     }
 
     /// Off too while another device or a Party's host has the queue.
@@ -138,8 +143,9 @@ impl Tonearm {
 
 impl Tonearm {
     /// Starts a set. Anything else played while its first song is found
-    /// wins.
-    pub(crate) fn dj_begin(&self, style: Style) -> Result<(), TonearmError> {
+    /// wins. `for_party` as Party DJ comes on with nothing playing: only if
+    /// it is still on by then.
+    pub(crate) fn dj_begin(&self, style: Style, for_party: bool) -> Result<(), TonearmError> {
         if crate::party::guest() {
             return Err("The Party's host picks what plays".to_string().into());
         }
@@ -158,7 +164,8 @@ impl Tonearm {
         }
         let before = self.request.load(Ordering::SeqCst);
         let pick = live::begin(&self.client, style)?;
-        if self.request.load(Ordering::SeqCst) != before {
+        let wanted = !for_party || crate::party::host_mode() == Mode::Dj && self.queue.lock().unwrap().items().is_empty();
+        if !wanted || self.request.load(Ordering::SeqCst) != before {
             return Ok(());
         }
         let first = song(&pick.item).ok_or_else(|| "Nothing to play".to_string())?;
@@ -204,7 +211,7 @@ impl Tonearm {
                 if picked {
                     let me = self.clone();
                     std::thread::spawn(move || {
-                        if let Err(why) = me.dj_begin(live::last_style()) {
+                        if let Err(why) = me.dj_begin(live::last_style(), true) {
                             crate::party::note(why.to_string());
                         }
                     });

@@ -954,7 +954,7 @@ impl App {
         };
         let playing = self.audio.status.state.load(std::sync::atomic::Ordering::SeqCst) == crate::audio::PLAYING;
         eprintln!("preview: queue set aside, {} songs, song {} at {:.0} s, playing {playing}", session.queue.len(), session.index, session.position);
-        *self.held.borrow_mut() = Some(Held { session, playing_from: self.playing_from.borrow().clone(), playing });
+        *self.held.borrow_mut() = Some(Held { session, playing_from: self.kept_from(), playing });
     }
 
     /// Runs `change` on the queue set aside for a preview. None without one.

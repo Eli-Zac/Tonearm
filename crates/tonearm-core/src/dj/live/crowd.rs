@@ -632,6 +632,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_in_while_the_queue_is_aside_leaves_it_free_to_ask_again() {
+        let mut queue = dj_queue(&["a"]);
+        let mut desk = Desk::default();
+        desk.start();
+        let ask = desk.ask(&mut queue, owner).unwrap();
+        let mut hosts = Queue::default();
+        hosts.set(vec![named("h")], 0);
+        assert_eq!(desk.answer(&mut hosts, ask, Ok(Choice::Play(named("d")))), Answered::Late);
+        assert!(desk.ask(&mut queue, owner).is_some());
+    }
+
+    #[test]
     fn switching_it_up_goes_on_to_the_song_waiting() {
         let mut queue = dj_queue(&["a"]);
         let mut desk = party(&queue);

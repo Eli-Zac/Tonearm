@@ -256,11 +256,14 @@ impl<T: Clone> Queue<T> {
 
     /// Puts a new list behind the song playing and the queued ones, in place
     /// of the rest of the old one: from after its song at `index`, or all of
-    /// it mixed with shuffle on. Tonearm DJ's picks stay.
+    /// it mixed with shuffle on. Tonearm DJ gives way to it, unless it plays
+    /// for Party DJ.
     pub fn fill_behind(&mut self, mut list: Vec<T>, index: usize, same: impl Fn(&T, &T) -> bool) {
-        if self.dj || self.items.is_empty() {
+        if self.party_dj() || self.items.is_empty() {
             return;
         }
+        self.take_picks();
+        self.dj = false;
         let end = self.queued_end();
         if !self.shuffle {
             list.drain(..(index + 1).min(list.len()));
@@ -287,13 +290,19 @@ impl<T: Clone> Queue<T> {
     }
 
     /// The queue as a session keeps it: Tonearm DJ's picks are left out, to
-    /// be picked again.
-    pub fn kept(&self) -> Vec<T> {
+    /// be picked again, and a list Party DJ put aside (`lent`) is back.
+    pub fn kept(&self, same: impl Fn(&T, &T) -> bool) -> Vec<T> {
         if !self.dj {
             return self.items.clone();
         }
         let (next, queued) = ((self.index + 1).min(self.items.len()), self.queued_start());
-        [&self.items[..next], &self.items[queued..self.queued_end()]].concat()
+        let mut kept = [&self.items[..next], &self.items[queued..self.queued_end()]].concat();
+        for item in self.aside.iter().flat_map(|aside| &aside.rest) {
+            if !kept.iter().any(|k| same(k, item)) {
+                kept.push(item.clone());
+            }
+        }
+        kept
     }
 
     /// Whether the order from before shuffle is kept, to put back when
@@ -527,6 +536,17 @@ impl<T> Queue<T> {
     /// Whether Party DJ is on.
     pub fn party_dj(&self) -> bool {
         self.aside.is_some()
+    }
+
+    /// Whether Tonearm DJ has the queue only while Party DJ is on. A session
+    /// keeps it as the list it was, for a Party over by the time it is back.
+    pub fn lent(&self) -> bool {
+        self.aside.as_ref().is_some_and(|aside| !aside.own)
+    }
+
+    /// The repeat mode a session keeps.
+    pub fn kept_repeat(&self) -> Repeat {
+        self.aside.as_ref().map_or(self.repeat, |aside| aside.repeat)
     }
 
     /// Tonearm DJ's song to lead from the one playing into the first of the
@@ -1141,7 +1161,7 @@ mod tests {
         // Put back after a restart, the songs queued are still to come.
         q.add(11, |i| *i == 11);
         q.extend([22]);
-        let (kept, index) = (q.kept(), q.index());
+        let (kept, index) = (q.kept(|a, b| a == b), q.index());
         q.restore(kept, index, false);
         q.resume_dj();
         assert_eq!(q.items(), &[1, 2, 9, 10, 21, 11][..]);
@@ -1164,7 +1184,7 @@ mod tests {
         assert_eq!((q.queued(), q.ahead(), Queue::<u32>::default().ahead()), (1, 2, 0));
         assert_eq!(q.parts(), vec![(Part::Dj, 1..2), (Part::Queued, 2..3)]);
         assert_eq!([1, 2].map(|at| q.chosen(at)), [false, true]);
-        assert_eq!(q.kept(), [1, 9]);
+        assert_eq!(q.kept(|a, b| a == b), [1, 9]);
         // Songs added go after it, and an order given leaves it be.
         q.add_where(10, |i| *i == 10, |_, queued| {
             assert_eq!(queued, [9]);
@@ -1242,6 +1262,32 @@ mod tests {
         assert_eq!((q.current(), q.queued(), q.repeat), (Some(&3), 1, Repeat::All));
         assert_eq!(q.parts(), vec![(Part::Queued, 4..5), (Part::List, 5..7), (Part::Autoplay, 7..9)]);
         assert!(!q.dj() && !q.end_party_dj(same));
+    }
+
+    #[test]
+    fn a_session_keeps_the_list_party_dj_put_aside() {
+        let same = |a: &u32, b: &u32| a == b;
+        let mut q: Queue<u32> = Queue::default();
+        q.set(vec![1, 2, 3], 0);
+        q.set_repeat(Repeat::All);
+        q.start_party_dj(false);
+        q.add(3, |i| *i == 3);
+        q.lead(20);
+        assert!(q.lent());
+        assert_eq!((q.kept(same), q.queued(), q.kept_repeat()), (vec![1, 3, 2], 1, Repeat::All));
+        // The Party still on, it goes aside again; over, the list plays on.
+        let (kept, queued) = (q.kept(same), q.queued());
+        q.restore(kept, 0, false);
+        q.count_queued(queued);
+        assert!(!q.dj());
+        q.start_party_dj(true);
+        assert_eq!(q.items(), [1, 3]);
+        assert!(q.end_party_dj(same));
+        assert_eq!(q.items(), [1, 3, 2]);
+        // A set of the host's own is kept as one.
+        q.start_dj();
+        q.start_party_dj(false);
+        assert!(!q.lent());
     }
 
     #[test]
@@ -1557,10 +1603,16 @@ mod tests {
         assert_eq!(queue.items().len(), 7);
         queue.set_shuffle(false, same);
         assert_eq!(queue.items(), [0, 1, 50, 30, 31, 32, 33]);
-        // Tonearm DJ picks what comes after.
-        queue.start_dj();
+        // Party DJ picks what comes after. A set of the host's own gives way.
+        queue.start_party_dj(false);
+        queue.extend([60]);
         queue.fill_behind(vec![70, 71], 0, same);
-        assert_eq!(queue.items(), [0, 1, 50]);
+        assert_eq!(queue.items(), [0, 1, 50, 60]);
+        queue.end_party_dj(same);
+        queue.start_dj();
+        queue.extend([61]);
+        queue.fill_behind(vec![70, 71], 0, same);
+        assert_eq!((queue.items(), queue.dj()), (&[0, 1, 50, 71][..], false));
     }
 
     #[test]

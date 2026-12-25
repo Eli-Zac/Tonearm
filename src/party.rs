@@ -938,8 +938,8 @@ impl App {
             Some(_) => Played::Queued { rest: false },
             None if !self.party_host_waits() => Played::Now,
             None => {
-                // Tonearm DJ picks what comes after the queued songs itself.
-                let rest = self.party_mode_here() != Mode::Dj && !self.player.borrow().queue.dj();
+                // Party DJ picks what comes after the queued songs itself.
+                let rest = self.party_mode_here() != Mode::Dj;
                 if waiting() { Played::Waiting { rest } } else { Played::Queued { rest } }
             }
         }
@@ -951,7 +951,7 @@ impl App {
         // Not into a preview's pair.
         self.end_preview();
         let Some(item) = items.get(index).cloned() else { return };
-        let fills = items.len() > 1 && !self.player.borrow().queue.dj();
+        let fills = items.len() > 1 && self.party_mode_here() != Mode::Dj;
         let told = party_list::fills_in(&item.title);
         self.add_to_queue(item);
         if fills {

@@ -102,12 +102,13 @@ impl App {
     /// The picker's Start.
     pub(crate) fn dj_start_picked(self: &Rc<Self>) {
         let discover = Discover::ALL.get(self.ui.get_dj_discover() as usize).copied().unwrap_or_default();
-        self.dj_start(Style { genres: self.dj_picked_genres(), discover });
+        self.dj_start(Style { genres: self.dj_picked_genres(), discover }, false);
     }
 
     /// Starts a set. The card shows it starting until its first song is
-    /// found; anything else played meanwhile wins.
-    pub(crate) fn dj_start(self: &Rc<Self>, style: Style) {
+    /// found; anything else played meanwhile wins. `for_party` as Party DJ
+    /// comes on with nothing playing: only if it is still on by then.
+    pub(crate) fn dj_start(self: &Rc<Self>, style: Style, for_party: bool) {
         if self.dj_elsewhere() {
             return;
         }
@@ -124,8 +125,9 @@ impl App {
             let first = live::begin(&client, style);
             on_ui(move |app| {
                 app.set_starting("");
+                let wanted = !for_party || app.party_mode_here() == Mode::Dj && app.player.borrow().queue.items().is_empty();
                 match first {
-                    Ok(pick) if *app.playing_from.borrow() == before => {
+                    Ok(pick) if wanted && *app.playing_from.borrow() == before => {
                         app.set_queue_from(vec![pick.item], 0, PlayingFrom::page(live::ID, live::NAME));
                     }
                     Ok(_) => {}
@@ -199,7 +201,7 @@ impl App {
             }
             if empty {
                 if picked {
-                    self.dj_start(live::last_style());
+                    self.dj_start(live::last_style(), true);
                 }
                 return;
             }
@@ -219,6 +221,14 @@ impl App {
         self.rebuild_queue_model();
         self.extend_with_radio();
         self.prefetch_next();
+    }
+
+    /// Where the queue comes from as a session keeps it (`Queue::lent`).
+    pub(crate) fn kept_from(&self) -> PlayingFrom {
+        if self.player.borrow().queue.lent() {
+            return DJ.with_borrow(|dj| dj.before.clone()).unwrap_or_default();
+        }
+        self.playing_from.borrow().clone()
     }
 
     /// Says why it can't start here, when another device or a Party's host
