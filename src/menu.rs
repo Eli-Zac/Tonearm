@@ -983,8 +983,12 @@ impl App {
 
     /// Remove from queue: the song at `at` in the queue, if it is still
     /// `item` there. While a remote, the player shows the active device's
-    /// songs in its order, so the same place is asked to go there too.
+    /// songs in its order, so the same place is asked to go there too. A
+    /// Party guest can't take songs out.
     pub fn remove_from_queue(self: &Rc<Self>, at: usize, item: &Item) {
+        if self.party_guest() {
+            return;
+        }
         let removed = {
             let mut player = self.player.borrow_mut();
             let here = player.queue.items().get(at).is_some_and(|i| i.video_id.is_some() && i.video_id == item.video_id);

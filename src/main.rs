@@ -2443,7 +2443,9 @@ impl App {
 
     fn flush_spotify_matches(self: &Rc<Self>) {
         let (key, ready) = std::mem::take(&mut *self.spotify_to_queue.borrow_mut());
-        if !ready.is_empty() && self.playing_from.borrow().key == key {
+        // Another device's queue may be the one shown: they go in our own.
+        let aside = !ready.is_empty() && self.with_own_aside(|own| own.add_matched(&key, ready.clone()));
+        if !ready.is_empty() && !aside && self.playing_from.borrow().key == key {
             ui_timing::time("flush queue", || {
                 if self.player.borrow().queue.has_order() {
                     self.shuffle_in(ready);

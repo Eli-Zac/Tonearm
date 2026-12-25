@@ -16,7 +16,7 @@
 use crate::{on_ui, App};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -67,6 +67,22 @@ pub(crate) struct Own {
     /// Where in its song, in seconds.
     position: f32,
     playing_from: crate::PlayingFrom,
+}
+
+impl Own {
+    /// Songs matched late for the Spotify playlist `key` join the queue when
+    /// it plays from there.
+    pub(crate) fn add_matched(&mut self, key: &str, items: Vec<Item>) {
+        if self.playing_from.key != key {
+            return;
+        }
+        if self.queue.has_order() {
+            self.queue.shuffle_in(items.into_iter().filter(|i| i.video_id.is_some()), crate::same_item, crate::random_below);
+            return;
+        }
+        let known: HashSet<String> = self.queue.items().iter().filter_map(|i| i.video_id.clone()).collect();
+        self.queue.extend(items.into_iter().filter(|i| i.video_id.as_ref().is_some_and(|id| !known.contains(id))));
+    }
 }
 
 /// The Party this computer is in.
@@ -1315,6 +1331,10 @@ impl App {
 
     /// The guest's own queue and song again, paused where they were.
     pub(crate) fn party_own_back(self: &Rc<Self>, own: Own) {
+        // Own was stopped as it was put aside, so any sound now, or on its
+        // way, is another's.
+        self.party_silence();
+        self.player.borrow_mut().generation += 1;
         self.keep_playing_from(own.playing_from);
         self.player.borrow_mut().queue = own.queue;
         // The Party it played for may be over since.
@@ -1711,6 +1731,12 @@ impl App {
         self.party.borrow().as_ref().is_some_and(|h| h.own.is_some())
     }
 
+    /// Runs `f` on the queue set aside while the host's songs show. False
+    /// with none.
+    pub(crate) fn with_party_own(&self, f: impl FnOnce(&mut Own)) -> bool {
+        self.party.borrow_mut().as_mut().and_then(|h| h.own.as_mut()).map(f).is_some()
+    }
+
     /// A guest's: where the host will mix into the next song, as shares of
     /// the song, for the seek bar's shine.
     pub(crate) fn party_remote_mix(&self) -> Option<(f32, f32)> {
@@ -1845,8 +1871,9 @@ impl App {
         }
         match playing {
             Some(playing) => self.party_remote(if playing { "pause" } else { "play" }, json!({})),
-            // A guest listening here, and the host plays nothing: nothing for this button to start.
-            None => self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host && h.local && h.loaded.is_some()),
+            // The host plays nothing, with its last songs still showing:
+            // nothing for this button to start.
+            None => self.party_showing(),
         }
     }
 

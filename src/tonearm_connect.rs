@@ -700,6 +700,16 @@ impl App {
         self.connect.borrow().as_ref().is_some_and(|l| l.own.is_some())
     }
 
+    /// Runs `f` on this computer's own queue while it is set aside, for the
+    /// device this one controls or for a Party. False when it isn't.
+    pub(crate) fn with_own_aside(&self, f: impl FnOnce(&mut Own)) -> bool {
+        if !self.connect_showing() {
+            return self.with_party_own(f);
+        }
+        let mut linked = self.connect.borrow_mut();
+        linked.as_mut().and_then(|l| l.own.as_mut()).map(|(own, _)| f(own)).is_some()
+    }
+
     /// The player bar from the active device's clock, each tick, while a
     /// remote. The time into the song in milliseconds, for the lyrics.
     /// The lyrics keep to what is heard there, past its output's delay.

@@ -1104,6 +1104,9 @@ impl Tools {
                 if ids.is_empty() || ids.len() > 50 {
                     return Err("Give 1 to 50 ids.".into());
                 }
+                if ask(|app| app.party_guest())? {
+                    return Err("Only the Party's host can take songs out of the queue.".into());
+                }
                 let asked = ids.len();
                 let gone = ask(move |app| {
                     let mut gone = 0;
