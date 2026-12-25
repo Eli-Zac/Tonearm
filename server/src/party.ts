@@ -13,6 +13,8 @@ const MAX_MEMBERS = 50;
 const MAX_MESSAGE = 64 * 1024;
 const MESSAGES_PER_10S = 50;
 const HOST_GONE_MS = 30 * 60_000; // the Party ends when the host is away this long
+/** A host unheard for this long is gone, though its connection never closed: it pings, and sends its state every 15 s. */
+const HOST_SILENT_MS = 90_000;
 const LIFETIME_MS = 12 * 3_600_000; // and after this, whatever happens
 const JOINS_PER_MINUTE = 20;
 
@@ -58,6 +60,15 @@ interface Member {
   /** Songs this member has added. */
   added: number;
   joined: number;
+}
+
+/** What a socket carries through hibernation. */
+interface Seat {
+  host: boolean;
+  /** When a message last came in on it; pings are timed by the runtime. */
+  seen: number;
+  /** Let go for its silence. */
+  dropped?: boolean;
 }
 
 interface Party {
@@ -111,9 +122,51 @@ export class PartyRoom extends DurableObject {
   private online(except?: any): Set<string> {
     const ids = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
-      if (ws !== except) for (const tag of this.ctx.getTags(ws)) ids.add(tag);
+      if (ws !== except && !this.silent(ws)) for (const tag of this.ctx.getTags(ws)) ids.add(tag);
     }
     return ids;
+  }
+
+  /** When a socket was last heard from: a message, or a ping answered without waking the room. */
+  private lastHeard(ws: any): number {
+    const seat: Seat | null = ws.deserializeAttachment();
+    return Math.max(this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0, seat?.seen ?? 0);
+  }
+
+  /** Whether a socket is a host's gone quiet. A guest's isn't judged: nothing waits on them. */
+  private silent(ws: any): boolean {
+    const seat: Seat | null = ws.deserializeAttachment();
+    return Boolean(seat?.dropped || (seat?.host && Date.now() - this.lastHeard(ws) > HOST_SILENT_MS));
+  }
+
+  /** The host's sockets, one for each of the account's devices, without those let go. */
+  private hostSockets(): any[] {
+    return this.ctx.getWebSockets().filter((ws: any) => {
+      const seat: Seat | null = ws.deserializeAttachment();
+      return seat?.host && !seat.dropped;
+    });
+  }
+
+  /**
+   * Lets a silent host go as if it had closed, its wait to come back counted
+   * from when it was last heard. Called when something else has woken the
+   * room, so it costs no wake-up of its own.
+   */
+  private async dropSilentHost() {
+    const sockets = this.hostSockets();
+    const silent = sockets.filter((ws) => this.silent(ws));
+    if (!silent.length) return;
+    const heard = Math.max(...silent.map((ws) => this.lastHeard(ws)));
+    for (const ws of silent) {
+      ws.serializeAttachment({ ...ws.deserializeAttachment(), dropped: true });
+      try {
+        ws.close(4002, "silent");
+      } catch {}
+    }
+    const party = await this.party();
+    if (!party || silent.length < sockets.length) return;
+    await this.ctx.storage.setAlarm(Math.min(heard + HOST_GONE_MS, party.created + LIFETIME_MS));
+    this.broadcast({ type: "members", members: await this.memberList() });
   }
 
   /** Everyone in the Party; `leaving` is a socket closing that no longer counts as online. */
@@ -207,6 +260,7 @@ export class PartyRoom extends DurableObject {
     }
 
     if (!party) return reply({ error: "no such Party, or it has ended" }, 404);
+    await this.dropSilentHost();
 
     if (op === "/summary") {
       const members = await this.members();
@@ -258,7 +312,9 @@ export class PartyRoom extends DurableObject {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as any[];
       this.ctx.acceptWebSocket(server, [me.id]);
-      if (me.host) await this.ctx.storage.setAlarm(Math.min(party.created + LIFETIME_MS, Date.now() + LIFETIME_MS));
+      server.serializeAttachment({ host: me.host, seen: Date.now() } satisfies Seat);
+      // Looks for the host twice an hour at most (see `alarm`).
+      if (me.host) await this.ctx.storage.setAlarm(Math.min(Date.now() + HOST_GONE_MS, party.created + LIFETIME_MS));
       this.send(server, {
         type: "welcome",
         you: me.id,
@@ -290,6 +346,9 @@ export class PartyRoom extends DurableObject {
     }
     times.push(now);
     this.sent.set(ws, times);
+    const seat: Seat | null = ws.deserializeAttachment();
+    if (seat?.dropped) return;
+    if (seat?.host) ws.serializeAttachment({ ...seat, seen: now });
 
     let message: any;
     try {
@@ -302,8 +361,10 @@ export class PartyRoom extends DurableObject {
     // (see `send`) and echoes `t0`, so it can tell how long the trip took.
     if (message?.type === "time") {
       this.send(ws, { type: "time", t0: message.t0 });
+      await this.dropSilentHost();
       return;
     }
+    await this.dropSilentHost();
     const party = await this.party();
     if (!party) return;
     const [id] = this.ctx.getTags(ws);
@@ -410,13 +471,15 @@ export class PartyRoom extends DurableObject {
 
   async webSocketClose(ws: any) {
     this.sent.delete(ws);
+    // Let go already, and the others told.
+    if ((ws.deserializeAttachment() as Seat | null)?.dropped) return;
     const party = await this.party();
     if (!party) return;
     const [id] = this.ctx.getTags(ws);
     const members = await this.members();
     // The host leaving starts the clock: back within HOST_GONE_MS or the Party ends.
     if (id === this.hostId(members)) {
-      const still = this.ctx.getWebSockets(id).filter((s: any) => s !== ws).length;
+      const still = this.ctx.getWebSockets(id).filter((s: any) => s !== ws && !this.silent(s)).length;
       if (!still) await this.ctx.storage.setAlarm(Math.min(Date.now() + HOST_GONE_MS, party.created + LIFETIME_MS));
     }
     this.broadcast({ type: "members", members: await this.memberList(ws) }, ws);
@@ -434,12 +497,15 @@ export class PartyRoom extends DurableObject {
       await this.end("the Party ran for 12 hours");
       return;
     }
-    const host = this.hostId(await this.members());
-    if (!host || !this.online().has(host)) {
+    // One that closed or was let go set this alarm for when its wait is over.
+    const heard = Math.max(0, ...this.hostSockets().map((ws) => this.lastHeard(ws)));
+    if (now - heard >= HOST_GONE_MS) {
       await this.end("the host was away too long");
       return;
     }
-    // The host is here: check again at the end of the Party's life.
-    await this.ctx.storage.setAlarm(party.created + LIFETIME_MS);
+    // Heard since: again once it could have been gone too long. Nearly half
+    // an hour off while the host is here, as it pings.
+    await this.dropSilentHost();
+    await this.ctx.storage.setAlarm(Math.min(heard + HOST_GONE_MS, party.created + LIFETIME_MS));
   }
 }

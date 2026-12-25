@@ -216,8 +216,12 @@ a member the host removed), `ended`.
 
 The room keeps only the latest state and the members. Nothing about what was
 played is stored after the Party ends. If the host's socket is gone for 30
-minutes the room tells everyone `ended` and deletes itself. A Party ends
-after 12 hours whatever happens.
+minutes the room tells everyone `ended` and deletes itself. A host whose
+connection died without closing counts as gone once nothing, not even a
+ping, has come from it for 90 seconds, and the 30 minutes run from when it
+was last heard. The room looks whenever something else wakes it, and by
+itself about every 30 minutes. A Party ends after 12 hours whatever happens.
+A guest adding songs while the host is away is told nothing was added.
 
 ### Voting
 
