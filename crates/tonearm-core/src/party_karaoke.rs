@@ -104,8 +104,16 @@ impl Karaoke {
     /// For over the big lyrics, to everyone in the room: "Sam's turn • Up
     /// next: Eli".
     pub fn room_line(&self) -> String {
-        let now = self.singers.now.as_ref().map(|name| format!("{name}'s turn"));
-        [now, self.up_next()].into_iter().flatten().collect::<Vec<_>>().join(" • ")
+        let (name, rest) = self.room_parts();
+        name + &rest
+    }
+
+    /// `room_line` in two, to cut only a long name: who sings now, and all
+    /// that comes after their name.
+    pub fn room_parts(&self) -> (String, String) {
+        let now = self.singers.now.as_ref().map(|_| "'s turn".to_string());
+        let rest = [now, self.up_next()].into_iter().flatten().collect::<Vec<_>>().join(" • ");
+        (self.singers.now.clone().unwrap_or_default(), rest)
     }
 
     fn stop_singing(&mut self) {
@@ -174,6 +182,9 @@ mod tests {
         let beat = host.beat(&state(&[("a", "Eli"), ("b", "Sam")]), &members(), "h", false);
         assert_eq!((beat.say, host.line().as_str()), (None, "Your turn to sing"));
         assert_eq!(host.room_line(), "Eli's turn • Up next: Sam");
+        assert_eq!(host.room_parts(), ("Eli".to_string(), "'s turn • Up next: Sam".to_string()));
+        host.beat(&state(&[("radio", ""), ("b", "Sam")]), &members(), "h", false);
+        assert_eq!(host.room_parts(), (String::new(), "Up next: Sam".to_string()));
     }
 
     #[test]

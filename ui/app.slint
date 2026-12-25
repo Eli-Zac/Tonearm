@@ -13946,9 +13946,11 @@ export component AppWindow inherits Window {
     in property <[string]> party-modes;
     in property <[string]> party-mode-abouts;
     // Karaoke's: whose turn it is, over the queue to this device's user and
-    // over the big lyrics to the room.
+    // over the big lyrics to the room, there as the name of who sings now
+    // and the words after it.
     in property <string> party-turn;
-    in property <string> party-room-line;
+    in property <string> party-room-name;
+    in property <string> party-room-rest;
     // A guest where the host or the mode only lets others add songs: the
     // queue is to look at.
     in property <bool> party-locked;
@@ -21386,20 +21388,40 @@ export component AppWindow inherits Window {
     }
 
     // Whose turn it is to sing, in the room over the big lyrics, level with
-    // the view's buttons and in line with the words.
-    if root.expand-t > 0 && root.party-room-line != "": Text {
+    // the view's buttons and in line with the words. A long name is cut to
+    // leave room for who is next, though never to less than a third.
+    if root.expand-t > 0 && root.party-room-rest != "": Rectangle {
         x: lyrics-view.x + 20px;
         y: top-bar + 12px;
         width: lyrics-view.width - 20px - 88px;
         height: 36px;
         visible: !root.video-full;
         opacity: root.expand-t;
-        text: root.party-room-line;
-        color: Theme.text;
-        font-size: 20px;
-        font-weight: 700;
-        vertical-alignment: center;
-        overflow: elide;
+        room-name := Text {
+            x: 0;
+            y: 0;
+            // An empty text still measures a few pixels wide.
+            width: root.party-room-name == "" ? 0px : min(self.preferred-width, max(parent.width - room-rest.preferred-width, parent.width / 3));
+            height: 100%;
+            text: root.party-room-name;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        room-rest := Text {
+            x: room-name.width;
+            y: 0;
+            width: parent.width - self.x;
+            height: 100%;
+            text: root.party-room-rest;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 
     // Lyrics sit at window level so the scroll animation can reach them.

@@ -446,7 +446,8 @@ impl App {
         self.ui.set_party_listening(false);
         self.ui.set_party_line("".into());
         self.ui.set_party_turn("".into());
-        self.ui.set_party_room_line("".into());
+        self.ui.set_party_room_name("".into());
+        self.ui.set_party_room_rest("".into());
         self.ui.set_party_locked(false);
         if let Some(own) = own {
             self.party_own_back(own);
@@ -741,7 +742,9 @@ impl App {
             let beat = karaoke.beat(made_here.unwrap_or(state), members, &ticket.member_id, plays);
             if beat.changed {
                 self.ui.set_party_turn(karaoke.line().into());
-                self.ui.set_party_room_line(karaoke.room_line().into());
+                let (name, rest) = karaoke.room_parts();
+                self.ui.set_party_room_name(name.into());
+                self.ui.set_party_room_rest(rest.into());
             }
             beat
         };
