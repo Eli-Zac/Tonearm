@@ -1007,6 +1007,10 @@ impl Tonearm {
         if let Some(told) = self.party_guest_add(&song, true).or_else(|| self.connect_add(&song, true)) {
             return Ok(told);
         }
+        // The votes say what is next.
+        if party::by_votes() {
+            return self.add_to_queue(item);
+        }
         let (id, title) = (song.video_id.clone(), song.title.clone());
         self.party_host_added(&id);
         let added = self.queue.lock().unwrap().play_next(song, |s| s.video_id == id);

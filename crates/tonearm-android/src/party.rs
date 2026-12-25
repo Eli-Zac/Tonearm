@@ -26,6 +26,7 @@ use tonearm_core::connect_link::PartySetting;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_mode::{self, Mode};
 use tonearm_core::party_sync::Governor;
+use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::{Added, Queue};
 
 /// Someone in the Party, for the queue's header and the car.
@@ -61,6 +62,8 @@ pub struct PartyView {
     /// This phone may pick from the queue and reorder it: the host, or a
     /// guest where the host and the mode let them.
     pub can_reorder: bool,
+    /// This phone may drag the queue: not while the votes order it.
+    pub can_drag: bool,
     /// How the queue decides whose song is next: its place among
     /// `party_modes`.
     pub mode: u32,
@@ -85,6 +88,9 @@ struct Here {
     shared_pause: bool,
     /// The host's pick, as `shared_pause` is.
     mode: Mode,
+    /// The votes while the mode is Voting: kept here by the phone playing the
+    /// Party, from its state on every other device.
+    votes: Votes,
     playing: String,
     note: String,
     /// A guest's view of the host: the last state, the clock run from it,
@@ -112,6 +118,31 @@ impl Here {
 pub struct PartyModes {
     pub names: Vec<String>,
     pub about: String,
+}
+
+/// The votes on a waiting song.
+#[derive(uniffi::Record, Clone)]
+pub struct PartySongVotes {
+    pub count: u32,
+    /// This phone's is one of them.
+    pub mine: bool,
+}
+
+/// The votes in a Party that has them.
+#[derive(uniffi::Record, Clone)]
+pub struct PartyVotes {
+    /// By video id. A song nobody voted for isn't here.
+    pub songs: HashMap<String, PartySongVotes>,
+    /// The votes to skip the song playing, "1 of 2". Empty with nobody to
+    /// vote with.
+    pub skip: String,
+    /// This phone's is one of them.
+    pub skip_mine: bool,
+}
+
+/// Whether this phone plays a Party it hosts whose votes order the queue.
+pub(crate) fn by_votes() -> bool {
+    host_mode().by_votes() && crate::connect::holds_party()
 }
 
 /// The mode of the Party this phone hosts. Normal outside one.
@@ -314,6 +345,7 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     if !here.ticket.host || !crate::connect::holds_party() {
         here.shared_pause = party::shared_pause(&state);
         here.mode = Mode::of_state(&state);
+        here.votes = Votes::of_state(&state);
     }
     // The host's new song came in on the mix its last state named: the
     // guest's Now playing shows the mix animation too.
@@ -382,6 +414,7 @@ impl Tonearm {
             members: here.members.iter().map(person).collect(),
             others_control: here.others_control,
             can_reorder: here.ticket.host || here.may_reorder(),
+            can_drag: (here.ticket.host || here.may_reorder()) && !here.mode.by_votes(),
             mode: here.mode.index() as u32,
             mode_name: if here.mode == Mode::Normal { String::new() } else { here.mode.name().into() },
             shared_pause: here.shared_pause,
@@ -548,6 +581,40 @@ impl Tonearm {
         guest_adds || self.host_pick_waits()
     }
 
+    /// The votes, while the Party's mode is Voting.
+    pub fn party_votes(&self) -> Option<PartyVotes> {
+        let party = PARTY.lock().unwrap();
+        let here = party.as_ref().filter(|h| h.mode.by_votes())?;
+        let me = party_votes::voter(&here.ticket.member_id);
+        let songs = here.votes.songs();
+        Some(PartyVotes {
+            songs: songs.map(|id| (id.to_string(), PartySongVotes { count: here.votes.count(id) as u32, mine: here.votes.voted(id, &me) })).collect(),
+            skip: here.votes.skip_line(),
+            skip_mine: here.votes.voted_skip(&me),
+        })
+    }
+
+    /// A press of a song's vote button, or with `skip` of the one to skip it:
+    /// the opposite of what this phone's vote was.
+    pub fn party_vote(&self, video_id: String, skip: bool) {
+        let vote = {
+            let mut party = PARTY.lock().unwrap();
+            let Some(here) = party.as_mut().filter(|h| h.mode.by_votes()) else { return };
+            let me = party_votes::voter(&here.ticket.member_id);
+            let on = if skip { !here.votes.voted_skip(&me) } else { !here.votes.voted(&video_id, &me) };
+            let vote = Vote { video_id, skip, on };
+            if !here.ticket.host {
+                here.live.send(vote.message());
+            }
+            here.votes.take(&me, &vote);
+            vote
+        };
+        if !crate::connect::party_vote(&vote) {
+            self.party_count_votes();
+        }
+        bump();
+    }
+
     pub fn party_modes(&self) -> PartyModes {
         PartyModes { names: Mode::names(), about: party_mode::ABOUT.into() }
     }
@@ -580,7 +647,10 @@ impl Tonearm {
             let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
             match setting {
                 PartySetting::SharedPause(on) => here.shared_pause = on,
-                PartySetting::Mode(mode) => here.mode = mode,
+                PartySetting::Mode(mode) => {
+                    here.mode = mode;
+                    here.votes = Votes::default();
+                }
             }
         }
         if let PartySetting::Mode(mode) = setting {
@@ -590,6 +660,46 @@ impl Tonearm {
         }
         RESEND.store(true, Ordering::SeqCst);
         bump();
+    }
+
+    /// The host's vote from another of the account's devices.
+    pub(crate) fn party_own_vote(&self, vote: &Vote) {
+        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
+            here.votes.take(&party_votes::voter(&here.ticket.member_id), vote);
+        }
+        self.party_count_votes();
+    }
+
+    /// As the phone playing the Party: the queue in the order of the votes, and
+    /// the song skipped once enough want it.
+    fn party_count_votes(&self) {
+        if !by_votes() {
+            return;
+        }
+        let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
+        let (moved, changed, skipped) = {
+            // The queue first, as everywhere that holds both.
+            let mut queue = self.queue.lock().unwrap();
+            let mut party = PARTY.lock().unwrap();
+            let Some(here) = party.as_mut().filter(|h| !h.members.is_empty()) else { return };
+            let before = here.votes.clone();
+            here.votes.members(&here.members);
+            let members = &here.members;
+            let adder = |s: &Song| party_votes::voter_named(members, adders.get(&s.video_id).map(String::as_str));
+            let moved = here.votes.arrange(&mut queue, |s: &Song| Some(s.video_id.as_str()), adder);
+            let skipped = here.votes.skip_passed().then(|| queue.current().map(|s| s.title.clone()).unwrap_or_default());
+            (moved, here.votes != before, skipped)
+        };
+        if moved {
+            self.changed();
+        }
+        if changed {
+            bump();
+        }
+        if let Some(title) = skipped {
+            note(format!("The Party voted to skip {title}"));
+            let _ = self.next();
+        }
     }
 
     /// Adds a song to the queue by hand, where the Party's mode has it, for
@@ -1005,6 +1115,7 @@ impl Tonearm {
             others_control: false,
             shared_pause: true,
             mode: Mode::default(),
+            votes: Votes::default(),
             playing: String::new(),
             note: String::new(),
             state: Value::Null,
@@ -1054,6 +1165,7 @@ impl Tonearm {
             }
             // Sent by the account's device that plays the Party.
             if ticket.host && crate::connect::holds_party() {
+                self.party_count_votes();
                 if RESEND.swap(false, Ordering::SeqCst) {
                     pacer.reset();
                 }
@@ -1092,7 +1204,8 @@ impl Tonearm {
                             if let Some(party::Kept { shared_pause, mode, adders }) = party::Kept::of(&state) {
                                 here.shared_pause = shared_pause;
                                 here.mode = mode;
-                                reopened = Some(adders);
+                                here.votes = Votes::of_state(&state);
+                                reopened = Some((adders, here.votes.clone()));
                             } else {
                                 here.others_control = false;
                                 live.send(party::others_control(false));
@@ -1147,10 +1260,10 @@ impl Tonearm {
         }
         // Another of the account's devices plays the Party: who added its
         // songs, for the avatars, and for when it moves here.
-        if let Some(adders) = reopened {
+        if let Some((adders, votes)) = reopened {
             *ADDERS.lock().unwrap() = Some(adders);
             let owner = owners();
-            self.queue.lock().unwrap().requeue(|s| owner(s).is_some());
+            self.queue.lock().unwrap().requeue(|s| owner(s).is_some() || votes.has(&s.video_id));
             self.changed();
         }
         if let Some(state) = host_state.filter(|_| !crate::connect::holds_party()) {
@@ -1197,7 +1310,7 @@ impl Tonearm {
         // held to its end, and the next one would wait forever.
         let shared_pause = PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause);
         let mode = host_mode();
-        party::HostState {
+        let mut state = party::HostState {
             song,
             next,
             playing: matches!(playback.state, crate::PlayState::Playing),
@@ -1210,7 +1323,11 @@ impl Tonearm {
             mix_span_ms,
             status,
         }
-        .to_json()
+        .to_json();
+        if let Some(here) = PARTY.lock().unwrap().as_ref().filter(|h| h.mode.by_votes()) {
+            here.votes.put_in(&mut state);
+        }
+        state
     }
 
     /// Carries out a guest's request, as host.
@@ -1235,6 +1352,13 @@ impl Tonearm {
                 if let Some((from, to)) = places {
                     self.move_in_queue(from as u32, to as u32);
                 }
+            }
+            "vote" => {
+                let Some(vote) = Vote::from_args(args) else { return };
+                if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.mode.by_votes()) {
+                    here.votes.take(&party_votes::voter(from), &vote);
+                }
+                self.party_count_votes();
             }
             // A guest in a browser searching for something to add.
             "search" => live.answer_search(&self.client, from, args),

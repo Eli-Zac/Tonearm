@@ -78,7 +78,10 @@ const reply = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 
-/** Commands a guest may send. `add` always; the rest only when allowed. */
+/** What a guest may always ask of the host: a song, a search for one, and a
+ *  vote, which the host counts while the Party's mode is Voting. */
+const GUEST_ALWAYS = new Set(["add", "search", "vote"]);
+/** Commands a guest may send only while the host lets them. */
 const GUEST_COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "move", "play_item"]);
 
 export class PartyRoom extends DurableObject {
@@ -385,8 +388,8 @@ export class PartyRoom extends DurableObject {
     }
     // A search goes to the host, whose app searches YouTube Music and
     // answers with `results`; adding is always allowed, so searching is too.
-    if (type === "add" || type === "search" || GUEST_COMMANDS.has(type)) {
-      if (type !== "add" && type !== "search" && !party.others_control) {
+    if (GUEST_ALWAYS.has(type) || GUEST_COMMANDS.has(type)) {
+      if (!GUEST_ALWAYS.has(type) && !party.others_control) {
         this.send(ws, { type: "error", error: "the host only lets others add songs" });
         return;
       }

@@ -69,6 +69,7 @@ pub mod live;
 pub mod party;
 pub mod party_mode;
 pub mod party_sync;
+pub mod party_votes;
 pub mod now_panel;
 pub mod play_status;
 pub mod playing_from;

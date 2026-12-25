@@ -249,7 +249,8 @@ impl App {
     /// Dropped above row `gap` of "Next up" or under its last, or with none on
     /// the queue as a whole.
     fn song_into_queue(self: &Rc<Self>, held: Held, gap: Option<usize>) {
-        let Some(gap) = gap else { return self.add_to_queue(held.item) };
+        // Dropped anywhere in a Party's queue the votes order, it is one more.
+        let Some(gap) = gap.filter(|_| !self.party_by_votes()) else { return self.add_to_queue(held.item) };
         if let Some((QUEUE, row)) = held.from {
             // The queue may have gone on meanwhile.
             let Some(from) = self.up_next_row_of(&held.item, row) else { return };

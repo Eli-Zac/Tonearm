@@ -96,6 +96,18 @@
     .song .title { font-weight: 600; font-size: 15px; }
     .song .by { color: var(--dim); font-size: 13px; }
     .song .adder { color: var(--accent); }
+    .vote {
+      flex: none; min-width: 60px; height: 36px; padding: 0 12px; border-radius: 999px; border: 0; background: var(--raised);
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums;
+    }
+    .vote:hover { background: #2a2a31; }
+    .vote svg { width: 16px; height: 16px; fill: none; stroke: var(--dim); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .vote.mine { color: var(--accent); }
+    .vote.mine svg { stroke: var(--accent); }
+    .skip { display: block; margin: 12px auto 0; min-height: 36px; padding: 0 18px; border-radius: 999px; border: 0; background: var(--raised); font-weight: 600; font-size: 14px; }
+    .skip:hover { background: #2a2a31; }
+    .skip.mine, .skip.mine:hover { background: var(--text); color: var(--bg); }
     .add {
       flex: none; min-width: 72px; padding: 8px 14px; border-radius: 999px; border: 0;
       background: var(--raised); font-weight: 600; font-size: 14px;
@@ -172,6 +184,7 @@
         <button type="button" class="main" id="c-play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="c-play-icon" d="M8 5v14l11-7z"/></svg></button>
         <button type="button" id="c-next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
       </div>
+      <button class="skip" type="button" id="skip" hidden></button>
     </section>
     <div class="status" id="status"></div>
 
@@ -392,6 +405,12 @@
           if (m.id === searchId) showResults(m.items || [], m.error);
           break;
         case "error":
+          // A vote that wasn't taken: back to the host's last word.
+          if (heard) {
+            state = JSON.parse(heard);
+            show();
+          }
+          if (m.error === "unknown message vote") m.error = "voting isn't ready on the Tonearm server yet";
           toast(m.error ? m.error.charAt(0).toUpperCase() + m.error.slice(1) : "Something went wrong");
           break;
         case "ended":
@@ -427,16 +446,66 @@
 
     // What the host's mode means for whoever adds songs. None for the normal
     // one, and for a mode newer than this page.
-    const MODES = { turns: "Taking turns. Everyone's next song gets a fair spot." };
+    const MODES = {
+      turns: "Taking turns. Everyone's next song gets a fair spot.",
+      voting: "The song with the most votes plays next.",
+    };
+
+    let heard = ""; // the state as the host sent it
 
     function setState(s, at) {
       state = s || null;
-      const mode = (state && MODES[state.mode]) || "";
-      $("mode").textContent = mode;
-      $("mode").hidden = !mode;
+      heard = JSON.stringify(state);
       // When it was measured, on the server's clock: the host's own stamp
       // of it when it sent one, else when the server passed it on.
       stateAt = (state && state.at_srv) || at || Date.now() + offset;
+      show();
+    }
+
+    // How this member goes in the votes (`voter` in the core's party_votes.rs).
+    const me = () => String(seat.member || "").slice(0, 8);
+
+    // Gives this member's vote, or takes it back. It shows at once; the
+    // host's next state has the count.
+    function vote(song, voters, skip) {
+      const on = !voters.includes(me());
+      if (!send({ type: "vote", video_id: song.video_id, skip, on })) return;
+      if (on) voters.push(me());
+      else voters.splice(voters.indexOf(me()), 1);
+      show();
+    }
+
+    function voteButton(song) {
+      song.voters = song.voters || [];
+      const mine = song.voters.includes(me());
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = mine ? "vote mine" : "vote";
+      button.setAttribute("aria-pressed", mine);
+      button.setAttribute("aria-label", `Vote for ${song.title}, ${song.voters.length} now`);
+      button.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></svg>';
+      button.append(String(song.voters.length));
+      button.addEventListener("click", () => vote(song, song.voters, false));
+      return button;
+    }
+
+    function showSkip() {
+      const votes = state && state.mode === "voting" && state.song && state.skip_votes;
+      // With nobody to outvote there is nothing to vote on.
+      $("skip").hidden = !votes || votes.needed < 2;
+      if ($("skip").hidden) return;
+      const mine = votes.voters.includes(me());
+      $("skip").textContent = `Vote to skip · ${votes.voters.length} of ${votes.needed}`;
+      $("skip").className = mine ? "skip mine" : "skip";
+      $("skip").setAttribute("aria-pressed", mine);
+    }
+    $("skip").addEventListener("click", () => vote(state.song, state.skip_votes.voters, true));
+
+    function show() {
+      const mode = (state && MODES[state.mode]) || "";
+      $("mode").textContent = mode;
+      $("mode").hidden = !mode;
+      showSkip();
       const song = state && state.song;
       $("now-label").textContent = !song ? "Playing now" : state.playing ? "Playing now" : "Paused";
       $("now-title").textContent = song ? song.title : "Nothing yet";
@@ -504,6 +573,7 @@
       }
       what.append(title, line);
       li.append(art, what);
+      if (!addable && state && state.mode === "voting") li.append(voteButton(item));
       if (addable) {
         const button = document.createElement("button");
         button.type = "button";

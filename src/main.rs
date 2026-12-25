@@ -11172,6 +11172,18 @@ translate: Cell::new(load_translate()),
     on!(on_party_ask_join, |app, here| app.party_ask_join(here));
     on!(on_party_set_others, |app, on| app.party_set_others(on));
     on!(on_party_set_shared_pause, |app, on| app.party_set_shared_pause(on));
+    on!(on_party_vote, |app, at| {
+        let id = app.player.borrow().queue.items().get(at as usize).and_then(|i| i.video_id.clone());
+        if let Some(id) = id {
+            app.party_vote(id, false);
+        }
+    });
+    on!(on_party_vote_skip, |app| {
+        let id = app.player.borrow().queue.current().and_then(|i| i.video_id.clone());
+        if let Some(id) = id {
+            app.party_vote(id, true);
+        }
+    });
     on!(on_party_set_mode, |app, index| app.party_set_mode(tonearm_core::party_mode::Mode::at(index as usize)));
     on!(on_party_tv_toggled, |app, part| app.party_set_tv(part));
     on!(on_party_remove, |app, id| app.party_remove(id.to_string()));

@@ -402,11 +402,12 @@ impl App {
             }
             Command::SwitchVersion => self.switch_version(),
             Command::Party(setting) => self.party_setting(setting),
+            Command::PartyVote(vote) => self.party_own_vote(&vote),
             // The device that asked says so: nothing pops up here.
-            Command::Add { item, next: true } => {
+            Command::Add { item, next: true } if !self.party_by_votes() => {
                 self.put_next(item);
             }
-            Command::Add { item, next: false } => {
+            Command::Add { item, .. } => {
                 self.put_in_queue(item);
             }
             // Remove from queue on a remote: still that song at that place.

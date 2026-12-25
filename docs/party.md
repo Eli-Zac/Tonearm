@@ -40,11 +40,12 @@ commit messages. It is separate from joining a Spotify Jam
   anywhere joins the queue as their turn (`host_waits`), and the rest of the
   list already playing waits behind everyone's. A guest's Play next, pick or
   drag can't jump the turns. The host's Play next, drag and tap on a queued
-  song can, and a mix's own play button and Tonearm DJ start at once. It
+  song can, and a mix's own play button and Tonearm DJ start at once.
+  *Voting* plays the song with the most votes next (see "Voting"). It
   travels in the host's `state` as `mode` (missing or unknown = normal), so
   the room needs no change, and the browser page says it over Up next. The host's settings changed on
   another of the account's devices go to the one playing the Party
-  (`PartySetting`). Planned next: Voting, Karaoke, Party DJ.
+  (`PartySetting`). Planned next: Karaoke, Party DJ.
 - **Members:** a list of everyone in the Party, host first. The host can
   remove a member.
 - **Leave and end:** a guest can leave. The host can end the Party, which
@@ -138,13 +139,15 @@ songs are sent. The host sends it when anything other than the place in
 the song changes, when the place jumps (a seek), and every 15 seconds
 (core `party::Pacer`).
 
-From a guest: `add {item, next}`, and when allowed `play`, `pause`, `next`,
+From a guest: `add {item, next}`, `search {id, query}` and `vote {video_id,
+skip, on}`, and when allowed `play`, `pause`, `next`,
 `previous`, `seek {ms}`, `move {from, to, video_id}` and `play_item {item,
 index}`. `from`, `to` and `index` are places among the next songs (0 is the
 song after the one playing); the host checks the song there is still the
 one the guest saw (`video_id`, or the item's) before acting. `play_item`
 without a matching `index` (a song picked anywhere else in the app) plays
-the song next, then skips to it. The room refuses everything but `add`
+the song next, then skips to it. The room refuses everything but `add`,
+`search` and `vote`
 while the host doesn't let others change what's playing.
 
 From the room: `state` (passed on to the guests), `members` (on every join
@@ -155,6 +158,41 @@ The room keeps only the latest state and the members. Nothing about what was
 played is stored after the Party ends. If the host's socket is gone for 10
 minutes the room tells everyone `ended` and deletes itself. A Party ends
 after 12 hours whatever happens.
+
+### Voting
+
+While the mode is *Voting*, every waiting song has a vote button with its
+count, in both apps' queues and on the browser page, and "Vote to skip • 1 of
+2" sits beside Now playing. The host's device keeps the votes and decides
+everything (core `party_votes.rs`); the others show their own press at once
+and take the count from its next state.
+
+- One vote per person per song, for as many songs as they like, taken back
+  by pressing again. The host votes too. Voting doesn't need "Let others
+  change what's playing".
+- **A song starts with its adder's vote**, which they can take back: adding
+  a song says you want it. Everyone's songs start level, so it favours
+  nobody, and a song nobody wants any more sinks under the rest.
+- The most voted plays next; ties play in the order they were added. Votes
+  order the songs people queued. A vote for a song further on, in the list
+  or autoplay, brings it up among them.
+- **Skipping takes more than half of the people here**, the host included:
+  2 of 2, 2 of 3, 3 of 4. Someone away counts on neither side, and nor does
+  their vote to skip. Alone, the host sees no button.
+- A song's votes end when it plays, leaves the queue or the mode changes,
+  and votes to skip end with the song. Whoever leaves or is removed takes
+  their votes with them.
+- The votes alone order the queue, so nobody drags it, and Play next adds to
+  it like any other song. The host can still tap a song to play it now, and
+  skip outright; so can guests, where "Let others change what's playing" lets
+  them skip.
+- In the state, each song voted on has `voters` (the first 8 characters of
+  each member's id) and the whole has `skip_votes {voters, needed}`.
+- An app or page too old for it shows the queue as Normal and can still add
+  songs. An older server refuses `vote`: guests see a note saying so and
+  their vote goes back, while the host's own votes still count.
+- The host's vote from another of the account's devices goes to the one
+  playing the Party, as the settings do.
 
 ### The host's device
 

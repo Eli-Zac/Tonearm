@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.PartySongVotes
 import uniffi.tonearm_android.QueuePart
 import uniffi.tonearm_android.Song
 import uniffi.tonearm_android.SongTempo
@@ -190,6 +191,15 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     val drag = remember { RowDrag() }
     // A guest where the host or the mode only lets others add songs: the list is to look at.
     var locked by remember { mutableStateOf(core.party()?.let { !it.canReorder } ?: false) }
+    // Not dragged while the votes order it, by the host either.
+    var fixed by remember { mutableStateOf(core.party()?.let { !it.canDrag } ?: false) }
+    // The votes, in a Party that has them.
+    var votes by remember { mutableStateOf(core.partyVotes()) }
+    fun vote(id: String, skip: Boolean) {
+        scope.launch {
+            votes = withContext(Dispatchers.IO) { core.partyVote(id, skip); core.partyVotes() }
+        }
+    }
     // Only the Party's host takes songs out (or anyone, with no Party).
     var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
     val list = rememberLazyListState()
@@ -230,6 +240,8 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                     seenParty = party
                     val info = withContext(Dispatchers.IO) { core.party() }
                     locked = info?.let { !it.canReorder } ?: false
+                    fixed = info?.let { !it.canDrag } ?: false
+                    votes = withContext(Dispatchers.IO) { core.partyVotes() }
                     canRemove = info?.host ?: true
                     adders = withContext(Dispatchers.IO) { core.partyAdders() }
                 }
@@ -258,7 +270,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                         list,
                         rowPx,
                         upNext.size,
-                        enabled = !locked,
+                        enabled = !fixed,
                         // Headings stay put: only songs are picked up.
                         place = { info -> (info.index - LEAD).takeIf { upNext.getOrNull(it) is UpNext.Track } ?: -1 },
                     ) { a, b ->
@@ -278,7 +290,18 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 userScrollEnabled = !drag.active,
             ) {
                 // LEAD counts these two.
-                item(key = "now-label") { SectionLabel("Now playing") }
+                item(key = "now-label") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SectionLabel("Now playing")
+                        Spacer(Modifier.weight(1f))
+                        votes?.takeIf { it.skip.isNotEmpty() }?.let { v ->
+                            // The heading's own height, so the list stays where it is.
+                            Box(Modifier.height(28.dp).wrapContentHeight(unbounded = true)) {
+                                PillButton("Vote to skip • ${v.skip}", primary = v.skipMine, small = true) { vote(songs[index].videoId, true) }
+                            }
+                        }
+                    }
+                }
                 item(key = "now") {
                     QueueRow(core, songs[index], tempos[songs[index].videoId], current = true, adder = adders[songs[index].videoId], onLongClick = { onMenu(songs[index], null) })
                 }
@@ -310,8 +333,10 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                             song,
                             tempos[song.videoId],
                             current = false,
-                            handle = !locked,
+                            handle = !fixed,
                             adder = adders[song.videoId],
+                            votes = votes?.let { it.songs[song.videoId] ?: PartySongVotes(0u, false) },
+                            onVote = { vote(song.videoId, false) },
                             // The row picked up leaves a gap; its raised copy
                             // is drawn over the list.
                             modifier = Modifier.rowShift(drag, i, rowPx),
@@ -348,6 +373,25 @@ private fun SectionLabel(text: String) {
     )
 }
 
+/** A waiting song's votes in a Party, and the press that gives or takes back
+ *  this phone's. */
+@Composable
+private fun VoteButton(votes: PartySongVotes, onClick: () -> Unit) {
+    Row(
+        Modifier.padding(end = 10.dp).size(width = 52.dp, height = 36.dp).clip(Tonearm.iconShape)
+            .background(Tonearm.hover).clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.arrowUp, role = IconRole.Small, tone = if (votes.mine) IconTone.On else IconTone.Idle)
+        Text(
+            "${votes.count}",
+            color = if (votes.mine) Tonearm.accent else Tonearm.text,
+            fontFamily = Tonearm.font, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1,
+        )
+    }
+}
+
 /** Tonearm DJ's picks: not shown, only that it is picking, and in what
  *  style. */
 @Composable
@@ -376,6 +420,9 @@ internal fun QueueRow(
     handle: Boolean = false,
     /** Who in the Party added it; null for the radio's and the phone's own. */
     adder: String? = null,
+    /** Its votes, in a Party that votes on what plays next. */
+    votes: PartySongVotes? = null,
+    onVote: () -> Unit = {},
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
@@ -407,6 +454,7 @@ internal fun QueueRow(
                 if (tempo.bpm.isNotEmpty()) Dim("${tempo.bpm} BPM", 12.sp)
             }
         }
+        if (votes != null) VoteButton(votes, onVote)
         // Who added it, as Spotify's Jam marks a guest's song.
         if (adder != null) {
             Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder, 22.dp) }

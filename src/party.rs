@@ -27,6 +27,7 @@ use tonearm_core::offline;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_mode::{self, Mode};
 use tonearm_core::party_sync::Governor;
+use tonearm_core::party_votes::{self, Vote, Votes};
 use tonearm_core::queue::Queue;
 
 impl Here {
@@ -78,6 +79,9 @@ pub(crate) struct Here {
     shared_pause: bool,
     /// The host's pick; a guest has it from the host's state.
     mode: Mode,
+    /// The votes while the mode is Voting: kept here by the device playing
+    /// the Party, from its state on every other.
+    votes: Votes,
     /// A guest's: the host's last state and the clock run from it.
     state: Value,
     clock: Option<Clock>,
@@ -339,6 +343,7 @@ impl App {
             others_control: false,
             shared_pause: true,
             mode: Mode::default(),
+            votes: Votes::default(),
             state: Value::Null,
             clock: None,
             own: None,
@@ -356,6 +361,7 @@ impl App {
         self.ui.set_party_modes(ModelRc::new(VecModel::from(modes)));
         self.ui.set_party_mode_about(party_mode::ABOUT.into());
         self.ui.set_party_mode(0);
+        self.party_show_votes();
         self.show_party_tv();
         self.cast_parts_changed();
         // Friends can be invited now.
@@ -423,6 +429,7 @@ impl App {
         if self.ui.get_panel() == 7 {
             self.ui.invoke_open_panel(1);
         }
+        self.party_show_votes();
         // The adders' avatars go with the Party.
         self.sync_up_next();
         self.friends_party_changed();
@@ -503,6 +510,7 @@ impl App {
                 PartySetting::SharedPause(on) => here.shared_pause = on,
                 PartySetting::Mode(mode) => {
                     here.mode = mode;
+                    here.votes = Votes::default();
                     mode.arrange(&mut self.player.borrow_mut().queue, |item| here.owner(item));
                 }
             }
@@ -511,6 +519,7 @@ impl App {
             PartySetting::SharedPause(on) => self.ui.set_party_shared_pause(on),
             PartySetting::Mode(mode) => {
                 self.ui.set_party_mode(mode.index() as i32);
+                self.party_show_votes();
                 self.rebuild_queue_model();
                 self.prefetch_next();
             }
@@ -542,6 +551,89 @@ impl App {
             Some(name) => here.adders.insert(id, name),
             None => here.adders.remove(&id),
         };
+    }
+
+    /// Someone's press of a song's vote button, or with `skip` of the one to
+    /// skip it: the opposite of what they had.
+    pub(crate) fn party_vote(self: &Rc<Self>, video_id: String, skip: bool) {
+        let vote = {
+            let party = self.party.borrow();
+            let Some(here) = party.as_ref() else { return };
+            let me = party_votes::voter(&here.ticket.member_id);
+            let on = if skip { !here.votes.voted_skip(&me) } else { !here.votes.voted(&video_id, &me) };
+            Vote { video_id, skip, on }
+        };
+        let elsewhere = self.connect.borrow_mut().as_mut().is_some_and(|l| l.link.party_vote(&vote));
+        let counts = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut() else { return };
+            if !here.ticket.host {
+                here.live.send(vote.message());
+            }
+            let me = party_votes::voter(&here.ticket.member_id);
+            here.votes.take(&me, &vote);
+            here.ticket.host && !elsewhere
+        };
+        if counts {
+            self.party_count_votes();
+        }
+        self.party_show_votes();
+        self.sync_up_next();
+    }
+
+    /// The host's vote from another of the account's devices.
+    pub(crate) fn party_own_vote(self: &Rc<Self>, vote: &Vote) {
+        if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
+            here.votes.take(&party_votes::voter(&here.ticket.member_id), vote);
+        }
+        self.party_count_votes();
+    }
+
+    /// As the device playing the Party: the queue in the order of the votes,
+    /// and the song skipped once enough want it.
+    fn party_count_votes(self: &Rc<Self>) {
+        let (moved, changed, skipped) = {
+            let mut party = self.party.borrow_mut();
+            let Some(here) = party.as_mut().filter(|h| h.ticket.host && h.mode.by_votes() && !h.members.is_empty()) else { return };
+            let mut votes = std::mem::take(&mut here.votes);
+            let before = votes.clone();
+            votes.members(&here.members);
+            let queue = &mut self.player.borrow_mut().queue;
+            let adder = |item: &Item| party_votes::voter_named(&here.members, here.adder(item).as_deref());
+            let moved = votes.arrange(queue, |item: &Item| item.video_id.as_deref(), adder);
+            let skipped = votes.skip_passed().then(|| queue.current().map(|i| i.title.clone()).unwrap_or_default());
+            let changed = votes != before;
+            here.votes = votes;
+            (moved, changed, skipped)
+        };
+        if moved {
+            self.rebuild_queue_model();
+            self.prefetch_next();
+        } else if changed {
+            self.sync_up_next();
+        }
+        if changed {
+            self.party_show_votes();
+        }
+        if let Some(title) = skipped {
+            self.toast(format!("The Party voted to skip {title}"));
+            self.next();
+        }
+    }
+
+    /// The button that votes to skip, and whether the votes order the queue.
+    fn party_show_votes(&self) {
+        let party = self.party.borrow();
+        let here = party.as_ref().filter(|h| h.mode.by_votes());
+        let voted = here.is_some_and(|h| h.votes.voted_skip(&party_votes::voter(&h.ticket.member_id)));
+        self.ui.set_party_voting(here.is_some());
+        self.ui.set_party_skip(here.map(|h| h.votes.skip_line()).unwrap_or_default().into());
+        self.ui.set_party_skip_voted(voted);
+    }
+
+    /// Whether this computer plays a Party it hosts whose votes order the queue.
+    pub(crate) fn party_by_votes(&self) -> bool {
+        self.party.borrow().as_ref().is_some_and(|h| h.ticket.host && h.mode.by_votes()) && self.connect_holds_party()
     }
 
     /// The host's picks for the TV, while this computer hosts. None for a
@@ -601,15 +693,24 @@ impl App {
     }
 
     /// Who in the Party added the song at `at` in the queue, as its row's
-    /// avatar. An empty letter when nobody in it did.
+    /// avatar, an empty letter when nobody in it did, and its votes.
     pub(crate) fn party_adder(&self, queue: &Queue<Item>, at: usize) -> crate::PartyAdder {
-        match self.party_adder_name(queue, at) {
+        let mut shown = match self.party_adder_name(queue, at) {
             Some(name) => crate::PartyAdder {
                 letter: name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
                 color: colour(&name),
+                ..Default::default()
             },
             None => crate::PartyAdder::default(),
+        };
+        let party = self.party.borrow();
+        let song = queue.items().get(at).and_then(|i| i.video_id.as_deref()).filter(|_| at > queue.index());
+        if let Some((here, id)) = party.as_ref().filter(|h| h.mode.by_votes()).zip(song) {
+            shown.voting = true;
+            shown.votes = here.votes.count(id) as i32;
+            shown.voted = here.votes.voted(id, &party_votes::voter(&here.ticket.member_id));
         }
+        shown
     }
 
     /// The name of who in the Party added the song at `at` in the queue.
@@ -700,7 +801,7 @@ impl App {
         // The engine's place belongs to the song shown only once it has
         // opened it; until then it is the top.
         let ours = status.generation.load(Ordering::SeqCst) == player.generation;
-        party::HostState {
+        let mut state = party::HostState {
             song,
             next,
             playing: playing && ours,
@@ -715,7 +816,11 @@ impl App {
             mix_span_ms,
             status: line,
         }
-        .to_json()
+        .to_json();
+        if let Some(here) = party.as_ref().filter(|h| h.mode.by_votes()) {
+            here.votes.put_in(&mut state);
+        }
+        state
     }
 
     fn party_tick(self: &Rc<Self>) {
@@ -741,7 +846,9 @@ impl App {
                                 here.shared_pause = kept.shared_pause;
                                 here.mode = kept.mode;
                                 here.adders = kept.adders;
-                                self.player.borrow_mut().queue.requeue(|item| here.owner(item).is_some());
+                                here.votes = Votes::of_state(&state);
+                                let voted = |item: &Item| item.video_id.as_deref().is_some_and(|id| here.votes.has(id));
+                                self.player.borrow_mut().queue.requeue(|item| here.owner(item).is_some() || voted(item));
                                 reopened = true;
                             } else {
                                 others_control = false;
@@ -803,6 +910,7 @@ impl App {
         // account's device that plays the Party.
         let host = self.party.borrow().as_ref().is_some_and(|h| h.ticket.host);
         if host && self.connect_holds_party() {
+            self.party_count_votes();
             let state = self.party_state();
             let mut party = self.party.borrow_mut();
             if let Some(here) = party.as_mut() {
@@ -841,11 +949,13 @@ impl App {
             if !here.ticket.host || !holds {
                 here.shared_pause = party::shared_pause(&state);
                 here.mode = Mode::of_state(&state);
+                here.votes = Votes::of_state(&state);
             }
             (here.shared_pause, here.mode)
         };
         self.ui.set_party_shared_pause(shared);
         self.ui.set_party_mode(mode.index() as i32);
+        self.party_show_votes();
         self.party_show_lock();
         let guest = self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host);
         if !guest {
@@ -1589,6 +1699,13 @@ impl App {
                 if let Some(here) = self.party.borrow_mut().as_mut() {
                     here.pacer.reset();
                 }
+            }
+            "vote" => {
+                let Some(vote) = Vote::from_args(args) else { return };
+                if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.mode.by_votes()) {
+                    here.votes.take(&party_votes::voter(from), &vote);
+                }
+                self.party_count_votes();
             }
             // A guest in a browser searching for something to add.
             "search" => {

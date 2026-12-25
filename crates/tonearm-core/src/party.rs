@@ -762,6 +762,15 @@ fn members(v: &Value) -> Vec<Member> {
         .unwrap_or_default()
 }
 
+/// Why the room refused something, for a toast. A server older than this app
+/// only names the message it doesn't know.
+fn refusal(error: String) -> String {
+    if error.starts_with("unknown message") {
+        return "the Tonearm server doesn't know how to do that yet".into();
+    }
+    error
+}
+
 /// A message from the room as an event. None for anything unknown.
 fn event(v: &Value) -> Option<Event> {
     Some(match v["type"].as_str()? {
@@ -780,7 +789,7 @@ fn event(v: &Value) -> Option<Event> {
             command: text(v, "command"),
             args: v["args"].clone(),
         },
-        "error" => Event::Refused(text(v, "error")),
+        "error" => Event::Refused(refusal(text(v, "error"))),
         "removed" => Event::Removed,
         "ended" => Event::Ended(text(v, "reason")),
         _ => return None,
@@ -1223,6 +1232,9 @@ mod tests {
             })
         );
         assert_eq!(event(&json!({"type": "ended", "reason": "bye"})), Some(Event::Ended("bye".into())));
+        let refused = |error: &str| event(&json!({"type": "error", "error": error}));
+        assert_eq!(refused("slow down"), Some(Event::Refused("slow down".into())));
+        assert_eq!(refused("unknown message vote"), Some(Event::Refused("the Tonearm server doesn't know how to do that yet".into())));
         assert_eq!(event(&json!({"type": "removed"})), Some(Event::Removed));
         assert_eq!(event(&json!({"type": "nonsense"})), None);
     }

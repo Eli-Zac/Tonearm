@@ -909,6 +909,10 @@ impl App {
     /// Puts a song right after the one playing. A song already in the
     /// queue moves there instead of showing twice.
     pub fn play_next(self: &Rc<Self>, item: Item) {
+        // The votes say what is next.
+        if self.party_by_votes() {
+            return self.add_to_queue(item);
+        }
         if let Some((icon, told)) = self.put_next(item) {
             self.toast_told(icon, told);
         }

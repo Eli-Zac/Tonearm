@@ -25,6 +25,7 @@ use crate::innertube::model::Item;
 use crate::karaoke::{self, Vocals};
 use crate::party_mode::Mode;
 use crate::party::{self, Clock, Pacer, Ticket};
+use crate::party_votes::Vote;
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
 use serde_json::{json, Value};
@@ -177,6 +178,8 @@ pub enum Command {
     /// The host's Party settings, changed on a device that isn't the one
     /// playing the Party.
     Party(PartySetting),
+    /// The host's own vote in their Party, from such a device.
+    PartyVote(Vote),
 }
 
 /// A setting of the Party this account hosts, kept by the device playing it.
@@ -210,6 +213,9 @@ impl Command {
         }
         if let Some(setting) = PartySetting::from_args(args).filter(|_| name == "volume") {
             return Some(Command::Party(setting));
+        }
+        if let Some(vote) = Vote::from_args(&args["party_vote"]).filter(|_| name == "volume") {
+            return Some(Command::PartyVote(vote));
         }
         if name == "play_item" {
             if let Some(list) = list_from(args) {
@@ -850,12 +856,22 @@ impl Link {
     /// Asks the device playing the hosted Party to change `setting`. False
     /// when this is that device: the app then changes it itself.
     pub fn set_party_setting(&mut self, setting: PartySetting) -> bool {
+        self.tell_party_device(setting.to_args())
+    }
+
+    /// Gives the host's `vote` to the device playing the hosted Party. False
+    /// when this is that device: the app then counts it itself.
+    pub fn party_vote(&mut self, vote: &Vote) -> bool {
+        self.tell_party_device(json!({ "party_vote": vote.to_args() }))
+    }
+
+    fn tell_party_device(&mut self, args: Value) -> bool {
         if self.holds_party() {
             return false;
         }
         let device = self.remote.as_ref().map(|r| r.id.clone()).or_else(|| self.party.as_ref().map(|seat| seat.device.clone()));
         if let Some(device) = device {
-            self.live.command(&device, "volume", setting.to_args());
+            self.live.command(&device, "volume", args);
         }
         true
     }
@@ -1561,6 +1577,10 @@ mod tests {
             // A Party guest's, and a device too old for it, leave it be.
             assert!(Command::parse("volume", &args).is_none());
         }
+        let vote = Vote { video_id: "a".into(), skip: false, on: true };
+        let args = json!({ "party_vote": vote.to_args() });
+        assert!(matches!(Command::from_device("volume", &args), Some(Command::PartyVote(read)) if read == vote));
+        assert!(Command::parse("volume", &args).is_none());
         assert!(matches!(Command::from_device("volume", &json!({ "level": 0.5 })), Some(Command::Volume(_))));
     }
 

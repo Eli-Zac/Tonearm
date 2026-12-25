@@ -11,17 +11,19 @@ pub enum Mode {
     Normal,
     /// Nobody gets a second song before everyone waiting has had theirs.
     Turns,
+    /// The most voted of the songs waiting plays next (`party_votes`).
+    Voting,
 }
 
 /// What the modes do, for the top of the picker.
-pub const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue.";
+pub const ABOUT: &str = "Normal plays songs in the order people add them. Take turns gives everyone's next song a fair spot, the host's too, so one person can't fill the queue. Voting plays the song with the most votes next, and votes from more than half the Party skip a song.";
 
 /// Who queued a song: a guest's name, or None for the host.
 type Owner = Option<String>;
 
 impl Mode {
     /// In the order the picker lists them.
-    pub const ALL: [Mode; 2] = [Mode::Normal, Mode::Turns];
+    pub const ALL: [Mode; 3] = [Mode::Normal, Mode::Turns, Mode::Voting];
 
     pub fn names() -> Vec<String> {
         Self::ALL.iter().map(|m| m.name().to_string()).collect()
@@ -31,6 +33,7 @@ impl Mode {
         match self {
             Mode::Normal => "Normal",
             Mode::Turns => "Take turns",
+            Mode::Voting => "Voting",
         }
     }
 
@@ -38,6 +41,7 @@ impl Mode {
         match self {
             Mode::Normal => "normal",
             Mode::Turns => "turns",
+            Mode::Voting => "voting",
         }
     }
 
@@ -69,7 +73,13 @@ impl Mode {
     /// Whether a song the host picks to play takes their turn in the queue
     /// instead of starting at once.
     pub fn host_waits(self) -> bool {
-        self == Mode::Turns
+        matches!(self, Mode::Turns | Mode::Voting)
+    }
+
+    /// Whether the votes alone order the queue, so that nobody drags it or puts
+    /// a song next, the host neither.
+    pub fn by_votes(self) -> bool {
+        self == Mode::Voting
     }
 
     /// Where Add to queue puts `who`'s song among the queued ones, for
@@ -77,7 +87,7 @@ impl Mode {
     pub fn place<T>(self, who: Option<&str>, owner: impl Fn(&T) -> Owner) -> impl FnOnce(Option<&T>, &[T]) -> usize {
         let who = who.map(str::to_string);
         move |playing, queued| match self {
-            Mode::Normal => queued.len(),
+            Mode::Normal | Mode::Voting => queued.len(),
             Mode::Turns => turn_place(&playing.and_then(&owner), &queued.iter().map(&owner).collect::<Vec<_>>(), &who),
         }
     }

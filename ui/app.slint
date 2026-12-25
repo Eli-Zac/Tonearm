@@ -538,9 +538,14 @@ export struct PartyMember {
 
 // Who in the Party added a queued song, as a round letter avatar. An empty
 // letter for songs nobody in it added: the radio's, autoplay's, your own.
+// While the Party votes on what plays next, its votes too, and whether yours
+// is among them.
 export struct PartyAdder {
     letter: string,
     color: color,
+    voting: bool,
+    votes: int,
+    voted: bool,
 }
 
 // A friend in Friend activity (docs/friends.md): who, and what they play or
@@ -8519,6 +8524,48 @@ component CoverHover inherits Rectangle {
     }
 }
 
+// A waiting song's votes in a Party, and the press that gives or takes back
+// yours.
+component VoteButton inherits Rectangle {
+    in property <int> votes;
+    in property <bool> voted;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked();
+    width: 48px;
+    height: 32px;
+    border-radius: self.height / 4;
+    background: touch.has-hover && !Scroll.active ? #ffffff24 : #ffffff14;
+    animate background { duration: Fade.hover; }
+    IconBeside {
+        x: 6px;
+        label-size: 13px;
+        text: Icons.arrow-up;
+        role: IconRole.small;
+        tone: root.voted ? IconTone.on : IconTone.idle;
+    }
+    Text {
+        x: 26px;
+        y: 0;
+        width: 16px;
+        height: parent.height;
+        text: root.votes;
+        color: root.voted ? Theme.accent : Theme.text;
+        animate color { duration: Fade.hover; }
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: Scroll.active ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // A song in the queue: a shared ArtRow with its artist and album links, and
 // who added it in a Party at its end.
 component QueueRow inherits ArtRow {
@@ -8529,12 +8576,14 @@ component QueueRow inherits ArtRow {
     // menu, for adding songs.
     in property <bool> still;
     callback activated;
+    callback vote();
     is-now: root.current;
     song-source: 1;
-    property <length> adder-room: root.adder.letter != "" ? 42px : 12px;
+    property <length> avatar-room: root.adder.letter != "" ? 42px : 12px;
+    property <length> adder-room: root.avatar-room + (root.adder.voting ? vote-button.width + 10px : 0px);
     property <bool> has-sound: root.item.bpm != "" || root.item.camelot != "";
     end: root.adder-room + (root.has-sound ? sound.width + 10px : 0px);
-    hovered: (touch.has-hover || self.link-hovered) && !Scroll.active && !root.dragged;
+    hovered: (touch.has-hover || vote-button.has-hover || self.link-hovered) && !Scroll.active && !root.dragged;
     background: root.dragged ? Lift.held : root.hovered ? Theme.hover : transparent;
     animate background { duration: Fade.hover; }
     touch := TouchArea {
@@ -8567,6 +8616,14 @@ component QueueRow inherits ArtRow {
             font-size: 12px;
             horizontal-alignment: right;
         }
+    }
+    vote-button := VoteButton {
+        x: root.width - root.avatar-room - self.width;
+        y: (root.height - self.height) / 2;
+        visible: root.adder.voting;
+        votes: root.adder.votes;
+        voted: root.adder.voted;
+        clicked => { root.vote(); }
     }
     // Who added it, as Spotify's Jam marks a guest's song.
     if root.adder.letter != "": Rectangle {
@@ -13887,6 +13944,15 @@ export component AppWindow inherits Window {
     // A guest where the host or the mode only lets others add songs: the
     // queue is to look at.
     in property <bool> party-locked;
+    // The votes order the queue, for the host too: songs are played and
+    // voted for, not dragged. The votes to skip the song playing, "1 of 2"
+    // (empty with nobody to vote with), and whether yours is one.
+    in property <bool> party-voting;
+    in property <string> party-skip;
+    in property <bool> party-skip-voted;
+    callback party-vote(int);
+    callback party-vote-skip();
+    property <bool> queue-fixed: root.party-locked || root.party-voting;
     // "In Eli's Party" under the song while a guest: the player bar is a
     // remote for the host. Empty otherwise.
     in property <string> party-line;
@@ -18982,7 +19048,7 @@ export component AppWindow inherits Window {
             // one under the last row last.
             if SongDrag.on: Rectangle {
                 property <length> last: next-list.y + next-list.content-y + next-list.content-height;
-                property <bool> open: SongDrag.list != 1 || !root.party-locked;
+                property <bool> open: SongDrag.list != 1 || !root.queue-fixed;
                 over-now := SongDrop {
                     y: 0;
                     height: next-list.y;
@@ -19006,6 +19072,14 @@ export component AppWindow inherits Window {
                 x: 20px;
                 y: 0;
                 text: "Now playing";
+            }
+            if root.party-skip != "": PillButton {
+                x: parent.width - self.width - Edge.thumb - Edge.row;
+                y: -4px;
+                small: true;
+                primary: root.party-skip-voted;
+                text: "Vote to skip • " + root.party-skip;
+                clicked => { root.party-vote-skip(); }
             }
             QueueRow {
                 x: Edge.panel;
@@ -19056,6 +19130,7 @@ export component AppWindow inherits Window {
                         open(b) => { root.open-browse(b); }
                         adder: root.up-next-adders[index];
                         still: root.party-locked;
+                        vote => { root.party-vote(root.up-next-at[index]); }
                         activated => {
                             if !root.party-locked {
                                 root.queue-activated(root.up-next-at[index]);
@@ -19063,7 +19138,7 @@ export component AppWindow inherits Window {
                         }
                         menu(x, y) => { root.show-menu(1, root.up-next-at[index], x, y); }
                     }
-                    if SongDrag.on && SongDrag.queue-places && !root.party-locked: SongGap {
+                    if SongDrag.on && SongDrag.queue-places && !root.queue-fixed: SongGap {
                         index: index;
                         list: 1;
                         put(gap) => { SongDrag.into-queue(gap); }

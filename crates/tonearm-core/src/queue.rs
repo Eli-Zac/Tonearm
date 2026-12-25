@@ -464,6 +464,18 @@ impl<T> Queue<T> {
         &self.items[(self.index + 1).min(end)..end]
     }
 
+    /// Makes the song at `at`, further on in the list, the last of the ones
+    /// the user queued.
+    pub fn queue_up(&mut self, at: usize) {
+        let end = self.queued_end();
+        if at < end || at >= self.items.len() {
+            return;
+        }
+        self.move_item(at, end);
+        self.end = end + 1;
+        self.autoplay = self.autoplay.map(|a| a.max(end + 1));
+    }
+
     /// Puts the songs the user queued in `order`, their places now.
     pub fn order_queued(&mut self, order: &[usize]) {
         let (start, end) = (self.index + 1, self.queued_end());
