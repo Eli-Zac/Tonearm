@@ -51,9 +51,7 @@ impl Tonearm {
     pub(crate) fn restore(&self) {
         let Some(saved) = Session::load() else { return };
         // Read first, as `apply_session` clears the saved line too.
-        let live = tonearm_core::dj::live::ID;
-        // Party DJ's line isn't the list's that comes back.
-        let from = playing_from::saved().filter(|from| from.key != live || saved.from == live);
+        let from = playing_from::saved();
         self.apply_session(saved);
         self.keep_playing_from(from);
     }

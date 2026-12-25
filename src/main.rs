@@ -5021,7 +5021,10 @@ impl App {
                 from = PlayingFrom::page(&from.key, title);
             }
         }
-        from.save();
+        // Party DJ's is not kept: the list it put aside comes back.
+        if from.key != live::ID || !self.player.borrow().queue.lent() {
+            from.save();
+        }
         let missing = nameless(&from).then(|| from.key.clone());
         *self.playing_from.borrow_mut() = from;
         self.show_now();

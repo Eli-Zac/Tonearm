@@ -112,7 +112,11 @@ impl Tonearm {
     pub(crate) fn keep_playing_from(&self, from: Option<PlayingFrom>) {
         // A new list: nothing of it came from a radio yet.
         self.topped.lock().unwrap().clear();
-        from.clone().map(line).unwrap_or_default().save();
+        let kept = from.clone().map(line).unwrap_or_default();
+        // Party DJ's is not kept: the list it put aside comes back.
+        if kept.key != tonearm_core::dj::live::ID || !self.queue.lock().unwrap().lent() {
+            kept.save();
+        }
         *self.from.lock().unwrap() = from;
     }
 }
