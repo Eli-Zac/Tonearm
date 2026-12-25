@@ -33,6 +33,8 @@ pub enum MenuIcon {
 pub enum MenuAction {
     PlayNext,
     AddToQueue,
+    /// Plays the song at once in the Party, for everyone.
+    PlayForAll,
     /// Opens a page.
     Browse { id: String },
     /// Opens the album of a song that came without one, found first
@@ -109,6 +111,7 @@ fn action(action: core::Action) -> MenuAction {
     match action {
         core::Action::PlayNext => MenuAction::PlayNext,
         core::Action::AddToQueue => MenuAction::AddToQueue,
+        core::Action::PlayForAll => MenuAction::PlayForAll,
         core::Action::Browse(id) => MenuAction::Browse { id },
         core::Action::FindAlbum => MenuAction::FindAlbum,
         core::Action::SongRadio => MenuAction::SongRadio,

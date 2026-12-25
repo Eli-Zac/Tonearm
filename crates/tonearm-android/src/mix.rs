@@ -869,16 +869,6 @@ impl Tonearm {
         Some(playing)
     }
 
-    /// Does `change` to the queue the user has: during a preview, the one set
-    /// aside for it, so songs added meanwhile are there when it comes back.
-    pub(crate) fn with_own_queue<R>(&self, change: impl FnOnce(&mut Queue<Song>) -> R) -> R {
-        let mut held = self.held.lock().unwrap();
-        match held.as_mut() {
-            Some(held) => held.session.change_queue(crate::resume::from_saved, crate::resume::to_saved, change),
-            None => change(&mut self.queue.lock().unwrap()),
-        }
-    }
-
     /// Sets the queue aside for a preview of the pair alone.
     pub(crate) fn hold_queue(&self) {
         if self.held.lock().unwrap().is_some() {
@@ -963,6 +953,16 @@ impl Tonearm {
 }
 
 impl Tonearm {
+    /// Does `change` to the queue the user has: during a preview, the one set
+    /// aside for it, so songs added meanwhile are there when it comes back.
+    pub(crate) fn with_own_queue<R>(&self, change: impl FnOnce(&mut Queue<Song>) -> R) -> R {
+        let mut held = self.held.lock().unwrap();
+        match held.as_mut() {
+            Some(held) => held.session.change_queue(crate::resume::from_saved, crate::resume::to_saved, change),
+            None => change(&mut self.queue.lock().unwrap()),
+        }
+    }
+
     /// The song heard and where in it, in seconds: this phone's, or, while
     /// it is a Tonearm Connect remote, the active device's as it last said
     /// and run on since.

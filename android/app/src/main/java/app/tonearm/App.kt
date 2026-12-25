@@ -443,7 +443,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // Starting something opens Now Playing on the song itself, never on
     // the lyrics or queue left open last time. A pick that only joins a
     // Party's queue (`waits`) leaves the screen as it is.
-    fun openForPlay(waits: Boolean = core.partyPicksWait(false)) {
+    fun openForPlay(waits: Boolean = core.partyPicksWait()) {
         if (waits) return
         panel = Panel.Cover
         nowPlayingOpen = true
@@ -475,7 +475,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // `onStarted` is for a play that may not start: Now playing opens then.
     fun runPlay(
         from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(),
-        waits: Boolean = core.partyPicksWait(false),
+        waits: Boolean = core.partyPicksWait(),
         onStarted: () -> Unit = {},
         call: () -> Unit,
     ) {
@@ -512,12 +512,12 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         override fun browse(id: String, params: String?) = runCatching { core.browse(id, params) }.getOrNull()
         // A song tapped opens Now Playing; it fills in as the song loads.
         override fun playList(items: List<Item>, index: Int, all: Boolean) {
-            val waits = core.partyPicksWait(all)
+            val waits = core.partyPicksWait()
             openForPlay(waits)
             runPlay(waits = waits) { core.playList(items, index.toUInt(), all) }
         }
         override fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String, all: Boolean) {
-            val waits = core.partyPicksWait(all)
+            val waits = core.partyPicksWait()
             openForPlay(waits)
             runPlay(waits = waits) { core.playListFromPlaylist(items, index.toUInt(), playlistId, all) }
         }
@@ -527,7 +527,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         // Now Playing opens once the song is found: it may not be there.
         override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {
             val from = playingFromHere()
-            val waits = core.partyPicksWait(index == null)
+            val waits = core.partyPicksWait()
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
@@ -559,12 +559,12 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 return
             }
             if (item.videoId != null) return playRadio(item)
-            val waits = core.partyPicksWait(true)
+            val waits = core.partyPicksWait()
             openForPlay(waits)
             runPlay(playingFromItem(item) ?: playingFromHere(), waits) { core.playItem(item) }
         }
         override fun playWatch(item: Item) {
-            val waits = core.partyPicksWait(true)
+            val waits = core.partyPicksWait()
             openForPlay(waits)
             runPlay(waits = waits) { core.playWatch(item) }
         }
@@ -699,7 +699,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             }
         }
         override fun play(from: uniffi.tonearm_android.PlayingFrom?, call: () -> Unit) {
-            val waits = core.partyPicksWait(true)
+            val waits = core.partyPicksWait()
             openForPlay(waits)
             runPlay(from, waits, call = call)
         }

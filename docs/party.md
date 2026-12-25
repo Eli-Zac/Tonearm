@@ -86,7 +86,8 @@ commit messages. It is separate from joining a Spotify Jam
     behind the queue.
   - A guest: asked whether to add the first song or all of them (100 at most),
     or to play it now for everyone where they may (core `party_list`). One
-    song tapped is only that song, with nothing asked. Of a whole list, five
+    song tapped is only that song, added with nothing asked; its menu has
+    Play now for everyone where they may. Of a whole list, five
     songs keep their place; songs others add after go before the rest.
   - Songs added while the host previews a mix (phone) go in the queue set aside
     for it, and are there when it comes back.

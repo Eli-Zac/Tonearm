@@ -8,6 +8,7 @@
 use crate::dj::live;
 use crate::innertube::model::{Item, Kind, Page};
 use crate::innertube::Client;
+use crate::party_list::Pick;
 use crate::{karaoke, offline, spotify};
 
 /// What the app knows that the lines depend on.
@@ -31,6 +32,8 @@ pub struct Context {
     pub last_mix: bool,
     /// A computer can enhance songs' vocals for this device (developers).
     pub enhances: bool,
+    /// A Party's guest may play a song at once for everyone.
+    pub party_now: bool,
 }
 
 /// A line's icon, which each app draws from its own set.
@@ -61,6 +64,8 @@ pub enum Icon {
 pub enum Action {
     PlayNext,
     AddToQueue,
+    /// Plays the song at once in the Party, for everyone.
+    PlayForAll,
     /// Opens a page: an artist's, an album's, the item's own.
     Browse(String),
     /// Opens the album of a song that came without one (Home's cards,
@@ -151,6 +156,9 @@ pub fn lines(item: &Item, context: &Context) -> Vec<Line> {
         if !context.playing {
             line("Play next", Icon::PlayNext, Action::PlayNext);
             line("Add to queue", Icon::AddQueue, Action::AddToQueue);
+            if context.party_now {
+                line(&Pick::Now.label("", 1), Icon::Play, Action::PlayForAll);
+            }
         }
         for (name, id) in &linked {
             let label = if several { format!("Go to {name}") } else { "Go to artist".into() };
@@ -421,6 +429,10 @@ mod tests {
         );
         // The song playing is liked or not, as its heart says.
         let playing = Context { playing: true, liked: true, ..signed_in };
+        // In a Party, one more for a guest who may change what's playing.
+        let guest = lines(&song, &Context { party_now: true, ..signed_in });
+        assert_eq!((guest[2].label.as_str(), &guest[2].action), ("Play now for everyone", &Action::PlayForAll));
+        assert!(!lines(&song, &Context { party_now: true, ..playing }).iter().any(|l| l.action == Action::PlayForAll));
         assert_eq!(labels(&song, &playing), ["Go to artist", "Go to album", "Song radio", "Artist radio", "Unlike", "Add to playlist"]);
     }
 

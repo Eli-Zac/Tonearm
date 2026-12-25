@@ -906,12 +906,11 @@ impl App {
     /// just before it is done.
     pub(crate) fn party_played(&self, first: &Item, count: usize) -> Played {
         let waiting = || self.party_waiting(first.video_id.as_deref().unwrap_or_default());
-        let guest = self.party.borrow().as_ref().filter(|h| !h.ticket.host).map(|h| (h.picks_now(), h.own.is_some()));
+        let guest = self.party.borrow().as_ref().filter(|h| !h.ticket.host).map(|h| h.own.is_some());
         match guest {
             Some(_) if count > 1 => Played::Asked,
-            Some((true, _)) => Played::Now,
             // Until the host's songs show, the queue here is the guest's own.
-            Some((_, shown)) if shown && waiting() => Played::Waiting { rest: false },
+            Some(shown) if shown && waiting() => Played::Waiting { rest: false },
             Some(_) => Played::Queued { rest: false },
             None if !self.party_host_waits() => Played::Now,
             None => {
@@ -1028,7 +1027,7 @@ impl App {
         let songs: Vec<Item> = items.iter().skip(index).filter(|i| i.video_id.is_some()).cloned().collect();
         let Some(first) = songs.first().cloned() else { return };
         if songs.len() == 1 {
-            self.party_guest_play(&first);
+            self.party_guest_add(&first, false);
             return;
         }
         let mut party = self.party.borrow_mut();
@@ -2007,26 +2006,24 @@ impl App {
         true
     }
 
-    /// A song or list picked to play anywhere in the app, by a guest: the
-    /// song plays in the Party, or joins its queue when the host only lets
-    /// others add songs. False unless a guest.
-    pub(crate) fn party_guest_play(self: &Rc<Self>, item: &Item) -> bool {
+    /// Whether a guest here may play a song at once for everyone.
+    pub(crate) fn party_guest_picks_now(&self) -> bool {
+        self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host && h.picks_now())
+    }
+
+    /// A guest's Play now for everyone, on one song.
+    pub(crate) fn party_play_now(self: &Rc<Self>, item: &Item) {
         let party = self.party.borrow();
-        let Some(here) = party.as_ref().filter(|h| !h.ticket.host) else { return false };
-        if !here.picks_now() {
-            drop(party);
-            return self.party_guest_add(item, false);
-        }
+        let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.picks_now()) else { return };
         if party::host_away(&here.members) {
             drop(party);
             self.toast(party::HOST_AWAY);
-            return true;
+            return;
         }
         here.live.send(json!({ "type": "play_item", "item": party::song_json(item) }));
         let told = Pick::Now.told(&item.title, 1, &here.ticket.name);
         drop(party);
         self.toast(told);
-        true
     }
 
     /// Whether a song the host picks to play takes their turn in the
@@ -2034,10 +2031,10 @@ impl App {
     pub(crate) fn party_host_waits(&self) -> bool {
         self.party.borrow().as_ref().is_some_and(|h| h.ticket.host && h.mode.host_waits())
             && !self.player.borrow().queue.items().is_empty()
-            // With nothing playing there is no turn to wait for.
+            // With nothing on there is no turn to wait for.
             && (self.connect_showing()
                 || self.connect_holds_party()
-                    && matches!(self.audio.status.state.load(Ordering::SeqCst), audio::PLAYING | audio::LOADING))
+                    && matches!(self.audio.status.state.load(Ordering::SeqCst), audio::PLAYING | audio::LOADING | audio::PAUSED))
     }
 
     /// A guest's line under the Party's name: what the host plays.

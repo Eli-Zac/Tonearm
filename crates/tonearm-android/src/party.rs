@@ -15,7 +15,7 @@
 //! song itself, kept in step with the host's clock (`party_follow`), and the
 //! host's phone plays on as well. The buttons still go to the host.
 
-use crate::{song, Song, Tonearm, TonearmError};
+use crate::{pages, song, Item, Song, Tonearm, TonearmError};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -273,9 +273,9 @@ static RESEND: AtomicBool = AtomicBool::new(false);
 static OPEN_LYRICS: AtomicBool = AtomicBool::new(false);
 /// Bumped on every change the queue's header shows.
 static VERSION: AtomicU64 = AtomicU64::new(0);
-/// What to tell the user once: "Sam added Guide Light", "The host ended the Party".
 /// What a guest who pressed Play on a list is to be asked.
 static ASK: Mutex<Option<PartyAsk>> = Mutex::new(None);
+/// What to tell the user once: "Sam added Guide Light", "The host ended the Party".
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Who added each queued song, by video id.
 static ADDERS: Mutex<Option<HashMap<String, Adder>>> = Mutex::new(None);
@@ -645,12 +645,22 @@ impl Tonearm {
     }
 
     /// Whether a song picked to play joins the Party's queue instead, so
-    /// Now playing stays shut: a guest who may only add songs, or a host
-    /// whose Party takes turns.
-    /// Also a guest's `list`, which they are asked about first.
-    pub fn party_picks_wait(&self, list: bool) -> bool {
-        let guest_adds = PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && (list || !h.picks_now()));
-        guest_adds || self.host_pick_waits()
+    /// Now playing stays shut: a guest's, or a host's whose Party takes turns.
+    pub fn party_picks_wait(&self) -> bool {
+        let guest = PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host);
+        guest || self.host_pick_waits()
+    }
+
+    /// A guest's Play now for everyone, on one song.
+    pub fn party_play_now(&self, item: Item) -> Result<String, TonearmError> {
+        let song = song(&pages::core_item(&item)).ok_or_else(|| "Nothing to play".to_string())?;
+        let party = PARTY.lock().unwrap();
+        let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.picks_now()) else { return Ok(String::new()) };
+        if party::host_away(&here.members) {
+            return Ok(party::HOST_AWAY.into());
+        }
+        here.live.send(json!({ "type": "play_item", "item": party_song(&song) }));
+        Ok(Pick::Now.told(&song.title, 1, &here.ticket.name))
     }
 
     /// The votes, while the Party's mode is Voting.
@@ -1457,9 +1467,7 @@ impl Tonearm {
             std::thread::spawn(tonearm_core::dj::live::check_access);
         }
         if !ticket.host {
-            // The host's music is the one playing now. Theirs waits, paused,
-            // and the place it was left at is kept to put it back.
-            self.party_put_own_aside();
+            // Their own music plays on until the host's first song comes.
             note(format!("You joined {}", ticket.name));
         }
         bump();
@@ -1944,24 +1952,15 @@ impl Tonearm {
         true
     }
 
-    /// A song picked to play anywhere in the app, by a guest: it plays in
-    /// the Party, or joins its queue when the host only lets others add
-    /// songs. False when this phone isn't a guest.
+    /// Whether a guest here may play a song at once for everyone.
+    pub(crate) fn party_guest_picks_now(&self) -> bool {
+        PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && h.picks_now())
+    }
+
+    /// A song picked to play anywhere in the app, by a guest: it joins the
+    /// Party's queue. False when this phone isn't a guest.
     pub(crate) fn party_guest_play(&self, song: &Song) -> bool {
-        let party = PARTY.lock().unwrap();
-        let Some(here) = party.as_ref().filter(|h| !h.ticket.host) else { return false };
-        if !here.picks_now() {
-            drop(party);
-            self.party_guest_add(song, false).map(note);
-            return true;
-        }
-        if party::host_away(&here.members) {
-            note(party::HOST_AWAY);
-            return true;
-        }
-        here.live.send(json!({ "type": "play_item", "item": party_song(song) }));
-        note(Pick::Now.told(&song.title, 1, &here.ticket.name));
-        true
+        self.party_guest_add(song, false).map(note).is_some()
     }
 
     /// Whether a song the host picks to play takes their turn in the queue,
@@ -1969,10 +1968,10 @@ impl Tonearm {
     fn host_pick_waits(&self) -> bool {
         host_mode().host_waits()
             && (self.connect_remote_view().is_some()
-                // With nothing playing there is no turn to wait for.
+                // With nothing on there is no turn to wait for.
                 || (crate::connect::holds_party()
                     && !self.queue.lock().unwrap().items().is_empty()
-                    && matches!(self.playback().state, crate::PlayState::Playing | crate::PlayState::Loading)))
+                    && matches!(self.playback().state, crate::PlayState::Playing | crate::PlayState::Loading | crate::PlayState::Paused)))
     }
 
     /// Puts the host's pick in the queue as their turn, and the rest of its

@@ -287,6 +287,7 @@ private fun Entries(
         when (val action = line.action) {
             is MenuAction.PlayNext -> host.run { core.playNext(item) }
             is MenuAction.AddToQueue -> host.run { core.addToQueue(item) }
+            is MenuAction.PlayForAll -> host.run { core.partyPlayNow(item) }
             // The item's own page opens as a tap opens it, with its params:
             // without them it was another page, cached apart, and Replay Mix
             // showed other songs than a tap did (issue #5).

@@ -36,6 +36,7 @@ pub enum Then {
 pub enum Action {
     PlayNext(Item),
     AddToQueue(Item),
+    PlayForAll(Item),
     Browse(String),
     /// A song's radio.
     Radio(Item),
@@ -324,12 +325,14 @@ impl App {
             mix: playing && self.share_pair().is_some(),
             last_mix: playing && tonearm_core::mix_report::last().is_some(),
             enhances: self.can_enhance(item),
+            party_now: self.party_guest_picks_now(),
         };
         for line in core_menu::lines(item, &context) {
             let icon = lines.icon(line.icon);
             let action = match line.action {
                 core_menu::Action::PlayNext => Action::PlayNext(item.clone()),
                 core_menu::Action::AddToQueue => Action::AddToQueue(item.clone()),
+                core_menu::Action::PlayForAll => Action::PlayForAll(item.clone()),
                 core_menu::Action::Browse(id) => Action::Browse(id),
                 core_menu::Action::FindAlbum => Action::FindAlbum(item.clone()),
                 core_menu::Action::SongRadio => Action::Radio(item.clone()),
@@ -655,6 +658,7 @@ impl App {
         match action {
             Action::PlayNext(item) => self.play_next(item),
             Action::AddToQueue(item) => self.add_to_queue(item),
+            Action::PlayForAll(item) => self.party_play_now(&item),
             Action::Browse(id) => self.open_browse(&id),
             Action::Radio(item) => {
                 let mut song = item;

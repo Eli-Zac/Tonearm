@@ -4078,7 +4078,7 @@ impl App {
             )
         };
         // One song tapped is all a Party's guest sends of its list.
-        if item.video_id.is_some() && self.party_guest_play(&item) {
+        if item.video_id.is_some() && self.party_guest_add(&item, false) {
             return;
         }
         if item.video_id.is_some() && !radio {
