@@ -1295,8 +1295,10 @@ impl App {
             let Some(here) = party.as_mut() else { return };
             if !here.ticket.host || !holds {
                 here.shared_pause = party::shared_pause(&state);
-                here.mode = Mode::of_state(&state);
-                here.votes = Votes::of_state(&state);
+                if let Some(mode) = Mode::said_in(&state) {
+                    here.mode = mode;
+                    here.votes = Votes::of_state(&state);
+                }
             }
             (here.shared_pause, here.mode)
         };

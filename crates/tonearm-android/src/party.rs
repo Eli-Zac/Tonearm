@@ -388,8 +388,10 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     // tells this one.
     if !here.ticket.host || !crate::connect::holds_party() {
         here.shared_pause = party::shared_pause(&state);
-        here.mode = Mode::of_state(&state);
-        here.votes = Votes::of_state(&state);
+        if let Some(mode) = Mode::said_in(&state) {
+            here.mode = mode;
+            here.votes = Votes::of_state(&state);
+        }
     }
     // The host's new song came in on the mix its last state named: the
     // guest's Now playing shows the mix animation too.

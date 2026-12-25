@@ -76,7 +76,14 @@ impl Mode {
     /// The mode in a host's state. Normal from an older host, or for a mode
     /// newer than this app.
     pub fn of_state(state: &Value) -> Mode {
-        state["mode"].as_str().and_then(Mode::from_id).unwrap_or_default()
+        Mode::said_in(state).unwrap_or_default()
+    }
+
+    /// As [`Mode::of_state`], None when the state doesn't say. The host's
+    /// device playing now may be older than the one the mode was picked on,
+    /// so such a state changes nothing.
+    pub fn said_in(state: &Value) -> Option<Mode> {
+        state["mode"].as_str().map(|id| Mode::from_id(id).unwrap_or_default())
     }
 
     /// Its place in the picker.
@@ -322,6 +329,10 @@ mod tests {
     fn an_older_host_or_a_newer_mode_is_normal() {
         assert_eq!(Mode::of_state(&json!({ "playing": true })), Mode::Normal);
         assert_eq!(Mode::of_state(&json!({ "mode": "something new" })), Mode::Normal);
+        // Only a state that says a mode changes the one before.
+        assert_eq!(Mode::said_in(&json!({ "playing": true })), None);
+        assert_eq!(Mode::said_in(&Value::Null), None);
+        assert_eq!(Mode::said_in(&json!({ "mode": "something new" })), Some(Mode::Normal));
         for (i, mode) in Mode::ALL.into_iter().enumerate() {
             assert_eq!(Mode::of_state(&json!({ "mode": mode.id() })), mode);
             assert_eq!((mode.index(), Mode::at(i)), (i, mode));
