@@ -21,6 +21,10 @@ const TALLEST = 3;
 const GRAVITY = 480;
 const HARD = 560; // px/s, a hit that breaks snowballs: a fall of 330 px
 const FASTEST = 700; // px/s, for a ball thrown
+const HASTE = 1800; // px/s, for a ball held
+const GATHERS = 7000; // px/s², how soon a held ball gets there
+const SKIMS = 600; // px/s, faster across a ball than anyone sets one down on it
+const CLINGS = 40; // px the hand goes in over the ledge before a ball beside it climbs
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 const area = (r) => Math.PI * r * r;
@@ -48,7 +52,7 @@ export function snow(ledge) {
   let balls = [];
   let melting = []; // broken balls, sinking into the snow
   let spray = [];
-  const hand = { x: 0, y: 0, vx: 0, vy: 0, at: 0, reach: 0, over: null, holding: null, gripX: 0, gripY: 0, grabbed: false, scooped: 0 };
+  const hand = { x: 0, y: 0, vx: 0, vy: 0, at: 0, reach: 0, over: null, holding: null, gripX: 0, gripY: 0, speed: 0, grabbed: false, scooped: 0 };
 
   // ------------------------------------------------------------- the ledge
 
@@ -295,17 +299,98 @@ export function snow(ledge) {
 
   // -------------------------------------------------------------- the balls
 
+  /** Puts a ball that has moved from `x`, `y` back off the ledge: on its top,
+   *  round its corner, or beside it. */
+  function clear(ball, x, y) {
+    const { r } = ball;
+    if (ball.x <= left - r || ball.x >= right + r || ball.y <= top - r) return;
+    const beside = y > top + corner;
+    const side = (beside ? x : ball.x) < (left + right) / 2 ? -1 : 1;
+    const turnsAt = side < 0 ? left + corner : right - corner;
+    const out = (ball.x - turnsAt) * side, down = ball.y - top - corner;
+    if (down > 0 && (beside || out > 0)) ball.x = turnsAt + side * (corner + r);
+    else if (out <= 0) ball.y = top - r;
+    else {
+      const far = Math.max(1, (corner + r) / Math.hypot(out, down));
+      ball.x = turnsAt + side * out * far;
+      ball.y = top + corner + down * far;
+    }
+  }
+
+  /** Whether `ball` is being set down on `other`, not pushed into its side. */
+  const onto = (ball, other) =>
+    !other.gone && !above(other) && Math.abs(ball.vx) < SKIMS &&
+    Math.abs(ball.x - other.x) < (ball.r + other.r) * 0.6 && ball.y < other.y - (ball.r + other.r) * 0.45;
+
+  /** Where the hand would have the held ball: never lower than the ledge's top
+   *  over its width, nor than a ball it is being set down on. */
+  function goal(ball) {
+    let x = hand.x + hand.gripX, y = hand.y + hand.gripY;
+    const own = stack(ball);
+    const under = balls.find((b) => !own.includes(b) && onto(ball, b));
+    if (under) y = Math.min(y, under.y - seat(under, ball));
+    const into = Math.min(x - left, right - x) + ball.r;
+    if (into <= 0 || y <= top - ball.r) return [x, y];
+    const beside = ball.y > top + corner;
+    if (beside && into < CLINGS) x = ball.x;
+    else if (beside || into >= corner + ball.r) y = top - ball.r;
+    return [x, y];
+  }
+
   /** The held ball trails the hand, and keeps its own speed when let go. */
   function follow(ball, dt) {
-    const dx = (hand.x + hand.gripX - ball.x) * ease(13, dt), dy = (hand.y + hand.gripY - ball.y) * ease(13, dt);
-    ball.x += dx;
-    ball.y += dy;
+    const { x, y } = ball;
+    const [toX, toY] = goal(ball);
+    const far = Math.hypot(toX - x, toY - y) || 1;
+    const step = Math.min(far * ease(13, dt), Math.min(HASTE, hand.speed + GATHERS * dt) * dt);
+    hand.speed = step / dt;
+    ball.x += ((toX - x) * step) / far;
+    ball.y += ((toY - y) * step) / far;
+    clear(ball, x, y);
+    const dx = ball.x - x, dy = ball.y - y;
     ball.vx += (clamp(dx / dt, -FASTEST, FASTEST) - ball.vx) * ease(16, dt);
     ball.vy += (clamp(dy / dt, -FASTEST, FASTEST) - ball.vy) * ease(16, dt);
+    wade(ball, dx);
+    knock(ball, dt);
     if (stack(ball).length < TALLEST) return;
     ball.pace -= ball.pace * ease(4, dt);
     ball.rock += (1 - ball.rock) * ease(4, dt);
     ball.step += dt * 6; // he kicks
+  }
+
+  /** A held ball presses the snow out of its way, and it closes in again behind. */
+  function wade(ball, dx) {
+    const taken = carve(ball.x, ball.y, ball.r);
+    if (!taken) return;
+    ball.turn += dx / ball.r;
+    const ahead = 0.5 + clamp(ball.vx / 2000, -0.1, 0.1);
+    for (const [way, share] of [[1, ahead], [-1, 1 - ahead]]) {
+      const x = ball.x + way * (ball.r + 8);
+      if (inside(x)) settle(x, taken * share, 6);
+    }
+  }
+
+  /** A held ball pushes aside those it meets, and nudges a stack along. */
+  function knock(ball, dt) {
+    const own = stack(ball);
+    for (const other of balls) {
+      if (other.gone || own.includes(other) || onto(ball, other)) continue;
+      const near = ball.r + other.r, dx = other.x - ball.x;
+      // The snow between them pushes one that lies higher.
+      const buried = ball.y <= top && other.y < ball.y && !other.on && !other.loose && inside(other.x);
+      const dy = buried ? 0 : other.y - ball.y;
+      if (Math.hypot(dx, dy) >= near) continue;
+      const [foot, ...rest] = stack(other);
+      const way = Math.sign(dx) || 1;
+      const shift = way * (Math.sqrt(near * near - dy * dy) - Math.abs(dx)) * ease(rest.length ? 8 : 30, dt);
+      foot.x += shift;
+      foot.way = way;
+      if (rest.length) foot.vx += (clamp(ball.vx, -90, 90) - foot.vx) * ease(8, dt);
+      else {
+        foot.turn += shift / foot.r;
+        if (dx * ball.vx > 0) foot.push = clamp(ball.vx * 1.1, -450, 450);
+      }
+    }
   }
 
   function move(ball, dt) {
@@ -313,7 +398,7 @@ export function snow(ledge) {
     ball.r += (ball.full - ball.r) * ease(4, dt);
     if (ball.on) return;
     if (ball === hand.holding) return follow(ball, dt);
-    const before = ball.x;
+    const { x: before, y: from } = ball;
     ball.vx += (ball.push - ball.vx) * ease(ball.push ? 5 : 0, dt);
     ball.push *= Math.exp(-6 * dt);
     if (Math.abs(ball.push) < 10) ball.push = 0;
@@ -324,8 +409,9 @@ export function snow(ledge) {
     const tall = 2 * BIGGEST * TALLEST;
     if (ball.y > below + tall || ball.x < -ball.r || ball.x > width + ball.r) return all.forEach((b) => (b.gone = true));
     if (ball.loose) meet(ball);
-    // Below the ledge's top it has gone past an end, and keeps falling.
-    if (ball.on || ball.gone || !inside(ball.x) || ball.y > base(ball.x) + 4) return;
+    if (ball.on || ball.gone) return;
+    // Past an end, it falls beside the ledge.
+    if (!inside(ball.x) || ball.y > base(ball.x) + 4) return clear(ball, before, from);
 
     const ground = surface(ball.x) - ball.r;
     if (ball.y < ground) return;
@@ -386,19 +472,25 @@ export function snow(ledge) {
 
   // -------------------------------------------------------------- the hand
 
-  /** Ploughs the snow where the hand is, `way` the direction it goes. */
-  function plough(x, y, way) {
-    if (y > top + HAND || y < top - deepest - HAND) return;
+  /** Takes the snow from around something round at `x`, `y`, and says how much. */
+  function carve(x, y, r) {
     let taken = 0;
-    for (let i = column(x - HAND); i <= column(x + HAND); i++) {
+    if (y > top + r || y < top - deepest - r) return taken;
+    for (let i = column(x - r); i <= column(x + r); i++) {
       const off = middle(i) - x;
-      if (Math.abs(off) >= HAND) continue;
-      const under = y + Math.sqrt(HAND * HAND - off * off);
+      if (Math.abs(off) >= r) continue;
+      const under = y + Math.sqrt(r * r - off * off);
       const stays = clamp(base(middle(i)) - under, 0, deepest);
       if (heights[i] <= stays) continue;
       taken += (heights[i] - stays) * COLUMN;
       heights[i] = stays;
     }
+    return taken;
+  }
+
+  /** Ploughs the snow where the hand is, `way` the direction it goes. */
+  function plough(x, y, way) {
+    let taken = carve(x, y, HAND);
     if (!taken) return;
     if (Math.random() < 0.3) puff(x + way * HAND, y, hand.vx * 0.3, 1);
 
@@ -459,6 +551,7 @@ export function snow(ledge) {
     Object.assign(hand, { x: e.pageX, y: e.pageY, vx: 0, vy: 0, at: e.timeStamp, reach: e.pointerType === "touch" ? 20 : 10 });
     const ball = touched();
     hand.holding = ball;
+    hand.speed = 0;
     hand.grabbed = !!ball;
     if (!ball) return;
     Object.assign(ball, { on: null, vx: 0, vy: 0, push: 0 });
@@ -485,7 +578,7 @@ export function snow(ledge) {
   function rest(dt) {
     hand.vx *= Math.exp(-6 * dt);
     hand.vy *= Math.exp(-6 * dt);
-    hand.over = touched();
+    hand.over = hand.holding ?? touched();
     const cursor = hand.holding ? "grabbing" : hand.over ? "grab" : "";
     const { style } = document.documentElement;
     if (style.cursor !== cursor) style.cursor = cursor;
