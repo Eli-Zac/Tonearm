@@ -151,6 +151,11 @@ pub(crate) fn by_votes() -> bool {
     host_mode().by_votes() && crate::connect::holds_party()
 }
 
+/// Whether this phone is a guest in a Party.
+pub(crate) fn guest() -> bool {
+    PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host)
+}
+
 /// The mode of the Party this phone hosts. Normal outside one.
 pub(crate) fn host_mode() -> Mode {
     PARTY.lock().unwrap().as_ref().filter(|h| h.ticket.host).map(|h| h.mode).unwrap_or_default()
@@ -705,7 +710,8 @@ impl Tonearm {
     /// As the phone playing the Party: the queue in the order of the votes, and
     /// the song skipped once enough want it.
     fn party_count_votes(&self) {
-        if !by_votes() {
+        // The votes are for the queue a preview has set aside, not its pair.
+        if !by_votes() || self.held.lock().unwrap().is_some() {
             return;
         }
         let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
@@ -1175,8 +1181,12 @@ impl Tonearm {
         if !from_account {
             crate::connect::set_party(Some(&ticket));
         }
+        if !ticket.host {
+            // A preview's pair isn't the guest's own queue, which waits.
+            self.put_held_back();
+        }
         let live = Arc::new(Live::connect(&ticket));
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop =Arc::new(AtomicBool::new(false));
         *STOP.lock().unwrap() = Some(stop.clone());
         *ADDERS.lock().unwrap() = Some(HashMap::new());
         *TV.lock().unwrap() = Default::default();

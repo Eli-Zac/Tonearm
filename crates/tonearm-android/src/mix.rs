@@ -841,6 +841,25 @@ impl Tonearm {
         Ok(())
     }
 
+    /// Puts the queue set aside for a preview back, paused at its place.
+    /// Whether it was playing, or None with none set aside.
+    pub(crate) fn put_held_back(&self) -> Option<bool> {
+        // `held` stays until the queue is back: till then the player has the
+        // preview's pair, which the Party's votes must not go by.
+        let (session, playing) = self.held.lock().unwrap().as_ref().map(|h| (h.session.clone(), h.playing))?;
+        {
+            // A song of the pair still being found must not start after.
+            let _turn = self.turn.lock().unwrap();
+            self.new_request();
+            self.seek_hold.clear();
+            self.audio.stop();
+            self.loading.store(false, Ordering::SeqCst);
+        }
+        self.apply_session(session);
+        self.held.lock().unwrap().take();
+        Some(playing)
+    }
+
     /// Sets the queue aside for a preview of the pair alone.
     pub(crate) fn hold_queue(&self) {
         if self.held.lock().unwrap().is_some() {
@@ -857,18 +876,24 @@ impl Tonearm {
     /// device's editor asks when its preview played here.
     pub fn end_mix_preview(&self) {
         self.connect_end_preview();
-        let Some(held) = self.held.lock().unwrap().take() else {
+        let was_playing = self.put_held_back();
+        // The player is the host's or another device's now.
+        if crate::party::guest() || self.connect_remote_view().is_some() {
+            self.preview_mix.lock().unwrap().take();
+            return;
+        }
+        match was_playing {
+            Some(true) => {
+                let _ = self.play_current();
+            }
+            Some(false) => {}
             // With no queue to put back (none was playing), the preview
             // just stops where it is.
-            if self.preview_mix.lock().unwrap().take().is_some() {
-                self.audio.pause();
+            None => {
+                if self.preview_mix.lock().unwrap().take().is_some() {
+                    self.audio.pause();
+                }
             }
-            return;
-        };
-        self.audio.stop();
-        self.apply_session(held.session);
-        if held.playing {
-            let _ = self.play_current();
         }
     }
 

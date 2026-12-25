@@ -640,6 +640,10 @@ impl App {
     /// As the device playing the Party: the queue in the order of the votes,
     /// and the song skipped once enough want it.
     fn party_count_votes(self: &Rc<Self>) {
+        // The votes are for the queue a preview has set aside, not its pair.
+        if self.held.borrow().is_some() {
+            return;
+        }
         let (moved, changed, skipped) = {
             let mut party = self.party.borrow_mut();
             let Some(here) = party.as_mut().filter(|h| h.ticket.host && h.mode.by_votes() && !h.members.is_empty()) else { return };
@@ -1270,7 +1274,7 @@ impl App {
 
     /// Puts the guest's own queue aside, stopped where it was, as the
     /// host's first song comes.
-    fn party_put_own_aside(&self) {
+    fn party_put_own_aside(self: &Rc<Self>) {
         let own = self.take_own();
         if let Some(here) = self.party.borrow_mut().as_mut() {
             here.own = Some(own);
@@ -1279,7 +1283,9 @@ impl App {
 
     /// This computer's own queue, taken out of the player and stopped where
     /// it was, as another device's songs come to show.
-    pub(crate) fn take_own(&self) -> Own {
+    pub(crate) fn take_own(self: &Rc<Self>) -> Own {
+        // A preview's pair isn't the queue: the one it set aside is.
+        self.put_held_back();
         let own = {
             let player = self.player.borrow();
             let status = &self.audio.status;

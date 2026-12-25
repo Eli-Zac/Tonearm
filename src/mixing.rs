@@ -968,9 +968,15 @@ impl App {
     /// says.
     pub fn end_preview(self: &Rc<Self>) {
         self.connect_end_preview();
-        let Some(held) = self.held.borrow_mut().take() else {
-            return;
-        };
+        if let Some(index) = self.put_held_back() {
+            self.play_index(index);
+        }
+    }
+
+    /// Puts the queue set aside for a preview back, paused at its place.
+    /// The song to play on from, if it was playing.
+    pub(crate) fn put_held_back(self: &Rc<Self>) -> Option<usize> {
+        let held = self.held.borrow_mut().take()?;
         self.previewing.borrow_mut().take();
         self.preview_track.borrow_mut().take();
         // As a session handed over from another device comes in: the sound
@@ -982,9 +988,7 @@ impl App {
         let index = held.session.index;
         eprintln!("preview: queue put back, {} songs, song {index} at {:.0} s, playing again {}", held.session.queue.len(), held.session.position, held.playing);
         self.apply_session(held.session, held.playing_from);
-        if held.playing {
-            self.play_index(index);
-        }
+        held.playing.then_some(index)
     }
 
     /// What every preview does on the click, before the analyses are in:
