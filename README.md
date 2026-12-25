@@ -1,6 +1,7 @@
 # Tonearm
 
-A native client for YouTube Music on Windows and Android, written in Rust.
+A native client for YouTube Music on Windows and Android, written in Rust,
+with an early, unstable version for the Mac.
 
 Tonearm's interface uses no web view and no browser engine. The desktop app
 draws its own UI with [Slint](https://slint.dev) and Skia, the phone app is
@@ -91,12 +92,28 @@ Your browser or file manager asks to allow installing apps from it, the
 first time only. The phone app
 checks for a newer release at start and installs it from Settings.
 
+### Mac (unstable)
+
+The Mac app is new and barely tested. It needs a Mac with Apple silicon
+and macOS 11 or later. Music videos, casting and media keys aren't there yet.
+
+1. Download `Tonearm-<version>-mac.dmg` from the
+   [latest release](../../releases/latest), open it and drag Tonearm onto
+   Applications.
+2. Open Tonearm. macOS blocks it, because it isn't signed with an Apple
+   developer account.
+3. Go to System Settings > Privacy & Security, scroll down to the message
+   about Tonearm and choose "Open Anyway".
+
+To uninstall it, drag Tonearm from Applications to the Bin.
+
 ### Updates
 
 On the computer, Tonearm checks for a new release at start up and shows a note when one is
 out. Settings has an Updates card too. Installing downloads the new
 installer, checks its SHA-256 against the digest GitHub publishes, then
-closes Tonearm, installs the update and starts it again.
+closes Tonearm, installs the update and starts it again. On a Mac it opens
+the new disk image instead, and you drag Tonearm onto Applications again.
 
 ## Sign in
 
@@ -251,6 +268,8 @@ On your own devices:
   Windows, all encrypted with DPAPI.
 * Offline songs, the song cache and Canvas clips are in
   `%LOCALAPPDATA%\tonearm`.
+* On a Mac, both are in `~/Library/Application Support/tonearm`, with the
+  settings, sign ins and keys encrypted.
 * Without a Tonearm account, your listening history stays on the device.
   Settings can clear it, on the device and the account.
 * On Android, all of it is in the app's private storage.
@@ -260,8 +279,8 @@ Tonearm also talks to YouTube Music, the lyric services above, Apple Music
 Spotify when you connect them. Naming a song playing nearby sends a
 fingerprint of the sound to Shazam, not the recording.
 
-Uninstalling on Windows keeps your data, in case you come back. Delete the
-two folders above to remove it.
+Uninstalling on Windows or a Mac keeps your data, in case you come back.
+Delete the folders above to remove it.
 
 ## Build
 
@@ -313,14 +332,15 @@ TONEARM_KEY_PASSWORD=the key's password
 
 ### Releases
 
-Push a version tag such as `v0.31.1`. Two workflows run. Release builds
+Push a version tag such as `v0.31.1`. Three workflows run. Release builds
 the Windows app and its installer and creates the GitHub release, reading
 the three keys above from the repository secrets. Android release builds the
 phone app and attaches `Tonearm-<version>.apk` to that release. It needs
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
 and `ANDROID_KEY_PASSWORD`, the release key's details. A manual run of
 Android release with publish off builds the APK as an artifact without
-touching a release. The landing page in `site/` deploys by itself when a
+touching a release. Mac build attaches a DMG and a ZIP; run by hand it is a
+quick check, or builds for the release it is given. The landing page in `site/` deploys by itself when a
 change to it reaches `main`.
 
 ## Layout
