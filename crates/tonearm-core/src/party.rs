@@ -511,6 +511,24 @@ pub fn move_places(args: &Value, index: usize, len: usize, is_at: impl Fn(usize,
     (to < len && from < len && is_at(from, id)).then_some((from, to))
 }
 
+/// A guest's `command` for the room. Next and a seek name the song they were
+/// pressed on, the one playing in the host's `state`.
+pub fn guest_command(command: &str, args: Value, state: &Value) -> Value {
+    let mut message = args;
+    message["type"] = json!(command);
+    let song = &state["song"]["video_id"];
+    if matches!(command, "next" | "seek") && song.is_string() {
+        message["video_id"] = song.clone();
+    }
+    message
+}
+
+/// Whether the song a guest's Next or seek was for is still `playing`, so that
+/// two pressing Next together skip one song. Older guests don't name theirs.
+pub fn still_on(args: &Value, playing: Option<&str>) -> bool {
+    args["video_id"].as_str().is_none_or(|id| playing == Some(id))
+}
+
 /// How often a host sends its state while nothing changes, so a guest who
 /// missed a message catches up.
 pub const STATE_EVERY: Duration = Duration::from_secs(15);
@@ -1057,6 +1075,22 @@ mod tests {
         assert_eq!(move_places(&drag(0, 3, "c"), 1, queue.len(), is_at), None);
         // Missing numbers.
         assert_eq!(move_places(&json!({ "video_id": "c" }), 1, queue.len(), is_at), None);
+    }
+
+    #[test]
+    fn two_guests_pressing_next_together_skip_one_song() {
+        let state = json!({ "song": { "video_id": "a" } });
+        let next = guest_command("next", json!({}), &state);
+        assert_eq!(next, json!({ "type": "next", "video_id": "a" }));
+        assert!(still_on(&next, Some("a")));
+        assert!(!still_on(&next, Some("b")));
+        assert!(!still_on(&next, None));
+        let seek = guest_command("seek", json!({ "ms": 5 }), &state);
+        assert_eq!(seek, json!({ "type": "seek", "ms": 5, "video_id": "a" }));
+        // Others keep their own `video_id`, and an older guest's Next counts.
+        assert_eq!(guest_command("move", json!({ "video_id": "c" }), &state)["video_id"], "c");
+        assert_eq!(guest_command("next", json!({}), &Value::Null), json!({ "type": "next" }));
+        assert!(still_on(&json!({}), Some("b")));
     }
 
     #[test]

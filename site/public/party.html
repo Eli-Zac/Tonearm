@@ -686,7 +686,7 @@
       if (pause && state.shared_pause === false) return toast("The host turned off pausing for everyone");
       send({ type: pause ? "pause" : "play" });
     });
-    $("c-next").addEventListener("click", () => send({ type: "next" }));
+    $("c-next").addEventListener("click", () => send({ type: "next", video_id: state?.song?.video_id }));
     $("c-prev").addEventListener("click", () => send({ type: "previous" }));
     $("leave").addEventListener("click", () => {
       send({ type: "leave" });

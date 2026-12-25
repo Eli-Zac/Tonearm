@@ -1722,6 +1722,7 @@ impl Tonearm {
             }
             // A guest in a browser searching for something to add.
             "search" => live.answer_search(&self.client, from, args),
+            "next" | "seek" if !party::still_on(args, self.current_song().as_ref().map(|s| s.video_id.as_str())) => {}
             // "Pause for everyone" off: a guest's pause is only their own.
             // A guest on an older version, or in a browser, still asks.
             "pause" if !PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause) => {}
@@ -1900,9 +1901,7 @@ impl Tonearm {
                 }
             }
         }
-        let mut message = args;
-        message["type"] = json!(command);
-        here.live.send(message);
+        here.live.send(party::guest_command(command, args, &here.state));
         true
     }
 

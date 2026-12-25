@@ -1935,9 +1935,7 @@ impl App {
                 }
             }
         }
-        let mut message = args;
-        message["type"] = json!(command);
-        here.live.send(message);
+        here.live.send(party::guest_command(command, args, &here.state));
         true
     }
 
@@ -2083,6 +2081,12 @@ impl App {
                     here.live.answer_search(&self.client, from, args);
                 }
             }
+            // With the next song opening to fade into, this one is over already.
+            "next" | "seek"
+                if !party::still_on(
+                    args,
+                    self.player.borrow().queue.current().and_then(|i| i.video_id.as_deref()).filter(|_| self.hand_fade.borrow().is_none()),
+                ) => {}
             // "Pause for everyone" off: a guest's pause is only their own.
             // A guest on an older version, or in a browser, still asks.
             "pause" if !self.party.borrow().as_ref().is_none_or(|h| h.shared_pause) => {}
