@@ -561,6 +561,7 @@ impl Tonearm {
             let was = here.local;
             here.local = on;
             here.muted = false;
+            party::set_listens_here(&here.ticket.code, on);
             was
         };
         if was && !on {
@@ -1376,6 +1377,7 @@ impl Tonearm {
     /// back, the Party's thread stopped. What it was, if there was one.
     fn party_leave_here(&self) -> Option<Here> {
         let here = PARTY.lock().unwrap().take()?;
+        party::set_listens_here(&here.ticket.code, false);
         if here.local {
             self.party_restore_own();
         }
@@ -1399,6 +1401,9 @@ impl Tonearm {
             // A preview's pair isn't the guest's own queue, which waits.
             self.put_held_back();
         }
+        // The app reopened during the Party: this phone still plays it, once
+        // play is pressed, as its own queue comes back paused.
+        let local = from_account && !ticket.host && party::listens_here(&ticket.code);
         let live = Arc::new(Live::connect(&ticket));
         let stop =Arc::new(AtomicBool::new(false));
         *STOP.lock().unwrap() = Some(stop.clone());
@@ -1419,8 +1424,8 @@ impl Tonearm {
             state: Value::Null,
             clock: None,
             songs: Vec::new(),
-            local: false,
-            muted: false,
+            local,
+            muted: local,
             came_in: None,
         });
         if ticket.host {

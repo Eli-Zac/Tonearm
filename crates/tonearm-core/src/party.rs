@@ -378,6 +378,23 @@ pub fn in_mix_window(plan: &crate::mix::Transition, since_start: Duration) -> bo
     since_start.as_secs_f64() < lanes_end + 2.0
 }
 
+/// The Party this device plays along with, by its code.
+const LISTENS_HERE: &str = "party-listens-here";
+
+/// Keeps whether a guest's own device plays the Party `code` too, for when
+/// the app reopens during it.
+pub fn set_listens_here(code: &str, on: bool) {
+    if on {
+        crate::store::save_soon(LISTENS_HERE, code);
+    } else if crate::store::load(LISTENS_HERE).is_some() {
+        crate::store::clear(LISTENS_HERE);
+    }
+}
+
+pub fn listens_here(code: &str) -> bool {
+    crate::store::load(LISTENS_HERE).as_deref() == Some(code)
+}
+
 /// The host's name, which their own songs go under.
 pub fn host_name(members: &[Member]) -> Option<&str> {
     members.iter().find(|m| m.host).map(|m| m.name.as_str())
@@ -957,6 +974,14 @@ fn party_event(incoming: Incoming) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_here_is_kept_for_that_party_alone() {
+        set_listens_here("K7Q-M4P", true);
+        assert!(listens_here("K7Q-M4P") && !listens_here("AAA-BBB"));
+        set_listens_here("K7Q-M4P", false);
+        assert!(!listens_here("K7Q-M4P"));
+    }
 
     #[test]
     fn a_cover_file_on_one_device_is_not_sent_as_a_cover() {
