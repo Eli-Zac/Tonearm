@@ -258,8 +258,13 @@ impl App {
     }
 
     pub(crate) fn party_join(self: &Rc<Self>, text: String) {
-        if self.party.borrow().is_some() {
-            return;
+        let here = self.party.borrow().as_ref().map(|h| (h.ticket.code.clone(), h.ticket.name.clone()));
+        if let Some((code, name)) = here {
+            return self.toast(if party::code_from(&text) == party::code_from(&code) {
+                format!("You're already in {name}")
+            } else {
+                "Leave the Party you're in first".to_string()
+            });
         }
         let Some(code) = party::code_from(&text) else {
             self.ui.set_party_note("That isn't a Party code or link".into());
