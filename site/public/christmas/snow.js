@@ -5,7 +5,7 @@
 // many, and they fall in a heap.
 
 import { BALL, LIGHT, ball as ballPaper, blanket, underside } from "./paper.js";
-import { dress } from "./snowman.js";
+import { dressBody, dressHead } from "./snowman.js";
 
 const COLUMN = 4; // px across, for each height kept of the settled snow
 const DEEPEST = 72;
@@ -27,7 +27,11 @@ const GATHERS = 7000; // px/s², how soon a held ball gets there
 const SKIMS = 600; // px/s, faster across a ball than anyone sets one down on it
 const CLINGS = 40; // px the hand goes in over the ledge before a ball beside it climbs
 
+const TOUCHED = 2.5; // seconds a snowman looks at where a finger was
+const BLINK = 0.24; // seconds
+
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
+const between = (low, high) => low + Math.random() * (high - low);
 const area = (r) => Math.PI * r * r;
 const radius = (a) => Math.sqrt(a / Math.PI);
 /** How much of the way to go in `dt`, for something nearing its goal at `rate` a second. */
@@ -53,7 +57,7 @@ export function snow(ledge) {
   let balls = [];
   let melting = []; // broken balls, sinking into the snow
   let spray = [];
-  const hand = { x: 0, y: 0, vx: 0, vy: 0, at: 0, reach: 0, over: null, holding: null, gripX: 0, gripY: 0, speed: 0, grabbed: false, scooped: 0 };
+  const hand = { x: 0, y: 0, vx: 0, vy: 0, at: 0, reach: 0, over: null, holding: null, gripX: 0, gripY: 0, speed: 0, grabbed: false, seenX: 0, seenY: 0, still: Infinity, touch: false, scooped: 0 };
 
   // ------------------------------------------------------------- the ledge
 
@@ -266,7 +270,7 @@ export function snow(ledge) {
       if (!lands) continue;
       Object.assign(ball, { on: other, lean: dx, lift: dy + seat(other, ball), vx: 0, vy: 0, loose: false });
       if (own.length + theirs.length === TALLEST) {
-        Object.assign(theirs[0], { way: Math.random() < 0.5 ? -1 : 1, pace: 0, rock: 0, step: 0, mood: -0.5, dressed: 0 });
+        Object.assign(theirs[0], someone());
         puff(ball.x, ball.y, 0, 8);
       }
       return;
@@ -288,20 +292,64 @@ export function snow(ledge) {
     }
   }
 
-  /** A snowman's stroll: some steps, a look out of the page, some more. */
+  /** A new snowman, with ways of his own so that no two move in step. */
+  const someone = () => ({
+    way: 1, pace: 0, rock: 0, step: 0, dressed: 0,
+    strolls: false, mood: between(1.5, 4), brisk: between(0.75, 1.2), // his wanders
+    breath: between(0, 6.28), breathes: between(1.2, 1.8), blink: between(1, 5),
+    lookX: 0, lookY: 0, aimX: 0, aimY: 0, turns: between(5, 8), // where he looks, and how soon
+    glanceX: 0, glanceY: 0, glance: 0, patience: between(3, 7),
+  });
+
+  /** A snowman's stroll: some steps, a rest, some more, often another way. */
   function walk(man, dt) {
     man.mood -= dt;
-    if (man.mood < -3) man.mood = 6 + Math.random() * 9;
+    if (man.mood < 0) {
+      man.strolls = !man.strolls;
+      man.mood = man.strolls ? between(3, 9) : between(2.5, 8);
+      if (man.strolls) man.way = Math.random() < (man.x - left) / (right - left) ? -1 : 1;
+    }
     const room = man.r + corner * 0.5;
     if (man.x < left + room) man.way = 1;
     if (man.x > right - room) man.way = -1;
     // He goes round the other way when the hand is close.
     if (Math.hypot(hand.x - man.x, hand.y - man.y) < man.r + HAND) man.way = Math.sign(man.x - hand.x) || 1;
-    const strolls = man.mood > 0;
-    man.pace += ((strolls ? man.way : 0) - man.pace) * ease(1.8, dt);
-    man.rock += ((strolls ? 1 : 0) - man.rock) * ease(1.8, dt);
-    man.x += man.pace * (8 + man.r * 0.35) * dt;
-    man.step += man.rock * 3.4 * dt;
+    man.pace += ((man.strolls ? man.way : 0) - man.pace) * ease(1.8, dt);
+    man.rock += ((man.strolls ? 1 : 0) - man.rock) * ease(1.8, dt);
+    man.x += man.pace * man.brisk * (8 + man.r * 0.35) * dt;
+    man.step += man.rock * man.brisk * 3.4 * dt;
+  }
+
+  /** What a snowman does wherever he is: breathe, blink, and look at the hand,
+   *  or about him once it has been still for a while. */
+  function live([man, , head], dt) {
+    man.breath += man.breathes * dt;
+    man.blink -= dt;
+    if (man.blink < -BLINK) man.blink = Math.random() < 0.2 ? 0.15 : between(2, 6.5);
+
+    let x, y;
+    if (hand.still < (hand.touch ? TOUCHED : man.patience)) {
+      const dx = hand.seenX + scrollX - head.x, dy = hand.seenY + scrollY - head.y;
+      const far = Math.hypot(dx, dy) + head.r * 2;
+      x = dx / far;
+      y = dy / far;
+      man.glance = 0;
+    } else {
+      man.glance -= dt;
+      if (man.glance < 0) {
+        man.glance = between(1.5, 5);
+        man.glanceX = between(-0.8, 0.8);
+        man.glanceY = between(-0.4, 0.3);
+      }
+      x = clamp(man.glanceX * (1 - Math.abs(man.pace) * 0.7) + man.pace * 0.7, -1, 1);
+      y = man.glanceY;
+    }
+    // Eased twice over, so that a turn starts as softly as it ends.
+    const nearer = ease(man.turns, dt);
+    man.aimX += (x - man.aimX) * nearer;
+    man.aimY += (y - man.aimY) * nearer;
+    man.lookX += (man.aimX - man.lookX) * nearer;
+    man.lookY += (man.aimY - man.lookY) * nearer;
   }
 
   // -------------------------------------------------------------- the balls
@@ -540,7 +588,13 @@ export function snow(ledge) {
     if (Math.hypot(ball.x - hand.x, ball.y - hand.y) < ball.r + HAND) ball.push = clamp(hand.vx, -450, 450);
   }
 
+  /** Notes where on the screen the hand was last seen. */
+  function seen(e) {
+    Object.assign(hand, { seenX: e.clientX, seenY: e.clientY, still: 0, touch: e.pointerType === "touch" });
+  }
+
   function moved(e) {
+    seen(e);
     const seconds = Math.max(0.004, (e.timeStamp - hand.at) / 1000);
     const from = { x: hand.x, y: hand.y };
     hand.x = e.pageX;
@@ -563,6 +617,7 @@ export function snow(ledge) {
 
   /** Takes hold of a ball, with those standing on it. */
   function pressed(e) {
+    seen(e);
     Object.assign(hand, { x: e.pageX, y: e.pageY, vx: 0, vy: 0, at: e.timeStamp, reach: e.pointerType === "touch" ? 20 : 10 });
     const ball = touched();
     hand.holding = ball;
@@ -591,6 +646,7 @@ export function snow(ledge) {
 
   /** The hand between its moves: it slows, and balls come and go under it. */
   function rest(dt) {
+    hand.still += dt;
     hand.vx *= Math.exp(-6 * dt);
     hand.vy *= Math.exp(-6 * dt);
     hand.over = hand.holding ?? touched();
@@ -633,7 +689,8 @@ export function snow(ledge) {
     g.restore();
   }
 
-  /** A snowman rocks from side to side about his foot, lifting a little with each step. */
+  /** A snowman rocks from side to side about his foot, lifting a little with
+   *  each step, and swells and sways a little as he breathes. */
   function drawMan(all, dt) {
     const [foot, body, head] = all;
     const swing = Math.sin(foot.step) * foot.rock;
@@ -641,11 +698,19 @@ export function snow(ledge) {
     foot.dressed += (1 - foot.dressed) * ease(3, dt);
     g.save();
     g.translate(foot.x, ground - swing * swing * foot.r * 0.1);
-    g.rotate(swing * 0.05);
+    const breath = Math.sin(foot.breath), { lookX, lookY } = foot;
+    g.rotate(swing * 0.05 + Math.sin(foot.breath * 0.43) * 0.014);
+    g.scale(1 - breath * 0.007, 1 + breath * 0.014);
     g.translate(-foot.x, -ground);
-    all.forEach(drawBall);
+    drawBall(foot);
+    drawBall(body);
     g.globalAlpha = foot.dressed;
-    dress(g, body, head, foot.pace, swing * 0.2, accent);
+    dressBody(g, body, foot.pace * 0.8 + lookX * 0.2, swing * 0.2 + breath * 0.04);
+    g.globalAlpha = 1;
+    g.translate(lookX * head.r * 0.08, lookY * head.r * 0.05);
+    drawBall(head);
+    g.globalAlpha = foot.dressed;
+    dressHead(g, head, lookX, lookY, foot.blink > 0 ? 1 : Math.abs(1 + (2 * foot.blink) / BLINK), accent);
     g.restore();
   }
 
@@ -710,7 +775,12 @@ export function snow(ledge) {
     for (const ball of balls) move(ball, dt);
     for (let i = 0; i < balls.length; i++) for (let j = 0; j < i; j++) part(balls[j], balls[i], dt);
     balls = balls.filter((b) => !b.gone);
-    for (const ball of balls) if (!ball.on) carry(stack(ball), dt);
+    for (const ball of balls) {
+      if (ball.on) continue;
+      const all = stack(ball);
+      carry(all, dt);
+      if (all.length === TALLEST) live(all, dt);
+    }
     for (const ball of melting) melt(ball, dt);
     melting = melting.filter((b) => b.r > 0.5);
     for (const s of spray) drift(s, dt);
@@ -731,6 +801,9 @@ export function snow(ledge) {
   addEventListener("pointerdown", pressed);
   addEventListener("pointerup", released);
   addEventListener("pointercancel", released);
+  document.documentElement.addEventListener("pointerleave", (e) => {
+    if (e.pointerType === "mouse") hand.still = Infinity;
+  });
   for (const type of ["mousedown", "touchstart", "click"]) addEventListener(type, ours, { capture: true, passive: false });
   // Falls only while the start of the page is on screen.
   new IntersectionObserver(([entry]) => {
