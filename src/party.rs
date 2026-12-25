@@ -1306,6 +1306,14 @@ impl App {
         self.ui.set_party_locked(locked);
     }
 
+    /// While another of the host's devices shows here: how many of its songs
+    /// are queued, which only the Party's state says.
+    pub(crate) fn party_count_queued(&self) {
+        if let Some(here) = self.party.borrow().as_ref().filter(|h| h.ticket.host) {
+            self.player.borrow_mut().queue.count_queued(party::queued(&here.state));
+        }
+    }
+
     /// A guest's view of the host's state: the line under the Party's name,
     /// and the host's songs in the player and queue in place of their own.
     fn party_show_state(self: &Rc<Self>, state: Value, stored: bool) {
@@ -1338,6 +1346,9 @@ impl App {
                 if let Some(here) = self.party.borrow_mut().as_mut() {
                     here.adders.extend(adders);
                     here.state = state;
+                }
+                if self.connect_showing() {
+                    self.party_count_queued();
                 }
                 self.sync_up_next();
             }

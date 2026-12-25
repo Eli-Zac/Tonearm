@@ -538,6 +538,7 @@ impl App {
             player.queue.replace(items, 0);
             player.resume_at = None;
         }
+        self.party_count_queued();
         self.rebuild_queue_model();
         self.show_now();
         if !same_song && !self.player.borrow().queue.items().is_empty() {

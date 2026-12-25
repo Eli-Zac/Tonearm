@@ -413,9 +413,11 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     here.state = state;
 }
 
-/// The guest's songs and adders in one line, to tell when they changed.
+/// The guest's songs and adders in one line, and how many are queued, to tell
+/// when they changed.
 fn songs_key(here: &Here) -> String {
-    here.songs.iter().map(|(s, by)| format!("{}/{}", s.video_id, by.as_ref().map_or("", |a| a.name.as_str()))).collect::<Vec<_>>().join(",")
+    let songs: Vec<String> = here.songs.iter().map(|(s, by)| format!("{}/{}", s.video_id, by.as_ref().map_or("", |a| a.name.as_str()))).collect();
+    format!("{} {}", party::queued(&here.state), songs.join(","))
 }
 
 #[uniffi::export]
@@ -510,20 +512,17 @@ impl Tonearm {
     /// Who in a Party added each queued song, by its video id. The radio's
     /// and autoplay's have nobody.
     pub fn party_adders(&self) -> HashMap<String, String> {
+        // Another of the account's devices may play the Party, and says.
+        let holds = crate::connect::holds_party();
         match PARTY.lock().unwrap().as_ref() {
             None => return HashMap::new(),
             // A guest knows them from the host's state.
-            Some(here) if !here.ticket.host => {
+            Some(here) if !here.ticket.host || !holds => {
                 // The list behind the queued songs is nobody's.
                 let queued = here.songs.iter().take(1 + party::queued(&here.state));
                 return queued.filter_map(|(s, by)| Some((s.video_id.clone(), by.as_ref()?.name.clone()))).collect();
             }
             Some(_) => {}
-        }
-        // Another of the account's devices plays the Party, and says.
-        if !crate::connect::holds_party() {
-            let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
-            return adders.into_iter().map(|(id, by)| (id, by.name)).collect();
         }
         let shown = shown_adders();
         let queue = self.queue.lock().unwrap();
