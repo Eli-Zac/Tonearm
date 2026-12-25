@@ -42,8 +42,8 @@ commit messages. It is separate from joining a Spotify Jam
   drag can't jump the turns. The host's Play next, drag and tap on a queued
   song can, and a mix's own play button and Tonearm DJ start at once.
   *Voting* plays the song with the most votes next (see "Voting"). It
-  travels in the host's `state` as `mode` (missing or unknown = normal), so
-  the room needs no change, and the browser page says it over Up next. The host's settings changed on
+  travels in the host's `state` as `mode` (unknown = normal, missing = as it
+  was, which is normal to begin with), so the room needs no change, and the browser page says it over Up next. The host's settings changed on
   another of the account's devices go to the one playing the Party
   (`PartySetting`).
 - **Karaoke** (a Party mode, core `party_karaoke.rs`): *Take turns*, where
