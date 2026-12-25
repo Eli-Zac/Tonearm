@@ -24216,7 +24216,7 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         title: root.party-host ? "End the Party?" : "Leave the Party?";
-        about: root.party-host ? "Everyone in it stops listening along, and the invite link stops working." : "You stop listening along. You can join again with the code or link.";
+        about: root.party-host ? "Everyone in it stops listening along, and the invite link stops working." : "You can join again with the code or link.";
         closed => { root.party-end-open = false; }
         HorizontalLayout {
             alignment: end;

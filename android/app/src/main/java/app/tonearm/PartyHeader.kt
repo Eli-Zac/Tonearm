@@ -277,7 +277,7 @@ fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
         ConfirmDialog(
             title = if (p.host) "End the Party?" else "Leave the Party?",
             text = if (p.host) "Everyone in it stops listening along, and the invite link stops working."
-            else "You stop listening along. You can join again with the code or link.",
+            else "You can join again with the code or link.",
             confirm = if (p.host) "End" else "Leave",
             danger = true,
             onDismiss = { ending = false },
