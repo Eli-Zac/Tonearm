@@ -8205,6 +8205,9 @@ impl App {
                 _ => {}
             }
             if playing {
+                // Before the check for a mix, which would start one the
+                // preview began past.
+                self.preview_realign(self.seek_hold.heading(status.position_ms.load(Ordering::SeqCst)) as f32 / 1000.0, duration);
                 // A song chosen by hand is opened first and mixed into when
                 // ready; the end of the song can't also pick the next one.
                 let moved = if self.hand_fade.borrow().is_some() {
@@ -8239,7 +8242,6 @@ impl App {
             time = time.saturating_sub(status.lag_ms.load(Ordering::SeqCst));
             let seconds = time as f32 / 1000.0;
             self.show_playhead(seconds);
-            self.preview_realign(seconds, duration);
             self.cast_now_playing(seconds, duration, playing);
             // Marks where the next song will start to mix in.
             // Mixes and Automix crossfades: a Basic crossfade leaves it alone.

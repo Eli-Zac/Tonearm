@@ -733,10 +733,11 @@ impl App {
     }
 
     /// Where the preview of `from` into `to` starts, in seconds of `from`,
-    /// while one is on.
+    /// while one is on. In its lead-in `to` may be another version of the
+    /// song: a music video is swapped for its song as it comes up.
     pub(crate) fn preview_start(&self, from: &str, to: &str) -> Option<f32> {
         let track = self.preview_track.borrow();
-        let track = track.as_ref().filter(|t| t.from == from && t.to == to)?;
+        let track = track.as_ref().filter(|t| t.from == from && (t.to == to || t.began.elapsed() < REALIGN_FOR))?;
         Some((track.out_start - PREVIEW_LEAD).max(0.0) as f32)
     }
 

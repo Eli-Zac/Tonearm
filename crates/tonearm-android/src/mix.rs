@@ -785,6 +785,11 @@ impl Tonearm {
         rest: Vec<pages::Item>,
     ) -> Result<(), TonearmError> {
         let current = Settings::try_from(&settings)?;
+        // A music video that wouldn't show plays as its song, so that is what
+        // the preview is planned from.
+        let [from, to] = [from, to].map(|item| {
+            tonearm_core::song_version::instead_of(&self.client, &pages::core_item(&item)).map_or(item, |song| pages::item(&song))
+        });
         let (Some(from_id), Some(to_id)) = (from.video_id.clone(), to.video_id.clone()) else {
             return Err("Both songs need a video id".to_string().into());
         };
