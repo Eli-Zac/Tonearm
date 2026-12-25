@@ -1059,8 +1059,11 @@ impl Tonearm {
         if let Some(told) = self.party_guest_add(&song, false).or_else(|| self.connect_add(&song, false)) {
             return Ok(told);
         }
-        let title = song.title.clone();
+        let (id, title) = (song.video_id.clone(), song.title.clone());
         let added = self.queue_by_hand(song, None, false);
+        if added == Added::AlreadyQueued && self.party_vote_again(&id, None) {
+            return Ok(tonearm_core::party_list::voted_for(&title));
+        }
         self.after_adding(added, format!("Added {title} to the queue"), String::new())
     }
 

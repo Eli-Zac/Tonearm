@@ -1,6 +1,8 @@
 //! A whole list a Party's guest presses Play on: what they are asked, and
 //! what goes to the host for each answer.
 
+use crate::party_mode::Mode;
+use crate::queue::Queue;
 use serde_json::{json, Value};
 
 /// The most songs of one list a guest adds.
@@ -159,9 +161,40 @@ pub fn waiting_already(place: Option<usize>, queued: usize) -> Option<String> {
     }
 }
 
+/// What somebody is told who adds a song waiting already in a Party that
+/// votes: wanting it too is a vote for it.
+pub fn voted_for(title: &str) -> String {
+    format!("{title} is in the queue already, so you voted for it")
+}
+
+/// A guest's Play next (`next`) of a song queued already: it moves up, still
+/// whoever's it was. Whether it moved; where votes order the queue, never.
+pub fn ask_again<T>(queue: &mut Queue<T>, mode: Mode, next: bool, is: impl Fn(&T) -> bool) -> bool {
+    let waiting = queue.find_queued(is).filter(|_| next && !mode.by_votes());
+    waiting.is_some_and(|at| queue.bring(at) != at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_next_moves_up_a_song_queued_already() {
+        let mut queue: Queue<u32> = Queue::default();
+        queue.set(vec![1, 2], 0);
+        for song in [7, 8, 9] {
+            queue.add(song, |s| *s == song);
+        }
+        assert!(!ask_again(&mut queue, Mode::Normal, false, |s| *s == 9));
+        assert!(!ask_again(&mut queue, Mode::Voting, true, |s| *s == 9));
+        assert_eq!(queue.items(), [1, 7, 8, 9, 2]);
+        assert!(ask_again(&mut queue, Mode::Normal, true, |s| *s == 9));
+        assert_eq!((queue.items(), queue.queued()), (&[1, 9, 7, 8, 2][..], 3));
+        // Next already, playing, or only in the list.
+        for song in [9, 1, 2] {
+            assert!(!ask_again(&mut queue, Mode::Normal, true, |s| *s == song));
+        }
+    }
 
     fn list(n: usize) -> Vec<Value> {
         (0..n).map(|i| json!({ "video_id": format!("v{i}"), "title": "x".repeat(400) })).collect()

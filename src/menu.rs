@@ -967,7 +967,7 @@ impl App {
 
     /// As `add_to_queue`, giving what to say about it (see `put_next`).
     pub(crate) fn put_in_queue(self: &Rc<Self>, item: Item) -> Option<(Option<crate::ToastIcon>, String)> {
-        item.video_id.as_ref()?;
+        let id = item.video_id.clone()?;
         if self.party_guest_add(&item, false) || self.connect_add(&item, false) {
             return None;
         }
@@ -978,6 +978,9 @@ impl App {
         let title = item.title.clone();
         let refused = self.queue_by_hand(item, None, false).err();
         if let Some(told) = refused {
+            if self.party_vote_again(&id, None) {
+                return Some((None, tonearm_core::party_list::voted_for(&title)));
+            }
             return Some((None, told.to_string()));
         }
         self.rebuild_queue_model();

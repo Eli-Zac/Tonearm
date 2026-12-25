@@ -463,7 +463,12 @@ impl Tonearm {
             }
             added
         } else {
-            self.queue_by_hand(song, None, false)
+            let id = song.video_id.clone();
+            let added = self.queue_by_hand(song, None, false);
+            if added == Added::AlreadyQueued {
+                self.party_vote_again(&id, None);
+            }
+            added
         };
         let _ = self.after_adding(added, String::new(), String::new());
     }

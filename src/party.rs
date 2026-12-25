@@ -665,6 +665,27 @@ impl App {
         self.party_count_votes();
     }
 
+    /// As the device playing the Party: someone (a guest's member id, or None
+    /// for the host) adds a song waiting already, which is their vote for it
+    /// in Voting. Whether it counted.
+    pub(crate) fn party_vote_again(self: &Rc<Self>, video_id: &str, from: Option<&str>) -> bool {
+        if !self.party_by_votes() {
+            return false;
+        }
+        // A song only just added has its adder's own vote first.
+        self.party_count_votes();
+        let counted = self.party.borrow_mut().as_mut().is_some_and(|here| {
+            let who = party_votes::voter(from.unwrap_or(&here.ticket.member_id));
+            here.votes.again(&who, video_id)
+        });
+        if counted {
+            self.party_count_votes();
+            self.party_show_votes();
+            self.sync_up_next();
+        }
+        counted
+    }
+
     /// As the device playing the Party: the queue in the order of the votes,
     /// and the song skipped once enough want it.
     fn party_count_votes(self: &Rc<Self>) {
@@ -863,7 +884,7 @@ impl App {
             // Wanting it too is a vote for it.
             Some(_) if voting && !voted => {
                 self.party_vote(item.video_id.clone().unwrap_or_default(), false);
-                self.toast(format!("{} is in the queue already, so you voted for it", item.title));
+                self.toast(party_list::voted_for(&item.title));
             }
             Some(told) => self.toast(told),
             None => self.toast_icon(crate::ToastIcon::Queue, format!("Added {} to {name}", item.title)),
@@ -2146,8 +2167,8 @@ impl App {
     }
 
     /// Adds a guest's songs, as host, with their avatar on the rows: next, or
-    /// among the songs queued by hand, before the rest of the list, as
-    /// Spotify's Jam does it. A song already queued stays where it is.
+    /// among the songs queued by hand, before the rest of the list.
+    /// A song already queued stays where it is, or moves up for Play next.
     fn party_add(self: &Rc<Self>, who: &Adder, args: &Value, next: bool) {
         // Repeating one song would keep theirs from ever playing.
         if self.player.borrow().queue.repeat == Repeat::One {
@@ -2160,11 +2181,15 @@ impl App {
             }
         });
         let batch = party_list::is_batch(args);
-        let (mut first, mut count) = (String::new(), 0);
+        let mode = self.party.borrow().as_ref().map_or(Mode::Normal, |h| h.mode);
+        let (mut first, mut count, mut moved) = (String::new(), 0, false);
         for item in party_list::added(args) {
             let Some(id) = item.video_id.clone() else { continue };
             let title = item.title.clone();
             if self.party_waiting(&id) {
+                self.party_vote_again(&id, Some(&who.id));
+                let ask = |queue: &mut Queue<Item>| party_list::ask_again(queue, mode, next, |i| crate::same_song(i, &id));
+                moved |= self.change_held(ask).unwrap_or_else(|| ask(&mut self.player.borrow_mut().queue));
                 continue;
             }
             if self.player.borrow().queue.items().is_empty() {
@@ -2183,11 +2208,14 @@ impl App {
             }
             count += 1;
         }
-        if count == 0 {
+        if count == 0 && !moved {
             return;
         }
         self.rebuild_queue_model();
         self.prefetch_next();
+        if count == 0 {
+            return;
+        }
         if let Some(here) = self.party.borrow().as_ref() {
             here.live.send(party::added(&who.id, count));
         }

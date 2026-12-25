@@ -139,6 +139,16 @@ impl Votes {
         }
     }
 
+    /// `who` adds a song waiting already: a vote for it. False when they had
+    /// one, or it is playing.
+    pub fn again(&mut self, who: &str, video_id: &str) -> bool {
+        let counts = video_id != self.playing && !self.voted(video_id, who);
+        if counts {
+            self.take(who, &Vote { video_id: video_id.to_string(), skip: false, on: true });
+        }
+        counts
+    }
+
     /// The Party's people changed. Whoever left loses their votes. Skipping
     /// takes more than half of those here now, and someone who is away
     /// counts on neither side of it.
@@ -328,6 +338,16 @@ mod tests {
         cast(&mut votes, &mut queue, "sam", vote("sam1", false));
         cast(&mut votes, &mut queue, "ana", vote("sam1", false));
         assert_eq!(votes.count("sam1"), 0);
+    }
+
+    #[test]
+    fn adding_a_song_waiting_already_is_a_vote_for_it() {
+        let (mut votes, _) = party(&["list"], &["sam1"]);
+        assert!(votes.again("ana", "sam1"));
+        // Not taken back by adding it once more, nor the adder's by theirs.
+        assert!(!votes.again("ana", "sam1") && !votes.again("sam", "sam1"));
+        assert!(!votes.again("ana", "list"));
+        assert_eq!((votes.count("sam1"), votes.count("list")), (2, 0));
     }
 
     #[test]

@@ -921,6 +921,26 @@ impl Tonearm {
         self.party_count_votes();
     }
 
+    /// As the phone playing the Party: someone (a guest's member id, or None
+    /// for the host) adds a song waiting already, which is their vote for it
+    /// in Voting. Whether it counted.
+    pub(crate) fn party_vote_again(&self, video_id: &str, from: Option<&str>) -> bool {
+        if !by_votes() {
+            return false;
+        }
+        // A song only just added has its adder's own vote first.
+        self.party_count_votes();
+        let counted = PARTY.lock().unwrap().as_mut().is_some_and(|here| {
+            let who = party_votes::voter(from.unwrap_or(&here.ticket.member_id));
+            here.votes.again(&who, video_id)
+        });
+        if counted {
+            self.party_count_votes();
+            bump();
+        }
+        counted
+    }
+
     /// As the phone playing the Party: the queue in the order of the votes, and
     /// the song skipped once enough want it.
     fn party_count_votes(&self) {
@@ -1762,8 +1782,8 @@ impl Tonearm {
     }
 
     /// Adds a guest's songs, as host, with their avatar on the rows: next, or
-    /// among the songs queued by hand, before the rest of the list, as
-    /// Spotify's Jam does it. A song already queued stays where it is.
+    /// among the songs queued by hand, before the rest of the list.
+    /// A song already queued stays where it is, or moves up for Play next.
     fn party_add(&self, live: &Live, from: &str, from_name: &str, args: &Value, next: bool) {
         let songs: Vec<Song> = party_list::added(args).iter().filter_map(song).collect();
         let Some(who) = adder_of(from, from_name) else { return };
@@ -1774,10 +1794,13 @@ impl Tonearm {
             }
         });
         let batch = party_list::is_batch(args);
-        let (mut first, mut count, mut starts) = (String::new(), 0, false);
+        let mode = host_mode();
+        let (mut first, mut count, mut starts, mut moved) = (String::new(), 0, false, false);
         for song in songs {
             let (id, title) = (song.video_id.clone(), song.title.clone());
             if self.party_waiting(&id) {
+                self.party_vote_again(&id, Some(from));
+                moved |= self.with_own_queue(|queue| party_list::ask_again(queue, mode, next, |s| s.video_id == id));
                 continue;
             }
             let added = if next {
@@ -1796,6 +1819,9 @@ impl Tonearm {
             count += 1;
         }
         if count == 0 {
+            if moved {
+                self.changed();
+            }
             return;
         }
         live.send(party::added(from, count));
@@ -1828,7 +1854,7 @@ impl Tonearm {
         drop(party);
         // Wanting it too is a vote for it.
         self.party_vote(song.video_id.clone(), false);
-        Some(format!("{} is in the queue already, so you voted for it", song.title))
+        Some(party_list::voted_for(&song.title))
     }
 
     /// A guest's view of the host's song, place and queue. None for the
@@ -1985,6 +2011,7 @@ impl Tonearm {
             self.end_mix_preview();
         }
         let added = self.queue_by_hand(song.clone(), None, false);
+        let voted = added == Added::AlreadyQueued && self.party_vote_again(&song.video_id, None);
         // A Spotify playlist's other songs may still be on their way.
         let more = songs.len() > 1 || playlist_id.as_deref().is_some_and(|id| self.spotify_left(id) > 0);
         let fills = more && !self.queue.lock().unwrap().dj();
@@ -2000,7 +2027,7 @@ impl Tonearm {
         }
         let done = if fills { party_list::fills_in(&song.title) } else { format!("Added {} to the queue", song.title) };
         if let Ok(told) = self.after_adding(added, done, String::new()) {
-            note(told);
+            note(if voted { party_list::voted_for(&song.title) } else { told });
         }
         true
     }
