@@ -582,7 +582,18 @@
         li.textContent = "Nothing queued. Search above to add a song.";
         list.append(li);
       }
-      for (const item of next) list.append(row(item, false));
+      // An older host doesn't say how many of them somebody queued.
+      const queued = state && Number.isInteger(state.queued) ? state.queued : next.length;
+      next.forEach((item, i) => {
+        if (i > 0 && i === queued) {
+          const li = document.createElement("li");
+          const heading = document.createElement("h2");
+          heading.textContent = "After the queue";
+          li.append(heading);
+          list.append(li);
+        }
+        list.append(row(item, false, i < queued));
+      });
       tick();
     }
 
@@ -600,7 +611,8 @@
     }
     setInterval(tick, 500);
 
-    function row(item, addable) {
+    // `queued`: somebody queued it, so it shows who. The list behind is nobody's.
+    function row(item, addable, queued) {
       const li = document.createElement("li");
       li.className = "song";
       const art = document.createElement(item.art ? "img" : "div");
@@ -618,7 +630,7 @@
       const line = document.createElement("div");
       line.className = "by ellipsis";
       line.textContent = by(item);
-      if (item.added_by) {
+      if (queued && item.added_by) {
         const adder = document.createElement("span");
         adder.className = "adder";
         adder.textContent = ` · ${item.added_by}`;
