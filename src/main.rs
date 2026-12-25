@@ -5117,6 +5117,7 @@ impl App {
             }
         }
         self.ui.set_dj_playing(player.queue.dj());
+        self.ui.set_party_clears(self.party_hosts_here());
         // A remote's Next is the other device's.
         self.ui.set_dj_picking(player.queue.picking() && !self.party_showing() && !self.connect_showing());
         // Nothing after this song yet, but a radio is on its way for it.

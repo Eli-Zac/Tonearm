@@ -503,6 +503,7 @@ impl Tonearm {
         items: Vec<pages::Item>,
         index: u32,
         playlist_id: String,
+        all: bool,
     ) -> Result<(), TonearmError> {
         let start = items.iter().take(index as usize).filter(|item| item.video_id.is_some()).count();
         let songs: Vec<Song> = items
@@ -510,6 +511,9 @@ impl Tonearm {
             .map(pages::core_item)
             .filter_map(|item| song(&item))
             .collect();
+        if !all && self.party_guest_tap(&songs, start) {
+            return Ok(());
+        }
         self.set_queue_from_playlist(songs, start as u32, Some(playlist_id))
     }
 

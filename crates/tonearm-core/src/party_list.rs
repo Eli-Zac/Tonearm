@@ -60,11 +60,28 @@ impl Pick {
     }
 }
 
-/// What a host clearing the queue may do about the songs others queued, the
-/// first keeping them.
+/// What an app has asked its user, until they answer.
+pub enum Asked<S> {
+    /// A guest, how much to add of a list, the song picked first.
+    List(Vec<S>),
+    /// A host clearing the queue, about the songs others queued.
+    Clear,
+    /// A host who removed this person, about the songs they queued.
+    Songs(String),
+}
+
+fn songs(count: usize) -> String {
+    if count == 1 { "1 song".into() } else { format!("{count} songs") }
+}
+
+/// The answers to `Asked::Clear`, the first keeping the songs others queued.
 pub fn clear_choices(others: usize) -> [String; 2] {
-    let songs = if others == 1 { "1 song".into() } else { format!("{others} songs") };
-    ["Clear only my songs".into(), format!("Clear everything, with {songs} others added")]
+    ["Clear only my songs".into(), format!("Clear everything, with {} others added", songs(others))]
+}
+
+/// The question of `Asked::Songs` and its answers, the first keeping them.
+pub fn songs_choices(name: &str, count: usize) -> (String, [String; 2]) {
+    (format!("Keep the songs {name} added?"), ["Keep them".into(), format!("Take out {}", songs(count))])
 }
 
 /// What a host is told of a list picked while the Party's mode has them wait.
@@ -99,13 +116,13 @@ pub fn waiting_already(place: Option<usize>, queued: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn songs(n: usize) -> Vec<Value> {
+    fn list(n: usize) -> Vec<Value> {
         (0..n).map(|i| json!({ "video_id": format!("v{i}"), "title": "x".repeat(400) })).collect()
     }
 
     #[test]
     fn a_whole_list_arrives_in_order_in_messages_the_room_takes() {
-        let messages = Pick::All.messages(songs(250));
+        let messages = Pick::All.messages(list(250));
         assert!(messages.iter().all(|m| m.to_string().len() < 60_000 && m["type"] == "add"));
         let ids: Vec<_> = messages.iter().flat_map(added).filter_map(|i| i.video_id).collect();
         assert_eq!(ids, (0..MOST).map(|i| format!("v{i}")).collect::<Vec<_>>());
@@ -113,8 +130,8 @@ mod tests {
 
     #[test]
     fn the_first_alone_and_playing_now() {
-        assert_eq!(Pick::First.messages(songs(5)).len(), 1);
-        let now = Pick::Now.messages(songs(3));
+        assert_eq!(Pick::First.messages(list(5)).len(), 1);
+        let now = Pick::Now.messages(list(3));
         assert_eq!((now[0]["type"].as_str(), now[0]["item"]["video_id"].as_str()), (Some("play_item"), Some("v0")));
         assert_eq!(added(&now[1]).len(), 2);
         assert!(Pick::Now.messages(Vec::new()).is_empty());

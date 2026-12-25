@@ -199,9 +199,9 @@ fun DownloadsScreen(core: Core, actions: Actions, onBack: () -> Unit) {
                     ) {
                         Spacer(Modifier.weight(1f))
                         if (!list.isNullOrEmpty()) {
-                            if (list.size > 1) HeroIcon(Icons.shuffle) { actions.playList(list.shuffled(), 0) }
+                            if (list.size > 1) HeroIcon(Icons.shuffle) { actions.playList(list.shuffled(), 0, all = true) }
                             Spacer(Modifier.width(8.dp))
-                            RoundButton(Icons.play, accent = true, size = 56.dp) { actions.playList(list, 0) }
+                            RoundButton(Icons.play, accent = true, size = 56.dp) { actions.playList(list, 0, all = true) }
                         }
                     }
                 }

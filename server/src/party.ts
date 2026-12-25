@@ -12,7 +12,7 @@ const PARTY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_MEMBERS = 50;
 const MAX_MESSAGE = 64 * 1024;
 const MESSAGES_PER_10S = 50;
-const HOST_GONE_MS = 10 * 60_000; // the Party ends when the host is away this long
+const HOST_GONE_MS = 30 * 60_000; // the Party ends when the host is away this long
 const LIFETIME_MS = 12 * 3_600_000; // and after this, whatever happens
 const JOINS_PER_MINUTE = 20;
 
@@ -78,9 +78,10 @@ const reply = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 
-/** What a guest may always ask of the host: a song, a search for one, and a
- *  vote, which the host counts while the Party's mode is Voting. */
-const GUEST_ALWAYS = new Set(["add", "search", "vote"]);
+/** What a guest may always ask of the host: a song, a search for one, to take
+ *  out one of their own, and a vote, which the host counts while the Party's
+ *  mode is Voting. */
+const GUEST_ALWAYS = new Set(["add", "search", "take_out", "vote"]);
 /** Commands a guest may send only while the host lets them. */
 const GUEST_COMMANDS = new Set(["play", "pause", "next", "previous", "seek", "move", "play_item"]);
 

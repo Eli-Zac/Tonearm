@@ -452,9 +452,13 @@ impl Tonearm {
         let Some(song) = song(&item) else { return };
         let added = if next && !crate::party::by_votes() {
             let id = song.video_id.clone();
-            self.queue.lock().unwrap().play_next(song, |s| s.video_id == id)
+            let added = self.queue.lock().unwrap().play_next(song, |s| s.video_id == id);
+            if matches!(added, Added::Started | Added::Added) {
+                self.party_host_added(&id);
+            }
+            added
         } else {
-            self.queue_by_hand(song, None)
+            self.queue_by_hand(song, None, false)
         };
         let _ = self.after_adding(added, String::new(), String::new());
     }
@@ -581,7 +585,10 @@ impl Tonearm {
                     }
                     None => {
                         let id = song.video_id.clone();
-                        match self.queue.lock().unwrap().play_next(song, |s| s.video_id == id) {
+                        // Not in the match, which would hold the queue as
+                        // the song starts.
+                        let added = self.queue.lock().unwrap().play_next(song, |s| s.video_id == id);
+                        match added {
                             // It is playing already.
                             Added::Playing => return,
                             // The queue was empty: it starts by being added.

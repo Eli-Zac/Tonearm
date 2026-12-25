@@ -195,7 +195,6 @@ impl<T: Clone> Queue<T> {
     /// shuffle's, as it ends. Songs played already stay. Whether any went.
     pub fn take_out(&mut self, suggested: impl Fn(&T) -> bool) -> bool {
         let before = self.items.len();
-        let index = self.index;
         let end = self.queued_end();
         let autoplay = self.autoplay;
         let mut gone_before_autoplay = 0;
@@ -630,6 +629,11 @@ impl<T> Queue<T> {
             aside.autoplay = None;
             aside.unshuffled = None;
         }
+    }
+
+    /// Where the queued song still to come that `is` picks sits.
+    pub fn find_queued(&self, is: impl Fn(&T) -> bool) -> Option<usize> {
+        (self.index + 1..self.queued_end()).find(|&at| is(&self.items[at]))
     }
 
     /// Counts the `count` songs next as queued, as a session kept them.

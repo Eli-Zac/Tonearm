@@ -708,7 +708,8 @@ impl Tonearm {
 
     /// A song tapped in a list (an album's tracks, a playlist, search's
     /// songs): plays the list's songs, from that one.
-    pub fn play_list(&self, items: Vec<Item>, index: u32) -> Result<(), TonearmError> {
+    /// With `all` it is the list's own Play button, not one song tapped.
+    pub fn play_list(&self, items: Vec<Item>, index: u32, all: bool) -> Result<(), TonearmError> {
         let index = index as usize;
         let start = items.iter().take(index).filter(|i| i.video_id.is_some()).count();
         let songs: Vec<Song> = items
@@ -717,6 +718,9 @@ impl Tonearm {
             .filter_map(|i| song(&i))
             .collect();
         let playlist_id = items.iter().find_map(|item| item.playlist_id.clone());
+        if !all && self.party_guest_tap(&songs, start) {
+            return Ok(());
+        }
         self.set_queue_from_playlist(songs, start as u32, playlist_id)
     }
 
@@ -746,7 +750,8 @@ impl Tonearm {
         };
         let more: Vec<Song> = items.iter().filter_map(song).filter(|s| s.video_id != id).collect();
         let mut queue = self.queue.lock().unwrap();
-        if queue.items().len() == 1 && queue.current().is_some_and(|s| s.video_id == id) {
+        // Only songs people queued may follow it.
+        if queue.queued_end() == queue.items().len() && queue.current().is_some_and(|s| s.video_id == id) {
             queue.extend_autoplay(more);
             drop(queue);
             self.changed();
@@ -803,6 +808,11 @@ impl Tonearm {
 
     /// Plays `songs` from `index`, in place of the queue.
     pub fn set_queue(&self, songs: Vec<Song>, index: u32) -> Result<(), TonearmError> {
+        // Asked for by voice or in the car, where a guest can't be asked
+        // how much of the list to add.
+        if self.party_guest_tap(&songs, index as usize) {
+            return Ok(());
+        }
         self.set_queue_from_playlist(songs, index, None)
     }
 
@@ -828,32 +838,38 @@ impl Tonearm {
         in_order: bool,
         mix: bool,
     ) -> Result<(), TonearmError> {
+        let preview = self.preview_start.swap(false, Ordering::SeqCst);
+        // A guest's pick goes to the Party. Their own queue stays as it is.
+        if party::guest() {
+            self.drop_playing_from(true);
+            if preview || in_order {
+                self.resume_at.lock().unwrap().take();
+                return Err(tonearm_core::party_list::NO_MIX.to_string().into());
+            }
+            self.party_guest_list(songs, index as usize);
+            return Ok(());
+        }
+        // Not a mix played from its own place, nor the DJ.
+        let waits = !preview && !in_order && playlist_id.as_deref() != Some(tonearm_core::dj::live::ID);
+        if waits && self.party_host_pick(&songs, index as usize, &playlist_id, mix) {
+            return Ok(());
+        }
         let first = songs.get(index as usize).map_or("", |s| s.title.as_str());
         tonearm_core::queue_log::note(&format!("picked here ({})", playlist_id.as_deref().unwrap_or("")), songs.len(), first);
         crate::playing::log(&format!("queue replaced: picked here, {} songs from {first}", songs.len()));
         let artist = songs.get(index as usize).and_then(|s| s.artists.first()).and_then(|a| a.id.as_deref());
         tonearm_core::list_order::started(playlist_id.as_deref(), artist);
-        // A guest's pick plays in the Party, or joins its queue when the
-        // host only lets others add songs. Their own queue stays as it is.
         // Anything else played ends a preview, here or on a remote's device,
         // and a queue set aside for one: what was picked wins.
         self.preview_mix.lock().unwrap().take();
-        let preview = self.preview_start.swap(false, Ordering::SeqCst);
         if !preview {
             if let Some(held) = self.held.lock().unwrap().take() {
                 self.queue.lock().unwrap().repeat = held.session.repeat;
             }
         }
-        if let Some(song) = songs.get(index as usize) {
-            // Not a mix played from its own place, nor the DJ.
-            let waits = !preview && !in_order && playlist_id.as_deref() != Some(tonearm_core::dj::live::ID);
-            if self.party_guest_play(song)
-                || (waits && self.party_host_pick(song))
-                || self.connect_play_list(&songs, index as usize, None, mix, None, preview)
-            {
-                self.drop_playing_from(true);
-                return Ok(());
-            }
+        if self.connect_play_list(&songs, index as usize, None, mix, None, preview) {
+            self.drop_playing_from(true);
+            return Ok(());
         }
         if preview {
             self.hold_queue();
@@ -871,13 +887,22 @@ impl Tonearm {
         // Loading before the queue moves, so the new song is never shown at
         // the last one's place (see `step`).
         self.loading.store(true, Ordering::SeqCst);
-        if in_order {
-            self.queue.lock().unwrap().replace(songs, index as usize);
-        } else {
-            self.queue.lock().unwrap().start(songs, index as usize);
+        let hosts = !preview && party::hosts_here();
+        {
+            let mut queue = self.queue.lock().unwrap();
+            if hosts {
+                queue.start_keeping(songs, index as usize, in_order, in_order, |a, b| a.video_id == b.video_id);
+            } else if in_order {
+                queue.replace(songs, index as usize);
+            } else {
+                queue.start(songs, index as usize);
+            }
         }
         if dj {
             self.dj_took_over();
+        }
+        if hosts {
+            self.party_list_started();
         }
         // A preview stops after its pair; `held` keeps the repeat mode.
         if self.held.lock().unwrap().is_some() {
@@ -892,7 +917,8 @@ impl Tonearm {
         if self.party_remote_skip(index as usize) || self.connect_remote_skip(index as usize) {
             return Ok(());
         }
-        self.step(|_| Some(Step::Play(index as usize)))
+        let index = self.party_bring(index as usize);
+        self.step(|_| Some(Step::Play(index)))
     }
 
     pub fn next(&self) -> Result<(), TonearmError> {
@@ -982,10 +1008,10 @@ impl Tonearm {
 
     /// Remove from queue: the song at `index` in `queue()`, never the one
     /// playing. A Tonearm Connect remote asks the active device; a Party
-    /// guest can't take songs out.
+    /// guest takes out only their own.
     pub fn remove_from_queue(&self, index: u32) {
-        if self.party_remote_view().is_some() {
-            return;
+        if party::guest() {
+            return self.party_take_out(index as usize);
         }
         if self.connect_remote_view().is_some() {
             self.connect_remote_remove(index as usize);
@@ -1012,8 +1038,10 @@ impl Tonearm {
             return self.add_to_queue(item);
         }
         let (id, title) = (song.video_id.clone(), song.title.clone());
-        self.party_host_added(&id);
         let added = self.queue.lock().unwrap().play_next(song, |s| s.video_id == id);
+        if matches!(added, Added::Started | Added::Added) {
+            self.party_host_added(&id);
+        }
         self.after_adding(added, format!("{title} plays next"), format!("{title} already plays next"))
     }
 
@@ -1025,7 +1053,7 @@ impl Tonearm {
             return Ok(told);
         }
         let title = song.title.clone();
-        let added = self.queue_by_hand(song, None);
+        let added = self.queue_by_hand(song, None, false);
         self.after_adding(added, format!("Added {title} to the queue"), String::new())
     }
 
@@ -1135,7 +1163,7 @@ impl Tonearm {
         if songs.is_empty() {
             return Err("Nothing to play".to_string().into());
         }
-        self.set_queue(songs, 0)
+        self.set_queue_from_playlist(songs, 0, None)
     }
 
     /// Saves an album or playlist to the library, or takes it out. Gives
@@ -1265,13 +1293,16 @@ impl Tonearm {
     }
 
     /// What is still to come, in its headed parts, by place in `queue`.
-    /// Empty for another device's queue, which comes without them.
+    /// Empty for another of the account's devices, whose queue comes without
+    /// them.
     pub fn queue_parts(&self) -> Vec<QueuePart> {
-        if self.remote_view().is_some() {
+        let (from, parts) = if let Some(host) = self.party_host_queue() {
+            (None, host.parts())
+        } else if self.remote_view().is_some() {
             return Vec::new();
-        }
-        let from = self.playing_from().map(|f| f.name);
-        let parts = self.queue.lock().unwrap().parts();
+        } else {
+            (self.playing_from().map(|f| f.name), self.queue.lock().unwrap().parts())
+        };
         parts
             .into_iter()
             .map(|(part, places)| QueuePart {

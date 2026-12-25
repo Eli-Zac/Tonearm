@@ -25,6 +25,23 @@ pub fn is_yours(item: &Item) -> bool {
     item.browse_id.as_ref().is_some_and(|id| yours.as_ref().is_some_and(|y| y.contains(id)))
 }
 
+/// A song title's `words`, without what is in brackets.
+pub(crate) fn title_words(s: &str) -> Vec<String> {
+    let mut depth = 0i32;
+    let bare: String = s
+        .chars()
+        .filter(|c| {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = (depth - 1).max(0),
+                _ => return depth == 0,
+            }
+            false
+        })
+        .collect();
+    words(&bare)
+}
+
 /// Lowercase words of letters and digits, with the common accents dropped.
 fn words(s: &str) -> Vec<String> {
     let folded: String = s

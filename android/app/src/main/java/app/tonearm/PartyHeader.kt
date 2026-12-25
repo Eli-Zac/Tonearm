@@ -43,6 +43,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.PartyAsk
 import uniffi.tonearm_android.PartyLook
 import uniffi.tonearm_android.PartyTv
 import uniffi.tonearm_android.PartyView
@@ -259,7 +260,7 @@ private fun PartyFaces(p: PartyView, ring: Color) {
  * turns the sheet to its settings page (PartySettings).
  */
 @Composable
-fun PartySheet(core: Core, ui: PartyUi) {
+fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = ui.scope
     val p = ui.party ?: return
@@ -385,7 +386,7 @@ fun PartySheet(core: Core, ui: PartyUi) {
                         if (m.line.isNotEmpty()) Dim(m.line, 12.sp)
                     }
                     if (p.host && !m.host) {
-                        PillButton("Remove") { scope.launch(Dispatchers.IO) { core.partyRemove(m.id) } }
+                        PillButton("Remove") { scope.launch { onAsk(withContext(Dispatchers.IO) { core.partyRemove(m.id) }) } }
                     }
                 }
             }

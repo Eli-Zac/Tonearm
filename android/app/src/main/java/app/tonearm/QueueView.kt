@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.tonearm_android.PartyAsk
 import uniffi.tonearm_android.PartySongVotes
 import uniffi.tonearm_android.QueuePart
 import uniffi.tonearm_android.Song
@@ -65,6 +66,7 @@ fun QueueSheet(
     party: PartyUi,
     now: NowPlaying,
     controller: MediaController,
+    onAsk: (PartyAsk?) -> Unit,
     onMenu: (Song, Int?) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -75,7 +77,7 @@ fun QueueSheet(
     val cover = playing?.cover?.ifEmpty { null } ?: ArtProvider.source(now.meta?.artworkUri)
     Box(Modifier.fillMaxSize().background(Tonearm.bg)) {
         FlowingBackdrop(cover, Modifier.fillMaxSize())
-        QueueSheetBody(core, party, now, controller, onMenu, onClose)
+        QueueSheetBody(core, party, now, controller, onAsk, onMenu, onClose)
     }
 }
 
@@ -85,6 +87,7 @@ private fun QueueSheetBody(
     party: PartyUi,
     now: NowPlaying,
     controller: MediaController,
+    onAsk: (PartyAsk?) -> Unit,
     onMenu: (Song, Int?) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -107,7 +110,7 @@ private fun QueueSheetBody(
         // In a Party: the Party as one button, held above the list, opening
         // its sheet.
         PartyBar(party, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-        QueuePane(core, party, onMenu, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp))
+        QueuePane(core, party, onAsk, onMenu, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp))
         PlayerStrip(now, controller, onClose)
     }
 }
@@ -173,7 +176,7 @@ private fun List<QueuePart>.without(place: Int): List<QueuePart> = map { part ->
  * bottom the list scrolls on.
  */
 @Composable
-private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, modifier: Modifier = Modifier) {
+private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, onMenu: (Song, Int?) -> Unit, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     // Read at once, so the sheet opens on the queue as it is rather than
     // on "Play something" for a moment. Both are only locks in the core.
@@ -202,6 +205,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     }
     // Only the Party's host takes songs out (or anyone, with no Party).
     var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
+    var clears by remember { mutableStateOf(core.partyClears()) }
     val list = rememberLazyListState()
 
     // The queue as the core has it, read again whenever it changes. Not
@@ -243,6 +247,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                     fixed = info?.let { !it.canDrag } ?: false
                     votes = withContext(Dispatchers.IO) { core.partyVotes() }
                     canRemove = info?.host ?: true
+                    clears = withContext(Dispatchers.IO) { core.partyClears() }
                     adders = withContext(Dispatchers.IO) { core.partyAdders() }
                 }
             }
@@ -307,7 +312,15 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 }
                 itemsIndexed(upNext) { i, row ->
                     if (row is UpNext.Heading) {
-                        Box(Modifier.rowShift(drag, i, rowPx).height(QUEUE_ROW), contentAlignment = Alignment.BottomStart) { SectionLabel(row.text) }
+                        Row(Modifier.rowShift(drag, i, rowPx).fillMaxWidth().height(QUEUE_ROW), verticalAlignment = Alignment.Bottom) {
+                            SectionLabel(row.text)
+                            if (i == 0 && clears) {
+                                Spacer(Modifier.weight(1f))
+                                PillButton("Clear", small = true) {
+                                    scope.launch { onAsk(withContext(Dispatchers.IO) { core.partyClear() }) }
+                                }
+                            }
+                        }
                         return@itemsIndexed
                     }
                     if (row is UpNext.Dj) {
@@ -315,12 +328,13 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                         return@itemsIndexed
                     }
                     val (place, song) = row as UpNext.Track
+                    val removable = canRemove || core.partyOwnSong(place.toUInt())
                     // Swiped right to left it goes, as Spotify's queue: gone
                     // from the list at once, the core catching up off the
-                    // main thread. A Party guest can't take songs out.
+                    // main thread. A Party guest takes out only their own.
                     SwipeRow(
                         onQueue = null,
-                        onRemove = if (!canRemove) null else {
+                        onRemove = if (!removable) null else {
                             {
                                 songs = songs.toMutableList().also { if (place in it.indices) it.removeAt(place) }
                                 parts = parts.without(place)
@@ -343,7 +357,7 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                             onClick = if (locked) null else {
                                 { scope.launch(Dispatchers.IO) { runCatching { core.skipTo(place.toUInt()) } } }
                             },
-                            onLongClick = { onMenu(song, if (canRemove) place else null) },
+                            onLongClick = { onMenu(song, if (removable) place else null) },
                         )
                     }
                 }

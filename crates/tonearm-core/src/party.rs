@@ -383,6 +383,18 @@ pub fn host_name(members: &[Member]) -> Option<&str> {
     members.iter().find(|m| m.host).map(|m| m.name.as_str())
 }
 
+/// Whether `adder`, as a song names who added it, is the member `id`.
+pub fn is_by(members: &[Member], id: &str, adder: Option<&str>) -> bool {
+    members.iter().find(|m| m.id == id).is_some_and(|m| adder == Some(adder_name(members, id, &m.name).as_str()))
+}
+
+/// How many of the songs next in a host's state somebody queued: all of them
+/// from an older host, which doesn't say.
+pub fn queued(state: &Value) -> usize {
+    let next = state["next"].as_array().map_or(0, Vec::len);
+    state["queued"].as_u64().map_or(next, |n| (n as usize).min(next))
+}
+
 /// Who the song at `at` in the host's queue shows as added by: whoever
 /// `added` it, or else the host, `host`, when they chose it.
 pub fn shown_adder<T>(queue: &Queue<T>, at: usize, added: Option<String>, host: Option<&str>) -> Option<String> {

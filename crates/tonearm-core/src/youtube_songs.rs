@@ -9,7 +9,8 @@
 
 use crate::innertube::model::{Item, Kind, Layout, Page, Shelf};
 use crate::innertube::{kind_label, Client};
-use crate::search_results::{bare_copy, popularity, TOP};
+use crate::library_search::title_words as words;
+use crate::search_results::{answers, bare_copy, popularity, TOP};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -218,29 +219,6 @@ fn album_in(snippet: &str, title: &str, artist: &str) -> Option<String> {
     (!album.is_empty() && album.len() < 120 && !album.contains("...")).then(|| album.to_string())
 }
 
-/// A word list for comparing: lowercase letters and digits only, with any
-/// bracketed part of a title left off.
-fn words(s: &str) -> Vec<String> {
-    let bare: String = {
-        let mut depth = 0;
-        s.chars()
-            .filter(|&c| {
-                match c {
-                    '(' | '[' => depth += 1,
-                    ')' | ']' => depth = (depth - 1).max(0),
-                    _ => return depth == 0,
-                }
-                false
-            })
-            .collect()
-    };
-    bare.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 /// Whether `query` names the song: every word of its title is in it, and
 /// the title has a word at all. "2 much $ don toliver" names "2 MUCH $".
 pub fn names(query: &str, item: &Item) -> bool {
@@ -411,7 +389,14 @@ pub fn search_in(client: &Client, query: &str, tab: usize) -> Result<Page, Strin
         }
     }
     let id = searched_artist(query, [Some(&page), all.as_ref()].into_iter().flatten());
-    if let Some(song) = id.and_then(|id| artist_song(client, query, &id)) {
+    let song = id.and_then(|id| {
+        // Their page has only their best known songs: any other is on Songs.
+        artist_song(client, query, &id).or_else(|| match tab {
+            0 => client.search_in(query, 1).ok().and_then(|songs| song_asked(&songs, query)),
+            _ => song_asked(&page, query),
+        })
+    });
+    if let Some(song) = song {
         lead_with(&mut page, song, tab);
     }
     if tab == 0 {
@@ -443,18 +428,18 @@ fn searched_artist<'a>(query: &str, pages: impl Iterator<Item = &'a Page>) -> Op
 /// page lists it: the copy with the most plays, its links and cover, which
 /// search can leave out for a video or a lesser upload.
 fn artist_song(client: &Client, query: &str, artist: &str) -> Option<Item> {
-    let page = client.browse(artist, None).ok()?;
-    let asked: HashSet<String> = words(query).into_iter().collect();
+    song_asked(&client.browse(artist, None).ok()?, query)
+}
+
+/// The most played song of a page that has everything searched for in its
+/// title and artists, its whole title among it.
+fn song_asked(page: &Page, query: &str) -> Option<Item> {
     page.shelves
         .iter()
         .filter(|s| !s.carousel)
         .flat_map(|s| &s.items)
         .filter(|i| i.video_id.is_some() && !crate::innertube::is_video(i) && names(query, i))
-        .filter(|i| {
-            // Every word searched is in its title or its artists.
-            let own: HashSet<String> = words(&i.title).into_iter().chain(i.artists.iter().flat_map(|a| words(&a.0))).collect();
-            asked.iter().all(|w| own.contains(w))
-        })
+        .filter(|i| answers(query, i))
         .max_by_key(|i| popularity(i))
         .cloned()
 }

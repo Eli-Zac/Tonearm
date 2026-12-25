@@ -443,7 +443,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // Starting something opens Now Playing on the song itself, never on
     // the lyrics or queue left open last time. A pick that only joins a
     // Party's queue (`waits`) leaves the screen as it is.
-    fun openForPlay(waits: Boolean = core.partyPicksWait()) {
+    fun openForPlay(waits: Boolean = core.partyPicksWait(false)) {
         if (waits) return
         panel = Panel.Cover
         nowPlayingOpen = true
@@ -462,12 +462,20 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
     }
 
+    // What the Party asks, over everything.
+    fun askParty(ask: uniffi.tonearm_android.PartyAsk?) {
+        ask ?: return
+        Choices.open = ChoiceRequest(ask.title, ask.options, -1) { i ->
+            scope.launch(Dispatchers.IO) { core.partyPicked(i.toUInt()) }
+        }
+    }
+
     // Every play runs the core off the main thread, and says why if it fails.
     // `from` is the "Playing from" line it brings, said just before.
     // `onStarted` is for a play that may not start: Now playing opens then.
     fun runPlay(
         from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(),
-        waits: Boolean = core.partyPicksWait(),
+        waits: Boolean = core.partyPicksWait(false),
         onStarted: () -> Unit = {},
         call: () -> Unit,
     ) {
@@ -479,6 +487,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     call()
                 }
                 onStarted()
+                askParty(core.takePartyAsk())
             } catch (e: Exception) {
                 PlayState.starting = ""
                 toast = e.message ?: "Couldn't play that"
@@ -502,13 +511,15 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         override fun browse(id: String, params: String?) = runCatching { core.browse(id, params) }.getOrNull()
         // A song tapped opens Now Playing; it fills in as the song loads.
-        override fun playList(items: List<Item>, index: Int) {
-            openForPlay()
-            runPlay { core.playList(items, index.toUInt()) }
+        override fun playList(items: List<Item>, index: Int, all: Boolean) {
+            val waits = core.partyPicksWait(all)
+            openForPlay(waits)
+            runPlay(waits = waits) { core.playList(items, index.toUInt(), all) }
         }
-        override fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) {
-            openForPlay()
-            runPlay { core.playListFromPlaylist(items, index.toUInt(), playlistId) }
+        override fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String, all: Boolean) {
+            val waits = core.partyPicksWait(all)
+            openForPlay(waits)
+            runPlay(waits = waits) { core.playListFromPlaylist(items, index.toUInt(), playlistId, all) }
         }
         override fun followOrder(items: List<Item>) {
             scope.launch(Dispatchers.IO) { core.followOrder(items) }
@@ -516,7 +527,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         // Now Playing opens once the song is found: it may not be there.
         override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {
             val from = playingFromHere()
-            val waits = core.partyPicksWait()
+            val waits = core.partyPicksWait(index == null)
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
@@ -525,6 +536,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     }
                     if (waits) PlayState.starting = ""
                     openForPlay(waits)
+                    askParty(core.takePartyAsk())
                 } catch (e: Exception) {
                     toast = e.message ?: "Couldn't play that"
                 }
@@ -546,13 +558,15 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 if (core.djChoices().open) startDj { core.playItem(item) } else LiveDj.open = true
                 return
             }
-            openForPlay()
             if (item.videoId != null) return playRadio(item)
-            runPlay(playingFromItem(item) ?: playingFromHere()) { core.playItem(item) }
+            val waits = core.partyPicksWait(true)
+            openForPlay(waits)
+            runPlay(playingFromItem(item) ?: playingFromHere(), waits) { core.playItem(item) }
         }
         override fun playWatch(item: Item) {
-            openForPlay()
-            runPlay { core.playWatch(item) }
+            val waits = core.partyPicksWait(true)
+            openForPlay(waits)
+            runPlay(waits = waits) { core.playWatch(item) }
         }
         override fun menu(item: Item) {
             // On the library or one of its lists, artists are followed.
@@ -685,8 +699,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             }
         }
         override fun play(from: uniffi.tonearm_android.PlayingFrom?, call: () -> Unit) {
-            openForPlay()
-            runPlay(from, call = call)
+            val waits = core.partyPicksWait(true)
+            openForPlay(waits)
+            runPlay(from, waits, call = call)
         }
         override fun open(id: String, title: String, params: String?) {
             if (id == DJ_LIVE) return actions.open(id, params, title)
@@ -868,7 +883,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         ) {
             if (now != null && controller != null) {
                 DragToClose(queueOpen, { queueOpen = false }) {
-                    QueueSheet(core, partyUi, now, controller, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }) {
+                    QueueSheet(core, partyUi, now, controller, ::askParty, onMenu = { song, at -> menuItem = MenuRequest(song.asItem(), queueIndex = at) }) {
                         queueOpen = false
                     }
                 }
@@ -1203,7 +1218,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         }
         // The Party's sheet, the same way, from the Party bar over the queue.
         Sheet(partyUi.sheet, { partyUi.sheet = false }) {
-            PartySheet(core, partyUi)
+            PartySheet(core, partyUi, ::askParty)
         }
         if (partyUi.chooser) PartyChooser(core, partyUi)
         // Friends' popups (docs/friends.md), above the mini-player and tabs.
@@ -1580,7 +1595,7 @@ fun SearchScreen(core: Core, actions: Actions, onSearched: (String?) -> Unit = {
     val tapped = object : Actions by away {
         // A song in search results plays with the queue YouTube Music makes
         // for it, its radio, not the rest of the results.
-        override fun playList(items: List<Item>, index: Int) = away.playRadio(items[index])
+        override fun playList(items: List<Item>, index: Int, all: Boolean) = away.playRadio(items[index])
     }
     val scope = rememberCoroutineScope()
     var focused by remember { mutableStateOf(false) }

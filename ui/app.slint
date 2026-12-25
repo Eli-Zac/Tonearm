@@ -13979,6 +13979,8 @@ export component AppWindow inherits Window {
     // The host's Clear over the queue, and a question the Party asks, in the
     // window's picker.
     callback party-clear();
+    // This computer plays the Party it hosts, so can clear its queue.
+    in property <bool> party-clears;
     callback party-picked(int);
     public function party-choose(title: string, options: [string]) {
         Choice.owner = "party";
@@ -19150,7 +19152,7 @@ export component AppWindow inherits Window {
                         y: parent.height - self.height - 4px;
                         text: entry.title;
                     }
-                    if index == 0 && root.party-host && !root.queue-fixed && root.up-next-at[index] == -1 && root.up-next-at[1] != -2: PillButton {
+                    if index == 0 && root.party-clears && root.up-next-at[index] == -1 && root.up-next-at[1] != -2: PillButton {
                         x: parent.width - self.width - Edge.row;
                         y: parent.height - self.height - 4px;
                         text: "Clear";

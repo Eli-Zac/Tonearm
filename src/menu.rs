@@ -271,9 +271,9 @@ impl App {
                 let playing = source == PLAYING || id == self.player.borrow().queue.index();
                 if let Some(item) = self.item_at(source, id) {
                     // A song up next: first of all, it can go, as on the
-                    // phone. Not the one playing, and not for a Party
-                    // guest, whose queue is the host's.
-                    if source == QUEUE_ITEM && !playing && !self.party_guest() {
+                    // phone. Not the one playing, and for a Party guest only
+                    // their own.
+                    if source == QUEUE_ITEM && !playing && (!self.party_guest() || self.party_own_song(id)) {
                         let trash = lines.icons.get_trash();
                         lines.glyph("Remove from queue", trash, Action::OutOfQueue(id, item.clone()));
                     }
@@ -984,10 +984,10 @@ impl App {
     /// Remove from queue: the song at `at` in the queue, if it is still
     /// `item` there. While a remote, the player shows the active device's
     /// songs in its order, so the same place is asked to go there too. A
-    /// Party guest can't take songs out.
+    /// Party guest takes out only their own.
     pub fn remove_from_queue(self: &Rc<Self>, at: usize, item: &Item) {
         if self.party_guest() {
-            return;
+            return self.party_take_out(at, item);
         }
         let removed = {
             let mut player = self.player.borrow_mut();

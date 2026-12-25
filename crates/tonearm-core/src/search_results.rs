@@ -5,7 +5,9 @@
 //! lists, then artists, albums, playlists and the rest as rows of cards.
 
 use crate::innertube::kind_label;
+use crate::library_search::title_words as plain_words;
 use crate::innertube::model::{Item, Layout, Page, Shelf};
+use crate::youtube_songs::names;
 
 /// The shelf with YouTube Music's pick.
 pub const TOP: &str = "Top result";
@@ -236,7 +238,11 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
                 rest.iter()
                     .enumerate()
                     .filter(|(_, i)| kind_label(i) == "Song" && matched(query, i) == typed && !is_variant(&i.title, query))
-                    .filter(|(_, i)| popularity(i) > 0 && reach(i) + 1 >= reach(&pick))
+                    // One asked for by its whole title and more needs no plays.
+                    .filter(|(_, i)| {
+                        let named = names(query, i) && plain_words(&i.title).len() < typed;
+                        named || popularity(i) > 0 && reach(i) + 1 >= reach(&pick)
+                    })
                     .max_by_key(|(_, i)| popularity(i))
                     .map(|(n, _)| n)
             })
@@ -253,11 +259,13 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
     (top, rest)
 }
 
-/// A tab of results other than All (Songs, Videos and the rest): the main
-/// version of each song before its others, and remakes last.
+/// A tab of results other than All (Songs, Videos and the rest): the songs
+/// with everything searched for first, whatever your history put above them,
+/// the main version of each song before its others, and remakes last.
 pub fn tidy_tab(page: &mut Page, query: &str) {
     for shelf in page.shelves.iter_mut().filter(|s| !s.carousel) {
         tidy_list(&mut shelf.items, query);
+        shelf.items.sort_by_key(|i| is_variant(&i.title, query) || !answers(query, i));
     }
 }
 
@@ -375,37 +383,30 @@ fn reach(item: &Item) -> u32 {
 }
 
 /// How many of the searched words start a word of the title or artist:
-/// "levitat" matches Levitating, not Unstoppable.
+/// "levitat" matches Levitating, not Unstoppable. Words written together on
+/// one side match too: "after party" and AFTERPARTY.
 fn matched(query: &str, item: &Item) -> usize {
-    let mut words = plain_words(&item.title);
-    for (name, _) in &item.artists {
-        words.extend(plain_words(name));
+    let mut names = vec![plain_words(&item.title)];
+    names.extend(item.artists.iter().map(|(name, _)| plain_words(name)));
+    let typed = plain_words(query);
+    // The searched words from `at` that together start words of a name.
+    let run = |at: usize| {
+        let starts = |text: &str| names.iter().any(|name| (0..name.len()).any(|n| name[n..].concat().starts_with(text)));
+        (at + 1..=typed.len()).take_while(|&end| starts(&typed[at..end].concat())).count()
+    };
+    let (mut at, mut count) = (0, 0);
+    while at < typed.len() {
+        let found = run(at);
+        count += found;
+        at += found.max(1);
     }
-    plain_words(query).iter().filter(|q| words.iter().any(|w| w.starts_with(q.as_str()))).count()
+    count
 }
 
-/// The words of a title, lowercased, without what is in brackets.
-fn plain_words(s: &str) -> Vec<String> {
-    let mut depth = 0i32;
-    let bare: String = s
-        .chars()
-        .filter(|&c| match c {
-            '(' | '[' => {
-                depth += 1;
-                false
-            }
-            ')' | ']' => {
-                depth = (depth - 1).max(0);
-                false
-            }
-            _ => depth == 0,
-        })
-        .collect();
-    bare.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .map(String::from)
-        .collect()
+/// Whether everything searched for is in the song's title and artists.
+pub fn answers(query: &str, item: &Item) -> bool {
+    let typed = plain_words(query).len();
+    typed > 0 && item.video_id.is_some() && matched(query, item) == typed
 }
 
 /// Whether `video` is a video of `song`: the song's title is in the
@@ -666,6 +667,43 @@ mod tests {
         };
         group(&mut page, "montero");
         assert!(page.shelves[0].items[0].title.starts_with("MONTERO"));
+    }
+
+    #[test]
+    fn a_song_asked_for_by_name_and_artist_comes_first() {
+        let by = |title: &str, line: &str, artist: &str| {
+            let mut i = item(Kind::Song, title, line, title);
+            i.artists = vec![(artist.into(), None)];
+            i
+        };
+        let songs = [
+            by("Party With The Boys", "Song • Don Toliver • 900M plays", "Don Toliver"),
+            by("Private Landing", "Don Toliver", "Don Toliver"),
+            by("AFTERPARTY", "KILL SCRIPT", "KILL SCRIPT"),
+            by("After Party", "Don Toliver", "Don Toliver"),
+        ];
+        let mut tab = Page { shelves: vec![Shelf { items: songs.to_vec(), ..Default::default() }], ..Default::default() };
+        tidy_tab(&mut tab, "after party don toliver");
+        assert_eq!(tab.shelves[0].items[0].title, "After Party");
+        let mut all = Page {
+            shelves: vec![
+                Shelf { title: TOP.into(), items: vec![songs[0].clone()], ..Default::default() },
+                Shelf { items: songs[1..].to_vec(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        group(&mut all, "after party don toliver");
+        assert_eq!(all.shelves[0].items[0].title, "After Party");
+    }
+
+    #[test]
+    fn words_match_however_they_are_joined_or_accented() {
+        let by = |title: &str, artist: &str| Item { title: title.into(), video_id: Some("v".into()), artists: vec![(artist.into(), None)], ..Item::default() };
+        assert!(answers("after party kill", &by("AFTERPARTY", "KILL SCRIPT")));
+        assert!(answers("afterparty don", &by("After Party", "Don Toliver")));
+        assert!(answers("beyonce halo", &by("Halo", "Beyoncé")));
+        assert!(answers("dont start now", &by("Don't Start Now", "Dua Lipa")));
+        assert!(!answers("after party don toliver", &by("Party With The Boys", "Don Toliver")));
     }
 
     #[test]

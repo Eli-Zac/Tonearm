@@ -119,10 +119,11 @@ interface Actions {
     /** Reads a page without opening it (an artist's whole list of top
      *  songs, say). Blocks on the network: call off the main thread. */
     fun browse(id: String, params: String?): Page? = null
-    /** A song in a list: plays the list from it. */
-    fun playList(items: List<Item>, index: Int)
+    /** A song in a list: plays the list from it. `all` is the list's own Play
+     *  button, which asks a Party's guest how much of it to add. */
+    fun playList(items: List<Item>, index: Int, all: Boolean = false)
     /** A song on a playlist page, retaining that playlist as queue source. */
-    fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) = playList(items, index)
+    fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String, all: Boolean = false) = playList(items, index, all)
     /** The list playing was sorted: the queue takes its songs' new order. */
     fun followOrder(items: List<Item>) {}
     /** A Spotify playlist: from a row, or with none from its start. */
@@ -212,10 +213,10 @@ fun Actions.puttingAway(putAway: () -> Unit): Actions {
     val actions = this
     return object : Actions by actions {
         override fun open(id: String, params: String?, title: String) { putAway(); actions.open(id, params, title) }
-        override fun playList(items: List<Item>, index: Int) { putAway(); actions.playList(items, index) }
-        override fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String) {
+        override fun playList(items: List<Item>, index: Int, all: Boolean) { putAway(); actions.playList(items, index, all) }
+        override fun playListFromPlaylist(items: List<Item>, index: Int, playlistId: String, all: Boolean) {
             putAway()
-            actions.playListFromPlaylist(items, index, playlistId)
+            actions.playListFromPlaylist(items, index, playlistId, all)
         }
         override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) { putAway(); actions.spotifyPlay(id, index, shuffle) }
         override fun playRadio(item: Item) { putAway(); actions.playRadio(item) }
@@ -1027,7 +1028,7 @@ fun PopularSongs(shelf: Shelf, actions: Actions) {
         SectionHeader(
             POPULAR_TITLE,
             onShowAll = moreId?.let { id -> { actions.open(id, shelf.moreParams, POPULAR_TITLE) } },
-            onPlayAll = if (songs.isNotEmpty()) ({ actions.playList(songs, 0) }) else null,
+            onPlayAll = if (songs.isNotEmpty()) ({ actions.playList(songs, 0, all = true) }) else null,
         )
         val shown = songs.take(POPULAR_SONGS)
         CompositionLocalProvider(LocalSongLine provides { it.popularLine() }) {
@@ -1103,7 +1104,7 @@ fun LazyListScope.shelf(
             SectionHeader(
                 shelf.title,
                 onShowAll = shelf.moreId?.let { id -> { actions.open(id, shelf.moreParams, shelf.title) } },
-                onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0) }) else null,
+                onPlayAll = if (shelf.layout == ShelfLayout.GRID && songs.isNotEmpty()) ({ actions.playList(songs, 0, all = true) }) else null,
             )
         }
     }
@@ -1516,11 +1517,11 @@ fun pagePlay(header: Header, songs: List<Item>, pageId: String?, actions: Action
     val start: () -> Unit = when {
         // A Tonearm mix is Tonearm's own, not a YouTube Music
         // playlist: its songs, in the order they mix.
-        ordered != null -> { { actions.playListFromPlaylist(songs, 0, ordered) } }
+        ordered != null -> { { actions.playListFromPlaylist(songs, 0, ordered, all = true) } }
         spotify != null -> { { actions.spotifyPlay(spotify, null, false) } }
         header.shuffle != null && header.banner -> { { actions.playWatch(header.shuffle!!) } }
         header.playlistId != null -> { { actions.playItem(playlistItem(header.playlistId!!, header.title)) } }
-        songs.isNotEmpty() -> { { actions.playList(songs, 0) } }
+        songs.isNotEmpty() -> { { actions.playList(songs, 0, all = true) } }
         else -> return null
     }
     return { if (isPlayingList(pageId, header.playlistId)) actions.togglePlay() else start() }
@@ -1720,9 +1721,9 @@ fun PageHeader(
             header.banner -> null
             header.shuffle != null -> { { actions.playWatch(header.shuffle!!) } }
             header.playlistId != null && songs.size > 1 -> {
-                { actions.playListFromPlaylist(songs.shuffled(), 0, header.playlistId!!) }
+                { actions.playListFromPlaylist(songs.shuffled(), 0, header.playlistId!!, all = true) }
             }
-            songs.size > 1 -> { { actions.playList(songs.shuffled(), 0) } }
+            songs.size > 1 -> { { actions.playList(songs.shuffled(), 0, all = true) } }
             else -> null
         }
         // Spotify's arrangement with our own buttons: the page's small

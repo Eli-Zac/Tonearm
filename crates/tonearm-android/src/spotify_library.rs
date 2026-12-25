@@ -364,6 +364,9 @@ impl Tonearm {
         // Mix mode is kept under the page's own id ("spotify:..."), as a
         // YouTube Music playlist's is under its id.
         let mixed = tonearm_core::dj::mixed_playlists().contains(&id);
+        if index.is_some() && self.party_guest_tap(&songs, at) {
+            return Ok(());
+        }
         self.start_list(songs, at as u32, Some(id.clone()), false, mixed)?;
         // A Party guest's or a remote's pick went to the other device.
         let here = self.remote_view().is_none()
