@@ -192,7 +192,6 @@ impl App {
             if stopped {
                 self.keep_playing_from(before.unwrap_or_default());
                 self.ui.set_repeat(repeat.number());
-                self.show_now();
             }
             self.dj_show_switching();
         } else if hosted && !self.connect_showing() && self.connect_holds_party() {
@@ -211,7 +210,6 @@ impl App {
                 DJ.with_borrow_mut(|dj| dj.before = Some(from));
                 self.keep_playing_from(PlayingFrom::page(live::ID, live::NAME));
                 self.dj_took_over();
-                self.show_now();
             }
             let player = self.player.borrow();
             DJ.with_borrow_mut(|dj| dj.desk.start_party(&player.queue));

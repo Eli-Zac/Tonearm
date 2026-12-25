@@ -5024,6 +5024,7 @@ impl App {
         from.save();
         let missing = nameless(&from).then(|| from.key.clone());
         *self.playing_from.borrow_mut() = from;
+        self.show_now();
         // Handed over by another device, only the page's id came: its name
         // is on the page.
         let Some(key) = missing else { return };
