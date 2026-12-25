@@ -936,22 +936,31 @@ impl Tonearm {
         added
     }
 
-    /// A video in the queue plays as its song, or the other way: it still
-    /// belongs to whoever added it, with its votes and its wait.
-    pub(crate) fn party_swapped(&self, old: &str, new: &str) {
+    /// Puts `new` in place of the song `old` at `at` in the queue, or of the
+    /// one playing: a video plays as its song, or the other way. It still
+    /// belongs to whoever added it, with its votes and its wait. False when
+    /// the queue has moved on. The queue is held throughout, as the votes are
+    /// counted holding it: counted halfway, the song would lose its own.
+    pub(crate) fn swap_version(&self, at: Option<usize>, old: &str, new: &Song) -> bool {
+        // The queue set aside for a preview still has the old one.
+        let previewing = self.held.lock().unwrap().is_some();
+        let mut queue = self.queue.lock().unwrap();
+        let at = at.unwrap_or(queue.index());
+        if !queue.swap_at(at, |s| s.video_id == old, new.clone()) {
+            return false;
+        }
         if let Some(map) = ADDERS.lock().unwrap().as_mut() {
             if let Some(name) = map.get(old).cloned() {
-                map.insert(new.to_string(), name);
+                map.insert(new.video_id.clone(), name);
             }
         }
-        // The queue set aside for a preview still has the old one.
-        if self.held.lock().unwrap().is_some() {
-            return;
+        if !previewing {
+            if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host) {
+                here.votes.swapped(old, &new.video_id);
+            }
+            self.desk.lock().unwrap().swapped(old, &new.video_id);
         }
-        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host) {
-            here.votes.swapped(old, new);
-        }
-        self.desk.lock().unwrap().swapped(old, new);
+        true
     }
 
     /// Goes by the state just made here, or else the one another device sent,

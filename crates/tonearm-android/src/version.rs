@@ -48,11 +48,9 @@ impl Tonearm {
         };
         let Some(other) = crate::song(&other) else { return Ok(()) };
         let ms = self.audio.status.position_ms.load(Ordering::SeqCst);
-        let swapped = self.queue.lock().unwrap().swap_at(index, |s| s.video_id == song.video_id, other.clone());
-        if !swapped {
+        if !self.swap_version(Some(index), &song.video_id, &other) {
             return Ok(());
         }
-        self.party_swapped(&song.video_id, &other.video_id);
         *self.resume_at.lock().unwrap() = Some((other.video_id.clone(), ms));
         self.changed();
         self.play_current()

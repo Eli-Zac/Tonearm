@@ -1867,13 +1867,7 @@ impl Tonearm {
                 // A music video that wouldn't show plays as its song.
                 let song = match self.song_instead(&song) {
                     Some(instead) if self.request.load(Ordering::SeqCst) == request => {
-                        let swapped = {
-                            let mut queue = self.queue.lock().unwrap();
-                            let index = queue.index();
-                            queue.swap_at(index, |s| s.video_id == song.video_id, instead.clone())
-                        };
-                        if swapped {
-                            self.party_swapped(&song.video_id, &instead.video_id);
+                        if self.swap_version(None, &song.video_id, &instead) {
                             self.changed();
                         }
                         instead

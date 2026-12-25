@@ -454,11 +454,10 @@ impl Tonearm {
                 if !worker.fade.lock().unwrap().as_ref().is_some_and(|n| n.token == token) {
                     return;
                 }
-                if worker.queue.lock().unwrap().swap_at(index, |s| s.video_id == video_id, instead.clone()) {
+                if worker.swap_version(Some(index), &video_id, &instead) {
                     if let Some(next) = worker.fade.lock().unwrap().as_mut().filter(|n| n.token == token) {
                         next.video_id = instead.video_id.clone();
                     }
-                    worker.party_swapped(&video_id, &instead.video_id);
                     worker.changed();
                     video_id = instead.video_id;
                     if let Some(path) = offline::local_file(&video_id) {
