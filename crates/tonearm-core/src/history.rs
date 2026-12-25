@@ -8,6 +8,7 @@
 //! The file is encrypted with your Windows account, like the sign in.
 
 use crate::innertube::model::{Item, Kind, Page, Shelf};
+use crate::search_results::Search;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -466,23 +467,41 @@ pub fn rerank(history: &History, items: &mut Vec<Item>) {
     *items = scored.into_iter().map(|(_, item)| item).collect();
 }
 
+/// `rerank` among results that fit the search equally well, so what you play
+/// never passes a better match. Those that do not answer the search stay
+/// where YouTube Music put them: it can know them by their lyrics.
+fn rerank_ties(history: &History, search: &Search, items: &mut [Item]) {
+    let fits: Vec<_> = items.iter().map(|i| (search.order(i), search.whole(i))).collect();
+    for n in 0..items.len() {
+        let ((_, fit, _), _) = fits[n];
+        if fit.is_none() || fits[..n].contains(&fits[n]) {
+            continue;
+        }
+        let places: Vec<usize> = (n..items.len()).filter(|&m| fits[m] == fits[n]).collect();
+        let mut tied: Vec<Item> = places.iter().map(|&m| items[m].clone()).collect();
+        rerank(history, &mut tied);
+        for (m, item) in places.into_iter().zip(tied) {
+            items[m] = item;
+        }
+    }
+}
+
 /// Tailors a page of search results, the same on the computer and the
-/// phone: lists put what you play first, and a strong match from your
-/// history becomes the top result. `first` is the first page of results,
-/// the only one with a top result.
+/// phone: lists put what you play first among equal matches, and a strong
+/// match from your history becomes the top result unless YouTube Music's
+/// is a better one. With no query, as for later pages, nothing tells what
+/// matches, and lists stay as they came. `first` is the first page of
+/// results, the only one with a top result.
 pub fn tailor_results(history: &History, query: &str, page: &mut Page, first: bool) {
     if history.is_empty() {
         return;
     }
+    let search = Search::new(query, page.shelves.iter().flat_map(|s| &s.items));
     for shelf in &mut page.shelves {
         // The top result's first item is YouTube Music's pick. Keep it
         // there and only reorder what follows it.
-        let skip = usize::from(shelf.title == "Top result");
-        if shelf.items.len() > skip + 1 {
-            let mut rest = shelf.items.split_off(skip);
-            rerank(history, &mut rest);
-            shelf.items.extend(rest);
-        }
+        let skip = usize::from(shelf.title == "Top result").min(shelf.items.len());
+        rerank_ties(history, &search, &mut shelf.items[skip..]);
     }
     if !first {
         return;
@@ -499,6 +518,11 @@ pub fn tailor_results(history: &History, query: &str, page: &mut Page, first: bo
         return;
     };
     if rank < 4.5 {
+        return;
+    }
+    let standing = |i: &Item| (search.order(i), search.whole(i));
+    let theirs = page.shelves.iter().find(|s| s.title == "Top result").and_then(|s| s.items.first());
+    if theirs.is_some_and(|t| standing(t) > standing(&best)) {
         return;
     }
     let key = key_of(&best);
@@ -581,6 +605,31 @@ mod tests {
         };
         assert_eq!(page(&h, "you"), "You");
         assert_eq!(page(&h, "if you"), "if you wanna party");
+    }
+
+    #[test]
+    fn history_only_breaks_ties_between_equal_matches() {
+        let mut h = History::default();
+        for _ in 0..30 {
+            h.record(&song("p", "Party With The Boys", "Don Toliver"), 1.0);
+            h.record(&song("t", "Halo Theme", "Loved"), 1.0);
+        }
+        let tailored = |query: &str, title: &str, items: &[Item]| -> Vec<String> {
+            let shelf = Shelf { title: title.into(), items: items.to_vec(), ..Default::default() };
+            let mut page = Page { shelves: vec![shelf], ..Default::default() };
+            tailor_results(&h, query, &mut page, true);
+            page.shelves.iter().filter(|s| s.title == title).flat_map(|s| &s.items).map(|i| i.title.clone()).collect()
+        };
+        let songs = [song("a", "After Party", "Don Toliver"), song("p", "Party With The Boys", "Don Toliver")];
+        assert_eq!(tailored("after party don toliver", "Songs", &songs), ["After Party", "Party With The Boys"]);
+        // Both answer the artist's name: the one played goes first.
+        assert_eq!(tailored("don toliver", "Songs", &songs), ["Party With The Boys", "After Party"]);
+        // Called just what was typed, against a longer name played often.
+        assert_eq!(tailored("halo", "Top result", &[song("h", "Halo", "Beyoncé")]), ["Halo"]);
+        // A line of lyrics, and a later page, which comes without its query.
+        for query in ["i just wanna dance all night", ""] {
+            assert_eq!(tailored(query, "Songs", &songs), ["After Party", "Party With The Boys"]);
+        }
     }
 
     #[test]
