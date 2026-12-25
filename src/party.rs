@@ -2083,7 +2083,7 @@ impl App {
     }
 
     /// Whether a song plays now or is queued already: whoever added it did.
-    fn party_waiting(&self, id: &str) -> bool {
+    pub(crate) fn party_waiting(&self, id: &str) -> bool {
         let queue = &self.player.borrow().queue;
         queue.current().into_iter().chain(queue.queued_items()).any(|i| crate::same_song(i, id))
     }

@@ -277,9 +277,14 @@ impl App {
         // Under the songs queued by hand, it is one more of them.
         let Some(at) = at else { return self.add_to_queue(held.item) };
         let title = held.item.title.clone();
+        // One waiting already only moves: it stays whoever's it was.
+        let fresh = !self.party_waiting(&id);
         let added = self.player.borrow_mut().queue.put_at(at, held.item, |song| same_song(song, &id));
         if added == Added::Playing {
             return self.toast("That is playing now");
+        }
+        if fresh {
+            self.party_added(id, None);
         }
         self.rebuild_queue_model();
         self.prefetch_next();
