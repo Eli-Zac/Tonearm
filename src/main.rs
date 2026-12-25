@@ -5891,16 +5891,7 @@ impl App {
             if player.queue.items().is_empty() {
                 return None;
             }
-            let status = &self.audio.status;
-            let current = player.queue.current().and_then(|i| i.video_id.as_ref());
-            let position = match &player.resume_at {
-                // Restored and not played yet: keep the old place.
-                Some((at, seconds)) if current == Some(at) => *seconds,
-                _ if status.generation.load(Ordering::SeqCst) == player.generation => {
-                    status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0
-                }
-                _ => 0.0,
-            };
+            let position = self.place_ms() as f32 / 1000.0;
             let from = self.kept_from().key;
             Some(session::Session {
                 queue: player.queue.kept(same_item),
@@ -6017,6 +6008,17 @@ impl App {
         let player = self.player.borrow();
         let current = player.queue.current().and_then(|i| i.video_id.as_ref());
         player.resume_at.clone().filter(|(at, _)| current == Some(at))
+    }
+
+    /// Where the song shown is: the place it will start at while restored,
+    /// the engine's once that has opened it, the top between the two.
+    pub(crate) fn place_ms(&self) -> u64 {
+        let status = &self.audio.status;
+        match self.resume_point() {
+            Some((_, seconds)) => (seconds.max(0.0) * 1000.0) as u64,
+            None if status.generation.load(Ordering::SeqCst) == self.player.borrow().generation => status.position_now_ms(),
+            None => 0,
+        }
     }
 
     /// Seeks the playing song. A restored song that has not started yet

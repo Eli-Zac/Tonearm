@@ -1170,14 +1170,12 @@ impl App {
         let next = coming.take(party::STATE_NEXT).map(queued).collect();
         let status = &self.audio.status;
         let playing = status.state.load(Ordering::SeqCst) == audio::PLAYING;
-        // The engine's place belongs to the song shown only once it has
-        // opened it; until then it is the top.
         let ours = status.generation.load(Ordering::SeqCst) == player.generation;
         let mut state = party::HostState {
             song,
             next,
             playing: playing && ours,
-            position_ms: if ours { status.position_now_ms() } else { 0 },
+            position_ms: self.place_ms(),
             duration_ms: (player.duration * 1000.0) as u64,
             // Not known on the desktop (rodio can't tell a Bluetooth
             // output's delay).
@@ -1451,18 +1449,9 @@ impl App {
         self.put_held_back();
         let own = {
             let player = self.player.borrow();
-            let status = &self.audio.status;
-            let current = player.queue.current().and_then(|i| i.video_id.clone());
-            let position = match &player.resume_at {
-                Some((at, seconds)) if current.as_ref() == Some(at) => *seconds,
-                _ if status.generation.load(Ordering::SeqCst) == player.generation => {
-                    status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0
-                }
-                _ => 0.0,
-            };
             Own {
                 queue: player.queue.clone(),
-                position,
+                position: self.place_ms() as f32 / 1000.0,
                 playing_from: self.playing_from.borrow().clone(),
             }
         };
