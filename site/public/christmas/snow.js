@@ -11,6 +11,7 @@ const COLUMN = 4; // px across, for each height kept of the settled snow
 const DEEPEST = 72;
 const CLEAR = 22; // left between the snow and the words above it
 const BULGE = 5; // how far it hangs past the ledge's ends
+const FILLS = 80; // seconds of falling snow in the whole blanket
 const REPOSE = 0.45; // the steepest slope the snow holds
 const SOFT = 5; // columns to each side that a height is drawn with
 const HAND = 15; // the mouse's radius against the snow
@@ -45,7 +46,7 @@ export function snow(ledge) {
   let floor = 0; // where the flakes have faded out
   let left = 0, right = 0, top = 0, corner = 0; // the ledge, on the page
   let deepest = DEEPEST;
-  let opened = 0; // seconds since the page did
+  let owed = 0; // px² of snow fallen, that the next flake to land brings
   let heights = new Float32Array(0);
   let shown = new Float32Array(0); // the heights as drawn, on their way there
   let flakes = [];
@@ -76,6 +77,7 @@ export function snow(ledge) {
     return holds(i) * (0.7 + 0.14 * Math.sin(x / 88 + 3.6) + 0.1 * Math.sin(x / 141 + 0.9) + 0.05 * Math.sin(x / 47));
   };
   let dunes = new Float32Array(0);
+  let whole = 0; // px² of snow in them
   const dune = (i) => dunes[i];
 
   /** Spreads `amount` (px²) of snow in a soft mound around `x`, no higher than `most`. */
@@ -93,13 +95,14 @@ export function snow(ledge) {
   /** Lets snow slide where it stands too steep, and slowly go back to dunes elsewhere. */
   function slump(dt) {
     for (let i = 1; i < heights.length; i++) {
-      const over = heights[i] - dunes[i] - heights[i - 1] + dunes[i - 1];
-      const slide = over * 0.3 * dt + Math.max(0, Math.abs(over) - COLUMN * REPOSE) * 0.5 * ease(8, dt) * Math.sign(over);
+      const full = Math.min(1, (heights[i] + heights[i - 1]) / (dunes[i] + dunes[i - 1])); // thin snow lies flat
+      const over = heights[i] - heights[i - 1] - full * (dunes[i] - dunes[i - 1]);
+      const slide = over * 0.12 * dt + Math.max(0, Math.abs(over) - COLUMN * REPOSE) * 0.5 * ease(1, dt) * Math.sign(over);
       heights[i] -= slide;
       heights[i - 1] += slide;
     }
-    // Drawn a little behind, and rounded off; slower still as the page opens.
-    const nearer = ease(Math.min(6, 0.8 + opened), dt);
+    // Drawn a little behind, and rounded off.
+    const nearer = ease(6, dt);
     for (let i = 0; i < heights.length; i++) {
       heights[i] = Math.min(heights[i], holds(i));
       let sum = 0;
@@ -140,7 +143,8 @@ export function snow(ledge) {
     heights = stretched(heights, columns);
     shown = stretched(shown, columns);
     dunes = heights.map((_, i) => swells(i));
-    if (first) heights.set(dunes);
+    whole = dunes.reduce((sum, h) => sum + h * COLUMN, 0);
+    if (first) heights = dunes.map((h) => h * 0.06);
 
     const count = clamp(Math.round(width / 15), 30, 100);
     flakes.length = Math.min(flakes.length, count);
@@ -180,7 +184,10 @@ export function snow(ledge) {
     f.x += Math.sin(now / 2600 + f.sway) * (5 + 10 * f.near) * dt;
     const landed = inside(f.x) && f.y > surface(f.x);
     // One that starts below the ledge's top, on a page just opened, is put back quietly.
-    if (landed && f.y < top + 12) settle(f.x, 150 + 200 * f.near, 12, dune);
+    if (landed && f.y < top + 12) {
+      settle(f.x, owed, 16, dune);
+      owed = 0;
+    }
     if (landed || f.y > floor) Object.assign(f, flake(-5));
   }
 
@@ -322,25 +329,29 @@ export function snow(ledge) {
     !other.gone && !above(other) && Math.abs(ball.vx) < SKIMS &&
     Math.abs(ball.x - other.x) < (ball.r + other.r) * 0.6 && ball.y < other.y - (ball.r + other.r) * 0.45;
 
-  /** Where the hand would have the held ball: never lower than the ledge's top
-   *  over its width, nor than a ball it is being set down on. */
-  function goal(ball) {
+  /** How far up off the ledge the snow a held ball comes to bears it. */
+  const ride = ({ x, r }) => Math.max(0, Math.max(shown[column(x - r - 36)], shown[column(x + r + 36)]) - r * 1.3);
+
+  /** Where the hand would have the held ball: over the ledge, never lower than
+   *  the snow bears it, nor than a ball it is being set down on. */
+  function goal(ball, own) {
     let x = hand.x + hand.gripX, y = hand.y + hand.gripY;
-    const own = stack(ball);
     const under = balls.find((b) => !own.includes(b) && onto(ball, b));
     if (under) y = Math.min(y, under.y - seat(under, ball));
     const into = Math.min(x - left, right - x) + ball.r;
-    if (into <= 0 || y <= top - ball.r) return [x, y];
+    const lowest = top - ball.r - ride(ball);
+    if (into <= 0 || y <= lowest) return [x, y];
     const beside = ball.y > top + corner;
     if (beside && into < CLINGS) x = ball.x;
-    else if (beside || into >= corner + ball.r) y = top - ball.r;
+    else if (beside || into >= corner + ball.r) y = lowest;
     return [x, y];
   }
 
   /** The held ball trails the hand, and keeps its own speed when let go. */
   function follow(ball, dt) {
     const { x, y } = ball;
-    const [toX, toY] = goal(ball);
+    const own = stack(ball);
+    const [toX, toY] = goal(ball, own);
     const far = Math.hypot(toX - x, toY - y) || 1;
     const step = Math.min(far * ease(13, dt), Math.min(HASTE, hand.speed + GATHERS * dt) * dt);
     hand.speed = step / dt;
@@ -350,20 +361,23 @@ export function snow(ledge) {
     const dx = ball.x - x, dy = ball.y - y;
     ball.vx += (clamp(dx / dt, -FASTEST, FASTEST) - ball.vx) * ease(16, dt);
     ball.vy += (clamp(dy / dt, -FASTEST, FASTEST) - ball.vy) * ease(16, dt);
-    wade(ball, dx);
-    knock(ball, dt);
-    if (stack(ball).length < TALLEST) return;
+    if (inside(ball.x) && ball.y + ball.r > surface(ball.x) - 2) {
+      ball.turn += dx / ball.r;
+      if (own.length === 1) gather(ball, Math.abs(dx));
+    }
+    wade(ball);
+    knock(ball, own, dt);
+    if (own.length < TALLEST) return;
     ball.pace -= ball.pace * ease(4, dt);
     ball.rock += (1 - ball.rock) * ease(4, dt);
     ball.step += dt * 6; // he kicks
   }
 
-  /** A held ball presses the snow out of its way, and it closes in again behind. */
-  function wade(ball, dx) {
-    const taken = carve(ball.x, ball.y, ball.r);
+  /** A held ball shoves the snow ahead, and leaves its track open. */
+  function wade(ball) {
+    const taken = carve(ball.x, ball.y, ball.r) * 0.6;
     if (!taken) return;
-    ball.turn += dx / ball.r;
-    const ahead = 0.5 + clamp(ball.vx / 2000, -0.1, 0.1);
+    const ahead = 0.5 + clamp(ball.vx / 200, -0.5, 0.5);
     for (const [way, share] of [[1, ahead], [-1, 1 - ahead]]) {
       const x = ball.x + way * (ball.r + 8);
       if (inside(x)) settle(x, taken * share, 6);
@@ -371,8 +385,7 @@ export function snow(ledge) {
   }
 
   /** A held ball pushes aside those it meets, and nudges a stack along. */
-  function knock(ball, dt) {
-    const own = stack(ball);
+  function knock(ball, own, dt) {
     for (const other of balls) {
       if (other.gone || own.includes(other) || onto(ball, other)) continue;
       const near = ball.r + other.r, dx = other.x - ball.x;
@@ -439,12 +452,14 @@ export function snow(ledge) {
     ball.vx *= Math.exp((awaited ? -8 : -1) * dt);
   }
 
-  /** Rolling picks up the snow under the ball and leaves a track. */
+  /** Rolling picks up the snow under the ball, less of it the bigger it is, and
+   *  leaves a track. */
   function gather(ball, rolled) {
     if (ball.full >= BIGGEST) return;
+    const depth = rolled * 0.12 * (1 - (0.95 * ball.full) / BIGGEST);
     let taken = 0;
     for (let i = column(ball.x - ball.r * 0.6); i <= column(ball.x + ball.r * 0.6); i++) {
-      const take = Math.min(heights[i], rolled * 0.07);
+      const take = Math.min(heights[i], depth);
       heights[i] -= take;
       taken += take * COLUMN;
     }
@@ -601,6 +616,23 @@ export function snow(ledge) {
     g.restore();
   }
 
+  const dusk = g.createRadialGradient(0, 0, 0.55, 0, 0, 1);
+  dusk.addColorStop(0, "rgb(70 70 78 / 0.35)");
+  dusk.addColorStop(1, "rgb(70 70 78 / 0)");
+
+  /** The soft shadow on the snow around a ball that touches it. */
+  function drawContact({ x, y, r }) {
+    if (!inside(x)) return;
+    g.save();
+    g.globalCompositeOperation = "source-atop"; // on the snow alone
+    g.globalAlpha = clamp(1 - (surface(x) - y - r) / r, 0, 1);
+    g.translate(x, y + r * 0.25);
+    g.scale(r * 1.6, r * 1.4);
+    g.fillStyle = dusk;
+    g.fillRect(-1, -1, 2, 2);
+    g.restore();
+  }
+
   /** A snowman rocks from side to side about his foot, lifting a little with each step. */
   function drawMan(all, dt) {
     const [foot, body, head] = all;
@@ -653,6 +685,7 @@ export function snow(ledge) {
 
     // The one in the hand goes over the rest.
     const feet = balls.filter((b) => !b.on).sort((a, b) => (a === hand.holding) - (b === hand.holding));
+    feet.forEach(drawContact);
     for (const foot of feet) {
       const all = stack(foot);
       if (all.length === TALLEST) drawMan(all, dt);
@@ -671,7 +704,7 @@ export function snow(ledge) {
   function step(now) {
     const dt = clamp((now - last) / 1000, 0.001, 0.04);
     last = now;
-    opened += dt;
+    owed += (whole / FILLS) * dt;
     rest(dt);
     for (const f of flakes) fall(f, dt, now);
     for (const ball of balls) move(ball, dt);
