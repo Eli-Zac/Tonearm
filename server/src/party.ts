@@ -412,7 +412,8 @@ export class PartyRoom extends DurableObject {
           // The host counts a guest's song once it is in the queue.
           const who = members.find((m) => m.id === message.member);
           if (who) {
-            who.added += 1;
+            // One message for a whole list. An older host sends no count.
+            who.added += Number.isInteger(message.count) ? Math.min(Math.max(message.count, 1), 100) : 1;
             await this.ctx.storage.put(`member:${who.id}`, who);
             this.broadcast({ type: "members", members: await this.memberList() });
           }

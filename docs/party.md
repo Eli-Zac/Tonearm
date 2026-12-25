@@ -195,6 +195,10 @@ the song changes, when the place jumps (a seek), and every 15 seconds
 (core `party::Pacer`). `queued` is how many of `next` somebody queued; the
 rest are the list behind them.
 
+Also from the host: `added {member, count}`, once a guest's songs are in the
+queue, for the member list. One message counts a whole list; without `count`
+it is one song.
+
 From a guest: `add {item, items, next}` (`items` for part of a list, whose
 first is `item`), `search {id, query}`, `take_out {item}` (a song they queued
 themselves, which the host checks) and `vote {video_id, skip, on}`, and when

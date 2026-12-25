@@ -501,6 +501,12 @@ pub fn others_control(on: bool) -> Value {
     json!({ "type": "settings", "others_control": on })
 }
 
+/// Tells the room that `count` songs of a guest's are in the queue. A server
+/// too old for the count takes it as one.
+pub fn added(member: &str, count: usize) -> Value {
+    json!({ "type": "added", "member": member, "count": count })
+}
+
 /// What a host's app takes up again when it reopens during the Party, from
 /// the last state it sent.
 pub struct Kept {
@@ -1253,6 +1259,11 @@ mod tests {
         assert!(!host_away(&[member(true, true), member(false, false)]));
         // Not welcomed yet: nobody known to be away.
         assert!(!host_away(&[]));
+    }
+
+    #[test]
+    fn a_whole_list_added_is_one_message() {
+        assert_eq!(added("m1", 40), json!({ "type": "added", "member": "m1", "count": 40 }));
     }
 
     #[test]

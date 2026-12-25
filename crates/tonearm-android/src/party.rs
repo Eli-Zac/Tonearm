@@ -1798,9 +1798,7 @@ impl Tonearm {
         if count == 0 {
             return;
         }
-        for _ in 0..count {
-            live.send(json!({ "type": "added", "member": from }));
-        }
+        live.send(party::added(from, count));
         let name = &who.name;
         note(if count == 1 { format!("{name} added {first}") } else { format!("{name} added {count} songs") });
         self.changed();

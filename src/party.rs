@@ -2189,9 +2189,7 @@ impl App {
         self.rebuild_queue_model();
         self.prefetch_next();
         if let Some(here) = self.party.borrow().as_ref() {
-            for _ in 0..count {
-                here.live.send(json!({ "type": "added", "member": who.id }));
-            }
+            here.live.send(party::added(&who.id, count));
         }
         let name = &who.name;
         self.toast(if count == 1 { format!("{name} added {first}") } else { format!("{name} added {count} songs") });
