@@ -379,7 +379,7 @@ impl Tonearm {
         let next: Vec<(crate::Song, Option<String>)> = {
             let queue = self.queue.lock().unwrap();
             let coming = queue.items().iter().enumerate().skip(queue.index() + 1).take(10);
-            coming.map(|(at, s)| (s.clone(), shown(&queue, at))).collect()
+            coming.map(|(at, s)| (s.clone(), shown(&queue, at).map(|a| a.name))).collect()
         };
         let upcoming: Vec<cast::QueueSong> = next
             .into_iter()

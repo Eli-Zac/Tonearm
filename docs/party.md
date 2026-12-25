@@ -185,7 +185,10 @@ From the host: `state`:
 
 `at` is when the host measured `position_ms` (milliseconds since 1970).
 Each song carries `added_by` when a Party member added it, or the host's
-name when the host queued it or played the list it is from. The next 30
+name when the host queued it or played the list it is from, and
+`added_by_id`, their member id, which is what tells two of one name apart
+(an older host sends the name alone). A name stays with its member's songs
+when a namesake leaves. The next 30
 songs are sent. The host sends it when anything other than the place in
 the song changes, when the place jumps (a seek), and every 15 seconds
 (core `party::Pacer`). `queued` is how many of `next` somebody queued; the

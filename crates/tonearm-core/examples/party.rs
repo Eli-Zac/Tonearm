@@ -21,8 +21,8 @@ use tonearm_core::store;
 fn describe(state: &serde_json::Value) -> String {
     let clock = party::Clock::of(state, false);
     let songs = party::state_songs(state);
-    let name = |(item, by): &(tonearm_core::innertube::model::Item, Option<String>)| match by {
-        Some(by) => format!("{} [{by}]", item.title),
+    let name = |(item, by): &(tonearm_core::innertube::model::Item, Option<party::Adder>)| match by {
+        Some(by) => format!("{} [{}]", item.title, by.name),
         None => item.title.clone(),
     };
     match songs.split_first() {

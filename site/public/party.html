@@ -488,7 +488,9 @@
       const karaoke = Boolean(song) && state.mode === "karaoke";
       const next = karaoke && state.next && state.next[0];
       const [now, coming] = [karaoke && song.added_by, next && next.added_by];
-      const [mineNow, mineNext] = [now && now === myName, coming && coming === myName];
+      // By name alone from a host too old to send the adder's id.
+      const isMine = (s) => (s.added_by_id ? s.added_by_id === seat.member : s.added_by === myName);
+      const [mineNow, mineNext] = [now && isMine(song), coming && isMine(next)];
       const playing = !song || state.playing ? "Playing now" : "Paused";
       $("now-label").textContent = mineNow ? "Your turn to sing" : now ? `${now}'s turn` : playing;
       $("now-label").classList.toggle("mine", Boolean(mineNow));

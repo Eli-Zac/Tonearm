@@ -3,7 +3,7 @@
 //! sends it: whose turn it is, and whose vocals are off (`karaoke::sing`).
 
 use crate::karaoke;
-use crate::party::{adder_name, Member};
+use crate::party::{is_by, Adder, Member};
 use crate::party_mode::Mode;
 use serde_json::Value;
 
@@ -61,7 +61,7 @@ impl Karaoke {
     /// `plays` whether the Party's music comes out of this device now.
     pub fn beat(&mut self, state: &Value, members: &[Member], me: &str, plays: bool) -> Beat {
         let on = Mode::of_state(state) == Mode::Karaoke;
-        let adder = |song: &Value| song["added_by"].as_str().filter(|name| !name.is_empty()).map(str::to_string);
+        let adder = |song: &Value| Adder::of(song).map(|a| a.name);
         let id = |song: &Value| song["video_id"].as_str().map(str::to_string);
         let (song, next) = (&state["song"], state["next"].as_array().map_or(&[][..], Vec::as_slice));
 
@@ -79,10 +79,10 @@ impl Karaoke {
             Singers::default()
         };
         let own = members.iter().find(|m| m.id == me);
-        let name = own.map(|m| adder_name(members, &m.id, &m.name));
-        let (turn, at) = if name.is_some() && singers.now == name {
+        let mine = |song: &Value| on && is_by(members, me, Adder::of(song).as_ref());
+        let (turn, at) = if mine(song) {
             (Turn::Now, Some(song))
-        } else if name.is_some() && singers.next == name {
+        } else if next.first().is_some_and(mine) {
             (Turn::Next, next.first())
         } else {
             (Turn::Waiting, None)
@@ -178,6 +178,15 @@ mod tests {
         assert_eq!((sam.line().as_str(), sam.room_line().as_str()), ("Your turn to sing", "Sam's turn • Up next: Sam"));
         // Another of their own straight after is a turn of its own.
         assert_eq!(sam.beat(&state(&[("d", "Sam")]), &members(), "s", false).say, Some("Your turn to sing"));
+    }
+
+    #[test]
+    fn a_turn_goes_by_who_added_the_song_not_their_name() {
+        let mut songs = state(&[("a", "Sam"), ("b", "Sam 2")]);
+        songs["song"]["added_by_id"] = json!("gone");
+        songs["next"][0]["added_by_id"] = json!("s");
+        let mut sam = Karaoke::default();
+        assert_eq!(sam.beat(&songs, &members(), "s", false).say, Some("You're up next"));
     }
 
     #[test]

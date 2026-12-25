@@ -67,7 +67,7 @@ pub enum Asked<S> {
     /// A host clearing the queue, about the songs others queued.
     Clear,
     /// A host who removed this person, about the songs they queued.
-    Songs(String),
+    Songs(crate::party::Adder),
 }
 
 fn songs(count: usize) -> String {

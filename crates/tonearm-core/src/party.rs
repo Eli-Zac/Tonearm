@@ -204,11 +204,68 @@ pub fn now_ms() -> u64 {
 /// How many of the songs after the playing one a host's state carries.
 pub const STATE_NEXT: usize = 30;
 
-/// A song in a host's state (as [`song_json`] makes it), with the name of
-/// the guest who added it, if one did.
-pub fn with_adder(mut song: Value, added_by: Option<&str>) -> Value {
-    if let Some(name) = added_by {
-        song["added_by"] = json!(name);
+/// Who added a song.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Adder {
+    /// Their member id. Empty from a host too old to say.
+    pub id: String,
+    /// As their songs show it, which stays theirs whoever else leaves.
+    pub name: String,
+}
+
+impl Adder {
+    /// Their member id, found by name among the `members` when it wasn't said.
+    pub fn member<'a>(&'a self, members: &'a [Member]) -> Option<&'a str> {
+        if !self.id.is_empty() {
+            return Some(&self.id);
+        }
+        members.iter().find(|m| adder_name(members, &m.id, &m.name) == self.name).map(|m| m.id.as_str())
+    }
+
+    /// Whether both are one person.
+    pub fn same(&self, other: &Adder) -> bool {
+        if self.id.is_empty() || other.id.is_empty() { self.name == other.name } else { self.id == other.id }
+    }
+
+    /// From a song in a host's state.
+    pub fn of(song: &Value) -> Option<Adder> {
+        let name = song["added_by"].as_str().filter(|name| !name.is_empty())?;
+        Some(Adder { id: text(song, "added_by_id"), name: name.to_string() })
+    }
+}
+
+/// The member `id`, called `name`, as who adds a song now. Two of one name are
+/// told apart by a number: they keep the one their songs in `adders` have, and
+/// nobody else is given it.
+pub fn adder_for(adders: &HashMap<String, Adder>, members: &[Member], id: &str, name: &str) -> Adder {
+    let adder = |name: String| Adder { id: id.to_string(), name };
+    if let Some(known) = adders.values().find(|a| a.id == id) {
+        return adder(known.name.clone());
+    }
+    let taken = |wanted: &str| adders.values().any(|a| !a.id.is_empty() && a.name == wanted);
+    let first = adder_name(members, id, name);
+    if !taken(&first) {
+        return adder(first);
+    }
+    adder((2..=adders.len() + 2).map(|n| format!("{name} {n}")).find(|n| !taken(n)).unwrap_or(first))
+}
+
+/// Which guest queued a song, for the mode's turns: None for the host's.
+pub fn owner(members: &[Member], added: Option<&Adder>) -> Option<String> {
+    let added = added?;
+    let who = added.member(members).unwrap_or(&added.name);
+    let host = members.iter().find(|m| m.host).map(|m| m.id.as_str());
+    (host != Some(who)).then(|| who.to_string())
+}
+
+/// A song in a host's state (as [`song_json`] makes it), with who added it,
+/// if somebody did. Older apps read the name alone.
+pub fn with_adder(mut song: Value, added_by: Option<&Adder>) -> Value {
+    if let Some(adder) = added_by {
+        song["added_by"] = json!(adder.name);
+        if !adder.id.is_empty() {
+            song["added_by_id"] = json!(adder.id);
+        }
     }
     song
 }
@@ -406,14 +463,14 @@ pub fn listens_here(code: &str) -> bool {
     crate::store::load(LISTENS_HERE).as_deref() == Some(code)
 }
 
-/// The host's name, which their own songs go under.
-pub fn host_name(members: &[Member]) -> Option<&str> {
-    members.iter().find(|m| m.host).map(|m| m.name.as_str())
+/// The host, whom their own songs go under.
+pub fn host_adder(members: &[Member]) -> Option<Adder> {
+    members.iter().find(|m| m.host).map(|m| Adder { id: m.id.clone(), name: m.name.clone() })
 }
 
-/// Whether `adder`, as a song names who added it, is the member `id`.
-pub fn is_by(members: &[Member], id: &str, adder: Option<&str>) -> bool {
-    members.iter().find(|m| m.id == id).is_some_and(|m| adder == Some(adder_name(members, id, &m.name).as_str()))
+/// Whether `adder` is the member `id`, who is still here.
+pub fn is_by(members: &[Member], id: &str, adder: Option<&Adder>) -> bool {
+    members.iter().any(|m| m.id == id) && adder.and_then(|a| a.member(members)) == Some(id)
 }
 
 /// How many of the songs next in a host's state somebody queued: all of them
@@ -425,8 +482,8 @@ pub fn queued(state: &Value) -> usize {
 
 /// Who the song at `at` in the host's queue shows as added by: whoever
 /// `added` it, or else the host, `host`, when they chose it.
-pub fn shown_adder<T>(queue: &Queue<T>, at: usize, added: Option<String>, host: Option<&str>) -> Option<String> {
-    added.or_else(|| host.filter(|_| queue.chosen(at)).map(str::to_string))
+pub fn shown_adder<T>(queue: &Queue<T>, at: usize, added: Option<Adder>, host: Option<&Adder>) -> Option<Adder> {
+    added.or_else(|| host.filter(|_| queue.chosen(at)).cloned())
 }
 
 /// The host's "Play, pause and skip songs" switch, for the room. Off in
@@ -441,7 +498,7 @@ pub struct Kept {
     pub shared_pause: bool,
     pub mode: Mode,
     /// Who added each song, the one playing too, by video id.
-    pub adders: HashMap<String, String>,
+    pub adders: HashMap<String, Adder>,
 }
 
 impl Kept {
@@ -696,12 +753,11 @@ impl Clock {
 /// The songs in a host's state, the one playing first, each with who in
 /// the Party added it (None for the host's own, the radio's and autoplay's).
 /// Empty when nothing plays.
-pub fn state_songs(state: &Value) -> Vec<(crate::innertube::model::Item, Option<String>)> {
-    let adder = |v: &Value| v["added_by"].as_str().filter(|n| !n.is_empty()).map(str::to_string);
+pub fn state_songs(state: &Value) -> Vec<(crate::innertube::model::Item, Option<Adder>)> {
     let Some(first) = song_from(&state["song"]) else { return Vec::new() };
-    let mut songs = vec![(first, adder(&state["song"]))];
+    let mut songs = vec![(first, Adder::of(&state["song"]))];
     if let Some(next) = state["next"].as_array() {
-        songs.extend(next.iter().filter_map(|v| Some((song_from(v)?, adder(v)))));
+        songs.extend(next.iter().filter_map(|v| Some((song_from(v)?, Adder::of(v)))));
     }
     songs
 }
@@ -1096,20 +1152,63 @@ mod tests {
     #[test]
     fn a_song_names_its_adder_only_when_a_guest_added_it() {
         let song = json!({ "video_id": "a" });
-        assert_eq!(with_adder(song.clone(), Some("Sam"))["added_by"], "Sam");
-        assert!(with_adder(song, None).get("added_by").is_none());
+        let sam = with_adder(song.clone(), Some(&by("s", "Sam")));
+        assert_eq!((&sam["added_by"], &sam["added_by_id"]), (&json!("Sam"), &json!("s")));
+        assert_eq!(Adder::of(&sam), Some(by("s", "Sam")));
+        assert!(with_adder(song.clone(), None).get("added_by").is_none());
+        assert!(with_adder(song, Some(&by("", "Sam"))).get("added_by_id").is_none());
+    }
+
+    fn by(id: &str, name: &str) -> Adder {
+        Adder { id: id.into(), name: name.into() }
+    }
+
+    #[test]
+    fn songs_stay_with_who_added_them_when_a_namesake_leaves() {
+        let member = |id: &str, name: &str, host| Member { id: id.into(), name: name.into(), host, added: 0, online: true };
+        let mut members = vec![member("h", "Eli", true), member("1", "Sam", false), member("2", "Sam", false)];
+        let mut adders = HashMap::new();
+        for (song, id) in [("a", "1"), ("b", "2")] {
+            let who = adder_for(&adders, &members, id, "Sam");
+            adders.insert(song.to_string(), who);
+        }
+        assert_eq!((adders["a"].name.as_str(), adders["b"].name.as_str()), ("Sam", "Sam 2"));
+        members.remove(1);
+        // The one still here keeps their name, and has only their own song.
+        assert_eq!(adder_for(&adders, &members, "2", "Sam"), by("2", "Sam 2"));
+        assert!(is_by(&members, "2", adders.get("b")) && !is_by(&members, "2", adders.get("a")));
+        assert!(!is_by(&members, "1", adders.get("a")));
+        assert!(adders["b"].same(&by("2", "Sam")) && !adders["a"].same(&by("2", "Sam")));
+        // A third gets a name of their own.
+        members.push(member("3", "Sam", false));
+        assert_eq!(adder_for(&adders, &members, "3", "Sam").name, "Sam 3");
+        assert_eq!(owner(&members, adders.get("a")).as_deref(), Some("1"));
+        assert_eq!(owner(&members, host_adder(&members).as_ref()), None);
+        assert_eq!(owner(&members, None), None);
+    }
+
+    #[test]
+    fn a_name_alone_still_finds_its_member() {
+        let member = |id: &str, name: &str, host| Member { id: id.into(), name: name.into(), host, added: 0, online: true };
+        let members = [member("h", "Eli", true), member("1", "Sam", false), member("2", "Sam", false)];
+        assert!(is_by(&members, "2", Some(&by("", "Sam 2"))) && !is_by(&members, "1", Some(&by("", "Sam 2"))));
+        assert_eq!(owner(&members, Some(&by("", "Sam 2"))).as_deref(), Some("2"));
+        assert_eq!(owner(&members, Some(&by("", "Eli"))), None);
+        assert_eq!(owner(&members, Some(&by("", "Gone"))).as_deref(), Some("Gone"));
+        assert!(by("", "Sam").same(&by("1", "Sam")));
     }
 
     #[test]
     fn the_hosts_songs_show_the_host() {
         let member = |name: &str, host: bool| Member { id: name.into(), name: name.into(), host, added: 0, online: true };
-        assert_eq!(host_name(&[member("Sam", false), member("Eli", true)]), Some("Eli"));
+        let host = host_adder(&[member("Sam", false), member("Eli", true)]);
+        assert_eq!(host, Some(by("Eli", "Eli")));
         let mut queue: Queue<i32> = Queue::default();
         queue.set(vec![1, 2], 0);
         queue.extend_autoplay([3]);
-        let shown = |at, added: Option<&str>| shown_adder(&queue, at, added.map(str::to_string), Some("Eli"));
-        assert_eq!(shown(0, None).as_deref(), Some("Eli"));
-        assert_eq!(shown(1, Some("Sam")).as_deref(), Some("Sam"));
+        let shown = |at, added: Option<Adder>| shown_adder(&queue, at, added, host.as_ref());
+        assert_eq!(shown(0, None), host);
+        assert_eq!(shown(1, Some(by("s", "Sam"))), Some(by("s", "Sam")));
         assert_eq!(shown(2, None), None);
         assert_eq!(shown_adder(&queue, 0, None, None), None);
     }
@@ -1305,11 +1404,11 @@ mod tests {
         });
         let songs = state_songs(&state);
         let names: Vec<_> = songs.iter().map(|(i, by)| (i.video_id.clone().unwrap(), by.clone())).collect();
-        assert_eq!(names, [("a".into(), None), ("b".into(), Some("Sam".into())), ("c".into(), None)]);
+        assert_eq!(names, [("a".to_string(), None), ("b".to_string(), Some(by("", "Sam"))), ("c".to_string(), None)]);
         // A host's app reopened during the Party has its settings again.
         let kept = Kept::of(&json!({ "song": {"video_id": "a", "added_by": "Ana"}, "next": state["next"], "mode": "turns", "shared_pause": false })).unwrap();
         assert_eq!((kept.mode, kept.shared_pause), (Mode::Turns, false));
-        assert_eq!(kept.adders, HashMap::from([("a".to_string(), "Ana".to_string()), ("b".to_string(), "Sam".to_string())]));
+        assert_eq!(kept.adders, HashMap::from([("a".to_string(), by("", "Ana")), ("b".to_string(), by("", "Sam"))]));
         assert!(Kept::of(&Value::Null).is_none());
         // Paused: the place stays put, stored or not.
         assert_eq!(Clock::of(&state, true).position_ms(), 5000);

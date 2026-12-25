@@ -21,7 +21,8 @@ pub enum Mode {
     Dj,
 }
 
-/// Who queued a song: a guest's name, or None for the host.
+/// Who queued a song: a guest, as `party::owner` tells them apart, or None for
+/// the host.
 type Owner = Option<String>;
 
 impl Mode {

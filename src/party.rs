@@ -24,7 +24,7 @@ use tonearm_core::audio;
 use tonearm_core::connect_link::PartySetting;
 use tonearm_core::innertube::model::Item;
 use tonearm_core::offline;
-use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party::{self, Adder, Clock, Event, Live, Member, Pacer, Ticket};
 use tonearm_core::party_karaoke::Karaoke;
 use tonearm_core::party_list::{self, Asked, Pick, Played};
 use tonearm_core::party_mode::Mode;
@@ -43,14 +43,14 @@ impl Here {
         self.may_reorder() && !self.mode.host_waits()
     }
 
-    /// Who in the Party added a song, by name.
-    fn adder(&self, item: &Item) -> Option<&String> {
+    /// Who in the Party added a song.
+    fn adder(&self, item: &Item) -> Option<&Adder> {
         self.adders.get(item.video_id.as_ref()?)
     }
 
     /// Who queued a song, for the mode's turns: a guest, or None for the host.
     fn owner(&self, item: &Item) -> Option<String> {
-        self.adder(item).filter(|name| party::host_name(&self.members) != Some(name.as_str())).cloned()
+        party::owner(&self.members, self.adder(item))
     }
 
     pub(crate) fn ticket(&self) -> &Ticket {
@@ -95,7 +95,7 @@ pub(crate) struct Here {
     /// Who added each song put in by hand, by video id, for the avatars on
     /// the queue's rows. Never the radio's or autoplay's.
     /// A guest's come from the host's state.
-    adders: HashMap<String, String>,
+    adders: HashMap<String, Adder>,
     asked: Option<Asked<Item>>,
     others_control: bool,
     /// "Pause for everyone": a guest's pause pauses the whole Party. The
@@ -597,13 +597,13 @@ impl App {
     /// Adds a song to the queue by hand, where the Party's mode has it, for
     /// the guest `by` or this device's own user, `batch` as one of a whole
     /// list. Why not, when it can't.
-    pub(crate) fn queue_by_hand(&self, item: Item, by: Option<&str>, batch: bool) -> Result<(), &'static str> {
+    pub(crate) fn queue_by_hand(&self, item: Item, by: Option<&Adder>, batch: bool) -> Result<(), &'static str> {
         let id = item.video_id.clone();
         {
             let party = self.party.borrow();
             let here = party.as_ref().filter(|h| h.ticket.host);
             let mode = here.map_or(Mode::Normal, |h| h.mode);
-            let place = mode.place(by, batch, |item: &Item| here.and_then(|h| h.owner(item)));
+            let place = mode.place(by.map(|a| a.id.as_str()), batch, |item: &Item| here.and_then(|h| h.owner(item)));
             // A guest's goes in the queue set aside for a preview, not its
             // pair, to be there when that queue comes back.
             if by.is_some() && self.held.borrow().is_some() {
@@ -619,11 +619,11 @@ impl App {
     }
 
     /// Notes who put a song in the host's queue: the guest `by`, or the host.
-    pub(crate) fn party_added(&self, id: String, by: Option<&str>) {
+    pub(crate) fn party_added(&self, id: String, by: Option<&Adder>) {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
-        match by.or(party::host_name(&here.members)).map(str::to_string) {
-            Some(name) => here.adders.insert(id, name),
+        match by.cloned().or_else(|| party::host_adder(&here.members)) {
+            Some(who) => here.adders.insert(id, who),
             None => here.adders.remove(&id),
         };
     }
@@ -678,7 +678,7 @@ impl App {
             let before = votes.clone();
             votes.members(&here.members);
             let queue = &mut self.player.borrow_mut().queue;
-            let adder = |item: &Item| party_votes::voter_named(&here.members, here.adder(item).map(String::as_str));
+            let adder = |item: &Item| party_votes::voter_named(&here.members, here.adder(item));
             let moved = votes.arrange(queue, |item: &Item| item.video_id.as_deref(), adder);
             let skipped = votes.skip_passed().then(|| queue.current().map(|i| i.title.clone()).unwrap_or_default());
             let changed = votes != before;
@@ -720,8 +720,8 @@ impl App {
     pub(crate) fn party_swapped(&self, old: &str, new: &str) {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
-        if let Some(name) = here.adders.get(old).cloned() {
-            here.adders.insert(new.to_string(), name);
+        if let Some(who) = here.adders.get(old).cloned() {
+            here.adders.insert(new.to_string(), who);
         }
         // The queue set aside for a preview still has the old one.
         if self.held.borrow().is_none() {
@@ -796,15 +796,15 @@ impl App {
             let mut party = self.party.borrow_mut();
             let Some(party) = party.as_mut() else { return };
             party.live.send(json!({ "type": "remove", "member": id }));
-            let Some(name) = party.members.iter().find(|m| m.id == id).map(|m| party::adder_name(&party.members, &id, &m.name)) else {
+            let Some(who) = party.members.iter().find(|m| m.id == id).map(|m| party::adder_for(&party.adders, &party.members, &id, &m.name)) else {
                 return;
             };
-            let count = self.player.borrow().queue.queued_items().iter().filter(|i| party.adder(i) == Some(&name)).count();
+            let count = self.player.borrow().queue.queued_items().iter().filter(|i| party.adder(i).is_some_and(|a| a.same(&who))).count();
             if !here || count == 0 {
                 return;
             }
-            let asks = party_list::songs_choices(&name, count);
-            party.asked = Some(Asked::Songs(name));
+            let asks = party_list::songs_choices(&who.name, count);
+            party.asked = Some(Asked::Songs(who));
             asks
         };
         self.party_ask(&question, options);
@@ -816,7 +816,7 @@ impl App {
         let (party, player) = (self.party.borrow(), self.player.borrow());
         let Some(here) = party.as_ref().filter(|h| !h.ticket.host && h.own.is_some()) else { return false };
         (player.queue.index() + 1..player.queue.queued_end()).contains(&at)
-            && party::is_by(&here.members, &here.ticket.member_id, player.queue.items().get(at).and_then(|i| here.adder(i)).map(String::as_str))
+            && party::is_by(&here.members, &here.ticket.member_id, player.queue.items().get(at).and_then(|i| here.adder(i)))
     }
 
     /// A guest takes out a song of their own: the host does it.
@@ -970,13 +970,13 @@ impl App {
         self.ui.invoke_party_choose(title.into(), ModelRc::new(VecModel::from(options)));
     }
 
-    /// Takes out the songs `name` queued.
-    fn party_take_out_all(self: &Rc<Self>, name: &str) {
+    /// Takes out the songs `who` queued.
+    fn party_take_out_all(self: &Rc<Self>, who: &Adder) {
         loop {
             let found = {
                 let (party, player) = (self.party.borrow(), self.player.borrow());
                 let Some(here) = party.as_ref() else { return };
-                let theirs = player.queue.find_queued(|i| here.adder(i).map(String::as_str) == Some(name));
+                let theirs = player.queue.find_queued(|i| here.adder(i).is_some_and(|a| a.same(who)));
                 theirs.and_then(|at| Some((at, player.queue.items().get(at)?.clone())))
             };
             let Some((at, item)) = found else { return };
@@ -998,9 +998,9 @@ impl App {
                 drop(party);
                 return self.party_clear_now(choice == 0);
             }
-            Some(Asked::Songs(name)) if choice == 1 => {
+            Some(Asked::Songs(who)) if choice == 1 => {
                 drop(party);
-                return self.party_take_out_all(&name);
+                return self.party_take_out_all(&who);
             }
             _ => return,
         };
@@ -1055,10 +1055,14 @@ impl App {
     /// The name of who in the Party added the song at `at` in the queue.
     /// None when nobody did: the radio's and autoplay's are never marked.
     pub(crate) fn party_adder_name(&self, queue: &Queue<Item>, at: usize) -> Option<String> {
+        self.party_shown_adder(queue, at).map(|a| a.name)
+    }
+
+    fn party_shown_adder(&self, queue: &Queue<Item>, at: usize) -> Option<Adder> {
         let party = self.party.borrow();
         let here = party.as_ref()?;
-        let host = party::host_name(&here.members).filter(|_| here.ticket.host && self.connect_holds_party());
-        party::shown_adder(queue, at, here.adder(queue.items().get(at)?).cloned(), host)
+        let host = party::host_adder(&here.members).filter(|_| here.ticket.host && self.connect_holds_party());
+        party::shown_adder(queue, at, here.adder(queue.items().get(at)?).cloned(), host.as_ref())
     }
 
     /// The Party this computer hosts, for a cast's screen: its name, code
@@ -1120,7 +1124,7 @@ impl App {
         let player = self.player.borrow();
         let queue = &player.queue;
         let queued = |(at, item): (usize, &Item)| {
-            party::with_adder(party::song_json(item), self.party_adder_name(queue, at).as_deref())
+            party::with_adder(party::song_json(item), self.party_shown_adder(queue, at).as_ref())
         };
         let mut coming = queue.items().iter().enumerate().skip(queue.index());
         let song = coming.next().map(queued);
@@ -2030,13 +2034,13 @@ impl App {
         if !self.connect_holds_party() {
             return;
         }
-        let Some((name, reorder, next, now)) = self.party.borrow().as_ref().map(|h| {
-            (party::adder_name(&h.members, from, from_name), h.mode.guests_reorder(), h.may_reorder(), h.picks_now())
+        let Some((who, reorder, next, now)) = self.party.borrow().as_ref().map(|h| {
+            (party::adder_for(&h.adders, &h.members, from, from_name), h.mode.guests_reorder(), h.may_reorder(), h.picks_now())
         }) else {
             return;
         };
         match command {
-            "add" => self.party_add(from, &name, party_list::added(args), next && args["next"].as_bool().unwrap_or(false)),
+            "add" => self.party_add(&who, party_list::added(args), next && args["next"].as_bool().unwrap_or(false)),
             // From a guest on an older version, or whose app hasn't heard of
             // the mode yet: a song picked waits its turn, and a drag is
             // undone by the state sent again.
@@ -2045,21 +2049,21 @@ impl App {
                 let at = {
                     let (party, player) = (self.party.borrow(), self.player.borrow());
                     let Some(here) = party.as_ref() else { return };
-                    player.queue.find_queued(|i| crate::same_item(i, &item) && here.adder(i) == Some(&name))
+                    player.queue.find_queued(|i| crate::same_item(i, &item) && here.adder(i).is_some_and(|a| a.same(&who)))
                 };
                 if let Some(at) = at {
                     self.remove_from_queue(at, &item);
                 }
             }
             "play_item" if !reorder || !now && args["index"].is_null() => {
-                self.party_add(from, &name, party_list::added(args), false);
+                self.party_add(&who, party_list::added(args), false);
             }
             "play_item" => {
                 let Some(id) = party::song_from(&args["item"]).and_then(|i| i.video_id) else { return };
                 let fresh = !self.party_waiting(&id);
                 self.carry_out(command, args);
                 if fresh {
-                    self.party_added(id, Some(&name));
+                    self.party_added(id, Some(&who));
                     self.sync_up_next();
                 }
             }
@@ -2130,7 +2134,7 @@ impl App {
     /// Adds a guest's songs, as host, with their avatar on the rows: next, or
     /// among the songs queued by hand, before the rest of the list, as
     /// Spotify's Jam does it. A song already queued stays where it is.
-    fn party_add(self: &Rc<Self>, from: &str, name: &str, items: Vec<Item>, next: bool) {
+    fn party_add(self: &Rc<Self>, who: &Adder, items: Vec<Item>, next: bool) {
         // Repeating one song would keep theirs from ever playing.
         if self.player.borrow().queue.repeat == Repeat::One {
             self.player.borrow_mut().queue.set_repeat(Repeat::Off);
@@ -2151,13 +2155,13 @@ impl App {
             }
             if self.player.borrow().queue.items().is_empty() {
                 self.set_queue(vec![item], 0);
-                self.party_added(id, Some(name));
+                self.party_added(id, Some(who));
             } else if next {
                 if self.change_held(|queue| queue.play_next(item.clone(), |i| crate::same_song(i, &id))).is_none() {
                     self.put_next(item);
                 }
-                self.party_added(id, Some(name));
-            } else if self.queue_by_hand(item, Some(name), batch).is_err() {
+                self.party_added(id, Some(who));
+            } else if self.queue_by_hand(item, Some(who), batch).is_err() {
                 continue;
             }
             if count == 0 {
@@ -2172,9 +2176,10 @@ impl App {
         self.prefetch_next();
         if let Some(here) = self.party.borrow().as_ref() {
             for _ in 0..count {
-                here.live.send(json!({ "type": "added", "member": from }));
+                here.live.send(json!({ "type": "added", "member": who.id }));
             }
         }
+        let name = &who.name;
         self.toast(if count == 1 { format!("{name} added {first}") } else { format!("{name} added {count} songs") });
     }
 }

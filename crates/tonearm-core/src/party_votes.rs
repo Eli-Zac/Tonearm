@@ -3,7 +3,7 @@
 //! keeps them; everyone else has them from the host's state, and shows their
 //! own press at once until the next state says how it went.
 
-use crate::party::{adder_name, Member};
+use crate::party::{Adder, Member};
 use crate::party_mode::Mode;
 use crate::queue::Queue;
 use serde_json::{json, Value};
@@ -48,11 +48,11 @@ pub fn voter(member_id: &str) -> String {
     member_id.chars().take(8).collect()
 }
 
-/// Who added a song, as a voter: the member its adder's `name` stands for,
-/// or the host for None. None once they left.
-pub fn voter_named(members: &[Member], name: Option<&str>) -> Option<String> {
-    let member = match name {
-        Some(name) => members.iter().find(|m| adder_name(members, &m.id, &m.name) == name),
+/// Who added a song, as a voter: the member `added` stands for, or the host
+/// for None. None once they left.
+pub fn voter_named(members: &[Member], added: Option<&Adder>) -> Option<String> {
+    let member = match added {
+        Some(added) => members.iter().find(|m| added.member(members) == Some(m.id.as_str())),
         None => members.iter().find(|m| m.host),
     };
     member.map(|m| voter(&m.id))
@@ -511,9 +511,11 @@ mod tests {
         assert_eq!(Vote::from_args(&json!({ "video_id": "a" })), None);
         let mut members = people();
         members[2].name = "sam".into();
-        assert_eq!(voter_named(&members, Some("sam")).as_deref(), Some("sam"));
-        assert_eq!(voter_named(&members, Some("sam 2")).as_deref(), Some("ana"));
+        let voter = |id: &str, name: &str| voter_named(&members, Some(&Adder { id: id.into(), name: name.into() }));
+        assert_eq!(voter("", "sam").as_deref(), Some("sam"));
+        assert_eq!(voter("", "sam 2").as_deref(), Some("ana"));
+        assert_eq!(voter("ana", "sam").as_deref(), Some("ana"));
         assert_eq!(voter_named(&members, None).as_deref(), Some("eli"));
-        assert_eq!(voter_named(&members, Some("gone")), None);
+        assert_eq!((voter("", "gone"), voter("tom", "sam")), (None, None));
     }
 }
