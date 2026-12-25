@@ -27,37 +27,65 @@ pub fn is_yours(item: &Item) -> bool {
 
 /// A song title's `words`, without what is in brackets.
 pub(crate) fn title_words(s: &str) -> Vec<String> {
-    let mut depth = 0i32;
-    let bare: String = s
-        .chars()
-        .filter(|c| {
-            match c {
-                '(' | '[' => depth += 1,
-                ')' | ']' => depth = (depth - 1).max(0),
-                _ => return depth == 0,
-            }
-            false
-        })
-        .collect();
-    words(&bare)
+    words(&split_brackets(s).0)
 }
 
-/// Lowercase words of letters and digits, with the common accents dropped.
-fn words(s: &str) -> Vec<String> {
-    let folded: String = s
+/// A title without what is in brackets, and what is in them.
+pub(crate) fn split_brackets(s: &str) -> (String, String) {
+    let mut depth = 0i32;
+    let (mut bare, mut inside) = (String::new(), String::new());
+    for c in s.chars() {
+        match c {
+            '(' | '[' | '（' | '【' => {
+                depth += 1;
+                inside.push(' ');
+            }
+            ')' | ']' | '）' | '】' => depth = (depth - 1).max(0),
+            _ if depth == 0 => bare.push(c),
+            _ => inside.push(c),
+        }
+    }
+    (bare, inside)
+}
+
+/// Lowercase words of letters and digits, with the common accents dropped
+/// and a symbol written for a letter read as it: "A$AP" is "asap", "P!nk"
+/// is "pink".
+pub(crate) fn words(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s
         .chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ñ' => 'n',
-            'ç' => 'c',
+            // Full-width letters, as Japanese titles write "ＹＯＡＳＯＢＩ".
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            c => c,
+        })
+        .collect();
+    let letter = |n: Option<usize>| n.and_then(|n| chars.get(n)).is_some_and(char::is_ascii_alphabetic);
+    let folded: String = chars
+        .iter()
+        .enumerate()
+        .map(|(n, &c)| match c {
+            '$' if letter(n.checked_sub(1)) || letter(Some(n + 1)) => 's',
+            '!' if letter(n.checked_sub(1)) && letter(Some(n + 1)) => 'i',
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' => 'i',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => 'u',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ç' | 'ć' | 'č' => 'c',
             'ý' | 'ÿ' => 'y',
-            // An apostrophe joins: "Eli's" is "elis".
-            '\'' | '\u{2019}' => '\0',
+            'š' | 'ś' | 'ş' | 'ș' => 's',
+            'ž' | 'ź' | 'ż' => 'z',
+            'ł' => 'l',
+            'ğ' => 'g',
+            'ř' => 'r',
+            // Russian is mostly typed without the dots.
+            'ё' => 'е',
+            // An apostrophe joins: "Eli's" is "elis". So does an accent
+            // written as a mark of its own after its letter.
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}' => '\0',
             c if c.is_alphanumeric() => c,
             _ => ' ',
         })
@@ -194,6 +222,23 @@ mod tests {
         let mut empty = Page::default();
         add_to_tab(&mut empty, &cards, "best of ncs");
         assert_eq!(empty.shelves[0].items.len(), 2);
+    }
+
+    #[test]
+    fn words_keep_other_scripts_and_symbols_written_for_letters() {
+        assert_eq!(words("A$AP Rocky"), ["asap", "rocky"]);
+        assert_eq!(words("$uicideboy$"), ["suicideboys"]);
+        assert_eq!(words("P!nk"), ["pink"]);
+        assert_eq!(words("So What!"), ["so", "what"]);
+        assert_eq!(words("2 MUCH $"), ["2", "much"]);
+        assert_eq!(words("AC/DC"), ["ac", "dc"]);
+        assert_eq!(words("24kGoldn"), ["24kgoldn"]);
+        assert_eq!(words("夜に駆ける"), ["夜に駆ける"]);
+        assert_eq!(words("ＹＯＡＳＯＢＩ「アイドル」"), ["yoasobi", "アイドル"]);
+        assert_eq!(words("좋은 날"), ["좋은", "날"]);
+        assert_eq!(words("Ёлка"), words("елка"));
+        assert_eq!(words("Ame\u{301}lie"), ["amelie"]);
+        assert_eq!(title_words("アイドル（Live）"), ["アイドル"]);
     }
 
     fn card(title: &str, id: &str) -> Item {
