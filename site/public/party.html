@@ -337,7 +337,10 @@
     let othersControl = false;
     let searchId = 0;
     let pinger = 0;
-    const added = new Set();
+    let retry = 0;
+    // The songs added here, by video id, and whether the host's state has
+    // had each yet.
+    const added = new Map();
 
     function enter(s) {
       seat = s;
@@ -347,10 +350,12 @@
     }
 
     function connect() {
+      if (!seat) return;
       welcomed = false;
       $("status").textContent = failures ? "Reconnecting…" : "Connecting…";
       socket = new WebSocket(`${API.replace(/^http/, "ws")}/v1/party/${code}/live?token=${encodeURIComponent(seat.token)}`);
       socket.onmessage = (e) => {
+        if (!seat) return;
         let m;
         try { m = JSON.parse(e.data); } catch { return; }
         if (typeof m.now === "number") offset = m.now - Date.now();
@@ -358,13 +363,19 @@
       };
       socket.onclose = (e) => {
         clearInterval(pinger);
+        if (!seat) return;
         if (e.code === 4001) return out("The host removed you from the Party.");
         if (e.code === 1000 && e.reason === "the Party ended") return;
-        // Turned away before a welcome, again and again: the seat is gone.
         failures += 1;
-        if (!welcomed && failures >= 3) return out("This Party has ended, or your place in it has. Join again from the link.");
+        // Turned away before a welcome, again and again: the Party may be
+        // over. No answer is only this network.
+        if (!welcomed && failures >= 3) {
+          fetch(`${API}/v1/party/${code}`)
+            .then((r) => { if (r.status === 404 && seat) out("This Party has ended."); })
+            .catch(() => {});
+        }
         $("status").textContent = "Reconnecting…";
-        setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(failures, 4)));
+        retry = setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(failures, 4)));
       };
       socket.onopen = () => {
         clearInterval(pinger);
@@ -411,6 +422,9 @@
             state = JSON.parse(heard);
             show();
           }
+          // Nor was a song the host doesn't have yet.
+          for (const [id, seen] of added) if (!seen) added.delete(id);
+          showAdded();
           if (m.error === "unknown message vote") m.error = "voting isn't ready on the Tonearm server yet";
           toast(m.error ? m.error.charAt(0).toUpperCase() + m.error.slice(1) : "Something went wrong");
           break;
@@ -425,6 +439,8 @@
 
     function out(message) {
       store.drop(SEAT);
+      seat = null;
+      clearTimeout(retry);
       clearInterval(pinger);
       try { socket && socket.close(); } catch {}
       socket = null;
@@ -488,6 +504,12 @@
       // When it was measured, on the server's clock: the host's own stamp
       // of it when it sent one, else when the server passed it on.
       stateAt = (state && state.at_srv) || at || Date.now() + offset;
+      const there = new Set([state && state.song, ...((state && state.next) || [])].map((song) => song && song.video_id));
+      for (const [id, seen] of added) {
+        if (there.has(id)) added.set(id, true);
+        else if (seen) added.delete(id);
+      }
+      showAdded();
       show();
     }
 
@@ -607,21 +629,29 @@
         const button = document.createElement("button");
         button.type = "button";
         button.className = "add";
-        const already = added.has(item.video_id);
-        button.textContent = already ? "Added" : "Add";
-        if (already) button.classList.add("done");
+        button.dataset.id = item.video_id;
+        showAdd(button);
         button.addEventListener("click", () => {
           if (button.classList.contains("done")) return;
           if (send({ type: "add", item, next: false })) {
-            added.add(item.video_id);
-            button.textContent = "Added";
-            button.classList.add("done");
+            added.set(item.video_id, false);
+            showAdd(button);
             toast(`Added ${item.title}`);
           }
         });
         li.append(button);
       }
       return li;
+    }
+
+    function showAdd(button) {
+      const already = added.has(button.dataset.id);
+      button.textContent = already ? "Added" : "Add";
+      button.classList.toggle("done", already);
+    }
+
+    function showAdded() {
+      $("results").querySelectorAll(".add").forEach(showAdd);
     }
 
     $("search").addEventListener("submit", (e) => {
@@ -651,7 +681,11 @@
       for (const item of items) list.append(row(item, true));
     }
 
-    $("c-play").addEventListener("click", () => send({ type: state && state.playing ? "pause" : "play" }));
+    $("c-play").addEventListener("click", () => {
+      const pause = state && state.playing;
+      if (pause && state.shared_pause === false) return toast("The host turned off pausing for everyone");
+      send({ type: pause ? "pause" : "play" });
+    });
     $("c-next").addEventListener("click", () => send({ type: "next" }));
     $("c-prev").addEventListener("click", () => send({ type: "previous" }));
     $("leave").addEventListener("click", () => {
