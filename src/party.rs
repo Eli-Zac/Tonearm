@@ -985,17 +985,7 @@ impl App {
             .map(|m| crate::PartyMember {
                 id: m.id.clone().into(),
                 name: m.name.clone().into(),
-                line: if m.host {
-                    "Host".into()
-                } else if !m.online {
-                    "Away".into()
-                } else {
-                    match m.added {
-                        0 => "Joined".into(),
-                        1 => "Added 1 song".into(),
-                        n => format!("Added {n} songs").into(),
-                    }
-                },
+                line: m.line().into(),
                 letter: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
                 color: colour(&m.name),
                 host: m.host,

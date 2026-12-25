@@ -35,7 +35,7 @@ use tonearm_core::queue::{Added, Queue};
 pub struct PartyPerson {
     pub id: String,
     pub name: String,
-    /// "Host", "Added 3 songs", "Joined" or "Away".
+    /// "Host", "Host, away", "Added 3 songs", "Joined" or "Away".
     pub line: String,
     pub host: bool,
 }
@@ -297,18 +297,7 @@ fn bump() {
 }
 
 fn person(m: &Member) -> PartyPerson {
-    let line = if m.host {
-        "Host".to_string()
-    } else if !m.online {
-        "Away".to_string()
-    } else {
-        match m.added {
-            0 => "Joined".into(),
-            1 => "Added 1 song".into(),
-            n => format!("Added {n} songs"),
-        }
-    };
-    PartyPerson { id: m.id.clone(), name: m.name.clone(), line, host: m.host }
+    PartyPerson { id: m.id.clone(), name: m.name.clone(), line: m.line(), host: m.host }
 }
 
 fn adder_set(video_id: &str, name: &str) {
