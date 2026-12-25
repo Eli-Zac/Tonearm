@@ -213,7 +213,8 @@ one the guest saw (`video_id`, or the item's) before acting. `play_item`
 without a matching `index` (a song picked anywhere else in the app) plays
 the song next, then skips to it. `next` and `seek` may carry the `video_id`
 of the song they were pressed on, and the host ignores one for a song no
-longer playing, so two people pressing Next together skip one song. The room
+longer playing, so two people pressing Next together skip one song. One guest
+pressing it quickly names the song after each time, and skips them all. The room
 refuses everything but `add`,
 `search`, `take_out` and `vote` while the host doesn't let others change
 what's playing.

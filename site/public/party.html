@@ -700,7 +700,15 @@
       if (pause && state.shared_pause === false) return toast("The host turned off pausing for everyone");
       send({ type: pause ? "pause" : "play" });
     });
-    $("c-next").addEventListener("click", () => send({ type: "next", video_id: state?.song?.video_id }));
+    // Pressed again before the host has moved on, Next skips the song after.
+    let skipped = { id: undefined, at: 0 };
+    function songToSkip() {
+      const ids = [state?.song, ...(state?.next ?? [])].map((s) => s?.video_id);
+      const last = Date.now() - skipped.at < 3000 ? ids.indexOf(skipped.id) : -1;
+      skipped = { id: ids[last + 1] ?? skipped.id, at: Date.now() };
+      return skipped.id;
+    }
+    $("c-next").addEventListener("click", () => send({ type: "next", video_id: songToSkip() }));
     $("c-prev").addEventListener("click", () => send({ type: "previous" }));
     $("leave").addEventListener("click", () => {
       send({ type: "leave" });

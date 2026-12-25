@@ -610,6 +610,39 @@ pub fn guest_command(command: &str, args: Value, state: &Value) -> Value {
     message
 }
 
+/// How long the host's state has to show a guest's Next before another names
+/// the song showing again: the host may have turned the first away.
+const SKIP_SHOWS_IN: Duration = Duration::from_secs(3);
+
+/// The song a guest's last Next skipped. Pressed again before the host's state
+/// has moved on, Next skips the one after it.
+#[derive(Default)]
+pub struct Skips(Option<(String, Instant)>);
+
+impl Skips {
+    /// `guest_command`, with quick presses of Next each naming their own song.
+    pub fn command(&mut self, command: &str, args: Value, state: &Value) -> Value {
+        let mut message = guest_command(command, args, state);
+        if command == "next" {
+            if let Some(id) = self.skipping(state, Instant::now()) {
+                message["video_id"] = json!(id);
+            }
+        }
+        message
+    }
+
+    fn skipping(&mut self, state: &Value, now: Instant) -> Option<String> {
+        let next = state["next"].as_array().into_iter().flatten();
+        let ids: Vec<&str> = std::iter::once(&state["song"]).chain(next).filter_map(|s| s["video_id"].as_str()).collect();
+        let last = self.0.take().filter(|(_, at)| now.duration_since(*at) < SKIP_SHOWS_IN).map(|(id, _)| id);
+        let at = last.as_deref().and_then(|last| ids.iter().position(|id| *id == last)).map_or(0, |i| i + 1);
+        // Past the songs the state lists there is nothing more to skip.
+        let id = ids.get(at).map(|id| id.to_string()).or(last)?;
+        self.0 = Some((id.clone(), now));
+        Some(id)
+    }
+}
+
 /// Whether the song a guest's Next or seek was for is still `playing`, so that
 /// two pressing Next together skip one song. Older guests don't name theirs.
 pub fn still_on(args: &Value, playing: Option<&str>) -> bool {
@@ -1192,6 +1225,29 @@ mod tests {
         assert_eq!(guest_command("move", json!({ "video_id": "c" }), &state)["video_id"], "c");
         assert_eq!(guest_command("next", json!({}), &Value::Null), json!({ "type": "next" }));
         assert!(still_on(&json!({}), Some("b")));
+    }
+
+    #[test]
+    fn a_guest_pressing_next_quickly_skips_a_song_each_time() {
+        let state = |ids: &[&str]| {
+            let songs: Vec<Value> = ids.iter().map(|id| json!({ "video_id": id })).collect();
+            json!({ "song": songs[0], "next": songs[1..] })
+        };
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut skips = Skips::default();
+        let abc = state(&["a", "b", "c"]);
+        assert_eq!(skips.skipping(&abc, at(0)).as_deref(), Some("a"));
+        assert_eq!(skips.skipping(&abc, at(200)).as_deref(), Some("b"));
+        // The host has only shown the first skip so far.
+        assert_eq!(skips.skipping(&state(&["b", "c", "d"]), at(400)).as_deref(), Some("c"));
+        // Both are done.
+        assert_eq!(skips.skipping(&state(&["d", "e"]), at(900)).as_deref(), Some("d"));
+        assert_eq!(skips.skipping(&state(&["d"]), at(1000)).as_deref(), Some("d"));
+        // Turned away by the host: later, the song showing is meant again.
+        assert_eq!(skips.skipping(&state(&["d", "e"]), at(5000)).as_deref(), Some("d"));
+        assert_eq!(Skips::default().skipping(&Value::Null, start), None);
+        assert_eq!(Skips::default().command("next", json!({}), &abc), json!({ "type": "next", "video_id": "a" }));
     }
 
     #[test]

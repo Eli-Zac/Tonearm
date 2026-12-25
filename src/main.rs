@@ -5393,6 +5393,15 @@ impl App {
         player.queue.moved_to(fade.index, |i| same_song(i, &fade.video_id))
     }
 
+    /// The song playing, which is over already with the next one opening to
+    /// fade into: that one then.
+    pub(crate) fn on_or_opening(&self) -> Option<String> {
+        let opening = self.hand_fade_place();
+        let queue = &self.player.borrow().queue;
+        let song = opening.map_or(queue.current(), |at| queue.items().get(at));
+        song.and_then(|i| i.video_id.clone())
+    }
+
     /// Mixes into the song chosen by hand once it has opened, or gives up on
     /// it and starts it the plain way. Returns whether the player moved on.
     fn hand_fade_check(self: &Rc<Self>) -> bool {

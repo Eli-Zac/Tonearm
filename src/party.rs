@@ -122,6 +122,7 @@ pub(crate) struct Here {
     /// Pause pressed on this computer's sound alone, as the host doesn't let
     /// guests change what's playing or turned "Pause for everyone" off.
     muted: bool,
+    skips: party::Skips,
     /// The host's song as this computer's engine has it.
     loaded: Option<Loaded>,
     /// The song the host will mix into next, opened in this computer's
@@ -384,6 +385,7 @@ impl App {
             tv: Default::default(),
             local: false,
             muted: false,
+            skips: Default::default(),
             loaded: None,
             next_up: None,
             opening: None,
@@ -1980,7 +1982,7 @@ impl App {
                 }
             }
         }
-        here.live.send(party::guest_command(command, args, &here.state));
+        here.live.send(here.skips.command(command, args, &here.state));
         true
     }
 
@@ -2134,12 +2136,7 @@ impl App {
                     here.live.answer_search(&self.client, from, args);
                 }
             }
-            // With the next song opening to fade into, this one is over already.
-            "next" | "seek"
-                if !party::still_on(
-                    args,
-                    self.player.borrow().queue.current().and_then(|i| i.video_id.as_deref()).filter(|_| self.hand_fade.borrow().is_none()),
-                ) => {}
+            "next" | "seek" if !party::still_on(args, self.on_or_opening().as_deref()) => {}
             // "Pause for everyone" off: a guest's pause is only their own.
             // A guest on an older version, or in a browser, still asks.
             "pause" if !self.party.borrow().as_ref().is_none_or(|h| h.shared_pause) => {}

@@ -110,6 +110,7 @@ struct Here {
     local: bool,
     /// A call or another app stopped this phone's sound. The Party goes on.
     muted: bool,
+    skips: party::Skips,
     /// The mix the host's song came in on, for the mix animation.
     came_in: Option<party::CameIn>,
 }
@@ -1494,6 +1495,7 @@ impl Tonearm {
             songs: Vec::new(),
             local,
             muted: local,
+            skips: Default::default(),
             came_in: None,
         });
         if ticket.host {
@@ -1969,7 +1971,7 @@ impl Tonearm {
                 }
             }
         }
-        here.live.send(party::guest_command(command, args, &here.state));
+        here.live.send(here.skips.command(command, args, &here.state));
         true
     }
 
