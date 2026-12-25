@@ -30,7 +30,7 @@ use tonearm_core::party_list::{self, Asked, Pick};
 use tonearm_core::party_mode::Mode;
 use tonearm_core::party_sync::Governor;
 use tonearm_core::party_votes::{self, Vote, Votes};
-use tonearm_core::queue::Queue;
+use tonearm_core::queue::{Queue, Repeat};
 
 impl Here {
     /// Whether a guest may play a song at once or reorder the queue.
