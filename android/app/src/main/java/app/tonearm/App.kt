@@ -120,7 +120,16 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     var nowPlayingOpen by remember { mutableStateOf(false) }
     // Whether Now Playing last left by being swiped off; reset as it opens.
     var swipedAway by remember { mutableStateOf(false) }
-    LaunchedEffect(nowPlayingOpen) { if (nowPlayingOpen) swipedAway = false }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(nowPlayingOpen) {
+        if (!nowPlayingOpen) return@LaunchedEffect
+        swipedAway = false
+        // A search box under it that kept the cursor would bring the
+        // keyboard back over it.
+        keyboard?.hide()
+        focus.clearFocus(force = true)
+    }
     // What Now Playing shows above the song: the cover or the lyrics.
     var panel by rememberSaveable { mutableStateOf(Panel.Cover) }
     // The queue's sheet over Now Playing, and its Party header's state,
@@ -158,10 +167,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // once. Left focused while the sheet slid away, Android kept the
     // cursor's handle on screen after the box was gone, until the app was
     // left and opened again.
-    val sheetFocus = LocalFocusManager.current
     val typing = editOpen != null || newOpen
     LaunchedEffect(typing) {
-        if (!typing) sheetFocus.clearFocus(force = true)
+        if (!typing) focus.clearFocus(force = true)
     }
     // New > Mix: pick artists, then the mix plays.
     var artistMixOpen by remember { mutableStateOf(false) }
