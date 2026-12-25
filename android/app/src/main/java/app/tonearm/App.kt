@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -1804,10 +1803,7 @@ fun SearchBox(
     focus: Boolean = false,
     onSearch: () -> Unit,
 ) {
-    // The field keeps its own text. A query set from outside, such as a
-    // suggestion picked or the box cleared, is put into it; what is typed
-    // goes out.
-    val field = rememberTextFieldState(query)
+    val field = rememberFieldText(query, onChange)
     val focusing = remember { FocusRequester() }
     if (focus) LaunchedEffect(Unit) { focusing.requestFocus() }
     Row(
@@ -1828,14 +1824,6 @@ fun SearchBox(
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(hint, color = Tonearm.faint, fontFamily = Tonearm.font, fontSize = 16.sp)
-            }
-            LaunchedEffect(query) {
-                if (field.text.toString() != query) field.setTextAndPlaceCursorAtEnd(query)
-            }
-            val change by rememberUpdatedState(onChange)
-            val current by rememberUpdatedState(query)
-            LaunchedEffect(field) {
-                snapshotFlow { field.text.toString() }.collect { if (it != current) change(it) }
             }
             BasicTextField(
                 state = field,

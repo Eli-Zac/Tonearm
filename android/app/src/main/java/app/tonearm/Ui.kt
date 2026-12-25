@@ -49,6 +49,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -3680,18 +3682,32 @@ private fun WaveMark(color: Color) {
 /**
  * A text field's own text, kept in step with `value`: what is typed goes
  * to `onChange`, and a value changed from outside (cleared, filled in)
- * comes into the field.
+ * comes into the field. What was typed comes back as `value` a moment later,
+ * when more may have been typed: that is never put back over it.
  */
 @Composable
 internal fun rememberFieldText(value: String, onChange: (String) -> Unit): androidx.compose.foundation.text.input.TextFieldState {
-    val state = androidx.compose.foundation.text.input.rememberTextFieldState(value)
+    val state = rememberTextFieldState(value)
     val changed by rememberUpdatedState(onChange)
     val latest by rememberUpdatedState(value)
+    // Typed and sent on, but not yet back as `value`.
+    val sent = remember(state) { ArrayDeque<String>() }
     LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }.collect { if (it != latest) changed(it) }
+        snapshotFlow { state.text.toString() }.collect {
+            if (it != (sent.lastOrNull() ?: latest)) {
+                sent.addLast(it)
+                changed(it)
+            }
+        }
     }
     LaunchedEffect(value) {
-        if (state.text.toString() != value) state.edit { replace(0, length, value) }
+        val back = sent.indexOf(value)
+        if (back >= 0) {
+            repeat(back + 1) { sent.removeFirst() }
+        } else {
+            sent.clear()
+            if (state.text.toString() != value) state.setTextAndPlaceCursorAtEnd(value)
+        }
     }
     return state
 }
