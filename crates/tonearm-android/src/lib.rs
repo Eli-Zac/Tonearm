@@ -1812,6 +1812,19 @@ impl Tonearm {
     }
 
     fn start_current(&self, request: u64) -> Result<(), TonearmError> {
+        // The Party's thread reads on while the song is found. The queue has
+        // moved already, so requests keep their order and the newest wins.
+        if party::on_party_thread() {
+            if let Some(me) = connect::core() {
+                self.loading.store(true, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    if let Err(e) = me.start_current(request) {
+                        eprintln!("tonearm: the Party's next song didn't start: {e}");
+                    }
+                });
+                return Ok(());
+            }
+        }
         let Some(song) = self.queue.lock().unwrap().current().cloned() else {
             self.loading.store(false, Ordering::SeqCst);
             return Ok(());

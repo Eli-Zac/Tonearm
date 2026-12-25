@@ -17,6 +17,7 @@
 
 use crate::{song, Song, Tonearm, TonearmError};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -285,6 +286,17 @@ static NEXT_UP: Mutex<Option<(String, u64)>> = Mutex::new(None);
 /// Engine tokens for songs opened ahead of a host's mix, far from the
 /// queue's own.
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1 << 62);
+
+thread_local! {
+    /// Set on the thread that reads the Party's messages.
+    static READS_MESSAGES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this is the thread that reads the Party's messages, which nothing
+/// may hold up.
+pub(crate) fn on_party_thread() -> bool {
+    READS_MESSAGES.get()
+}
 
 /// The player's plan for its coming mix, each tick (see `HOST_MIX`).
 pub(crate) fn note_host_mix(
@@ -1423,6 +1435,7 @@ impl Tonearm {
 
     /// The Party's thread: the room's events, and the host's state.
     fn party_run(self: Arc<Self>, ticket: Ticket, live: Arc<Live>, stop: Arc<AtomicBool>) {
+        READS_MESSAGES.set(true);
         let mut pacer = Pacer::default();
         while !stop.load(Ordering::SeqCst) {
             if let Some(event) = live.next_event(Duration::from_millis(250)) {
@@ -1681,6 +1694,13 @@ impl Tonearm {
             // "Pause for everyone" off: a guest's pause is only their own.
             // A guest on an older version, or in a browser, still asks.
             "pause" if !PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause) => {}
+            // The song a Next went to is still being found: a pause has it
+            // wait, and it plays by itself.
+            "pause" | "play" if matches!(self.playback().state, crate::PlayState::Loading) => {
+                if command == "pause" {
+                    self.stand_down();
+                }
+            }
             _ => {
                 if let Some(command) = tonearm_core::connect_link::Command::parse(command, args) {
                     self.carry_out_command(command);

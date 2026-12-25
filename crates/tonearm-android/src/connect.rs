@@ -106,6 +106,11 @@ pub(crate) fn remember(me: Weak<Tonearm>) {
     let _ = ME.set(me);
 }
 
+/// The core, for work on a thread of its own.
+pub(crate) fn core() -> Option<Arc<Tonearm>> {
+    ME.get().and_then(Weak::upgrade)
+}
+
 /// Connects when signed in to a Tonearm account and Tonearm Connect is on.
 pub(crate) fn begin() {
     if LINK.lock().unwrap().is_some() || !settings::connect_on() || account::current().is_none() {
