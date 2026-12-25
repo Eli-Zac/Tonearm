@@ -807,7 +807,7 @@ impl App {
             party.asked = Some(Asked::Songs(who));
             asks
         };
-        self.party_ask(&question, options);
+        self.party_question(&question, options);
     }
 
     /// Whether this guest queued the song at `at` themselves, so may take it
@@ -861,7 +861,7 @@ impl App {
         match waiting {
             // Wanting it too is a vote for it.
             Some(_) if voting && !voted => {
-                self.party_vote_for(item);
+                self.party_vote(item.video_id.clone().unwrap_or_default(), false);
                 self.toast(format!("{} is in the queue already, so you voted for it", item.title));
             }
             Some(told) => self.toast(told),
@@ -956,7 +956,7 @@ impl App {
         if others == 0 {
             return self.party_clear_now(false);
         }
-        self.party_ask("Clear the queue?", party_list::clear_choices(others));
+        self.party_question("Clear the queue?", party_list::clear_choices(others));
     }
 
     fn party_clear_now(self: &Rc<Self>, keep: bool) {
@@ -970,7 +970,7 @@ impl App {
         self.toast("Queue cleared");
     }
 
-    fn party_ask(&self, title: &str, options: impl IntoIterator<Item = String>) {
+    fn party_question(&self, title: &str, options: impl IntoIterator<Item = String>) {
         let options: Vec<slint::SharedString> = options.into_iter().map(Into::into).collect();
         self.ui.invoke_party_choose(title.into(), ModelRc::new(VecModel::from(options)));
     }
@@ -993,7 +993,7 @@ impl App {
         }
     }
 
-    /// An answer to `party_ask`.
+    /// An answer to `party_question`.
     pub(crate) fn party_picked(self: &Rc<Self>, choice: usize) {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut() else { return };
@@ -1036,7 +1036,7 @@ impl App {
         let title = format!("Add to {}", here.ticket.name);
         here.asked = Some(Asked::List(songs));
         drop(party);
-        self.party_ask(&title, options);
+        self.party_question(&title, options);
     }
 
     /// Who in the Party added the song at `at` in the queue, as its row's
