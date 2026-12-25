@@ -849,6 +849,11 @@ impl App {
             party_list::waiting_already(place, queue.queued())
         };
         if waiting.is_none() {
+            if party::host_away(&here.members) {
+                drop(party);
+                self.toast(party::HOST_AWAY);
+                return true;
+            }
             here.live.send(json!({ "type": "add", "item": party::song_json(item), "next": next }));
         }
         let voted = here.votes.voted(item.video_id.as_deref().unwrap_or_default(), &party_votes::voter(&here.ticket.member_id));
@@ -1005,6 +1010,10 @@ impl App {
             _ => return,
         };
         let (Some(pick), Some(first)) = (Pick::all(here.picks_now()).get(choice), songs.first()) else { return };
+        if party::host_away(&here.members) {
+            drop(party);
+            return self.toast(party::HOST_AWAY);
+        }
         for message in pick.messages(songs.iter().map(party::song_json).collect()) {
             here.live.send(message);
         }
@@ -2004,6 +2013,11 @@ impl App {
         if !here.picks_now() {
             drop(party);
             return self.party_guest_add(item, false);
+        }
+        if party::host_away(&here.members) {
+            drop(party);
+            self.toast(party::HOST_AWAY);
+            return true;
         }
         here.live.send(json!({ "type": "play_item", "item": party::song_json(item) }));
         let told = Pick::Now.told(&item.title, 1, &here.ticket.name);

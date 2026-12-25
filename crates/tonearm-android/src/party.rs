@@ -749,6 +749,9 @@ impl Tonearm {
                 let party = PARTY.lock().unwrap();
                 let Some(here) = party.as_ref() else { return };
                 let (Some(pick), Some(first)) = (Pick::all(here.picks_now()).get(choice as usize), songs.first()) else { return };
+                if party::host_away(&here.members) {
+                    return note(party::HOST_AWAY);
+                }
                 for message in pick.messages(songs.iter().map(party_song).collect()) {
                     here.live.send(message);
                 }
@@ -1804,6 +1807,9 @@ impl Tonearm {
         let next = next && here.may_reorder();
         let place = here.songs.iter().position(|(s, _)| s.video_id == song.video_id).filter(|_| !next);
         let Some(told) = party_list::waiting_already(place, party::queued(&here.state)) else {
+            if party::host_away(&here.members) {
+                return Some(party::HOST_AWAY.into());
+            }
             here.live.send(json!({ "type": "add", "item": party_song(song), "next": next }));
             return Some(format!("Added {} to {}", song.title, here.ticket.name));
         };
@@ -1945,6 +1951,10 @@ impl Tonearm {
         if !here.picks_now() {
             drop(party);
             self.party_guest_add(song, false).map(note);
+            return true;
+        }
+        if party::host_away(&here.members) {
+            note(party::HOST_AWAY);
             return true;
         }
         here.live.send(json!({ "type": "play_item", "item": party_song(song) }));

@@ -396,7 +396,9 @@ export class PartyRoom extends DurableObject {
       }
       const host = this.hostId(members);
       if (!host || !this.online().has(host)) {
-        this.send(ws, { type: "error", error: "the host is away right now" });
+        // Apps show this as it is. A song isn't kept for later: say so.
+        const lost = type === "add" ? ", so nothing was added" : "";
+        this.send(ws, { type: "error", error: `the host is away right now${lost}` });
         return;
       }
       const { type: _, ...args } = message;

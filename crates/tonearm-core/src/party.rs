@@ -463,6 +463,15 @@ pub fn listens_here(code: &str) -> bool {
     crate::store::load(LISTENS_HERE).as_deref() == Some(code)
 }
 
+/// What a guest adding songs is told while [`host_away`]: the room keeps none
+/// for later, so they aren't sent.
+pub const HOST_AWAY: &str = "The host is away right now, so nothing was added";
+
+/// Whether nobody is there to take a guest's songs.
+pub fn host_away(members: &[Member]) -> bool {
+    members.iter().any(|m| m.host && !m.online)
+}
+
 /// The host, whom their own songs go under.
 pub fn host_adder(members: &[Member]) -> Option<Adder> {
     members.iter().find(|m| m.host).map(|m| Adder { id: m.id.clone(), name: m.name.clone() })
@@ -1211,6 +1220,15 @@ mod tests {
         assert_eq!(shown(1, Some(by("s", "Sam"))), Some(by("s", "Sam")));
         assert_eq!(shown(2, None), None);
         assert_eq!(shown_adder(&queue, 0, None, None), None);
+    }
+
+    #[test]
+    fn only_the_host_being_away_stops_a_guests_songs() {
+        let member = |host, online| Member { id: "1".into(), name: "Sam".into(), host, added: 0, online };
+        assert!(host_away(&[member(true, false), member(false, true)]));
+        assert!(!host_away(&[member(true, true), member(false, false)]));
+        // Not welcomed yet: nobody known to be away.
+        assert!(!host_away(&[]));
     }
 
     #[test]
