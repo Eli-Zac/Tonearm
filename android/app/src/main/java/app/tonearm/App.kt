@@ -1209,6 +1209,11 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 MixSheet(from, to, core, onClose = { mixEdit = null }) { message -> toast = message }
             }
         }
+        // The Party's sheet, from the Party bar over the queue. Under the
+        // choices, which it asks through.
+        Sheet(partyUi.sheet, { partyUi.sheet = false }) {
+            PartySheet(core, partyUi, ::askParty)
+        }
         // A pick-one list asked for from a page (Library's Sort by) or the
         // transition editor (Save's menu), so drawn after it, over it. What
         // was asked stays drawn while the sheet slides away.
@@ -1222,10 +1227,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     c.onPick(i)
                 }
             }
-        }
-        // The Party's sheet, the same way, from the Party bar over the queue.
-        Sheet(partyUi.sheet, { partyUi.sheet = false }) {
-            PartySheet(core, partyUi, ::askParty)
         }
         if (partyUi.chooser) PartyChooser(core, partyUi)
         // Friends' popups (docs/friends.md), above the mini-player and tabs.

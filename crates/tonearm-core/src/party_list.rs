@@ -82,6 +82,11 @@ pub fn clear_choices(others: usize) -> [String; 2] {
     ["Clear only my songs".into(), format!("Clear everything, with {} others added", songs(others))]
 }
 
+/// What a host is told once cleared, with `keep` for only their own songs.
+pub fn cleared(keep: bool) -> &'static str {
+    if keep { "Your songs were cleared" } else { "Queue cleared" }
+}
+
 /// The question of `Asked::Songs` and its answers, the first keeping them.
 pub fn songs_choices(name: &str, count: usize) -> (String, [String; 2]) {
     (format!("Keep the songs {name} added?"), ["Keep them".into(), format!("Take out {}", songs(count))])

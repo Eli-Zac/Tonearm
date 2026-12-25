@@ -994,7 +994,7 @@ impl App {
         }
         self.rebuild_queue_model();
         self.prefetch_next();
-        self.toast("Queue cleared");
+        self.toast(party_list::cleared(keep));
     }
 
     fn party_question(&self, title: &str, options: impl IntoIterator<Item = String>) {

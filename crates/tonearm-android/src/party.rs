@@ -818,7 +818,7 @@ impl Tonearm {
         let owner = owners();
         self.queue.lock().unwrap().clear(|song| keep && owner(song).is_some());
         self.changed();
-        note("Queue cleared");
+        note(party_list::cleared(keep));
     }
 
     /// Takes out the songs `who` queued.
