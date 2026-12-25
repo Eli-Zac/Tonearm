@@ -329,9 +329,9 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                     }
                     val (place, song) = row as UpNext.Track
                     val removable = canRemove || core.partyOwnSong(place.toUInt())
-                    // Swiped right to left it goes, as Spotify's queue: gone
-                    // from the list at once, the core catching up off the
-                    // main thread. A Party guest takes out only their own.
+                    // Swiped right to left it goes: gone from the list at
+                    // once, the core catching up off the main thread. A
+                    // Party guest takes out only their own.
                     SwipeRow(
                         onQueue = null,
                         onRemove = if (!removable) null else {
@@ -468,8 +468,10 @@ internal fun QueueRow(
                 if (tempo.bpm.isNotEmpty()) Dim("${tempo.bpm} BPM", 12.sp)
             }
         }
+        // The room the tempo leaves after a long title.
+        if (tempo == null && (votes != null || adder != null)) Spacer(Modifier.width(10.dp))
         if (votes != null) VoteButton(votes, onVote)
-        // Who added it, as Spotify's Jam marks a guest's song.
+        // Who added it.
         if (adder != null) {
             Box(Modifier.padding(end = if (handle) 0.dp else 8.dp)) { PartyAvatar(adder, 22.dp) }
         }
