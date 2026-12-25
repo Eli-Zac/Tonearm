@@ -293,6 +293,14 @@ impl Desk {
         self.party = None;
     }
 
+    /// The song `old` plays as another version of it, `new`: for a Party it
+    /// is still the one that has waited.
+    pub fn swapped(&mut self, old: &str, new: &str) {
+        if let Some(party) = &mut self.party {
+            party.swapped(old, new, self.asking);
+        }
+    }
+
     /// The song playing is over, `heard` seconds into its `length`. One left
     /// before half way was skipped; mixes start later than that.
     pub fn over(&mut self, song: &impl Queued, heard: f32, length: f32) {

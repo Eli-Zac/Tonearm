@@ -161,6 +161,17 @@ impl Votes {
         passed
     }
 
+    /// The song `old` plays as another version of it, `new`: its votes and its
+    /// place among the others carry on.
+    pub fn swapped(&mut self, old: &str, new: &str) {
+        if self.playing == old {
+            self.playing = new.to_string();
+        }
+        if let Some(ballot) = self.songs.remove(old) {
+            self.songs.entry(new.to_string()).or_insert(ballot);
+        }
+    }
+
     /// Keeps up with the queue: a song's votes end when it plays or leaves
     /// the queue, and one newly queued starts with the vote of who added it
     /// (`adder`), which they can take back.
@@ -188,7 +199,9 @@ impl Votes {
         let mut moved = false;
         if !queue.dj() {
             for at in queue.queued_end()..queue.items().len() {
-                if id(&queue.items()[at]).is_some_and(|song| self.count(song) > 0) {
+                // A song the list holds twice goes up once.
+                let queued = |song: &str| queue.queued_items().iter().any(|q| id(q) == Some(song));
+                if id(&queue.items()[at]).is_some_and(|song| self.count(song) > 0 && !queued(song)) {
                     queue.queue_up(at);
                     moved = true;
                 }
@@ -328,6 +341,34 @@ mod tests {
         // A song that isn't in the queue has no votes.
         cast(&mut votes, &mut queue, "sam", vote("gone", true));
         assert!(!votes.has("gone"));
+    }
+
+    #[test]
+    fn a_song_the_list_holds_twice_is_queued_once() {
+        let (mut votes, mut queue) = party(&["list", "one", "two", "three", "two"], &[]);
+        cast(&mut votes, &mut queue, "ana", vote("two", true));
+        cast(&mut votes, &mut queue, "sam", vote("two", true));
+        assert_eq!(queue.items(), ["list", "two", "one", "three", "two"]);
+        assert_eq!((queue.queued(), votes.count("two")), (1, 2));
+    }
+
+    #[test]
+    fn a_video_swapped_for_its_song_keeps_its_votes_and_place() {
+        let (mut votes, mut queue) = party(&["list", "rest"], &["sam1", "video"]);
+        cast(&mut votes, &mut queue, "sam", vote("video", true));
+        cast(&mut votes, &mut queue, "ana", vote("video", true));
+        cast(&mut votes, &mut queue, "ana", skip("list"));
+        assert!(queue.swap_at(1, |s| *s == "video", "song"));
+        votes.swapped("video", "song");
+        assert!(queue.swap_at(0, |s| *s == "list", "other"));
+        votes.swapped("list", "other");
+        assert!(!votes.arrange(&mut queue, id, adder));
+        assert_eq!(queue.items(), ["other", "song", "sam1", "rest"]);
+        assert_eq!((votes.count("song"), votes.has("video")), (3, false));
+        assert!(votes.voted_skip("ana"));
+        // One with votes already keeps its own.
+        votes.swapped("sam1", "song");
+        assert_eq!((votes.count("song"), votes.has("sam1")), (3, false));
     }
 
     #[test]

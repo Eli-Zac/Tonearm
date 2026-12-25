@@ -336,6 +336,11 @@ impl App {
         DJ.with_borrow_mut(|dj| dj.desk.hurry(&player.queue));
     }
 
+    /// A song in the queue plays as another version of it.
+    pub(crate) fn dj_swapped(&self, old: &str, new: &str) {
+        DJ.with_borrow_mut(|dj| dj.desk.swapped(old, new));
+    }
+
     /// The song playing is over, `heard` seconds into its `length`.
     pub(crate) fn dj_over(&self, heard: f32, length: f32) {
         let player = self.player.borrow();

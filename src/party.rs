@@ -685,12 +685,17 @@ impl App {
     }
 
     /// A video in the queue plays as its song, or the other way: it still
-    /// belongs to whoever added it.
+    /// belongs to whoever added it, with its votes and its wait.
     pub(crate) fn party_swapped(&self, old: &str, new: &str) {
         let mut party = self.party.borrow_mut();
         let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
         if let Some(name) = here.adders.get(old).cloned() {
             here.adders.insert(new.to_string(), name);
+        }
+        // The queue set aside for a preview still has the old one.
+        if self.held.borrow().is_none() {
+            here.votes.swapped(old, new);
+            self.dj_swapped(old, new);
         }
     }
 

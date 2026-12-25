@@ -114,6 +114,29 @@ impl Party {
         }
     }
 
+    /// A song plays as another version of it. A pick being asked for
+    /// (`asking`) was for the old one, so the pair is looked at again.
+    pub(super) fn swapped(&mut self, old: &str, new: &str, asking: bool) {
+        if let Some(waited) = self.ahead.remove(old) {
+            self.ahead.entry(new.to_string()).or_insert(waited);
+        }
+        if self.mine.as_deref() == Some(old) {
+            self.mine = Some(new.to_string());
+        }
+        for add in self.adds.iter_mut().filter(|a| a.item.video_id.as_deref() == Some(old)) {
+            add.item.video_id = Some(new.to_string());
+        }
+        let Some((from, to)) = &mut self.looked else { return };
+        for id in [from, to] {
+            if id.as_str() == old {
+                *id = new.to_string();
+                if asking {
+                    self.again = Some(Instant::now());
+                }
+            }
+        }
+    }
+
     pub(super) fn over(&mut self, item: &Item, skipped: bool) {
         for add in self.adds.iter_mut().filter(|a| a.item.video_id == item.video_id) {
             add.skipped = skipped;
@@ -493,6 +516,35 @@ mod tests {
             played.push(queue.current().unwrap().title.clone());
         }
         assert_eq!(played, ["d1", "S1", "d2", "S2", "S3", "S4"]);
+    }
+
+    #[test]
+    fn a_song_swapped_for_another_version_has_waited_as_long() {
+        let mut queue = dj_queue(&["a"]);
+        let mut desk = party(&queue);
+        add(&mut queue, "S1");
+        let ask = desk.ask(&mut queue, owner).unwrap();
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("d")))), Answered::Led);
+        queue.go(1);
+        assert!(desk.ask(&mut queue, owner).is_none());
+        assert!(queue.swap_at(2, |s| s.title == "S1", named("S1song")));
+        desk.swapped("S1", "S1song");
+        // Nor is another lead looked for.
+        assert!(desk.ask(&mut queue, owner).is_none());
+        let party = desk.party.as_ref().unwrap();
+        assert_eq!((party.ahead.get("S1song"), party.ahead.len(), party.adds.len()), (Some(&1), 1, 1));
+    }
+
+    #[test]
+    fn a_song_swapped_while_a_lead_is_found_is_looked_at_again() {
+        let mut queue = dj_queue(&["a"]);
+        let mut desk = party(&queue);
+        add(&mut queue, "S1");
+        let ask = desk.ask(&mut queue, owner).unwrap();
+        assert!(queue.swap_at(1, |s| s.title == "S1", named("S1song")));
+        desk.swapped("S1", "S1song");
+        assert_eq!(desk.answer(&mut queue, ask, Ok(Choice::Play(named("d")))), Answered::Late);
+        assert!(desk.ask(&mut queue, owner).is_some_and(|ask| ask.leads()));
     }
 
     #[test]

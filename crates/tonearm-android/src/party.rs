@@ -751,13 +751,21 @@ impl Tonearm {
     }
 
     /// A video in the queue plays as its song, or the other way: it still
-    /// belongs to whoever added it.
+    /// belongs to whoever added it, with its votes and its wait.
     pub(crate) fn party_swapped(&self, old: &str, new: &str) {
         if let Some(map) = ADDERS.lock().unwrap().as_mut() {
             if let Some(name) = map.get(old).cloned() {
                 map.insert(new.to_string(), name);
             }
         }
+        // The queue set aside for a preview still has the old one.
+        if self.held.lock().unwrap().is_some() {
+            return;
+        }
+        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host) {
+            here.votes.swapped(old, new);
+        }
+        self.desk.lock().unwrap().swapped(old, new);
     }
 
     /// Goes by the state just made here, or else the one another device sent,
