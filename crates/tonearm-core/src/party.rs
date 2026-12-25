@@ -312,7 +312,8 @@ pub struct HostState {
     /// The host's line under the seek bar: "Quality: Normal AAC 128 kbps",
     /// "Mixing", "Buffering". Empty when it shows none.
     pub status: String,
-    /// How many of `next` somebody queued, ahead of the rest of the list.
+    /// How many of `next` play ahead of the rest of the list, from
+    /// [`Queue::ahead`].
     pub queued: usize,
 }
 

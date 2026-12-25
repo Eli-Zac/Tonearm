@@ -192,8 +192,8 @@ name when the host queued it or played the list it is from, and
 when a namesake leaves. The next 30
 songs are sent. The host sends it when anything other than the place in
 the song changes, when the place jumps (a seek), and every 15 seconds
-(core `party::Pacer`). `queued` is how many of `next` somebody queued; the
-rest are the list behind them.
+(core `party::Pacer`). `queued` is how many of `next` somebody queued, with
+Party DJ's song leading into them; the rest are the list behind them.
 
 Also from the host: `added {member, count}`, once a guest's songs are in the
 queue, for the member list. One message counts a whole list; without `count`

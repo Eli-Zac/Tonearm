@@ -1670,7 +1670,7 @@ impl Tonearm {
             let queue = self.queue.lock().unwrap();
             let sent = |(at, s): (usize, &Song)| party::with_adder(party_song(s), shown(&queue, at).as_ref());
             let mut coming = queue.items().iter().enumerate().skip(queue.index());
-            (coming.next().map(sent), coming.take(party::STATE_NEXT).map(sent).collect(), queue.queued())
+            (coming.next().map(sent), coming.take(party::STATE_NEXT).map(sent).collect(), queue.ahead())
         };
         let playback = self.playback();
         // Where it mixes and the line under the seek bar, as a Tonearm

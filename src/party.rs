@@ -1180,7 +1180,7 @@ impl App {
             mix,
             mix_span_ms,
             status: line,
-            queued: queue.queued(),
+            queued: queue.ahead(),
         }
         .to_json();
         if let Some(here) = party.as_ref().filter(|h| h.mode.by_votes()) {

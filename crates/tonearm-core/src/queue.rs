@@ -662,6 +662,12 @@ impl<T> Queue<T> {
         self.queued_end() - self.queued_start()
     }
 
+    /// How many songs play before the rest of the list: the queued ones, and
+    /// Tonearm DJ's leading into them. What `count_queued` takes elsewhere.
+    pub fn ahead(&self) -> usize {
+        self.queued_end().saturating_sub(self.index + 1)
+    }
+
     pub fn items(&self) -> &[T] {
         &self.items
     }
@@ -1155,6 +1161,7 @@ mod tests {
         q.add(9, |i| *i == 9);
         q.lead(20);
         assert_eq!((q.items(), q.queued_items()), (&[1, 20, 9][..], &[9][..]));
+        assert_eq!((q.queued(), q.ahead(), Queue::<u32>::default().ahead()), (1, 2, 0));
         assert_eq!(q.parts(), vec![(Part::Dj, 1..2), (Part::Queued, 2..3)]);
         assert_eq!([1, 2].map(|at| q.chosen(at)), [false, true]);
         assert_eq!(q.kept(), [1, 9]);
