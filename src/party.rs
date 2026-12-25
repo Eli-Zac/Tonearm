@@ -13,7 +13,7 @@
 //! under a generation of its own so the queue's end-of-song, crossfade and
 //! history code never sees it. The host's speaker plays on as well.
 
-use crate::{on_ui, App, Repeat};
+use crate::{on_ui, App};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use std::collections::{HashMap, HashSet};
