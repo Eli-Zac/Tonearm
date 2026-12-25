@@ -365,6 +365,7 @@ impl App {
         if let Some(image) = qr_image(&ticket.code) {
             self.ui.set_party_qr(image);
         }
+        let mode = party::first_mode(&ticket.code);
         *self.party.borrow_mut() = Some(Here {
             ticket,
             live,
@@ -374,7 +375,7 @@ impl App {
             asked: None,
             others_control: false,
             shared_pause: true,
-            mode: Mode::default(),
+            mode,
             votes: Votes::default(),
             karaoke: Karaoke::default(),
             state: Value::Null,
@@ -393,7 +394,7 @@ impl App {
         let modes: Vec<slint::SharedString> = Mode::names().into_iter().map(Into::into).collect();
         self.ui.set_party_modes(ModelRc::new(VecModel::from(modes)));
         self.party_about_modes();
-        self.ui.set_party_mode(0);
+        self.ui.set_party_mode(mode.index() as i32);
         self.party_show_votes();
         self.show_party_tv();
         self.cast_parts_changed();

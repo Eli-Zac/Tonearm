@@ -834,10 +834,25 @@ pub fn hosting_link() -> Option<String> {
     HOSTING.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The Party last looked up and the mode it was in.
+static LOOKED: std::sync::Mutex<Option<(String, Mode)>> = std::sync::Mutex::new(None);
+
+fn looked_at(code: &str, state: &Value) {
+    *LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((code.to_string(), Mode::of_state(state)));
+}
+
+/// The mode to show on entering a Party until its first state comes: the one
+/// it was in when looked up before joining. Normal for one not looked up.
+pub fn first_mode(code: &str) -> Mode {
+    let looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+    looked.as_ref().filter(|(at, _)| at == code).map(|(_, mode)| *mode).unwrap_or_default()
+}
+
 /// What a Party is, from its code, without joining.
 pub fn summary(code: &str) -> Result<Summary, String> {
     let code = code_from(code).ok_or("That isn't a Party code")?;
     let v = call("GET", &format!("/v1/party/{code}"), None, None)?;
+    looked_at(&code, &v["state"]);
     Ok(Summary {
         code: text(&v, "code"),
         name: text(&v, "name"),
@@ -1220,6 +1235,15 @@ mod tests {
         assert_eq!(shown(1, Some(by("s", "Sam"))), Some(by("s", "Sam")));
         assert_eq!(shown(2, None), None);
         assert_eq!(shown_adder(&queue, 0, None, None), None);
+    }
+
+    #[test]
+    fn a_guest_starts_in_the_mode_the_party_was_looked_up_in() {
+        looked_at("K7Q-M4P", &json!({ "mode": "voting" }));
+        assert_eq!(first_mode("K7Q-M4P"), Mode::Voting);
+        assert_eq!(first_mode("ABC-DEF"), Mode::Normal);
+        looked_at("K7Q-M4P", &Value::Null);
+        assert_eq!(first_mode("K7Q-M4P"), Mode::Normal);
     }
 
     #[test]

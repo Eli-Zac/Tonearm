@@ -1439,7 +1439,7 @@ impl Tonearm {
             members: Vec::new(),
             others_control: false,
             shared_pause: true,
-            mode: Mode::default(),
+            mode: party::first_mode(&ticket.code),
             votes: Votes::default(),
             karaoke: Karaoke::default(),
             playing: String::new(),
