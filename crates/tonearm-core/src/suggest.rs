@@ -253,6 +253,26 @@ mod tests {
     }
 
     #[test]
+    fn a_half_typed_search_already_shows_the_song_first() {
+        let song = |title: &str| Item {
+            kind: Kind::Song,
+            title: title.into(),
+            subtitle: "Song • Don Toliver • 9M plays".into(),
+            video_id: Some(title.into()),
+            ..Item::default()
+        };
+        let artist = Item { kind: Kind::Artist, title: "Don Toliver".into(), browse_id: Some("UCdon".into()), ..Item::default() };
+        let page = Page {
+            shelves: vec![
+                Shelf { title: crate::search_results::TOP.into(), items: vec![artist], ..Shelf::default() },
+                Shelf { items: vec![song("No Pole"), song("After Party")], ..Shelf::default() },
+            ],
+            ..Page::default()
+        };
+        assert_eq!(items(&page, "after party don tol")[0].title, "After Party");
+    }
+
+    #[test]
     fn typed_part_is_bold() {
         assert_eq!(split_typed("Don Toliver", "don t"), ("Don T".into(), "oliver".into()));
         assert_eq!(split_typed("Don Toliver", "tol"), (String::new(), "Don Toliver".into()));

@@ -5,9 +5,9 @@
 //! lists, then artists, albums, playlists and the rest as rows of cards.
 
 use crate::innertube::kind_label;
-use crate::library_search::title_words as plain_words;
+use crate::library_search::{is_yours, split_brackets, title_words as plain_words, words};
 use crate::innertube::model::{Item, Layout, Page, Shelf};
-use crate::youtube_songs::names;
+use std::cmp::Reverse;
 
 /// The shelf with YouTube Music's pick.
 pub const TOP: &str = "Top result";
@@ -77,6 +77,7 @@ pub fn is_mixed(title: &str) -> bool {
 /// Songs come first, then the other groups in the order their best result
 /// came, so what YouTube Music ranks higher stays higher.
 pub fn group(page: &mut Page, query: &str) {
+    let search = Search::new(query, page.shelves.iter().flat_map(|s| &s.items));
     let (top, rest) = top_and_rest(std::mem::take(&mut page.shelves), query);
     let mut groups: Vec<(Group, Vec<Item>)> = Vec::new();
     for item in rest {
@@ -94,11 +95,11 @@ pub fn group(page: &mut Page, query: &str) {
     // what fits nowhere goes last.
     // Your own playlists that match lead their group, right after Songs.
     for (_, items) in &mut groups {
-        items.sort_by_key(|i| !crate::library_search::is_yours(i));
+        items.sort_by_key(|i| !is_yours(i));
     }
     groups.sort_by_key(|(g, items)| match g {
         Group::Songs => 0,
-        _ if items.first().is_some_and(crate::library_search::is_yours) => 1,
+        _ if items.first().is_some_and(is_yours) => 1,
         Group::Other => 3,
         _ => 2,
     });
@@ -113,24 +114,35 @@ pub fn group(page: &mut Page, query: &str) {
     }
     for (group, mut items) in groups {
         if matches!(group, Group::Songs | Group::Videos) {
-            tidy_list(&mut items, query);
+            // A search none of them answers, as a line of lyrics, keeps
+            // YouTube Music's order.
+            let answered = items.iter().any(|i| search.fit(i).is_some());
+            if answered {
+                tidy_list(&mut items, query);
+            }
             // Listed once: the best known version, which tidy_list put first.
             let mut kept: Vec<Item> = Vec::new();
             for item in items.drain(..) {
                 if kept.iter().any(|k| same(k, &item)) {
                     continue;
                 }
-                match kept.iter().position(|k| bare_copy(k, &item, query)) {
+                match kept.iter().position(|k| bare_copy(k, &item)) {
                     Some(n) if popularity(&item) > popularity(&kept[n]) => kept[n] = item,
                     Some(_) => {}
                     None => kept.push(item),
                 }
             }
             items = kept;
-            // What matches more of the search first, then hits before uploads
+            // What fits the search better first, then hits before uploads
             // hardly anyone played, in YouTube Music's order within the same
-            // size of following; remakes still last.
-            items.sort_by_key(|i| (is_variant(&i.title, query), std::cmp::Reverse(matched(query, i)), std::cmp::Reverse(reach(i))));
+            // size of following; remakes still last. A live take needs ten
+            // times the plays to pass the song itself.
+            if answered {
+                items.sort_by_cached_key(|i| {
+                    let (original, fit, main) = search.order(i);
+                    (Reverse((original, fit)), Reverse(reach(i) - u32::from(!main)), !main)
+                });
+            }
             items.truncate(if group == Group::Songs { SONGS_SHOWN } else { VIDEOS_SHOWN });
         }
         // The heading says what they are, so "Video • " need not. Albums
@@ -169,6 +181,12 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
         }
         rest.extend(items);
     }
+    let search = Search::new(query, top.iter().chain(&rest));
+    // Nothing here is called what was typed, as with a line of lyrics:
+    // YouTube Music knows best what was meant.
+    if !search.answered {
+        return (top, rest);
+    }
     // A song can be listed several times: the album's song, the official
     // video, a live session. The top result is the best of them, whichever
     // YouTube Music (or your history) picked: the song itself before any
@@ -194,7 +212,16 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
     // (Official Video)" for SZA's Good Days, "Macky Gee - Tour" for Tour.
     if let Some(pick) = top.take() {
         let song = (kind_label(&pick) == "Video")
-            .then(|| rest.iter().position(|i| kind_label(i) == "Song" && song_of_video(i, &pick) && !is_variant(&i.title, query)))
+            .then(|| {
+                rest.iter().position(|i| {
+                    kind_label(i) == "Song"
+                        && song_of_video(i, &pick)
+                        && !is_variant(&i.title, query)
+                        && !other_take(&i.title, query)
+                        // "halo live" wants the live video, not the song.
+                        && search.order(i) >= search.order(&pick)
+                })
+            })
             .flatten();
         top = Some(match song {
             Some(n) => {
@@ -210,7 +237,7 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
     // Rhapsody, not the artist Bohemia.
     if let Some(pick) = top.take() {
         let typed = query.trim().to_lowercase();
-        let song = (kind_label(&pick) == "Artist" && pick.title.trim().to_lowercase() != typed)
+        let song = (kind_label(&pick) == "Artist" && !search.whole(&pick))
             .then(|| {
                 rest.iter().position(|i| {
                     kind_label(i) == "Song" && i.title.to_lowercase().starts_with(&typed) && popularity(i) >= WELL_KNOWN
@@ -226,25 +253,25 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
             None => pick,
         });
     }
-    // A song or video on top that leaves some of what was typed out makes
-    // way for the most played song, about as known, that has it all: signed
-    // in, YouTube Music can top "industry baby" with the same artist's
-    // MONTERO. An artist on top stays, as the steps above leave it.
+    // What is on top makes way for a song that fits the search better: one
+    // asked for by title and artist, whatever is on top, else over a song or
+    // video the most played, about as known. Signed in, YouTube Music can
+    // top "industry baby" with the same artist's MONTERO.
     if let Some(pick) = top.take() {
-        let typed = plain_words(query).len();
         let played = matches!(kind_label(&pick), "Song" | "Video");
-        let song = (typed > 0 && played && matched(query, &pick) < typed)
+        let song = (!search.whole(&pick))
             .then(|| {
+                let theirs = search.order(&pick);
                 rest.iter()
                     .enumerate()
-                    .filter(|(_, i)| kind_label(i) == "Song" && matched(query, i) == typed && !is_variant(&i.title, query))
-                    // One asked for by its whole title and more needs no plays.
-                    .filter(|(_, i)| {
-                        let named = names(query, i) && plain_words(&i.title).len() < typed;
-                        named || popularity(i) > 0 && reach(i) + 1 >= reach(&pick)
+                    .filter(|(_, i)| kind_label(i) == "Song" && !is_variant(&i.title, query))
+                    .map(|(n, i)| (n, i, search.order(i)))
+                    .filter(|(_, i, order)| {
+                        let Some((_, named)) = order.1 else { return false };
+                        *order > theirs && (named || played && popularity(i) > 0 && reach(i) + 1 >= reach(&pick))
                     })
-                    .max_by_key(|(_, i)| popularity(i))
-                    .map(|(n, _)| n)
+                    .max_by_key(|(n, i, order)| (*order, popularity(i), Reverse(*n)))
+                    .map(|(n, _, _)| n)
             })
             .flatten();
         top = Some(match song {
@@ -259,13 +286,21 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
     (top, rest)
 }
 
-/// A tab of results other than All (Songs, Videos and the rest): the songs
-/// with everything searched for first, whatever your history put above them,
-/// the main version of each song before its others, and remakes last.
+/// A tab of results other than All (Songs, Videos and the rest): what fits
+/// the search best first, whatever your history put above it, the main
+/// version of each song before its others, and remakes last. An album,
+/// artist or playlist of exactly the name typed leads, after your own
+/// playlists. A search nothing here answers keeps YouTube Music's order.
 pub fn tidy_tab(page: &mut Page, query: &str) {
     for shelf in page.shelves.iter_mut().filter(|s| !s.carousel) {
+        let search = Search::new(query, &shelf.items);
+        if !search.answered {
+            continue;
+        }
         tidy_list(&mut shelf.items, query);
-        shelf.items.sort_by_key(|i| is_variant(&i.title, query) || !answers(query, i));
+        shelf.items.sort_by_cached_key(|i| {
+            (!is_yours(i), Reverse((i.video_id.is_none() && search.whole(i), search.order(i))))
+        });
     }
 }
 
@@ -382,31 +417,185 @@ fn reach(item: &Item) -> u32 {
     }
 }
 
-/// How many of the searched words start a word of the title or artist:
-/// "levitat" matches Levitating, not Unstoppable. Words written together on
-/// one side match too: "after party" and AFTERPARTY.
-fn matched(query: &str, item: &Item) -> usize {
-    let mut names = vec![plain_words(&item.title)];
-    names.extend(item.artists.iter().map(|(name, _)| plain_words(name)));
-    let typed = plain_words(query);
-    // The searched words from `at` that together start words of a name.
-    let run = |at: usize| {
-        let starts = |text: &str| names.iter().any(|name| (0..name.len()).any(|n| name[n..].concat().starts_with(text)));
-        (at + 1..=typed.len()).take_while(|&end| starts(&typed[at..end].concat())).count()
-    };
-    let (mut at, mut count) = (0, 0);
-    while at < typed.len() {
-        let found = run(at);
-        count += found;
-        at += found.max(1);
+/// How well a result fits a search, better being greater. None when some of
+/// what was typed is not in its title and artists; else fewer misspelt words
+/// first, then whether it was asked for by its whole title and its artist.
+type Fit = Option<(Reverse<usize>, bool)>;
+
+/// A search and what its results as a whole say of it.
+pub(crate) struct Search {
+    query: String,
+    typed: Vec<String>,
+    /// A result is called exactly what was typed, so the search is a title
+    /// and none of it an artist: "love me" is not "Love" by Me.
+    titled: bool,
+    /// Some result has everything typed in its title and artists.
+    pub(crate) answered: bool,
+}
+
+impl Search {
+    pub(crate) fn new<'a>(query: &str, items: impl IntoIterator<Item = &'a Item>) -> Search {
+        let mut search = Search { query: query.to_string(), typed: typed_words(query), titled: false, answered: false };
+        for item in items {
+            search.answered |= search.whole(item) || found(&search.typed, &names_of(item)).is_some();
+            search.titled |= matches!(kind_label(item), "Song" | "Album" | "Single" | "EP" | "Artist")
+                && core_words(&item.title).concat() == search.typed.concat();
+        }
+        search
     }
-    count
+
+    /// Whether `item` is called what was typed, no more and no less.
+    pub(crate) fn whole(&self, item: &Item) -> bool {
+        let typed = words(&self.query).concat();
+        let raw = self.query.trim().to_lowercase();
+        // A name of symbols alone, as "÷", has no words.
+        !typed.is_empty() && words(&item.title).concat() == typed || !raw.is_empty() && item.title.trim().to_lowercase() == raw
+    }
+
+    fn fit(&self, item: &Item) -> Fit {
+        let slips = found(&self.typed, &names_of(item))?;
+        let title = core_words(&item.title);
+        // Neither the title nor the artists alone are all that was typed.
+        let named = !self.titled
+            && self.has_title(&title)
+            && found(&self.typed, &[title]).is_none()
+            && found(&self.typed, &artists_of(item)).is_none();
+        Some((Reverse(slips), named))
+    }
+
+    /// Whether the whole of `title` was typed.
+    fn has_title(&self, title: &[String]) -> bool {
+        let typed = &self.typed;
+        let (joined, count) = (title.concat(), typed.len());
+        !title.is_empty()
+            && (title.iter().all(|t| JOINERS.contains(&t.as_str()) || typed.iter().any(|w| w == t || near(w, t)))
+                || (0..count).any(|from| (from + 1..=count).any(|to| typed[from..to].concat() == joined)))
+    }
+
+    /// Where `item` belongs among the results, better being greater: remakes
+    /// nobody asked for last, then by its fit, then a live take of the song
+    /// typed after the song itself.
+    pub(crate) fn order(&self, item: &Item) -> (bool, Fit, bool) {
+        let take = other_take(&item.title, &self.query) && self.has_title(&core_words(&item.title));
+        (!is_variant(&item.title, &self.query), self.fit(item), !take)
+    }
+}
+
+/// The words of a search, those in brackets only when there are no others.
+fn typed_words(query: &str) -> Vec<String> {
+    Some(plain_words(query)).filter(|w| !w.is_empty()).unwrap_or_else(|| words(query))
+}
+
+/// The names of who made `item`: those with a link, and its line's, which
+/// also has the ones without.
+fn artists_of(item: &Item) -> Vec<Vec<String>> {
+    let line = crate::history::artist_of(item);
+    item.artists.iter().map(|(name, _)| words(name)).chain([words(&line)]).collect()
+}
+
+/// Everything a search can find `item` by. Its title counts with and without
+/// what is in brackets: "Timeless (with Playboi Carti)".
+fn names_of(item: &Item) -> Vec<Vec<String>> {
+    let mut names = artists_of(item);
+    names.extend([plain_words(&item.title), words(&item.title)]);
+    names
+}
+
+/// Words a search joins names with, which the result may write otherwise
+/// ("&") or not at all.
+const JOINERS: [&str; 7] = ["and", "x", "vs", "feat", "ft", "featuring", "by"];
+
+/// Whether all the searched words are in `names`, and if so how many only by
+/// a near spelling. A word counts when it starts one of a name: "levitat"
+/// matches Levitating, not Unstoppable. Words written together on one side
+/// match too: "after party" and AFTERPARTY.
+fn found(typed: &[String], names: &[Vec<String>]) -> Option<usize> {
+    let starts = |text: &str| {
+        names.iter().any(|name| {
+            (0..name.len()).any(|n| name[n..].concat().starts_with(text))
+                // Japanese and Chinese put no spaces between words.
+                || text.chars().all(unspaced) && name.concat().contains(text)
+        })
+    };
+    let (mut at, mut slips, mut any) = (0, 0, false);
+    while at < typed.len() {
+        // The searched words from `at` that together start words of a name.
+        let run = (at + 1..=typed.len()).take_while(|&end| starts(&typed[at..end].concat())).count();
+        if run > 0 {
+            any = true;
+        } else if names.iter().flatten().any(|w| near(&typed[at], w)) {
+            any = true;
+            slips += 1;
+        } else if !JOINERS.contains(&typed[at].as_str()) {
+            return None;
+        }
+        at += run.max(1);
+    }
+    any.then_some(slips)
+}
+
+/// Whether `c` is Japanese kana or a Chinese character.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}')
+}
+
+/// Whether two words of four letters or more are one slip apart: a letter
+/// missed, added, changed, or swapped with the next. Numbers are never near.
+fn near(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().min(b.len()) < 4 || a.len().abs_diff(b.len()) > 1 || a.iter().chain(&b).any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Less => *a == b[1..],
+        std::cmp::Ordering::Greater => a[1..] == *b,
+        std::cmp::Ordering::Equal => {
+            a.is_empty() || a[1..] == b[1..] || a.len() > 1 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..]
+        }
+    }
 }
 
 /// Whether everything searched for is in the song's title and artists.
 pub fn answers(query: &str, item: &Item) -> bool {
-    let typed = plain_words(query).len();
-    typed > 0 && item.video_id.is_some() && matched(query, item) == typed
+    item.video_id.is_some() && found(&typed_words(query), &names_of(item)).is_some()
+}
+
+/// Whether the search asks for this very song: its whole title, and the rest
+/// of what was typed its artist. Spelling slips are let pass.
+pub(crate) fn asks_for(query: &str, item: &Item) -> bool {
+    item.video_id.is_some() && Search::new(query, [item]).fit(item).is_some_and(|(_, named)| named)
+}
+
+/// Words that name an edition of the same song after a dash: "Hotel
+/// California - 2013 Remaster".
+const EDITION: [&str; 13] = [
+    "remaster", "remastered", "live", "acoustic", "version", "radio", "edit", "single", "album", "original", "mix",
+    "mono", "stereo",
+];
+
+/// The words of the song's own name: no brackets, featured artists or
+/// edition after a dash.
+fn core_words(title: &str) -> Vec<String> {
+    let year = |w: &String| w.len() == 4 && w.chars().all(|c| c.is_ascii_digit());
+    let edition = |tail: &str| {
+        let tail = words(tail);
+        tail.iter().all(|w| EDITION.contains(&w.as_str()) || year(w)) && !tail.iter().all(year)
+    };
+    let bare = split_brackets(title).0.replace(['–', '—'], "-");
+    let mut core = match bare.trim().rsplit_once(" - ") {
+        Some((head, tail)) if edition(tail) => words(head),
+        _ => words(&bare),
+    };
+    if let Some(n) = core.iter().skip(1).position(|w| matches!(w.as_str(), "feat" | "ft" | "featuring")) {
+        core.truncate(n + 1);
+    }
+    if core.is_empty() {
+        words(title)
+    } else {
+        core
+    }
 }
 
 /// Whether `video` is a video of `song`: the song's title is in the
@@ -442,7 +631,7 @@ fn same(a: &Item, b: &Item) -> bool {
 
 /// Whether two songs are one song listed twice, once without its plays:
 /// "VOGUE" beside "VOGUE (feat. Tame Impala & FKA Twigs)" with 10M plays.
-pub fn bare_copy(a: &Item, b: &Item, query: &str) -> bool {
+pub fn bare_copy(a: &Item, b: &Item) -> bool {
     let artist = |i: &Item| {
         first_artist(i).or_else(|| {
             i.subtitle.split(" • ").map(str::trim).find(|p| !matches!(*p, "" | "Song" | "Video")).map(str::to_lowercase)
@@ -451,8 +640,8 @@ pub fn bare_copy(a: &Item, b: &Item, query: &str) -> bool {
     Group::of(a) == Group::Songs
         && Group::of(b) == Group::Songs
         && (popularity(a) == 0) != (popularity(b) == 0)
-        && !is_variant(&a.title, query)
-        && !is_variant(&b.title, query)
+        // "Halo (Live)" is no copy of "Halo", whatever was searched for.
+        && [a, b].iter().all(|i| !is_variant(&i.title, "") && !other_take(&i.title, ""))
         && !plain_words(&a.title).is_empty()
         && plain_words(&a.title) == plain_words(&b.title)
         && artist(a).is_some()
@@ -464,18 +653,43 @@ fn first_artist(item: &Item) -> Option<String> {
 }
 
 /// Words that mark an upload as a remake of a song rather than the song.
-const VARIANTS: [&str; 12] = [
-    "slowed", "reverb", "sped up", "speed up", "nightcore", "8d", "bass boosted", "lyrics", "karaoke",
-    "instrumental", "cover", "remix",
-];
+const VARIANTS: [&str; 7] = ["slowed", "reverb", "sped up", "speed up", "nightcore", "8d", "bass boosted"];
+/// More of them, which a song's own name can start with: "Cover Me Up".
+const LATER_VARIANTS: [&str; 5] = ["lyrics", "karaoke", "instrumental", "cover", "remix"];
+/// The artist's own other takes of a song.
+const TAKES: [&str; 2] = ["live", "acoustic"];
 
 /// Whether `title` is a remake of a song, as "she's my collar (slowed +
 /// reverbed)", when the search did not ask for one. A search naming any
 /// kind of remake wants them, so none counts then.
-fn is_variant(title: &str, query: &str) -> bool {
-    let title = title.to_lowercase();
-    let query = query.to_lowercase();
-    !VARIANTS.iter().any(|w| query.contains(w)) && VARIANTS.iter().any(|w| title.contains(w))
+pub(crate) fn is_variant(title: &str, query: &str) -> bool {
+    // From the start of a word: "reverbed", but not the "cover" in "Discover".
+    let says = |said: &[String], kinds: &[&str]| {
+        let said = format!(" {}", said.join(" "));
+        kinds.iter().any(|k| said.contains(&format!(" {k}")))
+    };
+    let (title, query) = (words(title), words(query));
+    !says(&query, &VARIANTS)
+        && !says(&query, &LATER_VARIANTS)
+        && (says(&title, &VARIANTS) || says(title.get(1..).unwrap_or_default(), &LATER_VARIANTS))
+}
+
+/// Whether `title` is a live or acoustic take, said in brackets or after a
+/// dash, when the search did not ask for one. "Live Forever" is not.
+fn other_take(title: &str, query: &str) -> bool {
+    let take = |w: &String| TAKES.contains(&w.as_str());
+    if words(query).iter().any(take) {
+        return false;
+    }
+    let (bare, inside) = split_brackets(title);
+    if words(&inside).iter().any(take) {
+        return true;
+    }
+    let bare = bare.replace(['–', '—'], "-");
+    let Some((_, tail)) = bare.trim().rsplit_once(" - ") else { return false };
+    let tail = words(tail);
+    let place = ["at", "from", "in", "on", "version", "session", "sessions", "video", "performance", "acoustic"];
+    tail.first().is_some_and(take) && tail.get(1).is_none_or(|w| place.contains(&w.as_str()))
 }
 
 #[cfg(test)]
@@ -704,6 +918,178 @@ mod tests {
         assert!(answers("beyonce halo", &by("Halo", "Beyoncé")));
         assert!(answers("dont start now", &by("Don't Start Now", "Dua Lipa")));
         assert!(!answers("after party don toliver", &by("Party With The Boys", "Don Toliver")));
+    }
+
+    fn by(title: &str, line: &str, artist: &str) -> Item {
+        Item { artists: vec![(artist.into(), None)], ..item(Kind::Song, title, line, &format!("{title} {artist}")) }
+    }
+
+    fn listed(items: &[Item]) -> Page {
+        Page { shelves: vec![Shelf { items: items.to_vec(), ..Default::default() }], ..Default::default() }
+    }
+
+    /// The titles of a tab's list, as the app shows it.
+    fn tab(items: &[Item], query: &str) -> Vec<String> {
+        let mut page = listed(items);
+        tidy_tab(&mut page, query);
+        page.shelves[0].items.iter().map(|i| i.title.clone()).collect()
+    }
+
+    /// The top result of All, the first item being YouTube Music's pick.
+    fn top(items: &[Item], query: &str) -> String {
+        let mut page = listed(&items[1..]);
+        page.shelves.insert(0, Shelf { title: TOP.into(), items: vec![items[0].clone()], ..Default::default() });
+        group(&mut page, query);
+        page.shelves[0].items[0].title.clone()
+    }
+
+    #[test]
+    fn a_spelling_slip_still_finds_the_song() {
+        let songs = [
+            by("Party With The Boys", "Song • Don Toliver • 900M plays", "Don Toliver"),
+            by("After Party", "Don Toliver", "Don Toliver"),
+        ];
+        assert_eq!(tab(&songs, "afer party don tolivr")[0], "After Party");
+        assert_eq!(top(&songs, "afer party don tolivr"), "After Party");
+        assert!(answers("beyonse halo", &by("Halo", "", "Beyoncé")));
+        assert!(answers("blindign lights", &by("Blinding Lights", "", "The Weeknd")));
+        // Short words and numbers match exactly, and one slip is the most.
+        assert!(!answers("yoi", &by("You", "", "Someone")));
+        assert!(!answers("1988", &by("1989", "", "Taylor Swift")));
+        assert!(!answers("beyonnnse", &by("Halo", "", "Beyoncé")));
+    }
+
+    #[test]
+    fn an_exact_word_beats_a_near_one() {
+        let songs = [by("Light", "Song • A • 900M plays", "A"), by("Night", "Song • B • 200M plays", "B")];
+        assert_eq!(tab(&songs, "night"), ["Night", "Light"]);
+        assert_eq!(top(&songs, "night"), "Night");
+        let mut all = listed(&songs);
+        group(&mut all, "night");
+        assert_eq!(all.shelves[0].items[0].title, "Night");
+    }
+
+    #[test]
+    fn a_title_is_not_split_into_a_song_and_an_artist() {
+        let songs = [
+            by("Love Me", "Song • Lil Wayne • 300M plays", "Lil Wayne"),
+            by("Love", "Song • Meghan • 1K plays", "Meghan"),
+        ];
+        assert_eq!(top(&songs, "love me"), "Love Me");
+        assert_eq!(tab(&songs, "love me"), ["Love Me", "Love"]);
+        // An artist's name alone asks for no song of theirs called part of it.
+        let songs = [
+            by("Style", "Song • Taylor Swift • 900M plays", "Taylor Swift"),
+            by("Taylor", "Song • Taylor Swift • 1K plays", "Taylor Swift"),
+        ];
+        assert_eq!(top(&songs, "taylor swift"), "Style");
+        assert_eq!(tab(&songs, "taylor swift"), ["Style", "Taylor"]);
+    }
+
+    #[test]
+    fn a_half_typed_artist_still_tops_the_song_over_the_artist() {
+        let results = [
+            item(Kind::Artist, "Don Toliver", "Artist • 40M monthly audience", "UCdon"),
+            by("No Pole", "Song • Don Toliver • 251M plays", "Don Toliver"),
+            by("After Party", "Song • Don Toliver • 700M plays", "Don Toliver"),
+        ];
+        assert_eq!(top(&results, "after party don tol"), "After Party");
+        // The artist's own name keeps them on top.
+        assert_eq!(top(&results, "don toliver"), "Don Toliver");
+    }
+
+    #[test]
+    fn the_main_version_leads_unless_a_kind_was_named() {
+        let songs = [
+            by("Timeless (Remix)", "Song • The Weeknd • 90M plays", "The Weeknd"),
+            by("Timeless (with Playboi Carti)", "Song • The Weeknd • 800M plays", "The Weeknd"),
+        ];
+        assert_eq!(tab(&songs, "timeless weeknd carti")[0], "Timeless (with Playboi Carti)");
+        assert_eq!(top(&songs, "timeless weeknd carti"), "Timeless (with Playboi Carti)");
+        assert_eq!(tab(&songs, "timeless remix")[0], "Timeless (Remix)");
+
+        let songs = [
+            by("No Pole (Live)", "Song • Don Toliver • 9M plays", "Don Toliver"),
+            by("No Pole (slowed)", "Song • Don Toliver • 90M plays", "Don Toliver"),
+            by("No Pole - Acoustic", "Song • Don Toliver • 1M plays", "Don Toliver"),
+            by("No Pole", "Song • Don Toliver • 251M plays", "Don Toliver"),
+        ];
+        assert_eq!(tab(&songs, "no pole"), ["No Pole", "No Pole (Live)", "No Pole - Acoustic", "No Pole (slowed)"]);
+        assert_eq!(top(&songs, "no pole"), "No Pole");
+        for (kind, first) in [("live", 0), ("slowed", 1), ("acoustic", 2)] {
+            assert_eq!(tab(&songs, &format!("no pole {kind}"))[0], songs[first].title);
+            assert_eq!(top(&songs, &format!("no pole don toliver {kind}")), songs[first].title);
+        }
+    }
+
+    #[test]
+    fn a_songs_own_name_is_not_taken_for_a_kind() {
+        assert!(!is_variant("Discover", ""));
+        assert!(!is_variant("Cover Me Up", ""));
+        assert!(is_variant("Halo (Cover)", ""));
+        assert!(!other_take("Oasis - Live Forever", ""));
+        assert!(!other_take("Alive", ""));
+        assert!(other_take("Halo - Live at Wembley", ""));
+        assert_eq!(core_words("Hotel California - 2013 Remaster"), ["hotel", "california"]);
+        assert_eq!(core_words("Timeless feat. Playboi Carti"), ["timeless"]);
+        assert_eq!(core_words("Taylor Swift - 1989"), ["taylor", "swift", "1989"]);
+    }
+
+    #[test]
+    fn a_live_take_is_no_copy_of_the_song() {
+        let songs = [by("Halo (Live)", "Beyoncé", "Beyoncé"), by("Halo", "Song • Beyoncé • 900M plays", "Beyoncé")];
+        assert!(!bare_copy(&songs[0], &songs[1]));
+        assert_eq!(top(&songs, "halo live"), "Halo (Live)");
+    }
+
+    #[test]
+    fn names_joined_another_way_are_found() {
+        assert!(answers("sound of silence simon and garfunkel", &by("The Sound of Silence", "", "Simon & Garfunkel")));
+        assert!(answers("halo by beyonce", &by("Halo", "", "Beyoncé")));
+        assert!(answers("timeless weeknd x carti", &by("Timeless", "Song • The Weeknd & Playboi Carti", "The Weeknd")));
+        assert!(!answers("and", &by("Halo", "", "Beyoncé")));
+    }
+
+    #[test]
+    fn lyrics_keep_youtube_musics_order() {
+        // Words of the line, plays and remakes that would each move a song.
+        let songs = [
+            by("Blinding Lights", "Song • The Weeknd • 1K plays", "The Weeknd"),
+            by("Call Me Maybe", "Song • Carly Rae Jepsen • 2B plays", "Carly Rae Jepsen"),
+            by("Blinding Lights (Live)", "Song • The Weeknd • 5M plays", "The Weeknd"),
+            by("Trying (Remix)", "Song • Someone • 3M plays", "Someone"),
+            by("Own", "Song • Someone • 90M plays", "Someone"),
+        ];
+        let titles: Vec<String> = songs.iter().map(|i| i.title.clone()).collect();
+        let line = "ive been trying to call ive been on my own";
+        assert_eq!(tab(&songs, line), titles);
+        assert_eq!(top(&songs, line), titles[0]);
+        let mut all = listed(&songs);
+        group(&mut all, line);
+        assert_eq!(all.shelves[0].items.iter().map(|i| i.title.clone()).collect::<Vec<_>>(), titles);
+    }
+
+    #[test]
+    fn other_scripts_and_symbols_are_found() {
+        assert!(answers("夜に駆ける yoasobi", &by("夜に駆ける", "", "YOASOBI")));
+        assert!(answers("駆ける", &by("夜に駆ける", "", "YOASOBI")));
+        assert!(answers("좋은날 아이유", &by("좋은 날", "", "아이유")));
+        assert!(answers("группа крови кино", &by("Группа крови", "", "Кино")));
+        assert!(answers("praise the lord asap rocky", &by("Praise The Lord", "", "A$AP Rocky")));
+        assert!(answers("pink so what", &by("So What", "", "P!nk")));
+        assert!(answers("acdc thunderstruck", &by("Thunderstruck", "", "AC/DC")));
+        assert!(answers("mood 24k goldn", &by("Mood", "", "24kGoldn")));
+    }
+
+    #[test]
+    fn an_exact_name_leads_the_albums_artists_and_playlists() {
+        let first = |kind: Kind, names: [&str; 3], query: &str| {
+            tab(&names.map(|n| item(kind, n, "", &format!("exact {n}"))), query)[0].clone()
+        };
+        assert_eq!(first(Kind::Album, ["Octane (Deluxe)", "Octane Nights", "OCTANE"], "octane"), "OCTANE");
+        assert_eq!(first(Kind::Artist, ["Rocky", "A$AP Rocky Type Beat", "A$AP Rocky"], "asap rocky"), "A$AP Rocky");
+        assert_eq!(first(Kind::Playlist, ["Gym Hits 2026", "Best Gym Hits", "Gym Hits"], "gym hits"), "Gym Hits");
+        assert_eq!(first(Kind::Album, ["Divide", "Plus", "÷"], "÷"), "÷");
     }
 
     #[test]

@@ -10,7 +10,7 @@
 use crate::innertube::model::{Item, Kind, Layout, Page, Shelf};
 use crate::innertube::{kind_label, Client};
 use crate::library_search::title_words as words;
-use crate::search_results::{answers, bare_copy, popularity, TOP};
+use crate::search_results::{answers, asks_for, bare_copy, is_variant, popularity, TOP};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -227,22 +227,14 @@ pub fn names(query: &str, item: &Item) -> bool {
     !title.is_empty() && title.iter().all(|w| asked.contains(w))
 }
 
-/// Whether `query` names one of the song's artists too, every word of it.
-fn names_artist(query: &str, item: &Item) -> bool {
-    let asked: HashSet<String> = words(query).into_iter().collect();
-    item.artists.iter().any(|(name, _)| {
-        let name = words(name);
-        !name.is_empty() && name.iter().all(|w| asked.contains(w))
-    })
-}
-
 /// Adds the songs YouTube found that the query names and YouTube Music's
 /// results leave out. On All (`tab` 0) one becomes the top result only
 /// when YouTube Music found nothing called that and the query names its
 /// artist as well; the rest follow YouTube Music's own songs. A short
 /// search names many little-known songs ("blinding" names one called
 /// "Blinding"), which took the top from the song meant. On Songs (`tab`
-/// 1) they lead the list.
+/// 1) those with everything searched for lead the list; the others, called
+/// by only a word or two of it, as of a line of lyrics, end it.
 pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
     // A song YouTube Music lists without its plays (as under its top
     // result) takes them from YouTube's copy of the same upload.
@@ -266,7 +258,7 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
     let mut seen = HashSet::new();
     let missing: Vec<Item> = found
         .into_iter()
-        .filter(|i| names(query, i) && !listed.contains(&song(i)))
+        .filter(|i| (names(query, i) || asks_for(query, i)) && !listed.contains(&song(i)))
         .filter(|i| i.video_id.as_ref().is_some_and(|id| !present.contains(id) && seen.insert(id.clone())))
         .take(3)
         .collect();
@@ -284,7 +276,7 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
             };
             let mut missing = missing;
             let found_here = page.shelves.iter().flat_map(|s| &s.items).any(|i| i.video_id.is_some() && names(query, i));
-            let lead = if found_here { None } else { missing.iter().position(|i| names_artist(query, i)) };
+            let lead = if found_here { None } else { missing.iter().position(|i| asks_for(query, i)) };
             if !missing.is_empty() {
                 let rest: Vec<Item> = missing.iter().enumerate().filter(|(n, _)| Some(*n) != lead).map(|(_, i)| i.clone()).collect();
                 if !rest.is_empty() {
@@ -297,9 +289,10 @@ pub fn join(page: &mut Page, found: Vec<Item>, query: &str, tab: usize) {
         }
         _ => match page.shelves.iter_mut().find(|s| !s.carousel) {
             Some(list) => {
-                let mut items = missing;
-                items.iter_mut().for_each(as_listed);
+                let (mut items, mut others): (Vec<Item>, Vec<Item>) = missing.into_iter().partition(|i| answers(query, i));
+                items.iter_mut().chain(&mut others).for_each(as_listed);
                 items.append(&mut list.items);
+                items.append(&mut others);
                 list.items = items;
             }
             None => {
@@ -432,15 +425,16 @@ fn artist_song(client: &Client, query: &str, artist: &str) -> Option<Item> {
 }
 
 /// The most played song of a page that has everything searched for in its
-/// title and artists, its whole title among it.
+/// title and artists, its whole title among it: one spelt as typed before
+/// any other, and no remake unless the search names one.
 fn song_asked(page: &Page, query: &str) -> Option<Item> {
     page.shelves
         .iter()
         .filter(|s| !s.carousel)
         .flat_map(|s| &s.items)
-        .filter(|i| i.video_id.is_some() && !crate::innertube::is_video(i) && names(query, i))
-        .filter(|i| answers(query, i))
-        .max_by_key(|i| popularity(i))
+        .filter(|i| i.video_id.is_some() && !crate::innertube::is_video(i) && !is_variant(&i.title, query))
+        .filter(|i| names(query, i) && answers(query, i) || asks_for(query, i))
+        .max_by_key(|i| (names(query, i), popularity(i)))
         .cloned()
 }
 
@@ -549,7 +543,7 @@ fn full_copies(client: &Client, page: &mut Page) {
             .map(|(m, y)| (m.join().ok().flatten(), y.join().unwrap_or_default()))
             .collect()
     });
-    for ((s, n, q), (music, youtube)) in bare.iter().zip(answers) {
+    for ((s, n, _), (music, youtube)) in bare.iter().zip(answers) {
         let item = &mut page.shelves[*s].items[*n];
         // The best known full copy either search found, then YouTube's
         // count for this very upload.
@@ -558,7 +552,7 @@ fn full_copies(client: &Client, page: &mut Page) {
             .flat_map(|m| m.shelves)
             .flat_map(|sh| sh.items)
             .chain(youtube.iter().cloned())
-            .filter(|f| bare_copy(item, f, q))
+            .filter(|f| bare_copy(item, f))
             .max_by_key(popularity);
         if let Some(mut full) = full {
             full.subtitle = full.subtitle.strip_prefix("Song • ").unwrap_or(&full.subtitle).to_string();
@@ -673,6 +667,35 @@ mod tests {
         assert_eq!(page.shelves[0].items[0].title, "Blinding Lights");
         // Listed after YouTube Music's songs instead.
         assert_eq!(page.shelves.last().unwrap().items[0].title, "Blinding");
+    }
+
+    #[test]
+    fn a_song_named_by_a_word_of_the_lyrics_does_not_lead() {
+        for tab in [0, 1] {
+            let mut page = Page {
+                shelves: vec![Shelf { items: vec![item("Blinding Lights")], ..Shelf::default() }],
+                ..Page::default()
+            };
+            join(&mut page, vec![item("Call")], "ive been trying to call", tab);
+            let titles: Vec<&str> = page.shelves.iter().flat_map(|s| &s.items).map(|i| i.title.as_str()).collect();
+            assert_eq!(titles, ["Blinding Lights", "Call"]);
+        }
+    }
+
+    #[test]
+    fn the_song_asked_for_is_no_remake_of_it() {
+        let by = |title: &str, plays: &str| Item {
+            artists: vec![("Beyoncé".into(), None)],
+            subtitle: format!("Beyoncé • {plays} plays"),
+            ..item(title)
+        };
+        let songs = Page {
+            shelves: vec![Shelf { items: vec![by("Halo (Remix)", "2B"), by("Halo", "900M")], ..Shelf::default() }],
+            ..Page::default()
+        };
+        let asked = |query: &str| song_asked(&songs, query).map(|i| i.title);
+        assert_eq!(asked("halo beyonce").as_deref(), Some("Halo"));
+        assert_eq!(asked("halo remix beyonce").as_deref(), Some("Halo (Remix)"));
     }
 
     #[test]
