@@ -384,7 +384,7 @@ pub fn others_control(on: bool) -> Value {
 pub struct Kept {
     pub shared_pause: bool,
     pub mode: Mode,
-    /// Who added each song to come, by video id.
+    /// Who added each song, the one playing too, by video id.
     pub adders: HashMap<String, String>,
 }
 
@@ -394,7 +394,7 @@ impl Kept {
         state.is_object().then(|| Kept {
             shared_pause: shared_pause(state),
             mode: Mode::of_state(state),
-            adders: state_songs(state).into_iter().skip(1).filter_map(|(item, by)| Some((item.video_id?, by?))).collect(),
+            adders: state_songs(state).into_iter().filter_map(|(item, by)| Some((item.video_id?, by?))).collect(),
         })
     }
 }
@@ -1187,9 +1187,9 @@ mod tests {
         let names: Vec<_> = songs.iter().map(|(i, by)| (i.video_id.clone().unwrap(), by.clone())).collect();
         assert_eq!(names, [("a".into(), None), ("b".into(), Some("Sam".into())), ("c".into(), None)]);
         // A host's app reopened during the Party has its settings again.
-        let kept = Kept::of(&json!({ "song": state["song"], "next": state["next"], "mode": "turns", "shared_pause": false })).unwrap();
+        let kept = Kept::of(&json!({ "song": {"video_id": "a", "added_by": "Ana"}, "next": state["next"], "mode": "turns", "shared_pause": false })).unwrap();
         assert_eq!((kept.mode, kept.shared_pause), (Mode::Turns, false));
-        assert_eq!(kept.adders, HashMap::from([("b".to_string(), "Sam".to_string())]));
+        assert_eq!(kept.adders, HashMap::from([("a".to_string(), "Ana".to_string()), ("b".to_string(), "Sam".to_string())]));
         assert!(Kept::of(&Value::Null).is_none());
         // Paused: the place stays put, stored or not.
         assert_eq!(Clock::of(&state, true).position_ms(), 5000);
