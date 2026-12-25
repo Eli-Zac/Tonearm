@@ -12,7 +12,7 @@ use crate::party_mode::Mode;
 use crate::queue::Queue;
 use serde_json::{json, Value};
 use crate::live::{Incoming, Options, Socket};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// Where Party links point. The site opens the app (an Android App Link)
@@ -493,6 +493,14 @@ pub fn queued(state: &Value) -> usize {
 /// `added` it, or else the host, `host`, when they chose it.
 pub fn shown_adder<T>(queue: &Queue<T>, at: usize, added: Option<Adder>, host: Option<&Adder>) -> Option<Adder> {
     added.or_else(|| host.filter(|_| queue.chosen(at)).cloned())
+}
+
+/// Once the host puts a list in the queue: only the song playing and the
+/// queued ones keep who added them. The list's are nobody's, whoever added
+/// one of them before.
+pub fn keep_adders<T, A>(adders: &mut HashMap<String, A>, queue: &Queue<T>, id: impl Fn(&T) -> Option<&str>) {
+    let kept: HashSet<&str> = queue.current().into_iter().chain(queue.queued_items()).filter_map(id).collect();
+    adders.retain(|song, _| kept.contains(song.as_str()));
 }
 
 /// The host's "Play, pause and skip songs" switch, for the room. Off in
@@ -1259,6 +1267,19 @@ mod tests {
         assert!(!host_away(&[member(true, true), member(false, false)]));
         // Not welcomed yet: nobody known to be away.
         assert!(!host_away(&[]));
+    }
+
+    #[test]
+    fn a_new_lists_songs_are_nobodys() {
+        let mut queue: Queue<&str> = Queue::default();
+        queue.set(vec!["heard", "playing", "old"], 1);
+        queue.add("queued", |s| *s == "queued");
+        queue.fill_behind(vec!["first", "heard", "new"], 0, |a, b| a == b);
+        let mut adders: HashMap<String, String> = ["heard", "playing", "queued"].map(|s| (s.to_string(), "Sam".to_string())).into();
+        keep_adders(&mut adders, &queue, |s: &&'static str| Some(*s));
+        let mut left: Vec<_> = adders.into_keys().collect();
+        left.sort();
+        assert_eq!(left, ["playing", "queued"]);
     }
 
     #[test]

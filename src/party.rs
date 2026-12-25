@@ -914,9 +914,8 @@ impl App {
     /// the others in it nobody's, whoever added them before.
     pub(crate) fn party_list_started(&self) {
         let player = self.player.borrow();
-        let queued: Vec<&str> = player.queue.queued_items().iter().filter_map(|i| i.video_id.as_deref()).collect();
         if let Some(here) = self.party.borrow_mut().as_mut() {
-            here.adders.retain(|id, _| queued.contains(&id.as_str()));
+            party::keep_adders(&mut here.adders, &player.queue, |i: &Item| i.video_id.as_deref());
         }
         if let Some(id) = player.queue.current().and_then(|i| i.video_id.clone()) {
             self.party_added(id, None);
@@ -955,6 +954,9 @@ impl App {
             let index = items.iter().take(index).filter(|i| i.video_id.is_some()).count();
             let songs = items.into_iter().filter(|i| i.video_id.is_some()).collect();
             self.player.borrow_mut().queue.fill_behind(songs, index, crate::same_item);
+            if let Some(here) = self.party.borrow_mut().as_mut() {
+                party::keep_adders(&mut here.adders, &self.player.borrow().queue, |i: &Item| i.video_id.as_deref());
+            }
             self.keep_playing_from(from);
             self.rebuild_queue_model();
             self.prefetch_next();

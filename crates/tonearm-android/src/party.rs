@@ -340,6 +340,13 @@ fn adder_set(video_id: &str, who: &Adder) {
     ADDERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(video_id.to_string(), who.clone());
 }
 
+/// The host put a new list in the `queue`, whose songs are nobody's.
+fn keep_adders(queue: &Queue<Song>) {
+    if let Some(map) = ADDERS.lock().unwrap().as_mut() {
+        party::keep_adders(map, queue, |s: &Song| Some(s.video_id.as_str()));
+    }
+}
+
 fn party_song(song: &Song) -> Value {
     json!({
         "video_id": song.video_id,
@@ -844,14 +851,11 @@ impl Tonearm {
     /// The host's new list is in the queue: its first song is the host's, and
     /// the others in it nobody's, whoever added them before.
     pub(crate) fn party_list_started(&self) {
-        let (first, queued) = {
+        let first = {
             let queue = self.queue.lock().unwrap();
-            let queued: Vec<String> = queue.queued_items().iter().map(|s| s.video_id.clone()).collect();
-            (queue.current().map(|s| s.video_id.clone()), queued)
+            keep_adders(&queue);
+            queue.current().map(|s| s.video_id.clone())
         };
-        if let Some(map) = ADDERS.lock().unwrap().as_mut() {
-            map.retain(|id, _| queued.contains(id));
-        }
         if let Some(id) = first {
             self.party_host_added(&id);
         }
@@ -2017,7 +2021,11 @@ impl Tonearm {
         let fills = more && !self.queue.lock().unwrap().dj();
         if fills {
             self.stop_spotify_filling();
-            self.queue.lock().unwrap().fill_behind(songs.to_vec(), index, |a, b| a.video_id == b.video_id);
+            {
+                let mut queue = self.queue.lock().unwrap();
+                queue.fill_behind(songs.to_vec(), index, |a, b| a.video_id == b.video_id);
+                keep_adders(&queue);
+            }
             self.take_playing_from();
             self.mix_mode.store(mix, Ordering::SeqCst);
             *self.playlist_origin.lock().unwrap() = playlist_id.clone();
