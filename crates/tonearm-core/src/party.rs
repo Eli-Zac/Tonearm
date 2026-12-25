@@ -643,6 +643,83 @@ impl Skips {
     }
 }
 
+/// How long after sending a guest's songs they are sent again, each time the
+/// host's queue still doesn't show them. The room takes up to 90 seconds to
+/// notice that a host's connection has died, and what it passes on until then
+/// is lost.
+const ASK_AGAIN: [Duration; 4] = [Duration::from_secs(8), Duration::from_secs(20), Duration::from_secs(40), Duration::from_secs(60)];
+/// How long a host who is back has to take up their queue first.
+const HOST_SETTLES: Duration = Duration::from_secs(3);
+
+/// A guest's songs the host's queue hasn't shown yet. Sending them again is
+/// safe: the host leaves a song that is waiting already where it is.
+#[derive(Default)]
+struct Unheard {
+    adds: Vec<Add>,
+    host_away: bool,
+}
+
+struct Add {
+    message: Value,
+    due: Instant,
+    tries: usize,
+}
+
+impl Unheard {
+    fn sent(&mut self, message: &Value, now: Instant) {
+        if message["type"] == "add" {
+            self.adds.push(Add { message: message.clone(), due: now + ASK_AGAIN[0], tries: 0 });
+        }
+    }
+
+    fn seen(&mut self, event: &Event, now: Instant) {
+        match event {
+            Event::Welcome { members, state, .. } => {
+                self.host(host_away(members), now);
+                self.shown(state);
+            }
+            Event::Members(members) => self.host(host_away(members), now),
+            Event::State(state) => self.shown(state),
+            _ => {}
+        }
+    }
+
+    fn host(&mut self, away: bool, now: Instant) {
+        if self.host_away && !away {
+            for add in &mut self.adds {
+                (add.due, add.tries) = (now + HOST_SETTLES, 0);
+            }
+        }
+        self.host_away = away;
+    }
+
+    /// Lets go of the songs the host's state has.
+    fn shown(&mut self, state: &Value) {
+        let next = state["next"].as_array().into_iter().flatten();
+        let ids: HashSet<&str> = std::iter::once(&state["song"]).chain(next).filter_map(|s| s["video_id"].as_str()).collect();
+        self.adds.retain(|add| add.message["item"]["video_id"].as_str().is_some_and(|id| !ids.contains(id)));
+    }
+
+    /// The messages to send again now. Kept as they are while the host is away.
+    fn due(&mut self, now: Instant) -> Vec<Value> {
+        if self.host_away {
+            return Vec::new();
+        }
+        let mut again = Vec::new();
+        self.adds.retain_mut(|add| {
+            if add.due > now {
+                return true;
+            }
+            again.push(add.message.clone());
+            add.tries += 1;
+            let wait = ASK_AGAIN.get(add.tries);
+            add.due = now + wait.copied().unwrap_or_default();
+            wait.is_some()
+        });
+        again
+    }
+}
+
 /// Whether the song a guest's Next or seek was for is still `playing`, so that
 /// two pressing Next together skip one song. Older guests don't name theirs.
 pub fn still_on(args: &Value, playing: Option<&str>) -> bool {
@@ -1014,6 +1091,7 @@ pub struct Live {
     socket: Socket,
     /// The Party's link, to stop offering it once the Party is over.
     link: String,
+    unheard: std::sync::Mutex<Unheard>,
 }
 
 /// The Party is over (ended, or this device left it): its link no longer
@@ -1032,8 +1110,11 @@ impl Drop for Live {
 }
 
 impl Live {
-    /// Notes an event that ends the Party.
+    /// Notes an event that ends the Party, or shows a guest's songs arrived.
     fn seen(&self, event: Option<Event>) -> Option<Event> {
+        if let Some(event) = &event {
+            self.unheard.lock().unwrap_or_else(|e| e.into_inner()).seen(event, Instant::now());
+        }
         if matches!(event, Some(Event::Ended(_)) | Some(Event::Removed)) {
             forget_hosting(&self.link);
         }
@@ -1049,7 +1130,7 @@ impl Live {
             resend: &[],
             ends: &["removed", "ended"],
         });
-        Live { socket, link: link(&ticket.code) }
+        Live { socket, link: link(&ticket.code), unheard: Default::default() }
     }
 
     /// The room server's time now in milliseconds, as best this device
@@ -1090,7 +1171,15 @@ impl Live {
 
     /// Sends one message to the room: `{"type": "add", ...}` and so on.
     pub fn send(&self, message: Value) {
+        self.unheard.lock().unwrap_or_else(|e| e.into_inner()).sent(&message, Instant::now());
         self.socket.send(message);
+    }
+
+    /// Sends a guest's songs again that never reached the host.
+    fn send_again(&self) {
+        for message in self.unheard.lock().unwrap_or_else(|e| e.into_inner()).due(Instant::now()) {
+            self.socket.send(message);
+        }
     }
 
     /// The host's state, for the guests. Stamped with the room server's time
@@ -1104,11 +1193,13 @@ impl Live {
 
     /// Events since the last call.
     pub fn events(&self) -> Vec<Event> {
+        self.send_again();
         self.socket.incoming().into_iter().filter_map(|i| self.seen(party_event(i))).collect()
     }
 
     /// Waits up to `wait` for the next event.
     pub fn next_event(&self, wait: Duration) -> Option<Event> {
+        self.send_again();
         let until = Instant::now() + wait;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -1248,6 +1339,40 @@ mod tests {
         assert_eq!(skips.skipping(&state(&["d", "e"]), at(5000)).as_deref(), Some("d"));
         assert_eq!(Skips::default().skipping(&Value::Null, start), None);
         assert_eq!(Skips::default().command("next", json!({}), &abc), json!({ "type": "next", "video_id": "a" }));
+    }
+
+    #[test]
+    fn a_guests_song_is_sent_again_until_the_hosts_queue_shows_it() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let add = |id: &str| json!({ "type": "add", "item": { "video_id": id }, "next": false });
+        let host = |online| Event::Members(vec![Member { id: "h".into(), name: "Eli".into(), host: true, added: 0, online }]);
+        let state = |ids: &[&str]| {
+            let next: Vec<Value> = ids.iter().map(|id| json!({ "video_id": id })).collect();
+            Event::State(json!({ "song": { "video_id": "on" }, "next": next }))
+        };
+        let mut unheard = Unheard::default();
+        unheard.seen(&host(true), at(0));
+        unheard.sent(&add("a"), at(0));
+        unheard.sent(&add("b"), at(0));
+        unheard.sent(&json!({ "type": "next" }), at(0));
+        assert!(unheard.due(at(5)).is_empty());
+        // One arrived, the other is sent again, with longer waits.
+        unheard.seen(&state(&["x", "a"]), at(6));
+        assert_eq!(unheard.due(at(8)), [add("b")]);
+        assert!(unheard.due(at(9)).is_empty());
+        // The host was gone after all: sent once they are back.
+        unheard.seen(&host(false), at(20));
+        assert!(unheard.due(at(600)).is_empty());
+        unheard.seen(&host(true), at(601));
+        assert!(unheard.due(at(601)).is_empty());
+        assert_eq!(unheard.due(at(604)), [add("b")]);
+        unheard.seen(&state(&["b"]), at(605));
+        assert!(unheard.due(at(700)).is_empty());
+        // Far down a long queue the state never shows it: not sent for ever.
+        unheard.sent(&add("c"), at(700));
+        let times = (700..1000).filter(|s| !unheard.due(at(*s)).is_empty()).count();
+        assert_eq!(times, ASK_AGAIN.len());
     }
 
     #[test]

@@ -231,6 +231,8 @@ ping, has come from it for 90 seconds, and the 30 minutes run from when it
 was last heard. The room looks whenever something else wakes it, and by
 itself about every 30 minutes. A Party ends after 12 hours whatever happens.
 A guest adding songs while the host is away is told nothing was added.
+Songs sent as the host's connection dies are lost, so a guest's app sends
+them again until the host's queue shows them, or once the host is back.
 
 ### Voting
 
