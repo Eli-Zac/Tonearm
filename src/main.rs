@@ -5893,7 +5893,7 @@ impl App {
             }
             let position = self.place_ms() as f32 / 1000.0;
             let from = self.kept_from().key;
-            Some(session::Session {
+            let session = session::Session {
                 queue: player.queue.kept(same_item),
                 index: player.queue.index(),
                 position,
@@ -5903,7 +5903,8 @@ impl App {
                 mix: self.mixes(&from),
                 from: Some(from).filter(|from| from != tonearm_connect::CONNECT_MIX_KEY).unwrap_or_default(),
                 queued: player.queue.queued(),
-            })
+            };
+            Some(session.timed((player.duration * 1000.0) as u64))
         }
     }
 

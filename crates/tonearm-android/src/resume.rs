@@ -139,31 +139,22 @@ impl Tonearm {
             }
             None => 0,
         };
-        // A song found without its length (a search's top result, say)
-        // keeps the length the engine measured, for the progress line.
         let status = &self.audio.status;
         let measured = (status.generation.load(Ordering::SeqCst) == self.generation.load(Ordering::SeqCst))
             .then(|| status.duration_ms.load(Ordering::SeqCst))
-            .filter(|ms| *ms >= 1000)
-            .map(|ms| tonearm_core::words::clock(ms as i64));
+            .unwrap_or_default();
         {
             let queue = self.queue.lock().unwrap();
             if queue.items().is_empty() {
                 return None;
-            }
-            let mut items: Vec<Item> = queue.kept(|a, b| a.video_id == b.video_id).iter().map(to_saved).collect();
-            if let (Some(length), Some(current)) = (measured, items.get_mut(queue.index())) {
-                if current.duration.is_empty() {
-                    current.duration = length;
-                }
             }
             let (from, mix) = if queue.lent() {
                 crate::live_dj::before()
             } else {
                 (self.playlist_origin.lock().unwrap().clone(), self.mix_mode.load(Ordering::SeqCst))
             };
-            Some(Session {
-                queue: items,
+            let session = Session {
+                queue: queue.kept(|a, b| a.video_id == b.video_id).iter().map(to_saved).collect(),
                 index: queue.index(),
                 position: position_ms as f32 / 1000.0,
                 volume: 1.0,
@@ -172,7 +163,8 @@ impl Tonearm {
                 from: from.unwrap_or_default(),
                 mix,
                 queued: queue.queued(),
-            })
+            };
+            Some(session.timed(measured))
         }
     }
 

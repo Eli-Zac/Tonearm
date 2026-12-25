@@ -65,6 +65,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// With the playing song's measured length, where it was found without
+    /// one (a search's top result, a Party guest's song), for the progress
+    /// line when it comes back.
+    pub fn timed(mut self, length_ms: u64) -> Self {
+        if let Some(song) = self.queue.get_mut(self.index).filter(|s| length_ms >= 1000 && s.duration.is_empty()) {
+            song.duration = crate::words::clock(length_ms as i64);
+        }
+        self
+    }
+
     /// The session as text for `store::save`. Trims the queue around the
     /// playing song.
     pub fn serialize(&self) -> String {
@@ -163,6 +173,17 @@ mod tests {
             artists: vec![("Wisp".into(), Some("UC1".into()))],
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn a_song_found_without_its_length_keeps_the_measured_one() {
+        let mut queue: Vec<Item> = (0..2).map(song).collect();
+        let session = |queue: &[Item]| Session { queue: queue.to_vec(), index: 1, ..Session::default() };
+        assert_eq!(session(&queue).timed(241_000).queue[1].duration, "4:01");
+        assert_eq!(session(&queue).timed(241_000).queue[0].duration, "");
+        assert_eq!(session(&queue).timed(0).queue[1].duration, "");
+        queue[1].duration = "3:50".into();
+        assert_eq!(session(&queue).timed(241_000).queue[1].duration, "3:50");
     }
 
     #[test]
