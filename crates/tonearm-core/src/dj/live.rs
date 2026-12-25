@@ -578,8 +578,11 @@ impl Set {
     /// it, how far it is from the vibe, how the share of new songs stands.
     fn suits(&mut self, all: &Crate, n: usize) -> f32 {
         let song = &all.songs[n];
-        let (scene, mine) = &all.members[self.vibe];
-        let vibe = if mine.contains(&n) { 0.0 } else { 1.0 - dj_scenes::cosine(tags(all, song), &all.scenes[*scene].tags) };
+        // Scenes come from plays: with only likes there are none, and every song suits.
+        let vibe = match all.members.get(self.vibe) {
+            Some((scene, mine)) if !mine.contains(&n) => 1.0 - dj_scenes::cosine(tags(all, song), &all.scenes[*scene].tags),
+            _ => 0.0,
+        };
         // New songs are owed while there are fewer than asked for.
         let owed = self.style.discover.share() - self.new as f32 / self.picked.max(1) as f32;
         let share = if song.new { -owed } else { owed };
@@ -620,7 +623,8 @@ impl Set {
         self.in_vibe = 0;
         let all = self.songs.clone();
         let left = self.style.of_these(&all, self.left(), STYLE_SONGS);
-        let here = &all.scenes[all.members[self.vibe].0].tags;
+        let Some((here, _)) = all.members.get(self.vibe) else { return };
+        let here = &all.scenes[*here].tags;
         let was = self.vibe;
         let to = weighed(&all, &left, &mut self.dice, |m| {
             let like = dj_scenes::cosine(here, &all.scenes[all.members[m].0].tags);
@@ -840,6 +844,16 @@ mod tests {
         let ids: HashSet<_> = picks.iter().map(|p| p.item.video_id.clone()).collect();
         assert_eq!((picks.len(), ids.len()), (40, 40));
         assert_eq!(picks[0].because, Because::Opens);
+    }
+
+    #[test]
+    fn a_set_of_likes_alone_has_no_scenes_and_plays_on() {
+        let mut all = Arc::into_inner(songs()).unwrap();
+        all.members.clear();
+        let mut set = Set::of(Arc::new(all), Style::default(), "seed").unwrap();
+        let first = run(&mut set, 1);
+        set.change();
+        assert_eq!(first.len() + run(&mut set, 60).len(), 40);
     }
 
     #[test]
