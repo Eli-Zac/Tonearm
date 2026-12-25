@@ -1884,8 +1884,6 @@ impl Tonearm {
         Some(party_list::voted_for(&song.title))
     }
 
-    /// A guest's view of the host's song, place and queue. None for the
-    /// host, outside a Party, and until the host has said what plays.
     /// A guest's: where the host will mix into the next song, start and end
     /// in milliseconds, for the seek bar's band; empty for none or a host
     /// too old to say.
@@ -1906,6 +1904,8 @@ impl Tonearm {
             .unwrap_or_default()
     }
 
+    /// A guest's view of the host's song, place and queue. None for the
+    /// host, outside a Party, and until the host has said what plays.
     pub(crate) fn party_remote_view(&self) -> Option<Remote> {
         let party = PARTY.lock().unwrap();
         let here = party.as_ref().filter(|h| !h.ticket.host)?;

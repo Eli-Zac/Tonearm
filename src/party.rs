@@ -857,14 +857,14 @@ impl App {
         }
     }
 
-    /// A guest's Play next or Add to queue: to the Party instead of this
-    /// computer's queue. False when not a guest in a Party.
     /// Whether this computer is a guest in someone else's Party, whose
     /// queue is the host's.
     pub(crate) fn party_guest(&self) -> bool {
         self.party.borrow().as_ref().is_some_and(|h| !h.ticket.host)
     }
 
+    /// A guest's Play next or Add to queue: to the Party instead of this
+    /// computer's queue. False when not a guest in a Party.
     pub(crate) fn party_guest_add(self: &Rc<Self>, item: &Item, next: bool) -> bool {
         let party = self.party.borrow();
         let Some(here) = party.as_ref().filter(|h| !h.ticket.host) else { return false };
