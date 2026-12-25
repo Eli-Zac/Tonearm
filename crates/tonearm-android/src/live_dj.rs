@@ -140,7 +140,7 @@ impl Tonearm {
     /// Starts a set. Anything else played while its first song is found
     /// wins.
     pub(crate) fn dj_begin(&self, style: Style) -> Result<(), TonearmError> {
-        if self.party_remote_view().is_some() {
+        if crate::party::guest() {
             return Err("The Party's host picks what plays".to_string().into());
         }
         if self.connect_remote_view().is_some() {
