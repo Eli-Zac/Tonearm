@@ -144,10 +144,12 @@
     .more dt { font-weight: 600; }
     .more dd { color: var(--dim); }
 
-    .download .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .download .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     .download .card { background: var(--island); border-radius: var(--radius); padding: clamp(24px, 3vw, 36px); display: flex; flex-direction: column; align-items: flex-start; }
     .download .card > .icon { width: 32px; height: 32px; margin-bottom: 48px; }
-    .download .card h3 { font-size: 24px; letter-spacing: -.02em; }
+    .download .card h3 { font-size: 24px; letter-spacing: -.02em; display: flex; align-items: center; gap: 10px; }
+    .tag { padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-weight: 600; font-size: 12px; line-height: 1.4; letter-spacing: 0; }
+    .btn.main .tag { color: #b3123a; }
     .download .card p { color: var(--dim); margin: 8px 0 28px; }
     .download .card .fine { margin: 14px 0 0; }
     .download .card .btn { margin-top: auto; }
@@ -161,7 +163,7 @@
 
     @media (max-width: 900px) {
       .head, .more { grid-template-columns: minmax(0, 1fr); align-items: start; }
-      .beside { grid-template-columns: minmax(0, 1fr); }
+      .beside, .download .cards { grid-template-columns: minmax(0, 1fr); }
       .beside .phone { width: min(320px, 100%); }
       .phones, .places { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .places li { padding-bottom: 32px; }
@@ -174,7 +176,7 @@
     @media (max-width: 640px) {
       :root { --edge: 20px; --radius: 10px; }
       .get .btn { flex: 1 1 100%; }
-      .three, .download .pair { grid-template-columns: minmax(0, 1fr); }
+      .three { grid-template-columns: minmax(0, 1fr); }
       .more dl > div { grid-template-columns: minmax(0, 1fr); }
       /* Too many covers for the width: they run off the edge and scroll. */
       .covers { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 calc(var(--edge) * -1); padding: 0 var(--edge); scroll-padding: 0 var(--edge); scrollbar-width: none; }
@@ -190,7 +192,7 @@
   <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="windows" viewBox="0 0 256 256"><path d="M104,144v51.64a8,8,0,0,1-8,8,8.54,8.54,0,0,1-1.43-.13l-64-11.64A8,8,0,0,1,24,184V144a8,8,0,0,1,8-8H96A8,8,0,0,1,104,144Zm-2.87-89.78a8,8,0,0,0-6.56-1.73l-64,11.64A8,8,0,0,0,24,72v40a8,8,0,0,0,8,8H96a8,8,0,0,0,8-8V60.36A8,8,0,0,0,101.13,54.22ZM208,136H128a8,8,0,0,0-8,8v57.45a8,8,0,0,0,6.57,7.88l80,14.54A7.61,7.61,0,0,0,208,224a8,8,0,0,0,8-8V144A8,8,0,0,0,208,136Zm5.13-102.14a8,8,0,0,0-6.56-1.73l-80,14.55A8,8,0,0,0,120,54.55V112a8,8,0,0,0,8,8h80a8,8,0,0,0,8-8V40A8,8,0,0,0,213.13,33.86Z"/></symbol><symbol id="android-logo" viewBox="0 0 256 256"><path d="M207.06,80.67c-.74-.74-1.49-1.46-2.24-2.17l24.84-24.84a8,8,0,0,0-11.32-11.32l-26,26a111.43,111.43,0,0,0-128.55.19L37.66,42.34A8,8,0,0,0,26.34,53.66L51.4,78.72A113.38,113.38,0,0,0,16,161.13V184a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160A111.25,111.25,0,0,0,207.06,80.67ZM92,160a12,12,0,1,1,12-12A12,12,0,0,1,92,160Zm72,0a12,12,0,1,1,12-12A12,12,0,0,1,164,160Z"/></symbol><symbol id="play" viewBox="0 0 256 256"><path d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></symbol><symbol id="pause" viewBox="0 0 256 256"><path d="M216,48V208a16,16,0,0,1-16,16H160a16,16,0,0,1-16-16V48a16,16,0,0,1,16-16h40A16,16,0,0,1,216,48ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Z"/></symbol><symbol id="devices" viewBox="0 0 256 256"><path d="M224,72H208V64a24,24,0,0,0-24-24H40A24,24,0,0,0,16,64v96a24,24,0,0,0,24,24H152v8a24,24,0,0,0,24,24h48a24,24,0,0,0,24-24V96A24,24,0,0,0,224,72ZM40,168a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H184a8,8,0,0,1,8,8v8H176a24,24,0,0,0-24,24v72Zm192,24a8,8,0,0,1-8,8H176a8,8,0,0,1-8-8V96a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8Zm-96,16a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h40A8,8,0,0,1,136,208Zm80-96a8,8,0,0,1-8,8H192a8,8,0,0,1,0-16h16A8,8,0,0,1,216,112Z"/></symbol><symbol id="screencast" viewBox="0 0 256 256"><path d="M232,56V200a16,16,0,0,1-16,16H144a8,8,0,0,1,0-16h72V56H40V96a8,8,0,0,1-16,0V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56ZM32,184a8,8,0,0,0,0,16,8,8,0,0,1,8,8,8,8,0,0,0,16,0A24,24,0,0,0,32,184Zm0-32a8,8,0,0,0,0,16,40,40,0,0,1,40,40,8,8,0,0,0,16,0A56.06,56.06,0,0,0,32,152Zm0-32a8,8,0,0,0,0,16,72.08,72.08,0,0,1,72,72,8,8,0,0,0,16,0A88.1,88.1,0,0,0,32,120Z"/></symbol><symbol id="car" viewBox="0 0 256 256"><path d="M240,104H229.2L201.42,41.5A16,16,0,0,0,186.8,32H69.2a16,16,0,0,0-14.62,9.5L26.8,104H16a8,8,0,0,0,0,16h8v80a16,16,0,0,0,16,16H64a16,16,0,0,0,16-16V184h96v16a16,16,0,0,0,16,16h24a16,16,0,0,0,16-16V120h8a8,8,0,0,0,0-16ZM69.2,48H186.8l24.89,56H44.31ZM64,200H40V184H64Zm128,0V184h24v16Zm24-32H40V120H216ZM56,144a8,8,0,0,1,8-8H80a8,8,0,0,1,0,16H64A8,8,0,0,1,56,144Zm112,0a8,8,0,0,1,8-8h16a8,8,0,0,1,0,16H176A8,8,0,0,1,168,144Z"/></symbol><symbol id="watch" viewBox="0 0 256 256"><path d="M208,128a79.94,79.94,0,0,0-32.7-64.47l-6.24-34.38A16,16,0,0,0,153.32,16H102.68A16,16,0,0,0,86.94,29.15L80.7,63.53a79.9,79.9,0,0,0,0,128.94l6.24,34.38A16,16,0,0,0,102.68,240h50.64a16,16,0,0,0,15.74-13.15l6.24-34.38A79.94,79.94,0,0,0,208,128ZM102.68,32h50.64l3.91,21.55a79.75,79.75,0,0,0-58.46,0ZM64,128a64,64,0,1,1,64,64A64.07,64.07,0,0,1,64,128Zm89.32,96H102.68l-3.91-21.55a79.75,79.75,0,0,0,58.46,0ZM120,128V88a8,8,0,0,1,16,0v32h32a8,8,0,0,1,0,16H128A8,8,0,0,1,120,128Z"/></symbol></svg>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="windows" viewBox="0 0 256 256"><path d="M104,144v51.64a8,8,0,0,1-8,8,8.54,8.54,0,0,1-1.43-.13l-64-11.64A8,8,0,0,1,24,184V144a8,8,0,0,1,8-8H96A8,8,0,0,1,104,144Zm-2.87-89.78a8,8,0,0,0-6.56-1.73l-64,11.64A8,8,0,0,0,24,72v40a8,8,0,0,0,8,8H96a8,8,0,0,0,8-8V60.36A8,8,0,0,0,101.13,54.22ZM208,136H128a8,8,0,0,0-8,8v57.45a8,8,0,0,0,6.57,7.88l80,14.54A7.61,7.61,0,0,0,208,224a8,8,0,0,0,8-8V144A8,8,0,0,0,208,136Zm5.13-102.14a8,8,0,0,0-6.56-1.73l-80,14.55A8,8,0,0,0,120,54.55V112a8,8,0,0,0,8,8h80a8,8,0,0,0,8-8V40A8,8,0,0,0,213.13,33.86Z"/></symbol><symbol id="apple-logo" viewBox="-2 -2 28 28"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol><symbol id="android-logo" viewBox="-1 -1 26 26"><path d="M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z"/></symbol><symbol id="play" viewBox="0 0 256 256"><path d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></symbol><symbol id="pause" viewBox="0 0 256 256"><path d="M216,48V208a16,16,0,0,1-16,16H160a16,16,0,0,1-16-16V48a16,16,0,0,1,16-16h40A16,16,0,0,1,216,48ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Z"/></symbol><symbol id="devices" viewBox="0 0 256 256"><path d="M224,72H208V64a24,24,0,0,0-24-24H40A24,24,0,0,0,16,64v96a24,24,0,0,0,24,24H152v8a24,24,0,0,0,24,24h48a24,24,0,0,0,24-24V96A24,24,0,0,0,224,72ZM40,168a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H184a8,8,0,0,1,8,8v8H176a24,24,0,0,0-24,24v72Zm192,24a8,8,0,0,1-8,8H176a8,8,0,0,1-8-8V96a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8Zm-96,16a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h40A8,8,0,0,1,136,208Zm80-96a8,8,0,0,1-8,8H192a8,8,0,0,1,0-16h16A8,8,0,0,1,216,112Z"/></symbol><symbol id="screencast" viewBox="0 0 256 256"><path d="M232,56V200a16,16,0,0,1-16,16H144a8,8,0,0,1,0-16h72V56H40V96a8,8,0,0,1-16,0V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56ZM32,184a8,8,0,0,0,0,16,8,8,0,0,1,8,8,8,8,0,0,0,16,0A24,24,0,0,0,32,184Zm0-32a8,8,0,0,0,0,16,40,40,0,0,1,40,40,8,8,0,0,0,16,0A56.06,56.06,0,0,0,32,152Zm0-32a8,8,0,0,0,0,16,72.08,72.08,0,0,1,72,72,8,8,0,0,0,16,0A88.1,88.1,0,0,0,32,120Z"/></symbol><symbol id="car" viewBox="0 0 256 256"><path d="M240,104H229.2L201.42,41.5A16,16,0,0,0,186.8,32H69.2a16,16,0,0,0-14.62,9.5L26.8,104H16a8,8,0,0,0,0,16h8v80a16,16,0,0,0,16,16H64a16,16,0,0,0,16-16V184h96v16a16,16,0,0,0,16,16h24a16,16,0,0,0,16-16V120h8a8,8,0,0,0,0-16ZM69.2,48H186.8l24.89,56H44.31ZM64,200H40V184H64Zm128,0V184h24v16Zm24-32H40V120H216ZM56,144a8,8,0,0,1,8-8H80a8,8,0,0,1,0,16H64A8,8,0,0,1,56,144Zm112,0a8,8,0,0,1,8-8h16a8,8,0,0,1,0,16H176A8,8,0,0,1,168,144Z"/></symbol><symbol id="watch" viewBox="0 0 256 256"><path d="M208,128a79.94,79.94,0,0,0-32.7-64.47l-6.24-34.38A16,16,0,0,0,153.32,16H102.68A16,16,0,0,0,86.94,29.15L80.7,63.53a79.9,79.9,0,0,0,0,128.94l6.24,34.38A16,16,0,0,0,102.68,240h50.64a16,16,0,0,0,15.74-13.15l6.24-34.38A79.94,79.94,0,0,0,208,128ZM102.68,32h50.64l3.91,21.55a79.75,79.75,0,0,0-58.46,0ZM64,128a64,64,0,1,1,64,64A64.07,64.07,0,0,1,64,128Zm89.32,96H102.68l-3.91-21.55a79.75,79.75,0,0,0,58.46,0ZM120,128V88a8,8,0,0,1,16,0v32h32a8,8,0,0,1,0,16H128A8,8,0,0,1,120,128Z"/></symbol></svg>
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="top" id="top">
@@ -214,6 +216,7 @@
       <div class="get">
         <a class="btn main" data-get="windows" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><svg class="icon" aria-hidden="true"><use href="#windows"/></svg>Download for Windows</a>
         <a class="btn" data-get="android" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><svg class="icon" aria-hidden="true"><use href="#android-logo"/></svg>Download for Android</a>
+        <a class="btn" data-get="mac" href="https://github.com/Eli-Zac/Tonearm/releases/latest"><svg class="icon" aria-hidden="true"><use href="#apple-logo"/></svg>Download for Mac<span class="tag">Unstable</span></a>
       </div>
       <p class="fine">Free and open source<span data-version></span></p>
 
@@ -359,7 +362,7 @@
         <h2>Get Tonearm</h2>
         <p class="lead">You’ll need a free Tonearm account and your YouTube Music sign-in. Setup walks you through both.</p>
       </div>
-      <div class="pair">
+      <div class="cards">
         <div class="card">
           <svg class="icon" aria-hidden="true"><use href="#windows"/></svg>
           <h3>Windows</h3>
@@ -373,6 +376,13 @@
           <p>For Android 8 and later. Your browser will ask for permission to install the app the first time. After that, Tonearm updates itself.</p>
           <a class="btn main" data-get="android" href="https://github.com/Eli-Zac/Tonearm/releases/latest">Download the APK</a>
           <p class="fine" data-size="android"></p>
+        </div>
+        <div class="card">
+          <svg class="icon" aria-hidden="true"><use href="#apple-logo"/></svg>
+          <h3>Mac<span class="tag">Unstable</span></h3>
+          <p>New and barely tested, for Macs with Apple silicon. Music videos, casting and media keys aren’t there yet. macOS blocks it the first time: choose Open Anyway in System Settings, under Privacy &amp; Security.</p>
+          <a class="btn main" data-get="mac" href="https://github.com/Eli-Zac/Tonearm/releases/latest">Download the disk image</a>
+          <p class="fine" data-size="mac"></p>
         </div>
       </div>
     </section>
@@ -389,7 +399,7 @@
           <li><a href="https://github.com/Eli-Zac/Tonearm/blob/main/LICENSE">GPLv3 licence</a></li>
         </ul>
       </div>
-      <p>Tonearm is an unofficial, independent project. It is not affiliated with, endorsed by or sponsored by Google, YouTube or Spotify. YouTube Music is a trademark of Google LLC, and Spotify is a trademark of Spotify AB. Using Tonearm may go against YouTube’s Terms of Service, and you use it at your own risk. Artwork and lyrics shown belong to their owners.</p>
+      <p>Tonearm is an unofficial, independent project. It is not affiliated with, endorsed by or sponsored by Google, YouTube, Spotify or Apple. YouTube Music and Android are trademarks of Google LLC, Spotify is a trademark of Spotify AB, and Mac and the Apple logo are trademarks of Apple Inc. Using Tonearm may go against YouTube’s Terms of Service, and you use it at your own risk. Artwork and lyrics shown belong to their owners.</p>
     </div>
   </footer>
 
@@ -478,20 +488,19 @@
     });
     pick(tabs[0]);
 
-    // On a phone the Android download comes first.
-    if (/Android/i.test(navigator.userAgent)) {
-      const [windows, android] = $$(".hero [data-get]");
-      windows.classList.remove("main");
-      android.classList.add("main");
-      windows.before(android);
-    }
+    // On a phone the Android download comes first, and on a Mac its own.
+    const own = /Android/i.test(navigator.userAgent) ? "android" : /Macintosh/.test(navigator.userAgent) ? "mac" : "windows";
+    const [first] = $$(".hero [data-get]"), [mine] = $$(`.hero [data-get="${own}"]`);
+    first.classList.remove("main");
+    mine.classList.add("main");
+    if (mine !== first) first.before(mine);
 
     // Point each button at the latest release's file. They keep pointing at
     // the releases page if GitHub can't be reached.
     fetch("https://api.github.com/repos/Eli-Zac/Tonearm/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((release) => {
-        for (const [name, wanted] of [["windows", /^tonearm-.*-setup\.exe$/i], ["android", /^tonearm-.*\.apk$/i]]) {
+        for (const [name, wanted] of [["windows", /^tonearm-.*-setup\.exe$/i], ["android", /^tonearm-.*\.apk$/i], ["mac", /^tonearm-.*-mac\.dmg$/i]]) {
           const file = release.assets.find((a) => wanted.test(a.name));
           if (!file) continue;
           for (const a of $$(`[data-get="${name}"]`)) a.href = file.browser_download_url;
