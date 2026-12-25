@@ -603,7 +603,13 @@ impl App {
             let here = party.as_ref().filter(|h| h.ticket.host);
             let mode = here.map_or(Mode::Normal, |h| h.mode);
             let place = mode.place(by, batch, |item: &Item| here.and_then(|h| h.owner(item)));
-            self.player.borrow_mut().queue_by_hand(item, place)?;
+            // A guest's goes in the queue set aside for a preview, not its
+            // pair, to be there when that queue comes back.
+            if by.is_some() && self.held.borrow().is_some() {
+                self.change_held(|queue| crate::add_by_hand(queue, item, place)).unwrap_or(Ok(()))?;
+            } else {
+                self.player.borrow_mut().queue_by_hand(item, place)?;
+            }
         }
         if let Some(id) = id {
             self.party_added(id, by);
@@ -2088,9 +2094,10 @@ impl App {
     }
 
     /// Whether a song plays now or is queued already: whoever added it did.
+    /// During a preview, in the queue set aside for it.
     pub(crate) fn party_waiting(&self, id: &str) -> bool {
-        let queue = &self.player.borrow().queue;
-        queue.current().into_iter().chain(queue.queued_items()).any(|i| crate::same_song(i, id))
+        let has = |queue: &Queue<Item>| queue.current().into_iter().chain(queue.queued_items()).any(|i| crate::same_song(i, id));
+        self.change_held(|queue| has(queue)).unwrap_or_else(|| has(&self.player.borrow().queue))
     }
 
     /// Adds a guest's songs, as host, with their avatar on the rows: next, or
@@ -2102,6 +2109,11 @@ impl App {
             self.player.borrow_mut().queue.set_repeat(Repeat::Off);
             self.ui.set_repeat(Repeat::Off.number());
         }
+        self.change_held(|queue| {
+            if queue.repeat == Repeat::One {
+                queue.set_repeat(Repeat::Off);
+            }
+        });
         let batch = items.len() > 1;
         let (mut first, mut count) = (String::new(), 0);
         for item in items {
@@ -2114,7 +2126,9 @@ impl App {
                 self.set_queue(vec![item], 0);
                 self.party_added(id, Some(name));
             } else if next {
-                self.put_next(item);
+                if self.change_held(|queue| queue.play_next(item.clone(), |i| crate::same_song(i, &id))).is_none() {
+                    self.put_next(item);
+                }
                 self.party_added(id, Some(name));
             } else if self.queue_by_hand(item, Some(name), batch).is_err() {
                 continue;

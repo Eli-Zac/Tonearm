@@ -23,6 +23,7 @@ thread_local! {
 use std::time::Instant;
 
 use tonearm_core::mix_editor::{save_menu, to_keep, SaveAct, Shown, Verified, PREVIEW_LEAD};
+use tonearm_core::queue::Queue;
 use tonearm_core::undo::History;
 
 /// How long after a preview starts its lead-in still follows the plan.
@@ -954,6 +955,12 @@ impl App {
         let playing = self.audio.status.state.load(std::sync::atomic::Ordering::SeqCst) == crate::audio::PLAYING;
         eprintln!("preview: queue set aside, {} songs, song {} at {:.0} s, playing {playing}", session.queue.len(), session.index, session.position);
         *self.held.borrow_mut() = Some(Held { session, playing_from: self.playing_from.borrow().clone(), playing });
+    }
+
+    /// Runs `change` on the queue set aside for a preview. None without one.
+    pub(crate) fn change_held<R>(&self, change: impl FnOnce(&mut Queue<Item>) -> R) -> Option<R> {
+        let mut held = self.held.borrow_mut();
+        held.as_mut().map(|held| held.session.change_queue(change))
     }
 
     /// The editor closed: the queue set aside comes back, with its song at

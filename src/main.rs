@@ -622,12 +622,7 @@ impl Player {
     /// further on in the list (or played already) moves up instead of
     /// showing twice. What to tell the user when it doesn't go in.
     fn queue_by_hand(&mut self, item: Item, place: impl FnOnce(Option<&Item>, &[Item]) -> usize) -> Result<(), &'static str> {
-        let Some(id) = item.video_id.clone() else { return Err("Nothing to add") };
-        match self.queue.add_where(item, |i| same_song(i, &id), place) {
-            Added::Playing => Err("That is playing now"),
-            Added::AlreadyQueued | Added::AlreadyNext => Err("That is already in the queue"),
-            Added::Started | Added::Added => Ok(()),
-        }
+        add_by_hand(&mut self.queue, item, place)
     }
 
     /// The row of "Next up" showing the song at queue place `index`.
@@ -686,6 +681,16 @@ thread_local! {
 /// Whether a queue entry is the song with this video id.
 fn same_song(item: &Item, video_id: &str) -> bool {
     item.video_id.as_deref() == Some(video_id)
+}
+
+/// `Player::queue_by_hand`, for a queue set aside too.
+fn add_by_hand(queue: &mut Queue<Item>, item: Item, place: impl FnOnce(Option<&Item>, &[Item]) -> usize) -> Result<(), &'static str> {
+    let Some(id) = item.video_id.clone() else { return Err("Nothing to add") };
+    match queue.add_where(item, |i| same_song(i, &id), place) {
+        Added::Playing => Err("That is playing now"),
+        Added::AlreadyQueued | Added::AlreadyNext => Err("That is already in the queue"),
+        Added::Started | Added::Added => Ok(()),
+    }
 }
 
 /// Whether two queue entries are the same song, for the core queue.
@@ -4909,11 +4914,10 @@ impl App {
             return;
         }
         // Any other pick ends the set-aside queue: what was picked wins.
-        if !preview {
-            if let Some(held) = self.held.borrow_mut().take() {
-                self.player.borrow_mut().queue.repeat = held.session.repeat;
-                self.ui.set_repeat(held.session.repeat.number());
-            }
+        let set_aside = if preview { None } else { self.held.borrow_mut().take() };
+        if let Some(held) = &set_aside {
+            self.player.borrow_mut().queue.repeat = held.session.repeat;
+            self.ui.set_repeat(held.session.repeat.number());
         }
         tonearm_core::queue_log::note(&format!("picked here ({})", from.key), items.len(), items.get(index).map_or("", |i| i.title.as_str()));
         let artist = items.get(index).and_then(|i| i.artists.first()).and_then(|(_, id)| id.as_deref());
@@ -4933,8 +4937,10 @@ impl App {
         // after it (here or from a remote's editor): only a seek, so Now
         // playing keeps its lyrics, credits and seek bar as they are.
         // Not for a preview's first play: its pair must replace the queue.
-        let sets_aside = preview && self.held.borrow().is_none();
-        if let (Some(at), false, false) = (at, shuffle, sets_aside) {
+        // Nor as a Party's host ends one: people's songs were set aside.
+        let hosts = !preview && self.party_hosts_here();
+        let replaces = preview && self.held.borrow().is_none() || hosts && set_aside.is_some();
+        if let (Some(at), false, false) = (at, shuffle, replaces) {
             let same = {
                 let player = self.player.borrow();
                 let queue = &player.queue;
@@ -4966,12 +4972,21 @@ impl App {
         // Only songs with something to play go in; the place moves with them.
         let index = items.iter().take(index).filter(|i| i.video_id.is_some()).count();
         let items: Vec<Item> = items.into_iter().filter(|i| i.video_id.is_some()).collect();
-        let hosts = !preview && self.party_hosts_here();
         let index = {
             let mut player = self.player.borrow_mut();
             // A new list: nothing in it was queued by hand. With shuffle on
             // the chosen song plays first and the rest follow mixed.
             if hosts {
+                // The songs people queued are in the queue set aside for a
+                // preview. Only what the host added since is in this one.
+                if let Some(held) = set_aside {
+                    let since = player.queue.queued_items().to_vec();
+                    player.queue.replace(held.session.queue, held.session.index);
+                    player.queue.count_queued(held.session.queued);
+                    for song in since {
+                        player.queue.add(song.clone(), |i| same_item(i, &song));
+                    }
+                }
                 player.queue.start_keeping(items, index, !shuffle, at.is_some(), same_item);
             } else if shuffle {
                 player.queue.start(items, index);

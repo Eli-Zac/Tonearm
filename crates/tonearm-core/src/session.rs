@@ -5,6 +5,7 @@
 //! The file is encrypted with your Windows account, like the history.
 
 use crate::innertube::model::Item;
+use crate::queue::Queue;
 use serde_json::{json, Value};
 
 /// The repeat button: off, the whole queue, or the one song.
@@ -114,6 +115,21 @@ impl Session {
         })
     }
 
+    /// Runs `change` on the queue as it will come back, and keeps what it
+    /// did: for songs added while the session is set aside.
+    pub fn change_queue<R>(&mut self, change: impl FnOnce(&mut Queue<Item>) -> R) -> R {
+        let mut queue = Queue::default();
+        queue.restore(std::mem::take(&mut self.queue), self.index, self.shuffle);
+        queue.count_queued(self.queued);
+        queue.repeat = self.repeat;
+        let out = change(&mut queue);
+        self.queue = queue.items().to_vec();
+        self.index = queue.index();
+        self.queued = queue.queued();
+        self.repeat = queue.repeat;
+        out
+    }
+
     pub fn load() -> Option<Session> {
         Session::parse(&crate::store::load(FILE)?)
     }
@@ -162,6 +178,19 @@ mod tests {
         assert_eq!(back.queue.len(), 5);
         assert_eq!(back.queue[2].title, "Song 2");
         assert_eq!(back.queue[2].artists, queue[2].artists);
+    }
+
+    #[test]
+    fn songs_added_while_set_aside_wait_in_the_queue() {
+        let mut held = Session { queue: (0..5).map(song).collect(), index: 1, queued: 1, repeat: Repeat::One, ..Session::default() };
+        held.change_queue(|queue| {
+            queue.add(song(8), |s| s.title == "Song 8");
+            queue.play_next(song(9), |s| s.title == "Song 9");
+            queue.set_repeat(Repeat::Off);
+        });
+        let titles: Vec<&str> = held.queue.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Song 0", "Song 1", "Song 9", "Song 2", "Song 8", "Song 3", "Song 4"]);
+        assert_eq!((held.index, held.queued, held.repeat), (1, 3, Repeat::Off));
     }
 
     #[test]
