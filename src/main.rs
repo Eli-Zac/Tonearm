@@ -790,8 +790,9 @@ struct FadeNext {
 struct HandFade {
     /// Names it to the audio engine: the same token `fade_next` holds.
     token: u64,
-    /// Its place in the queue.
+    /// Its place in the queue as it was asked for (see `hand_fade_place`).
     index: usize,
+    video_id: String,
     /// When it was asked for, to give up on it and cut instead.
     since: Instant,
 }
@@ -5352,21 +5353,38 @@ impl App {
         if self.fade_next.borrow().as_ref().is_some_and(|n| n.armed) {
             self.audio.unfollow();
         }
-        self.prepare_next(generation, index, video_id);
+        self.prepare_next(generation, index, video_id.clone());
         *self.hand_fade.borrow_mut() = Some(HandFade {
             token: self.fade_token.get(),
             index,
+            video_id,
             since: Instant::now(),
         });
         true
     }
 
+    /// Where the song being opened to fade into by hand is in the queue now:
+    /// a Party's guest may have put one before it meanwhile.
+    fn hand_fade_place(&self) -> Option<usize> {
+        let fade = self.hand_fade.borrow();
+        let fade = fade.as_ref()?;
+        let player = self.player.borrow();
+        player.queue.moved_to(fade.index, |i| same_song(i, &fade.video_id))
+    }
+
     /// Mixes into the song chosen by hand once it has opened, or gives up on
     /// it and starts it the plain way. Returns whether the player moved on.
     fn hand_fade_check(self: &Rc<Self>) -> bool {
-        let pending = self.hand_fade.borrow().as_ref().map(|h| (h.token, h.index, h.since));
-        let Some((token, index, since)) = pending else {
+        let pending = self.hand_fade.borrow().as_ref().map(|h| (h.token, h.since));
+        let Some((token, since)) = pending else {
             return false;
+        };
+        let Some(index) = self.hand_fade_place() else {
+            // Taken out of the queue meanwhile: on to what is next instead.
+            self.hand_fade.borrow_mut().take();
+            self.fade_next.borrow_mut().take();
+            self.next_after(None);
+            return true;
         };
         let status = &self.audio.status;
         if status.prepared.load(Ordering::SeqCst) != token {
@@ -7660,7 +7678,7 @@ impl App {
     fn next(self: &Rc<Self>) {
         // Pressed again while its song is still opening to fade into: past
         // that one too.
-        let opening = self.hand_fade.borrow().as_ref().map(|h| h.index);
+        let opening = self.hand_fade_place();
         self.next_after(opening);
     }
 

@@ -650,6 +650,12 @@ impl<T> Queue<T> {
         }
     }
 
+    /// Where the song that was at `was` is now, others having come and gone
+    /// around it: the nearest one `is` picks, never the one playing.
+    pub fn moved_to(&self, was: usize, is: impl Fn(&T) -> bool) -> Option<usize> {
+        (0..self.items.len()).filter(|&at| at != self.index && is(&self.items[at])).min_by_key(|at| at.abs_diff(was))
+    }
+
     /// How many songs the user queued are still to come, right after the
     /// song playing: the queue view's "Next in queue".
     pub fn queued(&self) -> usize {
@@ -1643,6 +1649,19 @@ mod tests {
         assert_eq!(q.items(), [1, 5, 3, 9, 4, 2, 0]);
         assert_eq!(q.current(), Some(&1));
         assert_eq!(q.put_at(3, 1, |&s| s == 1), Added::Playing);
+    }
+
+    #[test]
+    fn a_song_is_followed_as_others_come_and_go() {
+        let mut q = queue(5, 1, Repeat::Off);
+        // 2 is on its way in as somebody puts 9 next.
+        q.play_next(9, |&s| s == 9);
+        assert_eq!(q.moved_to(2, |&s| s == 2), Some(3));
+        // Of two copies the nearer, and never the one playing.
+        q.extend([2, 1]);
+        assert_eq!(q.moved_to(2, |&s| s == 2), Some(3));
+        assert_eq!(q.moved_to(2, |&s| s == 1), Some(7));
+        assert_eq!(q.moved_to(2, |&s| s == 50), None);
     }
 
     #[test]
