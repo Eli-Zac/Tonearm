@@ -1773,7 +1773,7 @@ impl Tonearm {
                 queue.set_repeat(Repeat::Off);
             }
         });
-        let batch = songs.len() > 1;
+        let batch = party_list::is_batch(args);
         let (mut first, mut count, mut starts) = (String::new(), 0, false);
         for song in songs {
             let (id, title) = (song.video_id.clone(), song.title.clone());

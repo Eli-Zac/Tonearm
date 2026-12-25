@@ -2054,7 +2054,7 @@ impl App {
             return;
         };
         match command {
-            "add" => self.party_add(&who, party_list::added(args), next && args["next"].as_bool().unwrap_or(false)),
+            "add" => self.party_add(&who, args, next && args["next"].as_bool().unwrap_or(false)),
             // From a guest on an older version, or whose app hasn't heard of
             // the mode yet: a song picked waits its turn, and a drag is
             // undone by the state sent again.
@@ -2070,7 +2070,7 @@ impl App {
                 }
             }
             "play_item" if !reorder || !now && args["index"].is_null() => {
-                self.party_add(&who, party_list::added(args), false);
+                self.party_add(&who, args, false);
             }
             "play_item" => {
                 let Some(id) = party::song_from(&args["item"]).and_then(|i| i.video_id) else { return };
@@ -2148,7 +2148,7 @@ impl App {
     /// Adds a guest's songs, as host, with their avatar on the rows: next, or
     /// among the songs queued by hand, before the rest of the list, as
     /// Spotify's Jam does it. A song already queued stays where it is.
-    fn party_add(self: &Rc<Self>, who: &Adder, items: Vec<Item>, next: bool) {
+    fn party_add(self: &Rc<Self>, who: &Adder, args: &Value, next: bool) {
         // Repeating one song would keep theirs from ever playing.
         if self.player.borrow().queue.repeat == Repeat::One {
             self.player.borrow_mut().queue.set_repeat(Repeat::Off);
@@ -2159,9 +2159,9 @@ impl App {
                 queue.set_repeat(Repeat::Off);
             }
         });
-        let batch = items.len() > 1;
+        let batch = party_list::is_batch(args);
         let (mut first, mut count) = (String::new(), 0);
-        for item in items {
+        for item in party_list::added(args) {
             let Some(id) = item.video_id.clone() else { continue };
             let title = item.title.clone();
             if self.party_waiting(&id) {

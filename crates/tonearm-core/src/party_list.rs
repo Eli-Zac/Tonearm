@@ -51,11 +51,12 @@ impl Pick {
         if self == Pick::Now {
             out.push(json!({ "type": "play_item", "item": songs.remove(0) }));
         }
-        out.extend(songs.chunks(IN_ONE).map(|part| match part {
-            [one] => json!({ "type": "add", "item": one, "next": false }),
-            // An older host reads `item` alone, and adds the first.
-            _ => json!({ "type": "add", "item": part[0], "items": part, "next": false }),
-        }));
+        if self == Pick::First {
+            return vec![json!({ "type": "add", "item": songs[0], "next": false })];
+        }
+        // `items` even for one song left over, which says it is of a list. An
+        // older host reads `item` alone, and adds the first.
+        out.extend(songs.chunks(IN_ONE).map(|part| json!({ "type": "add", "item": part[0], "items": part, "next": false })));
         out
     }
 }
@@ -140,6 +141,12 @@ pub fn added(args: &Value) -> Vec<crate::innertube::model::Item> {
     }
 }
 
+/// Whether a guest's `add` is part of a whole list, however many songs of it
+/// this message holds.
+pub fn is_batch(args: &Value) -> bool {
+    args["items"].is_array()
+}
+
 /// What a guest is told of a song waiting already, at `place` among the
 /// host's songs (0 plays now), with `queued` of them queued after it. None
 /// for one to add: not there, or only further on in the list.
@@ -166,6 +173,15 @@ mod tests {
         assert!(messages.iter().all(|m| m.to_string().len() < 60_000 && m["type"] == "add"));
         let ids: Vec<_> = messages.iter().flat_map(added).filter_map(|i| i.video_id).collect();
         assert_eq!(ids, (0..MOST).map(|i| format!("v{i}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_song_left_over_is_still_of_the_list() {
+        let messages = Pick::All.messages(list(IN_ONE + 1));
+        assert_eq!(messages.iter().map(|m| added(m).len()).collect::<Vec<_>>(), [IN_ONE, 1]);
+        assert!(messages.iter().all(is_batch));
+        assert!(is_batch(&Pick::Now.messages(list(2))[1]));
+        assert!(!is_batch(&Pick::First.messages(list(5))[0]));
     }
 
     #[test]
