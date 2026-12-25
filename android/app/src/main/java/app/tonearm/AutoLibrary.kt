@@ -299,7 +299,10 @@ class AutoLibrary(private val core: Core) {
     }
 
     /** Whether the car picked something handed out here. */
-    fun knows(id: String) = nodes[id] is PlayNode || nodes[id] == ResumeNode
+    fun knows(id: String) = nodes[id] is PlayNode || resumes(id)
+
+    /** Whether the pick is to carry on with the queue as it is. */
+    fun resumes(id: String) = nodes[id] == ResumeNode
 
     /**
      * The queue a pick plays, and where in it to start: the same queue the
@@ -308,8 +311,6 @@ class AutoLibrary(private val core: Core) {
      */
     fun queueFor(id: String): Pair<List<Song>, Int>? {
         return when (val node = nodes[id]) {
-            // Carrying on: the queue as it is, from the song it is on.
-            ResumeNode -> core.queue() to core.playback().index.toInt()
             is PlayNode -> when (node.how) {
                 How.List -> {
                     val songs = core.listSongs(node.items)

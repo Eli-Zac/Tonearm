@@ -1694,7 +1694,15 @@ impl Tonearm {
             *asked = last.video_id.clone();
         }
         // The radio YouTube Music gives for the song or video itself.
-        let Ok((items, _)) = self.client.queue(Some(&last.video_id), None) else { return };
+        let Ok((items, _)) = self.client.queue(Some(&last.video_id), None) else {
+            // Asked again, but not at once: this thread is the only one asking.
+            std::thread::sleep(Duration::from_secs(5));
+            let mut asked = self.topped_for.lock().unwrap();
+            if *asked == last.video_id {
+                asked.clear();
+            }
+            return;
+        };
         let mut queue = self.queue.lock().unwrap();
         // Only onto the same queue, still ending with that song.
         if queue.items().last().map(|s| &s.video_id) != Some(&last.video_id) {

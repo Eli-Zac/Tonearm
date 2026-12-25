@@ -313,6 +313,7 @@ class PlaybackService : MediaLibraryService() {
                 return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
             }
             return work.submit<MediaSession.MediaItemsWithStartPosition> {
+                if (library.resumes(picked)) return@submit asItIs() ?: throw IllegalStateException("Nothing to play")
                 val (songs, start) = library.queueFor(picked) ?: throw IllegalStateException("gone")
                 if (songs.isEmpty()) throw IllegalStateException("Nothing to play")
                 player.pending = songs

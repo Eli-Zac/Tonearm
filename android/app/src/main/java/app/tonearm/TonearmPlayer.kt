@@ -311,8 +311,8 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     @Volatile
     var pending: List<Song>? = null
 
-    /** Set when the car picked a Party action: the items coming are the
-     *  queue as it already is, so nothing changes. */
+    /** Set when the car picked a Party action or to carry on: the items
+     *  coming are the queue as it already is, so nothing changes. */
     @Volatile
     var keepQueue = false
 

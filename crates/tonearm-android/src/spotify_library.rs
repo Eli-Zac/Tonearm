@@ -238,11 +238,14 @@ impl Tonearm {
 
 fn place(queue: &Queue<crate::Song>, placed: &HashMap<usize, String>, index: usize) -> usize {
     let later: HashSet<&String> = placed.iter().filter(|(&i, _)| i > index).map(|(_, id)| id).collect();
-    queue
+    let at = queue
         .items()
         .iter()
         .position(|s| later.contains(&s.video_id))
-        .unwrap_or(queue.items().len())
+        .unwrap_or(queue.items().len());
+    // Never among the songs the user queued. One from before the song
+    // playing still goes behind it.
+    if at > queue.index() { at.max(queue.queued_end()) } else { at }
 }
 
 #[uniffi::export]

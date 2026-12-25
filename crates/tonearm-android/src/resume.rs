@@ -238,8 +238,9 @@ impl Tonearm {
         {
             return;
         }
-        // Only while nothing has been played since the app opened.
-        if self.request.load(Ordering::SeqCst) != 0 {
+        // Only while nothing has been played since the app opened, and never
+        // in place of a Party's queue, or the one a guest gets back.
+        if self.request.load(Ordering::SeqCst) != 0 || crate::party::ticket().is_some() {
             return;
         }
         let id = top.video_id.clone();
