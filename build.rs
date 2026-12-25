@@ -20,6 +20,7 @@ fn link_clang_runtime() {
 /// `python assets/render_logo.py` after changing assets/logo.svg.
 fn set_icon() {
     println!("cargo:rerun-if-changed=assets/tonearm.ico");
+    println!("cargo:rerun-if-changed=assets/tonearm-christmas.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -27,6 +28,8 @@ fn set_icon() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/tonearm.ico");
+        // The tray's at Christmas (src/taskbar.rs).
+        res.set_icon_with_id("assets/tonearm-christmas.ico", "2");
         // The name Windows shows for the app: a browser's "Open Tonearm"
         // for a tonearm:// link, Task Manager, Open with. Left alone it is
         // the package's, lower case.

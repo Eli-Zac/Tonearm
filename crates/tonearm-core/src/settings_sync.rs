@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 /// Settings kept in the store under their own name, the same on desktop and
 /// phone. Things about one device (close to tray, menu collapsed) stay out.
-const KEYS: [&str; 20] = [
+const KEYS: [&str; 21] = [
     // Which setup pages are done (`onboarding`).
     crate::onboarding::KEY,
     // Whether AI assistants may control the account's devices.
@@ -32,6 +32,7 @@ const KEYS: [&str; 20] = [
     "music-videos",
     "video-lyrics",
     "cover-pulse",
+    crate::season::KEY,
     "cast-lyrics",
     "cast-cover",
     "cast-titles",

@@ -492,7 +492,8 @@ fun NowPlayingScreen(
 /**
  * The [player] fills the screen down to the system's own bar. The page
  * scrolls up to what is [under] it, whose top shows behind that bar, or in
- * [PEEK] on a phone with none. Scrolled past the player's own buttons, the
+ * [PEEK] on a phone with none. A bar of buttons is too tall for that: the
+ * page ends above it, so nothing shows behind the buttons. Scrolled past the player's own buttons, the
  * [bar] stands in for them at the top; it is given what goes back up.
  */
 @Composable
@@ -511,10 +512,18 @@ private fun PlayerPage(
     val bars = WindowInsets.systemBars
     val sides = Modifier.windowInsetsPadding(bars.only(WindowInsetsSides.Horizontal)).padding(horizontal = 24.dp)
     BoxWithConstraints(Modifier.fillMaxSize().background(Tonearm.bg)) {
-        val page = maxHeight - maxOf(bars.asPaddingValues().calculateBottomPadding(), PEEK)
+        // No height for a gesture bar, which takes no taps.
+        val buttons = WindowInsets.tappableElement.only(WindowInsetsSides.Bottom)
+        val buttonsHeight = buttons.asPaddingValues().calculateBottomPadding()
+        val page = maxHeight - maxOf(bars.asPaddingValues().calculateBottomPadding(), buttonsHeight + PEEK)
+        val end = if (buttonsHeight > 0.dp) {
+            Modifier.windowInsetsPadding(buttons).fadeEdges(top = 0f, bottom = 1f - PEEK / 2 / (maxHeight - buttonsHeight))
+        } else {
+            Modifier
+        }
         // The desktop's expanded Now playing background, flowing.
         FlowingBackdrop(cover, Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = scrolls)) {
+        Column(Modifier.fillMaxSize().then(end).verticalScroll(scroll, enabled = scrolls)) {
             Column(
                 Modifier.fillMaxWidth().height(page).windowInsetsPadding(bars.only(WindowInsetsSides.Top)).then(sides),
                 horizontalAlignment = Alignment.CenterHorizontally,

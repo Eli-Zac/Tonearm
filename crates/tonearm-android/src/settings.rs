@@ -7,7 +7,7 @@
 use crate::{Tonearm, TonearmError};
 use std::sync::atomic::Ordering;
 use tonearm_core::settings as core;
-use tonearm_core::{history, innertube, offline, services, spotify_token, suggest};
+use tonearm_core::{history, innertube, offline, season, services, spotify_token, suggest};
 
 /// A dropdown: what it offers, and which is picked.
 #[derive(uniffi::Record)]
@@ -314,6 +314,21 @@ impl Tonearm {
 
     pub fn set_video_lyrics(&self, on: bool) {
         core::set_video_lyrics(on);
+    }
+
+    /// Whether Tonearm dresses up for holidays by itself. Synced with the
+    /// account, as on the desktop.
+    pub fn holiday_themes(&self) -> bool {
+        season::themes()
+    }
+
+    pub fn set_holiday_themes(&self, on: bool) {
+        season::set_themes(on);
+    }
+
+    /// Whether to be dressed for Christmas now.
+    pub fn christmas(&self) -> bool {
+        season::christmas()
     }
 
     /// Whether the full screen cover pulses with the bass. Synced with the

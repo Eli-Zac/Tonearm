@@ -4844,6 +4844,8 @@ component ChoiceSetting inherits Rectangle {
     in property <[string]> options;
     in-out property <int> selected;
     callback changed(int);
+    // Someone else's to change: it only says its choice.
+    in property <bool> fixed;
     // Room round it inside its card. Its hover shows across all of it.
     in property <length> inset: 20px;
     // In an overlay, as a menu row: its hover fills it edge to edge, in
@@ -4897,7 +4899,7 @@ component ChoiceSetting inherits Rectangle {
                 font-size: 14px;
             }
         }
-        Icon {
+        if !root.fixed: Icon {
             width: 18px;
             text: Icons.right;
             tone: IconTone.idle;
@@ -4907,6 +4909,7 @@ component ChoiceSetting inherits Rectangle {
     touch := TouchArea {
         x: -root.reach;
         width: root.width + root.reach * 2;
+        enabled: !root.fixed;
         mouse-cursor: Scroll.active ? default : pointer;
         clicked => {
             Choice.owner = root.title;
@@ -9347,6 +9350,51 @@ export global HomeBackdrop {
     callback fade-at(length, length);
 }
 
+// Holiday themes: whether Tonearm is dressed for Christmas
+// (`tonearm_core::season`), and whether snow falls over Home, for a moment
+// each time the app starts.
+export global Season {
+    in property <bool> christmas;
+    in-out property <bool> snow;
+}
+
+// A string of fairy lights across the width: one tile, repeated.
+component FairyLights inherits Rectangle {
+    property <length> tile: 252px;
+    height: 28px;
+    clip: true;
+    for i in ceil(root.width / root.tile): Image {
+        x: i * root.tile;
+        y: 0;
+        width: root.tile;
+        height: root.height;
+        source: @image-url("fairy-lights.svg");
+    }
+}
+
+// Snow: falls for a while, then is gone for good, so nothing keeps drawing.
+component Snowfall inherits Rectangle {
+    property <float> lasts: 14;
+    clock := DriftClock { running: true; }
+    property <float> secs: clock.secs;
+    property <bool> over: self.secs >= self.lasts;
+    changed over => { Season.snow = false; }
+    property <float> shown: clamp(min(self.secs / 1.5, (self.lasts - self.secs) / 3), 0, 1);
+    for i in 26: Rectangle {
+        // From 0 far away, small, slow and faint, to 1 close by.
+        property <float> near: mod(i * 0.618, 1);
+        property <float> down: mod(root.secs * (18 + 30 * self.near) / (root.height / 1px) + i * 0.569, 1);
+        x: mod(i * 0.755, 1) * root.width + sin(root.secs * 34deg + i * 57deg) * (6px + 10px * self.near);
+        y: self.down * root.height;
+        width: 2px + 3.6px * self.near;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: #ffffff;
+        opacity: root.shown * min(1, 2 * (1 - self.down)) * (0.2 + 0.45 * self.near);
+        transform-rotation: 0.01deg;
+    }
+}
+
 // Home's picture at the top of the page, behind the shelves, darkened
 // under the chips and fading into the page colour below. Placed with its
 // top where the page's top is; it has no height of its own, so nothing
@@ -9381,6 +9429,15 @@ component HomeGlows inherits Rectangle {
         width: root.width;
         height: root.tall * 0.45;
         background: @linear-gradient(180deg, Theme.island.transparentize(1) 0%, Theme.island 100%);
+    }
+    if Season.christmas: FairyLights {
+        y: 0;
+        width: root.width;
+    }
+    if Season.christmas && Season.snow: Snowfall {
+        y: 0;
+        width: root.width;
+        height: root.tall;
     }
 }
 
@@ -12565,7 +12622,7 @@ export component AppWindow inherits Window {
             reject
         }
     }
-    icon: @image-url("logo.svg");
+    icon: Season.christmas ? @image-url("logo-christmas.svg") : @image-url("logo.svg");
     preferred-width: 1180px;
     preferred-height: 760px;
     min-width: 820px;
@@ -13224,6 +13281,9 @@ export component AppWindow inherits Window {
     // Customization, and the lyrics button there).
     in-out property <bool> video-lyrics: true;
     callback video-lyrics-changed(bool);
+    // Whether Tonearm may dress up for a holiday (see Season).
+    in property <bool> holiday-themes;
+    callback holiday-themes-changed(bool);
     // The song's cover, title and artist over a fullscreen video, above its
     // controls; the cover is the song version's once that is known.
     in-out property <bool> video-info: true;
@@ -13820,7 +13880,12 @@ export component AppWindow inherits Window {
     in property <bool> party-others;
     // "Pause for everyone": a guest's pause pauses the whole Party.
     in property <bool> party-shared-pause: true;
-    // A guest whose host only lets others add songs: the queue is to look at.
+    // How the queue decides whose song is next, among `party-modes`.
+    in-out property <int> party-mode;
+    in property <[string]> party-modes;
+    in property <string> party-mode-about;
+    // A guest where the host or the mode only lets others add songs: the
+    // queue is to look at.
     in property <bool> party-locked;
     // "In Eli's Party" under the song while a guest: the player bar is a
     // remote for the host. Empty otherwise.
@@ -13839,6 +13904,7 @@ export component AppWindow inherits Window {
     callback party-end();
     callback party-set-others(bool);
     callback party-set-shared-pause(bool);
+    callback party-set-mode(int);
     // The host's menu, while casting to Tonearm's own receiver: what the TV
     // shows of the Party. Which one: 0 join QR code, 1 members, 2 up next.
     in property <bool> party-tv;
@@ -16221,6 +16287,21 @@ export component AppWindow inherits Window {
                                 options: ["Best quality", "Best performance"];
                                 selected <=> root.performance-choice;
                                 changed(i) => { root.performance-choice-changed(i); }
+                            }
+                            SettingsDivider { }
+                            HorizontalLayout {
+                                padding: 20px;
+                                SettingRow {
+                                    title: "Holiday themes";
+                                    subtitle: "Dresses Tonearm up by itself: fairy lights, snow and a hat for the logo through December.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Switch {
+                                            on: root.holiday-themes;
+                                            toggled(on) => { root.holiday-themes-changed(on); }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -18859,9 +18940,9 @@ export component AppWindow inherits Window {
                     y: 32px;
                     width: parent.width - self.x - 40px;
                     text: root.party-note != "" ? root.party-note
-                        : !root.party-host && root.party-playing != "" ? root.party-playing
-                        : root.party-members.length <= 1 ? "Just you so far"
-                        : root.party-members.length + " people";
+                        : (root.party-mode > 0 ? root.party-modes[root.party-mode] + " • " : "")
+                            + (!root.party-host && root.party-playing != "" ? root.party-playing
+                                : root.party-members.length <= 1 ? "Just you so far" : root.party-members.length + " people");
                     color: Theme.dim;
                     font-size: 13px;
                     overflow: elide;
@@ -19369,6 +19450,15 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                            ChoiceSetting {
+                                title: "Party mode";
+                                about: root.party-mode-about;
+                                options: root.party-modes;
+                                selected <=> root.party-mode;
+                                inset: 0px;
+                                fixed: !root.party-host;
+                                changed(i) => { root.party-set-mode(i); }
                             }
                             VerticalLayout {
                                 spacing: 0px;
@@ -25208,7 +25298,7 @@ export component MiniWindow inherits Window {
     property <length> side-x: root.pad + root.cover + root.pad;
     property <length> side-width: root.full-width - root.side-x - root.pad;
     title: "Tonearm mini player";
-    icon: @image-url("logo.svg");
+    icon: Season.christmas ? @image-url("logo-christmas.svg") : @image-url("logo.svg");
     no-frame: true;
     always-on-top: true;
     width: root.full-width;
@@ -25384,7 +25474,7 @@ export component MiniWindow inherits Window {
 export component SignInWindow inherits Window {
     in property <string> service: "YouTube Music";
     title: "Sign in to " + service;
-    icon: @image-url("logo.svg");
+    icon: Season.christmas ? @image-url("logo-christmas.svg") : @image-url("logo.svg");
     preferred-width: 520px;
     preferred-height: 740px;
     min-width: 360px;

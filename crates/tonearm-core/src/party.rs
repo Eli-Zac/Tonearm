@@ -8,8 +8,11 @@
 
 use crate::account::{self, Qr};
 use crate::innertube::agent;
+use crate::party_mode::Mode;
+use crate::queue::Queue;
 use serde_json::{json, Value};
 use crate::live::{Incoming, Options, Socket};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Where Party links point. The site opens the app (an Android App Link)
@@ -185,6 +188,17 @@ pub fn with_adder(mut song: Value, added_by: Option<&str>) -> Value {
     song
 }
 
+/// The name a guest's songs go under. Two guests with the same name are
+/// told apart by a number, as each has their own turns and avatar.
+pub fn adder_name(members: &[Member], id: &str, name: &str) -> String {
+    let before = members.iter().take_while(|m| m.id != id).filter(|m| m.name == name).count();
+    if before == 0 || !members.iter().any(|m| m.id == id) {
+        name.to_string()
+    } else {
+        format!("{name} {}", before + 1)
+    }
+}
+
 /// What a host sends: the song, playing or not, where in it and when that
 /// was measured, and the next songs with who added each. Both apps fill it
 /// from their own player; [`HostState::to_json`] is the message.
@@ -205,6 +219,8 @@ pub struct HostState {
     /// own device, and come back in at the host's place), and only the
     /// host's pauses everyone.
     pub shared_pause: bool,
+    /// How the queue decides whose song is next.
+    pub mode: crate::party_mode::Mode,
     /// The mix the host will play from this song into the next, from
     /// [`HostMix::of`], so a guest listening along hears the same mix.
     pub mix: Option<HostMix>,
@@ -346,6 +362,43 @@ pub fn in_mix_window(plan: &crate::mix::Transition, since_start: Duration) -> bo
     since_start.as_secs_f64() < lanes_end + 2.0
 }
 
+/// The host's name, which their own songs go under.
+pub fn host_name(members: &[Member]) -> Option<&str> {
+    members.iter().find(|m| m.host).map(|m| m.name.as_str())
+}
+
+/// Who the song at `at` in the host's queue shows as added by: whoever
+/// `added` it, or else the host, `host`, when they chose it.
+pub fn shown_adder<T>(queue: &Queue<T>, at: usize, added: Option<String>, host: Option<&str>) -> Option<String> {
+    added.or_else(|| host.filter(|_| queue.chosen(at)).map(str::to_string))
+}
+
+/// The host's "Play, pause and skip songs" switch, for the room. Off in
+/// every new Party.
+pub fn others_control(on: bool) -> Value {
+    json!({ "type": "settings", "others_control": on })
+}
+
+/// What a host's app takes up again when it reopens during the Party, from
+/// the last state it sent.
+pub struct Kept {
+    pub shared_pause: bool,
+    pub mode: Mode,
+    /// Who added each song to come, by video id.
+    pub adders: HashMap<String, String>,
+}
+
+impl Kept {
+    /// None for a Party just started.
+    pub fn of(state: &Value) -> Option<Kept> {
+        state.is_object().then(|| Kept {
+            shared_pause: shared_pause(state),
+            mode: Mode::of_state(state),
+            adders: state_songs(state).into_iter().skip(1).filter_map(|(item, by)| Some((item.video_id?, by?))).collect(),
+        })
+    }
+}
+
 /// Whether a host's state says a guest's pause pauses everyone. On unless
 /// the host turned it off, so a host on an older version keeps it on.
 pub fn shared_pause(state: &Value) -> bool {
@@ -357,6 +410,7 @@ impl HostState {
         json!({
             "song": self.song,
             "shared_pause": self.shared_pause,
+            "mode": self.mode.id(),
             "playing": self.playing,
             "position_ms": self.position_ms,
             "duration_ms": self.duration_ms,
@@ -930,6 +984,31 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_songs_show_the_host() {
+        let member = |name: &str, host: bool| Member { id: name.into(), name: name.into(), host, added: 0, online: true };
+        assert_eq!(host_name(&[member("Sam", false), member("Eli", true)]), Some("Eli"));
+        let mut queue: Queue<i32> = Queue::default();
+        queue.set(vec![1, 2], 0);
+        queue.extend_autoplay([3]);
+        let shown = |at, added: Option<&str>| shown_adder(&queue, at, added.map(str::to_string), Some("Eli"));
+        assert_eq!(shown(0, None).as_deref(), Some("Eli"));
+        assert_eq!(shown(1, Some("Sam")).as_deref(), Some("Sam"));
+        assert_eq!(shown(2, None), None);
+        assert_eq!(shown_adder(&queue, 0, None, None), None);
+    }
+
+    #[test]
+    fn two_guests_with_one_name_are_told_apart() {
+        let member = |id: &str, name: &str| Member { id: id.into(), name: name.into(), host: false, added: 0, online: true };
+        let members = [member("1", "Sam"), member("2", "Alex"), member("3", "Sam")];
+        assert_eq!(adder_name(&members, "1", "Sam"), "Sam");
+        assert_eq!(adder_name(&members, "2", "Alex"), "Alex");
+        assert_eq!(adder_name(&members, "3", "Sam"), "Sam 2");
+        // Gone from the list already.
+        assert_eq!(adder_name(&members, "9", "Sam"), "Sam");
+    }
+
+    #[test]
     fn a_link_and_its_code_go_both_ways() {
         assert_eq!(link("K7Q-M4P"), "https://tonearm.eli-zac.dev/party/K7Q-M4P");
         assert_eq!(code_from(&link("K7Q-M4P")).as_deref(), Some("K7Q-M4P"));
@@ -996,6 +1075,7 @@ mod tests {
                 duration_ms: 200_000,
                 out_ms: 0,
                 shared_pause: true,
+                mode: Default::default(),
                 mix,
                 mix_span_ms: Some((192_000, 200_000)),
                 status: "Normal quality".into(),
@@ -1048,7 +1128,7 @@ mod tests {
     #[test]
     fn pause_for_everyone_travels_in_the_state() {
         let state = |shared_pause| {
-            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mix: None, mix_span_ms: None, status: String::new() }
+            HostState { song: None, next: Vec::new(), playing: true, position_ms: 0, duration_ms: 0, out_ms: 0, shared_pause, mode: Default::default(), mix: None, mix_span_ms: None, status: String::new() }
                 .to_json()
         };
         assert!(shared_pause(&state(true)));
@@ -1097,6 +1177,11 @@ mod tests {
         let songs = state_songs(&state);
         let names: Vec<_> = songs.iter().map(|(i, by)| (i.video_id.clone().unwrap(), by.clone())).collect();
         assert_eq!(names, [("a".into(), None), ("b".into(), Some("Sam".into())), ("c".into(), None)]);
+        // A host's app reopened during the Party has its settings again.
+        let kept = Kept::of(&json!({ "song": state["song"], "next": state["next"], "mode": "turns", "shared_pause": false })).unwrap();
+        assert_eq!((kept.mode, kept.shared_pause), (Mode::Turns, false));
+        assert_eq!(kept.adders, HashMap::from([("b".to_string(), "Sam".to_string())]));
+        assert!(Kept::of(&Value::Null).is_none());
         // Paused: the place stays put, stored or not.
         assert_eq!(Clock::of(&state, true).position_ms(), 5000);
         assert!(state_songs(&json!({"song": null})).is_empty());

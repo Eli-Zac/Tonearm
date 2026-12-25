@@ -110,6 +110,7 @@ fn start(app: &Rc<App>, service: Service) -> Result<Rc<Open>, String> {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let window = SignInWindow::new().map_err(|e| e.to_string())?;
+    window.global::<Season>().set_christmas(season::christmas());
     window.set_service(match service {
         Service::YouTube => "YouTube Music".into(),
         Service::Spotify => "Spotify".into(),

@@ -85,6 +85,7 @@ impl App {
 
     fn open_mini(self: &Rc<Self>) -> Result<(), slint::PlatformError> {
         let window = MiniWindow::new()?;
+        window.global::<Season>().set_christmas(season::christmas());
         macro_rules! on {
             ($setter:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
                 let weak = Rc::downgrade(self);

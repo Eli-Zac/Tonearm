@@ -21,7 +21,7 @@ commit messages. It is separate from joining a Spotify Jam
 - **Share the queue:** everyone in the Party can add songs (Add to queue, Play
   next). Each queued song shows who added it.
 - **Change what's playing:** with "Let others change what's playing" on (the
-  host's switch, as Spotify has it), guests can also play, pause, skip and
+  host's switch, off by default), guests can also play, pause, skip and
   reorder. Off, they can only add songs.
 - **Pause for everyone** (the host's switch, on by default, shown while
   guests can control): anyone's pause pauses the whole Party. Off, a guest
@@ -31,6 +31,20 @@ commit messages. It is separate from joining a Spotify Jam
   everyone). It travels in the host's `state` as `shared_pause` (missing =
   on), so the room needs no change; the host ignores a guest's `pause`
   while it is off, for guests on older versions and in a browser.
+- **Party mode** (the host's pick, at any time while the Party runs): how the
+  queue decides whose song is next (core `party_mode.rs`). *Normal* plays
+  songs in the order they were added. *Take turns* gives nobody a second song
+  before everyone waiting has had theirs: a new song goes after its adder's
+  last one and before anyone's second since, and switching to it puts the
+  waiting songs in turn. The host takes turns too: a song they pick to play
+  anywhere joins the queue as their turn (`host_waits`), and the rest of the
+  list already playing waits behind everyone's. A guest's Play next, pick or
+  drag can't jump the turns. The host's Play next, drag and tap on a queued
+  song can, and a mix's own play button and Tonearm DJ start at once. It
+  travels in the host's `state` as `mode` (missing or unknown = normal), so
+  the room needs no change, and the browser page says it over Up next. The host's settings changed on
+  another of the account's devices go to the one playing the Party
+  (`PartySetting`). Planned next: Voting, Karaoke, Party DJ.
 - **Members:** a list of everyone in the Party, host first. The host can
   remove a member.
 - **Leave and end:** a guest can leave. The host can end the Party, which
@@ -118,7 +132,8 @@ From the host: `state`:
 ```
 
 `at` is when the host measured `position_ms` (milliseconds since 1970).
-Each song carries `added_by` when a Party member added it. The next 30
+Each song carries `added_by` when a Party member added it, or the host's
+name when the host queued it or played the list it is from. The next 30
 songs are sent. The host sends it when anything other than the place in
 the song changes, when the place jumps (a seek), and every 15 seconds
 (core `party::Pacer`).
@@ -380,8 +395,8 @@ Next from: Liked Songs   (rows show the adder's avatar)
 - The avatars are the first few members. Tapping them or the name, or
   Members in ⋯, opens the member list (name, avatar, "Host", the host can
   remove).
-- Queue rows show the adder's avatar only for songs a member added, never
-  the radio's, autoplay's or the host's own.
+- Queue rows show the adder's avatar for songs somebody in the Party chose,
+  the host too, never the radio's or autoplay's.
 
 **In a Party (guest):** the same row with the Party's name and what the host
 plays under it, Invite (so guests can pass it on), and ⋯ for Members and

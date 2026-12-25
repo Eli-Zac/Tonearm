@@ -90,6 +90,7 @@ object Prefs {
             if (keys.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     changed()
+                    Season.refresh(core)
                     MixSaves.afterSync(keys)
                     if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
@@ -740,6 +741,19 @@ private fun CustomizationPage(core: Core) {
             ) {
                 core.setBackdropStyle(it.toUInt())
                 Prefs.changed()
+            }
+            SettingsDivider()
+            var holidays by remember(Prefs.version) { mutableStateOf(core.holidayThemes()) }
+            SwitchSetting(
+                "Holiday themes",
+                holidays,
+                Modifier.padding(20.dp),
+                subtitle = "Dresses Tonearm up by itself: fairy lights, snow and a hat for the logo through December.",
+            ) {
+                holidays = it
+                core.setHolidayThemes(it)
+                Season.refresh(core)
+                Prefs.syncSoon(core)
             }
             SettingsDivider()
             val activity = LocalContext.current as? android.app.Activity
@@ -1696,7 +1710,7 @@ private fun ChoiceSetting(
     choices: Choices,
     modifier: Modifier = Modifier,
     onPick: (Int) -> Unit,
-) = ChoiceSetting(title, about, choices.names, choices.selected.toInt(), modifier, onPick)
+) = ChoiceSetting(title, about, choices.names, choices.selected.toInt(), modifier, onPick = onPick)
 
 @Composable
 internal fun ChoiceSetting(
@@ -1705,6 +1719,8 @@ internal fun ChoiceSetting(
     options: List<String>,
     selectedIndex: Int,
     modifier: Modifier = Modifier,
+    /** Off, it is someone else's to change and only says its choice. */
+    enabled: Boolean = true,
     onPick: (Int) -> Unit,
 ) {
     var selected by remember(title, options) { mutableIntStateOf(selectedIndex) }
@@ -1715,7 +1731,7 @@ internal fun ChoiceSetting(
     Row(
         Modifier.fillMaxWidth()
             .background(if (pressed || open) Color(0x0DFFFFFF) else Color.Transparent)
-            .clickable(interactionSource = press, indication = null) { open = true }
+            .clickable(interactionSource = press, indication = null, enabled = enabled) { open = true }
             .then(modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1726,7 +1742,7 @@ internal fun ChoiceSetting(
                 color = Tonearm.dim, fontFamily = Tonearm.font, fontSize = 14.sp, lineHeight = 19.sp,
             )
         }
-        Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
+        if (enabled) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
     if (open) {
         ChoicePicker(title, about, options, selected, onDismiss = { open = false }) {

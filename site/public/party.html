@@ -88,6 +88,8 @@
     .search form { display: flex; gap: 8px; }
     .search .field { border-radius: 999px; }
     .search button { flex: none; padding: 0 18px; border-radius: 999px; border: 0; background: var(--text); color: var(--bg); font-weight: 600; }
+    .mode { color: var(--dim); font-size: 14px; margin: 0 0 8px; }
+    .mode[hidden] { display: none; }
     .list { list-style: none; margin: 0; padding: 0; }
     .song { display: flex; gap: 12px; align-items: center; padding: 8px; margin: 0 -8px; border-radius: 10px; }
     .song .what { min-width: 0; flex: 1; }
@@ -184,6 +186,7 @@
       <ul class="list" id="results"></ul>
     </div>
     <h2>Up next</h2>
+    <p class="mode" id="mode" hidden></p>
     <ul class="list" id="next"></ul>
   </div>
 
@@ -422,8 +425,15 @@
       $("controls").hidden = !othersControl;
     }
 
+    // What the host's mode means for whoever adds songs. None for the normal
+    // one, and for a mode newer than this page.
+    const MODES = { turns: "Taking turns. Everyone's next song gets a fair spot." };
+
     function setState(s, at) {
       state = s || null;
+      const mode = (state && MODES[state.mode]) || "";
+      $("mode").textContent = mode;
+      $("mode").hidden = !mode;
       // When it was measured, on the server's clock: the host's own stamp
       // of it when it sent one, else when the server passed it on.
       stateAt = (state && state.at_srv) || at || Date.now() + offset;

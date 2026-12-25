@@ -401,6 +401,7 @@ impl App {
                 }
             }
             Command::SwitchVersion => self.switch_version(),
+            Command::Party(setting) => self.party_setting(setting),
             // The device that asked says so: nothing pops up here.
             Command::Add { item, next: true } => {
                 self.put_next(item);

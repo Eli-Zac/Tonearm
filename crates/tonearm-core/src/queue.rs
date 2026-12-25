@@ -439,6 +439,15 @@ impl<T> Queue<T> {
         self.end.max(self.index + 1).min(self.items.len())
     }
 
+    /// Counts the songs to come as queued again, up to the last that `added`
+    /// says somebody queued: a restart puts them back as part of the list.
+    pub fn requeue(&mut self, added: impl Fn(&T) -> bool) {
+        let next = (self.index + 1).min(self.items.len());
+        if let Some(last) = self.items[next..].iter().rposition(added) {
+            self.end = self.queued_end().max(next + last + 1);
+        }
+    }
+
     /// How many songs the user queued are still to come, right after the
     /// song playing: the queue view's "Next in queue".
     pub fn queued(&self) -> usize {
@@ -447,6 +456,23 @@ impl<T> Queue<T> {
 
     pub fn items(&self) -> &[T] {
         &self.items
+    }
+
+    /// The songs the user queued that are still to come.
+    pub fn queued_items(&self) -> &[T] {
+        let end = self.queued_end();
+        &self.items[(self.index + 1).min(end)..end]
+    }
+
+    /// Puts the songs the user queued in `order`, their places now.
+    pub fn order_queued(&mut self, order: &[usize]) {
+        let (start, end) = (self.index + 1, self.queued_end());
+        if start >= end || order.len() != end - start {
+            return;
+        }
+        let mut songs: Vec<Option<T>> = self.items.drain(start..end).map(Some).collect();
+        let ordered: Vec<T> = order.iter().filter_map(|&at| songs.get_mut(at)?.take()).collect();
+        self.items.splice(start..start, ordered);
     }
 
     pub fn index(&self) -> usize {
@@ -474,6 +500,13 @@ impl<T> Queue<T> {
     /// Where autoplay's songs begin: the end, before it has added any.
     pub fn autoplay_start(&self) -> usize {
         self.autoplay.unwrap_or(self.items.len()).clamp(self.queued_end(), self.items.len())
+    }
+
+    /// Whether the user chose the song at `at`: queued it, or played the
+    /// list it is from. Not one autoplay added or Tonearm DJ picked.
+    pub fn chosen(&self, at: usize) -> bool {
+        let queued = at > self.index && at < self.queued_end();
+        queued || (!self.dj && at < self.autoplay.unwrap_or(self.items.len()))
     }
 
     /// Whether autoplay should add the last song's radio now: repeat is off
@@ -561,6 +594,12 @@ impl<T> Queue<T> {
     /// rest of the list. A song further on in the list moves up into them;
     /// one queued already stays where it is.
     pub fn add(&mut self, item: T, same: impl Fn(&T) -> bool) -> Added {
+        self.add_where(item, same, |_, queued| queued.len())
+    }
+
+    /// Add to queue at a place of its own among the songs the user queued:
+    /// `place` gives it from the song playing and those songs.
+    pub fn add_where(&mut self, item: T, same: impl Fn(&T) -> bool, place: impl FnOnce(Option<&T>, &[T]) -> usize) -> Added {
         if self.items.is_empty() {
             self.set(vec![item], 0);
             return Added::Started;
@@ -573,10 +612,10 @@ impl<T> Queue<T> {
             return Added::AlreadyQueued;
         }
         self.take_away(&same);
-        let at = self.queued_end();
+        let at = (self.index + 1 + place(self.current(), self.queued_items())).min(self.queued_end());
         self.insert(at, item);
         // Put at the end of the user's songs, it is one of them.
-        self.end = at + 1;
+        self.end = self.end.max(at + 1);
         Added::Added
     }
 
@@ -791,6 +830,35 @@ mod tests {
         // A new list has none.
         q.set(vec![1], 0);
         assert_eq!(q.parts(), vec![]);
+    }
+
+    #[test]
+    fn autoplay_and_the_dj_choose_their_own_songs() {
+        let mut q: Queue<i32> = Queue::default();
+        q.set(vec![1, 2], 0);
+        q.extend_autoplay([3, 4]);
+        assert_eq!([0, 1, 2, 3].map(|at| q.chosen(at)), [true, true, false, false]);
+        // On one of autoplay's, with a song queued after it.
+        q.go(2);
+        q.add(5, |s| *s == 5);
+        assert_eq!([2, 3, 4].map(|at| q.chosen(at)), [false, true, false]);
+        q.start_dj();
+        assert!(!q.chosen(2));
+    }
+
+    #[test]
+    fn a_restart_can_count_the_queued_songs_again() {
+        let mut q: Queue<i32> = Queue::default();
+        q.restore(vec![1, 2, 3, 4, 5], 0, false);
+        q.requeue(|_| false);
+        assert_eq!(q.queued(), 0);
+        // Up to the last one somebody queued, with those between.
+        q.requeue(|s| *s == 2 || *s == 4);
+        assert_eq!(q.queued_items(), [2, 3, 4]);
+        // The song playing is not to come.
+        q.restore(vec![1, 2], 1, false);
+        q.requeue(|_| true);
+        assert_eq!(q.queued(), 0);
     }
 
     #[test]

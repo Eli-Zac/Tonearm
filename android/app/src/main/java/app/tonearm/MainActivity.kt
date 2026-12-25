@@ -201,6 +201,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppVisible.on = true
+        Season.refresh(tonearmCore)
         LocalNetwork.refresh(this)
         findDevices()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))

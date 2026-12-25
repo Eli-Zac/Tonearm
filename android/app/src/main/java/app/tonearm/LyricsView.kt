@@ -972,9 +972,9 @@ fun VideoLyricLine(lyrics: Lyrics, time: LongState, size: TextUnit, modifier: Mo
     }
 }
 
-/** Fades the lyrics out at the top and bottom edges rather than cutting
- *  them off there: whole from `top` to `bottom`, as shares of the height. */
-private fun Modifier.fadeEdges(top: Float = 0.06f, bottom: Float = 0.88f) = this
+/** Fades the content out at the top and bottom edges rather than cutting
+ *  it off there: whole from `top` to `bottom`, as shares of the height. */
+internal fun Modifier.fadeEdges(top: Float = 0.06f, bottom: Float = 0.88f) = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()

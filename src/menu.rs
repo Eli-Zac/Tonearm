@@ -935,6 +935,7 @@ impl App {
             tonearm_core::queue::Added::AlreadyNext => return Some((None, format!("{title} already plays next"))),
             _ => {}
         }
+        self.party_added(video_id, None);
         self.rebuild_queue_model();
         self.prefetch_next();
         Some((Some(crate::ToastIcon::PlayNext), format!("{title} plays next")))
@@ -967,7 +968,7 @@ impl App {
             return None;
         }
         let title = item.title.clone();
-        let refused = self.player.borrow_mut().queue_by_hand(item).err();
+        let refused = self.queue_by_hand(item, None).err();
         if let Some(told) = refused {
             return Some((None, told.to_string()));
         }

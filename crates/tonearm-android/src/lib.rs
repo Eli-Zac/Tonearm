@@ -731,7 +731,8 @@ impl Tonearm {
         let id = first.video_id.clone();
         self.set_queue(vec![first], 0)?;
         // A guest's song went to the Party; its radio is the host's to find.
-        if self.remote_view().is_some() {
+        // A host's may only have joined the queue.
+        if self.remote_view().is_some() || self.current_song().is_none_or(|s| s.video_id != id) {
             return Ok(());
         }
         // The radio comes after the song has started, which plays on (from
@@ -844,7 +845,12 @@ impl Tonearm {
             }
         }
         if let Some(song) = songs.get(index as usize) {
-            if self.party_guest_play(song) || self.connect_play_list(&songs, index as usize, None, mix, None, preview) {
+            // Not a mix played from its own place, nor the DJ.
+            let waits = !preview && !in_order && playlist_id.as_deref() != Some(tonearm_core::dj::live::ID);
+            if self.party_guest_play(song)
+                || (waits && self.party_host_pick(song))
+                || self.connect_play_list(&songs, index as usize, None, mix, None, preview)
+            {
                 self.drop_playing_from(true);
                 return Ok(());
             }
@@ -1002,7 +1008,7 @@ impl Tonearm {
             return Ok(told);
         }
         let (id, title) = (song.video_id.clone(), song.title.clone());
-        self.party_forget_adder(&id);
+        self.party_host_added(&id);
         let added = self.queue.lock().unwrap().play_next(song, |s| s.video_id == id);
         self.after_adding(added, format!("{title} plays next"), format!("{title} already plays next"))
     }
@@ -1014,9 +1020,8 @@ impl Tonearm {
         if let Some(told) = self.party_guest_add(&song, false).or_else(|| self.connect_add(&song, false)) {
             return Ok(told);
         }
-        let (id, title) = (song.video_id.clone(), song.title.clone());
-        self.party_forget_adder(&id);
-        let added = self.queue.lock().unwrap().add(song, |s| s.video_id == id);
+        let title = song.title.clone();
+        let added = self.queue_by_hand(song, None);
         self.after_adding(added, format!("Added {title} to the queue"), String::new())
     }
 
@@ -1635,7 +1640,7 @@ impl Tonearm {
 
     /// Says what came of adding a song to the queue, and starts it when the
     /// queue was empty.
-    fn after_adding(&self, added: Added, done: String, next: String) -> Result<String, TonearmError> {
+    pub(crate) fn after_adding(&self, added: Added, done: String, next: String) -> Result<String, TonearmError> {
         self.changed();
         Ok(match added {
             Added::Started => {

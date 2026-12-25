@@ -85,7 +85,7 @@ use tonearm_core::settings::{
 };
 use tonearm_core::{
     analysis, animated_art, audio, cast, decode, history, home, innertube, library, lyrics, mix, next_song,
-    offline, pool, quick_access, releases, resolver, search_results, services, session, spotify, spotify_token,
+    offline, pool, quick_access, releases, resolver, search_results, season, services, session, spotify, spotify_token,
     store, suggest, syncing, transition,
 };
 
@@ -621,9 +621,9 @@ impl Player {
     /// Add to queue: after the songs queued by hand, as one of them. A copy
     /// further on in the list (or played already) moves up instead of
     /// showing twice. What to tell the user when it doesn't go in.
-    fn queue_by_hand(&mut self, item: Item) -> Result<(), &'static str> {
+    fn queue_by_hand(&mut self, item: Item, place: impl FnOnce(Option<&Item>, &[Item]) -> usize) -> Result<(), &'static str> {
         let Some(id) = item.video_id.clone() else { return Err("Nothing to add") };
-        match self.queue.add(item, |i| same_song(i, &id)) {
+        match self.queue.add_where(item, |i| same_song(i, &id), place) {
             Added::Playing => Err("That is playing now"),
             Added::AlreadyQueued | Added::AlreadyNext => Err("That is already in the queue"),
             Added::Started | Added::Added => Ok(()),
@@ -2581,6 +2581,7 @@ impl App {
         let weak = Rc::downgrade(self);
         self.dj_timer.start(TimerMode::Repeated, DJ_CHECK, move || {
             let Some(app) = weak.upgrade() else { return };
+            app.show_season();
             if !tonearm_core::dj::is_new_day() {
                 return;
             }
@@ -4902,6 +4903,12 @@ impl App {
                 self.set_starting("");
                 return;
             }
+            // Not a mix played from its own place, nor the DJ.
+            if !preview && at.is_none() && from.key != live::ID && self.party_host_waits() {
+                self.set_starting("");
+                self.add_to_queue(item.clone());
+                return;
+            }
             if self.connect_play_list(&items, index, &from.key, at, mix, preview) {
                 return;
             }
@@ -5028,7 +5035,6 @@ impl App {
             .collect();
         // Up Next is the queue after the playing song, so what is appended
         // to the queue is appended to it: the list is not built again.
-        let adders: Vec<PartyAdder> = fresh.iter().map(|i| self.party_adder(i)).collect();
         for data in &added {
             model.push(data.clone());
         }
@@ -5046,10 +5052,10 @@ impl App {
         match appended.as_any().downcast_ref::<VecModel<PartyAdder>>().filter(|_| start > 0 && same_part) {
             Some(list) => {
                 let player = self.player.borrow();
-                for (offset, (data, adder)) in added.into_iter().zip(adders).enumerate() {
+                for (at, data) in (start..).zip(added) {
                     player.up_next.push(data);
-                    player.up_next_at.push((start + offset) as i32);
-                    list.push(adder);
+                    player.up_next_at.push(at as i32);
+                    list.push(self.party_adder(&player.queue, at));
                 }
             }
             None => self.sync_up_next(),
@@ -5082,11 +5088,11 @@ impl App {
                 continue;
             }
             for i in places {
-                let (Some(data), Some(item)) = (player.model.row_data(i), player.queue.items().get(i)) else { continue };
+                let Some(data) = player.model.row_data(i) else { continue };
                 rows.push(data);
                 at.push(i as i32);
                 // Who in a Party added each.
-                adders.push(self.party_adder(item));
+                adders.push(self.party_adder(&player.queue, i));
             }
         }
         self.ui.set_dj_playing(player.queue.dj());
@@ -5097,8 +5103,7 @@ impl App {
         player.up_next.set_vec(rows);
         player.up_next_at.set_vec(at);
         self.ui.set_up_next_adders(ModelRc::new(VecModel::from(adders)));
-        self.ui
-            .set_queue_now_adder(player.queue.current().map(|i| self.party_adder(i)).unwrap_or_default());
+        self.ui.set_queue_now_adder(self.party_adder(&player.queue, player.queue.index()));
     }
 
     /// Moves a queued song from one place to another, by queue position.
@@ -6593,7 +6598,9 @@ impl App {
     fn crossfade_check(self: &Rc<Self>, generation: u64, duration: f32) -> bool {
         let target = self.crossfade_target();
         let status = &self.audio.status;
-        let position = status.position_ms.load(Ordering::SeqCst) as f32 / 1000.0;
+        // Where a seek is going, not the place before it, which could be
+        // where the mix starts.
+        let position = self.seek_hold.apply(status.position_ms.load(Ordering::SeqCst), true) as f32 / 1000.0;
         // Before the mix is planned from them.
         self.check_fits(generation);
         // Both songs analyzed ahead of everything else, even streamed:
@@ -8492,6 +8499,14 @@ impl App {
             taskbar::set_in_tray(false);
             taskbar::raise(self.ui.window());
         }
+    }
+
+    /// Dresses the app for the holiday it is, or back to its usual self.
+    fn show_season(&self) {
+        self.ui.set_holiday_themes(season::themes());
+        self.ui.global::<Season>().set_christmas(season::christmas());
+        #[cfg(windows)]
+        taskbar::refresh_logo();
     }
 
     /// Performance mode: 0 Best quality, 1 Best performance. This
@@ -11151,6 +11166,7 @@ translate: Cell::new(load_translate()),
     on!(on_party_ask_join, |app, here| app.party_ask_join(here));
     on!(on_party_set_others, |app, on| app.party_set_others(on));
     on!(on_party_set_shared_pause, |app, on| app.party_set_shared_pause(on));
+    on!(on_party_set_mode, |app, index| app.party_set_mode(tonearm_core::party_mode::Mode::at(index as usize)));
     on!(on_party_tv_toggled, |app, part| app.party_set_tv(part));
     on!(on_party_remove, |app, id| app.party_remove(id.to_string()));
     on!(on_tonearm_sign_out, |app| app.tonearm_sign_out());
@@ -11255,6 +11271,11 @@ translate: Cell::new(load_translate()),
         app.ui.set_video_info(on);
         app.disk.run(move || tonearm_core::settings::set_video_info(on));
     });
+    on!(on_holiday_themes_changed, |app, on| {
+        season::set_themes(on);
+        app.show_season();
+        app.sync_settings_soon();
+    });
     on!(on_video_lyrics_changed, |app, on| {
         app.ui.set_video_lyrics(on);
         app.disk.run(move || tonearm_core::settings::set_video_lyrics(on));
@@ -11307,7 +11328,10 @@ translate: Cell::new(load_translate()),
     app.equaliser_show();
     app.show_singing();
     app.ui.set_videos_choice(tonearm_core::settings::videos());
-    app.ui.set_performance_choice(i32::from(store::load_switch("performance", false)));
+    let plain = store::load_switch("performance", false);
+    app.ui.set_performance_choice(i32::from(plain));
+    app.show_season();
+    app.ui.global::<Season>().set_snow(!plain);
     let mesh = store::load_switch("backdrop-style", false);
     app.ui.set_backdrop_style(i32::from(mesh));
     app.ui.global::<Mesh>().set_on(mesh);
@@ -11628,10 +11652,11 @@ mod tests {
         assert_eq!(queue.items()[1].video_id.as_deref(), Some("f"));
         // Add to queue sits right after the playing song.
         let mut player = Player { queue, ..Player::default() };
-        assert!(player.queue_by_hand(songs(&["x"]).remove(0)).is_ok());
+        let last = |_: Option<&Item>, queued: &[Item]| queued.len();
+        assert!(player.queue_by_hand(songs(&["x"]).remove(0), last).is_ok());
         assert_eq!(player.queue.items()[1].video_id.as_deref(), Some("x"));
-        assert_eq!(player.queue_by_hand(songs(&["x"]).remove(0)), Err("That is already in the queue"));
-        assert_eq!(player.queue_by_hand(songs(&["c"]).remove(0)), Err("That is playing now"));
+        assert_eq!(player.queue_by_hand(songs(&["x"]).remove(0), last), Err("That is already in the queue"));
+        assert_eq!(player.queue_by_hand(songs(&["c"]).remove(0), last), Err("That is playing now"));
         // Shuffle off: the list's own order, "x" next and "f" at the end.
         player.queue.set_shuffle(false, same_item);
         assert_eq!(ids(player.queue.items()), ["a", "b", "c", "x", "d", "e", "f"]);

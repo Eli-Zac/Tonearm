@@ -228,7 +228,7 @@ fun LibraryScreen(
     Box(Modifier.fillMaxSize()) {
     // The title and chips stay put as the list scrolls, as Spotify's.
     PinnedHeaderPage("library", state, header = {
-        TabHeading("Library", buttons)
+        TabHeading("Library", trailing = buttons)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

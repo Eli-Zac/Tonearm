@@ -375,18 +375,20 @@ impl Tonearm {
                     .collect(),
             )
         });
-        let next: Vec<crate::Song> = {
+        let shown = crate::party::shown_adders();
+        let next: Vec<(crate::Song, Option<String>)> = {
             let queue = self.queue.lock().unwrap();
-            queue.items().iter().skip(queue.index() + 1).take(10).cloned().collect()
+            let coming = queue.items().iter().enumerate().skip(queue.index() + 1).take(10);
+            coming.map(|(at, s)| (s.clone(), shown(&queue, at))).collect()
         };
         let upcoming: Vec<cast::QueueSong> = next
-            .iter()
-            .map(|s| cast::QueueSong {
+            .into_iter()
+            .map(|(s, added_by)| cast::QueueSong {
                 id: s.video_id.clone(),
                 title: s.title.clone(),
                 artist: s.artist.clone(),
                 cover: if s.cover.starts_with("http") { s.cover.clone() } else { String::new() },
-                added_by: self.party_adder(s.video_id.clone()),
+                added_by,
                 added_by_avatar: None,
             })
             .collect();

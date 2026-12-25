@@ -1605,10 +1605,13 @@ impl rodio::Source for Mix {
         None
     }
 
-    /// Seeks the newest song. A transition under way ends there: the song
+    /// Seeks the newest song. A transition under way or waiting ends there: the song
     /// going out stops, and the one coming in plays on at full volume and
     /// its own speed.
     fn try_seek(&mut self, position: Duration) -> Result<(), rodio::source::SeekError> {
+        // One just sent counts: the app already shows its song.
+        self.take_commands();
+        self.start_due(true);
         if self.active.take().is_some() {
             let old = self.outgoing.take();
             self.retire(old);
@@ -1818,6 +1821,23 @@ mod tests {
 
     fn frames(mix: &mut Mix, count: usize) -> Vec<f32> {
         (0..count).filter_map(|_| mix.next_frame()).map(|f| f[0]).collect()
+    }
+
+    #[test]
+    fn a_seek_as_a_mix_is_about_to_start_goes_to_the_new_song() {
+        // Taken in by the mixer already, and only just sent.
+        for heard in [0, 10] {
+            let (mut mix, tx, monitor) = mixer(flat(0.25, 1000));
+            frames(&mut mix, 10);
+            let plan = Transition { out_at: Some(5.0), ..Transition::fade(1.0) };
+            tx.send(Command::start(flat(0.5, 1000), plan, 100)).unwrap();
+            frames(&mut mix, heard);
+            rodio::Source::try_seek(&mut mix, Duration::from_secs(3)).unwrap();
+            assert_eq!(monitor.position_ms.load(Ordering::Relaxed), 3000);
+            // Alone and whole, past where the mix would have been too.
+            let after = frames(&mut mix, 700);
+            assert!(after[2..].iter().all(|&s| (s - 0.5).abs() < 1e-3), "{:?}", &after[..10]);
+        }
     }
 
     #[test]

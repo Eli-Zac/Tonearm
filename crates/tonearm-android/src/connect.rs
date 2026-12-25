@@ -156,6 +156,12 @@ pub(crate) fn set_party(ticket: Option<&tonearm_core::party::Ticket>) {
     }
 }
 
+/// Has the account's device that plays the hosted Party change a setting.
+/// False when that is this phone.
+pub(crate) fn set_party_setting(setting: tonearm_core::connect_link::PartySetting) -> bool {
+    LINK.lock().unwrap().as_mut().is_some_and(|link| link.set_party_setting(setting))
+}
+
 /// Whether this phone does the host's part of a Party: always, unless
 /// another of the account's devices plays it.
 pub(crate) fn holds_party() -> bool {
@@ -438,14 +444,11 @@ impl Tonearm {
     /// Queues a song another device sent, after the one playing or at the end.
     fn add_item(&self, item: Item, next: bool) {
         let Some(song) = song(&item) else { return };
-        let id = song.video_id.clone();
-        let added = {
-            let mut queue = self.queue.lock().unwrap();
-            if next {
-                queue.play_next(song, |s| s.video_id == id)
-            } else {
-                queue.add(song, |s| s.video_id == id)
-            }
+        let added = if next {
+            let id = song.video_id.clone();
+            self.queue.lock().unwrap().play_next(song, |s| s.video_id == id)
+        } else {
+            self.queue_by_hand(song, None)
         };
         let _ = self.after_adding(added, String::new(), String::new());
     }
@@ -493,6 +496,7 @@ impl Tonearm {
             // in order, off this thread.
             // The editor that sent a preview closed.
             Command::EndPreview => self.end_mix_preview(),
+            Command::Party(setting) => self.party_setting(setting),
             Command::Add { item, next } if item.title.is_empty() && item.video_id.is_some() => look_up_and_add(item, next),
             Command::Add { item, next } => self.add_item(item, next),
             // Remove from queue on a remote: still that song at that place.

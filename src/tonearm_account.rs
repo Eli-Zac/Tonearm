@@ -259,6 +259,7 @@ impl App {
                     self.cast_parts_changed();
                 }
                 key if settings::DEV_STATUS.iter().any(|(k, ..)| *k == key) => self.show_dev_status(),
+                season::KEY => self.show_season(),
                 "video-lyrics" => {
                     self.ui.set_video_lyrics(settings::video_lyrics());
                 }

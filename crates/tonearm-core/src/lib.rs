@@ -67,6 +67,7 @@ pub mod sound_sync;
 pub mod onboarding;
 pub mod live;
 pub mod party;
+pub mod party_mode;
 pub mod party_sync;
 pub mod now_panel;
 pub mod play_status;
@@ -81,6 +82,7 @@ pub mod releases;
 pub mod reorder;
 pub mod resolver;
 pub mod search_results;
+pub mod season;
 pub mod undo;
 #[cfg(target_os = "android")]
 mod discord_android;

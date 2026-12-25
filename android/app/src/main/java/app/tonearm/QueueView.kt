@@ -179,19 +179,17 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
     var songs by remember { mutableStateOf(core.queue()) }
     var index by remember { mutableIntStateOf(core.playback().index.toInt()) }
     var parts by remember { mutableStateOf(core.queueParts()) }
-    // Who added each song in a Party, by video id. Only songs a member
-    // added are here, never ones the radio or autoplay put in.
-    var adders by remember {
-        mutableStateOf(songs.mapNotNull { s -> core.partyAdder(s.videoId)?.let { s.videoId to it } }.toMap())
-    }
+    // Who added each song in a Party, by video id. Only songs somebody in
+    // it chose are here, never ones the radio or autoplay put in.
+    var adders by remember { mutableStateOf(core.partyAdders()) }
     remember { party.refresh(core) }
     LaunchedEffect(core) { party.follow(core) }
     // Each analysed song's tempo and key, by video id.
     var tempos by remember { mutableStateOf(emptyMap<String, SongTempo>()) }
     // A drag among the songs up next.
     val drag = remember { RowDrag() }
-    // A guest whose host only lets others add songs: the list is to look at.
-    var locked by remember { mutableStateOf(core.party()?.let { !it.canControl } ?: false) }
+    // A guest where the host or the mode only lets others add songs: the list is to look at.
+    var locked by remember { mutableStateOf(core.party()?.let { !it.canReorder } ?: false) }
     // Only the Party's host takes songs out (or anyone, with no Party).
     var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
     val list = rememberLazyListState()
@@ -231,12 +229,9 @@ private fun QueuePane(core: Core, party: PartyUi, onMenu: (Song, Int?) -> Unit, 
                 if (read.third != null || party != seenParty) {
                     seenParty = party
                     val info = withContext(Dispatchers.IO) { core.party() }
-                    locked = info?.let { !it.canControl } ?: false
+                    locked = info?.let { !it.canReorder } ?: false
                     canRemove = info?.host ?: true
-                    val list = songs
-                    adders = withContext(Dispatchers.IO) {
-                        list.mapNotNull { s -> core.partyAdder(s.videoId)?.let { s.videoId to it } }.toMap()
-                    }
+                    adders = withContext(Dispatchers.IO) { core.partyAdders() }
                 }
             }
             delay(400)

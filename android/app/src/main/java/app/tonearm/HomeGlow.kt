@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -111,6 +112,10 @@ fun HomeBackdrop(url: String, state: Backdrop) {
                     ),
                 )
             }
+        }
+        if (Season.christmas) {
+            Snowfall(Modifier.fillMaxWidth().aspectRatio(1500f / 844f * 0.8f))
+            FairyLights(Modifier.statusBarsPadding())
         }
     }
 }

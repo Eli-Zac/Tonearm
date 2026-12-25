@@ -314,6 +314,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             if (keys.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     Prefs.changed()
+                    Season.refresh(core)
                     MixSaves.afterSync(keys)
                     if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
@@ -433,8 +434,10 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     }
 
     // Starting something opens Now Playing on the song itself, never on
-    // the lyrics or queue left open last time.
-    fun openForPlay() {
+    // the lyrics or queue left open last time. A pick that only joins a
+    // Party's queue (`waits`) leaves the screen as it is.
+    fun openForPlay(waits: Boolean = core.partyPicksWait()) {
+        if (waits) return
         panel = Panel.Cover
         nowPlayingOpen = true
     }
@@ -455,8 +458,13 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // Every play runs the core off the main thread, and says why if it fails.
     // `from` is the "Playing from" line it brings, said just before.
     // `onStarted` is for a play that may not start: Now playing opens then.
-    fun runPlay(from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(), onStarted: () -> Unit = {}, call: () -> Unit) {
-        PlayState.starting = from?.key.orEmpty()
+    fun runPlay(
+        from: uniffi.tonearm_android.PlayingFrom? = playingFromHere(),
+        waits: Boolean = core.partyPicksWait(),
+        onStarted: () -> Unit = {},
+        call: () -> Unit,
+    ) {
+        PlayState.starting = if (waits) "" else from?.key.orEmpty()
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -474,7 +482,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     fun startDj(call: () -> Unit) {
         LiveDj.open = false
         core.djGettingReady()?.let { toast = it }
-        runPlay(playingFromPage(DJ_LIVE, "Tonearm DJ"), ::openForPlay, call)
+        runPlay(playingFromPage(DJ_LIVE, "Tonearm DJ"), waits = false, onStarted = { openForPlay(waits = false) }, call = call)
     }
 
     val actions = object : Actions {
@@ -501,13 +509,15 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         // Now Playing opens once the song is found: it may not be there.
         override fun spotifyPlay(id: String, index: Int?, shuffle: Boolean) {
             val from = playingFromHere()
+            val waits = core.partyPicksWait()
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
                         core.playingFromNext(from)
                         core.spotifyPlay(id, index?.toUInt(), shuffle)
                     }
-                    openForPlay()
+                    if (waits) PlayState.starting = ""
+                    openForPlay(waits)
                 } catch (e: Exception) {
                     toast = e.message ?: "Couldn't play that"
                 }
@@ -1228,9 +1238,9 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
 
 /** A tab's heading, the same on Home, Explore and Library: the title in a
  *  row as tall as Home's buttons beside it, so it sits at the same height
- *  on every tab, buttons or not. `trailing` goes at the right. */
+ *  on every tab, buttons or not. `trailing` goes at the right, `leading` before the title. */
 @Composable
-fun TabHeading(title: String, trailing: (@Composable RowScope.() -> Unit)? = null) {
+fun TabHeading(title: String, leading: (@Composable () -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth()
             .padding(start = 16.dp, end = if (trailing != null) 4.dp else 16.dp)
@@ -1238,6 +1248,7 @@ fun TabHeading(title: String, trailing: (@Composable RowScope.() -> Unit)? = nul
             .heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        leading?.invoke()
         Title(title, size = 28.sp, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
         trailing?.invoke(this)
     }
@@ -1470,7 +1481,7 @@ fun HomeScreen(core: Core, actions: Actions, buttons: @Composable RowScope.() ->
         // The title and chips stay put as Home scrolls, as Spotify's.
         pinned = { page ->
                 // Settings beside the title, as the desktop's menu has it.
-                TabHeading("Home", buttons)
+                TabHeading("Home", leading = if (Season.christmas) ({ ChristmasLogo() }) else null, trailing = buttons)
                 val chips = page?.chips ?: lastChips
                 if (page != null && page.chips.isNotEmpty()) SideEffect { lastChips = page.chips }
                 // None yet at all: their bones, as the desktop's Home.
@@ -1521,7 +1532,7 @@ fun ExploreScreen(core: Core, actions: Actions, buttons: @Composable RowScope.()
         actions = actions,
         topWhileLoading = true,
         // The title stays put as the page scrolls, as Home's.
-        pinned = { TabHeading("Explore", buttons) },
+        pinned = { TabHeading("Explore", trailing = buttons) },
         top = { PinnedSpace() },
     )
 }

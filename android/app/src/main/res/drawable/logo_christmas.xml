@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/logo-christmas.svg: the logo in a Santa hat, for December. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path android:pathData="M2,37a26,26 0 1 0 52,0a26,26 0 1 0 -52,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="2"
+                android:startY="11"
+                android:endX="54"
+                android:endY="63">
+                <item android:offset="0" android:color="#FFFF4A4A" />
+                <item android:offset="1" android:color="#FFD91E2B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group android:translateX="0.256" android:translateY="9.256" android:scaleX="0.867" android:scaleY="0.867">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M10.6,28a3,3 0 0 1 6,0v8a3,3 0 0 1 -6,0z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M19.8,22a3,3 0 0 1 6,0v20a3,3 0 0 1 -6,0z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M29,16a3,3 0 0 1 6,0v32a3,3 0 0 1 -6,0z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M38.2,22a3,3 0 0 1 6,0v20a3,3 0 0 1 -6,0z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M47.4,28a3,3 0 0 1 6,0v8a3,3 0 0 1 -6,0z" />
+    </group>
+    <group android:rotation="27" android:pivotX="40" android:pivotY="20">
+        <path android:pathData="M26.5,18.5C27.5,10.5 32,2.5 40.5,1C49.5,-0.5 57,4 59.2,13C56,10 52.8,9.8 50.6,11.8C52.2,13.8 53,16 53.4,18.5z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="26.5"
+                    android:startY="1"
+                    android:endX="59.2"
+                    android:endY="18.5">
+                    <item android:offset="0" android:color="#FFE02434" />
+                    <item android:offset="1" android:color="#FFA80F1F" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M26.9,15.8h25.6a3.9,3.9 0 0 1 0,7.8h-25.6a3.9,3.9 0 0 1 0,-7.8z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M55.3,13.6a3.9,3.9 0 1 0 7.8,0a3.9,3.9 0 1 0 -7.8,0z" />
+    </group>
+</vector>

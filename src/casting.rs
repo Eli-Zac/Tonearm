@@ -355,10 +355,11 @@ impl App {
                 .queue
                 .items()
                 .iter()
+                .enumerate()
                 .skip(player.queue.index() + 1)
                 .take(10)
-                .map(|item| {
-                    let by = self.party_adder_name(item);
+                .map(|(at, item)| {
+                    let by = self.party_adder_name(&player.queue, at);
                     cast::QueueSong {
                         id: item.video_id.clone().unwrap_or_else(|| item.title.clone()),
                         title: item.title.clone(),

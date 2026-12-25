@@ -19,12 +19,12 @@ use windows::Win32::UI::Shell::{
     THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     GetSystemMetrics, IsIconic, LoadImageW, PostMessageW, RegisterWindowMessageW,
-    SetForegroundWindow, ShowWindow, TrackPopupMenu, HICON, ICONINFO, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, SW_RESTORE,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_LBUTTONUP,
-    WM_NULL, WM_RBUTTONUP,
+    SendMessageW, SetForegroundWindow, ShowWindow, TrackPopupMenu, HICON, ICONINFO,
+    ICON_BIG, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, SM_CXICON, SM_CXSMICON,
+    SM_CYICON, SM_CYSMICON, SW_RESTORE, SYSTEM_METRICS_INDEX, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON,
 };
 
 pub enum Action {
@@ -106,6 +106,12 @@ pub fn attach(window: &slint::Window, on_action: impl Fn(Action) + 'static) -> b
             on_action: Box::new(on_action),
         };
         STATE.with(|slot| *slot.borrow_mut() = Some(state));
+        // A new window has only its small icon, and the taskbar draws the
+        // exe's in its place: the usual logo, without its hat.
+        if tonearm_core::season::christmas() {
+            let icon = app_icon(SM_CXICON, SM_CYICON);
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+        }
         if !SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0).as_bool() {
             STATE.with(|slot| slot.borrow_mut().take());
             return false;
@@ -146,6 +152,19 @@ pub fn set_song(title: &str, artist: &str) {
         };
         if state.in_tray {
             tray(state, NIM_MODIFY);
+        }
+    });
+}
+
+/// Shows the logo as it is now: it changes for holidays.
+pub fn refresh_logo() {
+    with_state(|state| {
+        let old = std::mem::replace(&mut state.icons.app, app_icon(SM_CXSMICON, SM_CYSMICON));
+        if state.in_tray {
+            tray(state, NIM_MODIFY);
+        }
+        unsafe {
+            let _ = DestroyIcon(old);
         }
     });
 }
@@ -388,7 +407,7 @@ fn make_icons() -> Icons {
         play: draw_icon(size, shade, play),
         pause: draw_icon(size, shade, |x, y| pause_l(x, y) || pause_r(x, y)),
         next: draw_icon(size, shade, |x, y| next_t(x, y) || next_b(x, y)),
-        app: app_icon(),
+        app: app_icon(SM_CXSMICON, SM_CYSMICON),
     }
 }
 
@@ -445,16 +464,18 @@ fn draw_icon(size: i32, shade: u8, inside: impl Fn(f32, f32) -> bool) -> HICON {
     }
 }
 
-/// The logo built into the exe, at the tray's size.
-fn app_icon() -> HICON {
+/// The logo built into the exe, at one of Windows' icon sizes: the usual
+/// one, or the one for Christmas (see `set_icon` in build.rs).
+fn app_icon(width: SYSTEM_METRICS_INDEX, height: SYSTEM_METRICS_INDEX) -> HICON {
+    let id: usize = if tonearm_core::season::christmas() { 2 } else { 1 };
     unsafe {
         let module = GetModuleHandleW(None).unwrap_or_default();
         LoadImageW(
             module,
-            PCWSTR(1 as *const u16),
+            PCWSTR(id as *const u16),
             IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON),
-            GetSystemMetrics(SM_CYSMICON),
+            GetSystemMetrics(width),
+            GetSystemMetrics(height),
             LR_DEFAULTCOLOR,
         )
         .map(|handle| HICON(handle.0))

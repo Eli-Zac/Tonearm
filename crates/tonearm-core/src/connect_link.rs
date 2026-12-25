@@ -23,6 +23,7 @@
 use crate::connect::{self, Connect, Device, Event, HandOff};
 use crate::innertube::model::Item;
 use crate::karaoke::{self, Vocals};
+use crate::party_mode::Mode;
 use crate::party::{self, Clock, Pacer, Ticket};
 use crate::session::{Repeat, Session};
 use crate::transition::Settings;
@@ -173,6 +174,31 @@ pub enum Command {
     /// Switch to video, or to audio: the playing song swapped for its other
     /// version from where it is, found by the device playing it.
     SwitchVersion,
+    /// The host's Party settings, changed on a device that isn't the one
+    /// playing the Party.
+    Party(PartySetting),
+}
+
+/// A setting of the Party this account hosts, kept by the device playing it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PartySetting {
+    Mode(Mode),
+    SharedPause(bool),
+}
+
+impl PartySetting {
+    /// Goes as a `volume`, as the Vocals level does (see [`vocals_from`]).
+    fn to_args(self) -> Value {
+        match self {
+            PartySetting::Mode(mode) => json!({ "party_mode": mode.id() }),
+            PartySetting::SharedPause(on) => json!({ "party_shared_pause": on }),
+        }
+    }
+
+    fn from_args(args: &Value) -> Option<PartySetting> {
+        let mode = args["party_mode"].as_str().and_then(Mode::from_id).map(PartySetting::Mode);
+        mode.or_else(|| args["party_shared_pause"].as_bool().map(PartySetting::SharedPause))
+    }
 }
 
 impl Command {
@@ -181,6 +207,9 @@ impl Command {
     fn from_device(name: &str, args: &Value) -> Option<Command> {
         if name == "switch_version" {
             return Some(Command::SwitchVersion);
+        }
+        if let Some(setting) = PartySetting::from_args(args).filter(|_| name == "volume") {
+            return Some(Command::Party(setting));
         }
         if name == "play_item" {
             if let Some(list) = list_from(args) {
@@ -816,6 +845,19 @@ impl Link {
             Some(seat) if seat.ticket.host && self.live_now => holder(&seat.device, &self.you, &self.devices),
             _ => true,
         }
+    }
+
+    /// Asks the device playing the hosted Party to change `setting`. False
+    /// when this is that device: the app then changes it itself.
+    pub fn set_party_setting(&mut self, setting: PartySetting) -> bool {
+        if self.holds_party() {
+            return false;
+        }
+        let device = self.remote.as_ref().map(|r| r.id.clone()).or_else(|| self.party.as_ref().map(|seat| seat.device.clone()));
+        if let Some(device) = device {
+            self.live.command(&device, "volume", setting.to_args());
+        }
+        true
     }
 
     /// The account's Party, from the hub: the app follows when it changed.
@@ -1509,6 +1551,17 @@ mod tests {
         assert!(s["volume"].is_null());
         // A wild delay is not believed.
         assert_eq!(s["heard_ms"].as_u64(), Some(MAX_HEARD_MS));
+    }
+
+    #[test]
+    fn only_a_device_may_set_the_partys_settings() {
+        for setting in [PartySetting::Mode(Mode::Turns), PartySetting::SharedPause(false)] {
+            let args = setting.to_args();
+            assert!(matches!(Command::from_device("volume", &args), Some(Command::Party(read)) if read == setting));
+            // A Party guest's, and a device too old for it, leave it be.
+            assert!(Command::parse("volume", &args).is_none());
+        }
+        assert!(matches!(Command::from_device("volume", &json!({ "level": 0.5 })), Some(Command::Volume(_))));
     }
 
     #[test]

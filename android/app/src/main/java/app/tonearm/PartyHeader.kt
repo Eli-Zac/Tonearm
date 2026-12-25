@@ -232,7 +232,7 @@ fun PartyBar(ui: PartyUi, modifier: Modifier = Modifier) {
         PartyFaces(p, ring = Tonearm.bg)
         Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
             Title(p.name, size = 16.sp, weight = FontWeight.Bold)
-            Dim(partyLine(p), 13.sp)
+            Dim(listOf(p.modeName, partyLine(p)).filter { it.isNotEmpty() }.joinToString(" • "), 13.sp)
         }
         Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
@@ -364,7 +364,12 @@ fun PartySheet(core: Core, ui: PartyUi) {
                     if (p.host) InviteFriends(core)
                 }
             }
-            PartyLabel("Members • ${partyLine(p)}", top = 14.dp)
+            val modes = remember { core.partyModes() }
+            ChoiceSetting(
+                "Party mode", modes.about, modes.names, p.mode.toInt(),
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp), enabled = p.host,
+            ) { scope.launch(Dispatchers.IO) { core.partySetMode(it.toUInt()) } }
+            PartyLabel("Members • ${partyLine(p)}", top = 8.dp)
             p.members.forEach { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),

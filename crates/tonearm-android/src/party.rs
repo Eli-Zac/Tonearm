@@ -22,8 +22,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tonearm_core::audio::{self, Input};
+use tonearm_core::connect_link::PartySetting;
 use tonearm_core::party::{self, Clock, Event, Live, Member, Pacer, Ticket};
+use tonearm_core::party_mode::{self, Mode};
 use tonearm_core::party_sync::Governor;
+use tonearm_core::queue::{Added, Queue};
 
 /// Someone in the Party, for the queue's header and the car.
 #[derive(uniffi::Record, Clone)]
@@ -55,9 +58,14 @@ pub struct PartyView {
     pub members: Vec<PartyPerson>,
     /// Guests may play, pause and skip, not only add songs.
     pub others_control: bool,
-    /// This phone may play, skip and reorder: the host, or a guest the host
-    /// lets change what's playing.
-    pub can_control: bool,
+    /// This phone may pick from the queue and reorder it: the host, or a
+    /// guest where the host and the mode let them.
+    pub can_reorder: bool,
+    /// How the queue decides whose song is next: its place among
+    /// `party_modes`.
+    pub mode: u32,
+    /// Its name, for the bar over the queue. Empty for the normal one.
+    pub mode_name: String,
     /// "Pause for everyone": a guest's pause pauses the whole Party. Off,
     /// a guest's pause is only their own.
     pub shared_pause: bool,
@@ -75,6 +83,8 @@ struct Here {
     /// The host's "Pause for everyone" switch: set here on the host, and
     /// from the host's state on a guest.
     shared_pause: bool,
+    /// The host's pick, as `shared_pause` is.
+    mode: Mode,
     playing: String,
     note: String,
     /// A guest's view of the host: the last state, the clock run from it,
@@ -88,6 +98,25 @@ struct Here {
     muted: bool,
     /// The mix the host's song came in on, for the mix animation.
     came_in: Option<party::CameIn>,
+}
+
+impl Here {
+    /// Whether a guest may play a song at once or reorder the queue.
+    fn may_reorder(&self) -> bool {
+        self.others_control && self.mode.guests_reorder()
+    }
+}
+
+/// The modes a Party has, for the picker.
+#[derive(uniffi::Record, Clone)]
+pub struct PartyModes {
+    pub names: Vec<String>,
+    pub about: String,
+}
+
+/// The mode of the Party this phone hosts. Normal outside one.
+fn host_mode() -> Mode {
+    PARTY.lock().unwrap().as_ref().filter(|h| h.ticket.host).map(|h| h.mode).unwrap_or_default()
 }
 
 /// The host's song as this phone's engine has it, while a guest listens here.
@@ -253,9 +282,27 @@ fn party_song(song: &Song) -> Value {
     })
 }
 
-/// A queued song as the host sends it: with who added it, when a member did.
-fn queued_song(song: &Song, adders: &HashMap<String, String>) -> Value {
-    party::with_adder(party_song(song), adders.get(&song.video_id).map(String::as_str))
+/// This phone's name in the Party it hosts, which its own songs go under.
+fn own_name() -> Option<String> {
+    let party = PARTY.lock().unwrap();
+    party.as_ref().filter(|h| h.ticket.host).and_then(|h| party::host_name(&h.members).map(str::to_string))
+}
+
+/// Who queued a song, for the mode's turns: a guest, or None for the host.
+fn owners() -> impl Fn(&Song) -> Option<String> {
+    let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
+    let host = own_name();
+    move |song| adders.get(&song.video_id).filter(|name| host.as_ref() != Some(name)).cloned()
+}
+
+/// Who the song at a place in the host's queue shows as added by.
+pub(crate) fn shown_adders() -> impl Fn(&Queue<Song>, usize) -> Option<String> {
+    let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
+    let host = own_name();
+    move |queue, at| {
+        let added = adders.get(&queue.items().get(at)?.video_id).cloned();
+        party::shown_adder(queue, at, added, host.as_deref())
+    }
 }
 
 /// A guest's view of the host's state: its songs, and a clock for its place.
@@ -266,6 +313,7 @@ fn take_state(here: &mut Here, state: Value, stored: bool) {
     // tells this one.
     if !here.ticket.host || !crate::connect::holds_party() {
         here.shared_pause = party::shared_pause(&state);
+        here.mode = Mode::of_state(&state);
     }
     // The host's new song came in on the mix its last state named: the
     // guest's Now playing shows the mix animation too.
@@ -333,7 +381,9 @@ impl Tonearm {
             host: here.ticket.host,
             members: here.members.iter().map(person).collect(),
             others_control: here.others_control,
-            can_control: here.ticket.host || here.others_control,
+            can_reorder: here.ticket.host || here.may_reorder(),
+            mode: here.mode.index() as u32,
+            mode_name: if here.mode == Mode::Normal { String::new() } else { here.mode.name().into() },
             shared_pause: here.shared_pause,
             playing: here.playing.clone(),
             note: here.note.clone(),
@@ -350,14 +400,25 @@ impl Tonearm {
         std::mem::take(&mut *NOTES.lock().unwrap())
     }
 
-    /// Who added a queued song, by name. None for songs nobody in a Party
-    /// added (the radio, autoplay, this phone's own picks).
-    pub fn party_adder(&self, video_id: String) -> Option<String> {
-        // A guest knows them from the host's state.
-        if let Some(here) = PARTY.lock().unwrap().as_ref().filter(|h| !h.ticket.host) {
-            return here.songs.iter().find(|(s, _)| s.video_id == video_id).and_then(|(_, by)| by.clone());
+    /// Who in a Party added each queued song, by its video id. The radio's
+    /// and autoplay's have nobody.
+    pub fn party_adders(&self) -> HashMap<String, String> {
+        match PARTY.lock().unwrap().as_ref() {
+            None => return HashMap::new(),
+            // A guest knows them from the host's state.
+            Some(here) if !here.ticket.host => {
+                return here.songs.iter().filter_map(|(s, by)| Some((s.video_id.clone(), by.clone()?))).collect();
+            }
+            Some(_) => {}
         }
-        ADDERS.lock().unwrap().as_ref()?.get(&video_id).cloned()
+        // Another of the account's devices plays the Party, and says.
+        if !crate::connect::holds_party() {
+            return ADDERS.lock().unwrap().clone().unwrap_or_default();
+        }
+        let shown = shown_adders();
+        let queue = self.queue.lock().unwrap();
+        let by_place = queue.items().iter().enumerate();
+        by_place.filter_map(|(at, s)| Some((s.video_id.clone(), shown(&queue, at)?))).collect()
     }
 
     /// The host ends the Party; a guest leaves it, and has their own queue
@@ -467,7 +528,7 @@ impl Tonearm {
 
     pub fn party_set_others(&self, on: bool) {
         if let Some(here) = PARTY.lock().unwrap().as_mut() {
-            here.live.send(json!({ "type": "settings", "others_control": on }));
+            here.live.send(party::others_control(on));
             here.others_control = on;
         }
         bump();
@@ -476,11 +537,24 @@ impl Tonearm {
     /// The host's "Pause for everyone" switch. Sent with the host's state,
     /// so guests have it at once.
     pub fn party_set_shared_pause(&self, on: bool) {
-        if let Some(here) = PARTY.lock().unwrap().as_mut().filter(|h| h.ticket.host) {
-            here.shared_pause = on;
-            RESEND.store(true, Ordering::SeqCst);
-        }
-        bump();
+        self.party_set(PartySetting::SharedPause(on));
+    }
+
+    /// Whether a song picked to play joins the Party's queue instead, so
+    /// Now playing stays shut: a guest who may only add songs, or a host
+    /// whose Party takes turns.
+    pub fn party_picks_wait(&self) -> bool {
+        let guest_adds = PARTY.lock().unwrap().as_ref().is_some_and(|h| !h.ticket.host && !h.may_reorder());
+        guest_adds || self.host_pick_waits()
+    }
+
+    pub fn party_modes(&self) -> PartyModes {
+        PartyModes { names: Mode::names(), about: party_mode::ABOUT.into() }
+    }
+
+    /// The host's pick of the Party's mode, by its place in `party_modes`.
+    pub fn party_set_mode(&self, index: u32) {
+        self.party_set(PartySetting::Mode(Mode::at(index as usize)));
     }
 
     pub fn party_remove(&self, member_id: String) {
@@ -491,6 +565,49 @@ impl Tonearm {
 }
 
 impl Tonearm {
+    /// Changes one of the host's settings, on the account's device that
+    /// plays the Party.
+    fn party_set(&self, setting: PartySetting) {
+        if !crate::connect::set_party_setting(setting) {
+            self.party_setting(setting);
+        }
+    }
+
+    /// Makes one of the host's settings so, as the device playing the Party.
+    pub(crate) fn party_setting(&self, setting: PartySetting) {
+        {
+            let mut party = PARTY.lock().unwrap();
+            let Some(here) = party.as_mut().filter(|h| h.ticket.host) else { return };
+            match setting {
+                PartySetting::SharedPause(on) => here.shared_pause = on,
+                PartySetting::Mode(mode) => here.mode = mode,
+            }
+        }
+        if let PartySetting::Mode(mode) = setting {
+            let owner = owners();
+            mode.arrange(&mut self.queue.lock().unwrap(), owner);
+            self.changed();
+        }
+        RESEND.store(true, Ordering::SeqCst);
+        bump();
+    }
+
+    /// Adds a song to the queue by hand, where the Party's mode has it, for
+    /// the guest `by` or this phone's own user.
+    pub(crate) fn queue_by_hand(&self, song: Song, by: Option<&str>) -> Added {
+        let mode = host_mode();
+        let id = song.video_id.clone();
+        let place = mode.place(by, owners());
+        let added = self.queue.lock().unwrap().add_where(song, |s| s.video_id == id, place);
+        if matches!(added, Added::Started | Added::Added) {
+            match by {
+                Some(name) => adder_set(&id, name),
+                None => self.party_host_added(&id),
+            }
+        }
+        added
+    }
+
     /// A guest who listens on this phone: the host's song in this phone's
     /// engine, at the host's place, playing and pausing as the host does.
     /// Called every beat of the Party's thread, and does nothing unless a
@@ -885,8 +1002,9 @@ impl Tonearm {
             ticket: ticket.clone(),
             live: live.clone(),
             members: Vec::new(),
-            others_control: true,
+            others_control: false,
             shared_pause: true,
+            mode: Mode::default(),
             playing: String::new(),
             note: String::new(),
             state: Value::Null,
@@ -954,6 +1072,8 @@ impl Tonearm {
         let moved;
         // What the host plays, while another of the account's devices may play it.
         let mut host_state = None;
+        // Who added the songs to come, when a host's app reopened.
+        let mut reopened = None;
         {
             let mut party = PARTY.lock().unwrap();
             let Some(here) = party.as_mut() else { return false };
@@ -962,9 +1082,22 @@ impl Tonearm {
                 Event::Welcome { name, others_control, members, state } => {
                     here.ticket.name = name;
                     here.others_control = others_control;
+                    let first = here.members.is_empty();
                     here.members = members;
                     here.note.clear();
                     if ticket.host {
+                        if first && crate::connect::holds_party() {
+                            // With a state already, the app reopened during
+                            // its own Party.
+                            if let Some(party::Kept { shared_pause, mode, adders }) = party::Kept::of(&state) {
+                                here.shared_pause = shared_pause;
+                                here.mode = mode;
+                                reopened = Some(adders);
+                            } else {
+                                here.others_control = false;
+                                live.send(party::others_control(false));
+                            }
+                        }
                         RESEND.store(true, Ordering::SeqCst);
                     } else {
                         take_state(here, state, true);
@@ -1014,6 +1147,12 @@ impl Tonearm {
         }
         // Another of the account's devices plays the Party: who added its
         // songs, for the avatars, and for when it moves here.
+        if let Some(adders) = reopened {
+            *ADDERS.lock().unwrap() = Some(adders);
+            let owner = owners();
+            self.queue.lock().unwrap().requeue(|s| owner(s).is_some());
+            self.changed();
+        }
         if let Some(state) = host_state.filter(|_| !crate::connect::holds_party()) {
             for (item, by) in party::state_songs(&state) {
                 if let (Some(id), Some(by)) = (item.video_id, by) {
@@ -1039,12 +1178,13 @@ impl Tonearm {
     /// What the host sends: the song, playing or not, where in it and when
     /// that was measured, and the next songs with who added each.
     fn party_state(&self) -> Value {
-        let adders = ADDERS.lock().unwrap().clone().unwrap_or_default();
-        let queue = self.queue.lock().unwrap();
-        let song = queue.current().map(|s| queued_song(s, &adders));
-        let next =
-            queue.items().iter().skip(queue.index() + 1).take(party::STATE_NEXT).map(|s| queued_song(s, &adders)).collect();
-        drop(queue);
+        let shown = shown_adders();
+        let (song, next) = {
+            let queue = self.queue.lock().unwrap();
+            let queued = |(at, s): (usize, &Song)| party::with_adder(party_song(s), shown(&queue, at).as_deref());
+            let mut coming = queue.items().iter().enumerate().skip(queue.index());
+            (coming.next().map(queued), coming.take(party::STATE_NEXT).map(queued).collect())
+        };
         let playback = self.playback();
         // Where it mixes and the line under the seek bar, as a Tonearm
         // Connect remote is sent them, for guests to show.
@@ -1053,6 +1193,10 @@ impl Tonearm {
             _ => None,
         };
         let status = self.status_line(tonearm_core::play_status::Viewer::Party);
+        // Read before the state is put together: a lock taken inside it is
+        // held to its end, and the next one would wait forever.
+        let shared_pause = PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause);
+        let mode = host_mode();
         party::HostState {
             song,
             next,
@@ -1060,7 +1204,8 @@ impl Tonearm {
             position_ms: playback.position_ms + self.audio.status.position_age_ms(),
             duration_ms: playback.duration_ms,
             out_ms: output_latency(),
-            shared_pause: PARTY.lock().unwrap().as_ref().is_none_or(|h| h.shared_pause),
+            shared_pause,
+            mode,
             mix: HOST_MIX.lock().unwrap().clone(),
             mix_span_ms,
             status,
@@ -1070,19 +1215,14 @@ impl Tonearm {
 
     /// Carries out a guest's request, as host.
     fn party_command(&self, live: &Live, from: &str, from_name: &str, command: &str, args: &Value) {
+        let reorder = host_mode().guests_reorder();
         match command {
-            "add" => {
-                let Some(item) = party::song_from(&args["item"]) else { return };
-                let Some(song) = song(&item) else { return };
-                let title = song.title.clone();
-                adder_set(&song.video_id, from_name);
-                let next = args["next"].as_bool().unwrap_or(false);
-                let result = if next { self.party_play_next(song) } else { self.party_queue(song) };
-                if result.is_ok() {
-                    live.send(json!({ "type": "added", "member": from }));
-                    note(format!("{from_name} added {title}"));
-                }
-            }
+            "add" => self.party_add(live, from, from_name, args, reorder && args["next"].as_bool().unwrap_or(false)),
+            // From a guest on an older version, or whose app hasn't heard of
+            // the mode yet: a song picked waits its turn, and a drag is
+            // undone by the state sent again.
+            "play_item" if !reorder => self.party_add(live, from, from_name, args, false),
+            "move" if !reorder => RESEND.store(true, Ordering::SeqCst),
             // A guest's drag: places among the next songs, checked against
             // the song they saw there.
             "move" => {
@@ -1109,21 +1249,28 @@ impl Tonearm {
         }
     }
 
-    fn party_play_next(&self, song: Song) -> Result<String, TonearmError> {
-        let id = song.video_id.clone();
-        let added = self.queue.lock().unwrap().play_next(song, |s| s.video_id == id);
-        self.after_adding(added, String::new(), String::new())
-    }
-
-    /// A guest's Add to queue lands after the other songs guests added,
-    /// before the rest of the queue, as Spotify's Jam does it: the core's
-    /// Add to queue, after every song queued by hand.
-    fn party_queue(&self, song: Song) -> Result<String, TonearmError> {
-        let id = song.video_id.clone();
-        let mut queue = self.queue.lock().unwrap();
-        let added = queue.add(song, |s| s.video_id == id);
-        drop(queue);
-        self.after_adding(added, String::new(), String::new())
+    /// Adds a guest's song, as host, with their avatar on its row: next, or
+    /// among the songs queued by hand, before the rest of the list, as
+    /// Spotify's Jam does it. A song already queued stays where it is.
+    fn party_add(&self, live: &Live, from: &str, from_name: &str, args: &Value, next: bool) {
+        let Some(song) = party::song_from(&args["item"]).as_ref().and_then(song) else { return };
+        let name = match PARTY.lock().unwrap().as_ref() {
+            Some(here) => party::adder_name(&here.members, from, from_name),
+            None => return,
+        };
+        let title = song.title.clone();
+        let added = if next {
+            let id = song.video_id.clone();
+            adder_set(&id, &name);
+            self.queue.lock().unwrap().play_next(song, |s| s.video_id == id)
+        } else {
+            self.queue_by_hand(song, Some(&name))
+        };
+        let went_in = !matches!(added, Added::Playing | Added::AlreadyQueued);
+        if self.after_adding(added, String::new(), String::new()).is_ok() && went_in {
+            live.send(json!({ "type": "added", "member": from }));
+            note(format!("{name} added {title}"));
+        }
     }
 
     /// A guest's Play next or Add to queue: to the Party. None when this
@@ -1249,7 +1396,7 @@ impl Tonearm {
         }
         let id = here.songs[from].0.video_id.clone();
         here.live.send(json!({ "type": "move", "from": from - 1, "to": to - 1, "video_id": id }));
-        if here.others_control {
+        if here.may_reorder() {
             let song = here.songs.remove(from);
             here.songs.insert(to, song);
         }
@@ -1262,7 +1409,7 @@ impl Tonearm {
     pub(crate) fn party_guest_play(&self, song: &Song) -> bool {
         let party = PARTY.lock().unwrap();
         let Some(here) = party.as_ref().filter(|h| !h.ticket.host) else { return false };
-        if here.others_control {
+        if here.may_reorder() {
             here.live.send(json!({ "type": "play_item", "item": party_song(song) }));
         } else {
             here.live.send(json!({ "type": "add", "item": party_song(song), "next": false }));
@@ -1271,11 +1418,37 @@ impl Tonearm {
         true
     }
 
-    /// The host's own picks have no avatar, even a song a guest added
-    /// before. Called when this phone adds a song itself.
-    pub(crate) fn party_forget_adder(&self, video_id: &str) {
+    /// Whether a song the host picks to play takes their turn in the queue,
+    /// here or on the account's device this phone controls.
+    fn host_pick_waits(&self) -> bool {
+        host_mode().host_waits()
+            && (self.connect_remote_view().is_some()
+                || (crate::connect::holds_party() && !self.queue.lock().unwrap().items().is_empty()))
+    }
+
+    /// Puts the host's pick in the queue as their turn. False when it
+    /// should play as usual.
+    pub(crate) fn party_host_pick(&self, song: &Song) -> bool {
+        if !self.host_pick_waits() {
+            return false;
+        }
+        let told = self.connect_add(song, false).or_else(|| {
+            let added = self.queue_by_hand(song.clone(), None);
+            self.after_adding(added, format!("Added {} to the queue", song.title), String::new()).ok()
+        });
+        told.map(note);
+        true
+    }
+
+    /// This phone added a song itself: the host's in a Party, even one a
+    /// guest added before.
+    pub(crate) fn party_host_added(&self, video_id: &str) {
+        let host = own_name();
         if let Some(map) = ADDERS.lock().unwrap().as_mut() {
-            map.remove(video_id);
+            match host {
+                Some(name) => map.insert(video_id.to_string(), name),
+                None => map.remove(video_id),
+            };
         }
     }
 }
