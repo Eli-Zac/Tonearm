@@ -4937,9 +4937,11 @@ impl App {
         // after it (here or from a remote's editor): only a seek, so Now
         // playing keeps its lyrics, credits and seek bar as they are.
         // Not for a preview's first play: its pair must replace the queue.
-        // Nor as a Party's host ends one: people's songs were set aside.
+        // Nor as a Party's host ends one: people's songs were set aside. Nor
+        // under Party DJ, which may take its own pick, the second, out again.
         let hosts = !preview && self.party_hosts_here();
-        let replaces = preview && self.held.borrow().is_none() || hosts && set_aside.is_some();
+        let replaces = preview && self.held.borrow().is_none()
+            || hosts && (set_aside.is_some() || self.player.borrow().queue.party_dj());
         if let (Some(at), false, false) = (at, shuffle, replaces) {
             let same = {
                 let player = self.player.borrow();
