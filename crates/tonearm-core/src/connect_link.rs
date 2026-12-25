@@ -115,21 +115,19 @@ fn seat_from(v: &Value) -> Option<Seat> {
 /// one takes over: a phone changing networks is back well within it.
 const SEAT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether device `you` plays a hosted Party that `device` last played,
-/// with `devices` online: that device, or once it has been `gone` for
-/// [`SEAT_WAIT`], the online device that can play with the lowest id, so at
-/// most one does. With no `device` known there is none to wait for.
-fn holder(device: &str, you: &str, devices: &[Device], gone: std::time::Duration) -> bool {
-    if device == you {
-        return true;
-    }
-    if devices.iter().any(|d| d.id == device) {
-        return false;
+/// The device that plays a hosted Party that `device` last played, with
+/// `devices` online, as device `you` sees it: that device, or once it has
+/// been `gone` for [`SEAT_WAIT`], the online device that can play with the
+/// lowest id, so at most one does. None while it is waited for. With no
+/// `device` known there is none to wait for.
+fn holder<'a>(device: &'a str, you: &str, devices: &'a [Device], gone: std::time::Duration) -> Option<&'a str> {
+    if device == you || devices.iter().any(|d| d.id == device) {
+        return Some(device);
     }
     if !device.is_empty() && gone < SEAT_WAIT {
-        return false;
+        return None;
     }
-    devices.iter().filter(|d| d.can_play).map(|d| d.id.as_str()).min() == Some(you)
+    devices.iter().filter(|d| d.can_play).map(|d| d.id.as_str()).min()
 }
 
 /// How long a guest's add is kept in case the device that plays the Party
@@ -942,13 +940,15 @@ impl Link {
             return false;
         }
         match &self.party {
-            Some(seat) if seat.ticket.host && self.live_now => {
-                let since = self.seat_gone.as_ref().filter(|(id, _)| *id == seat.device);
-                let gone = since.map_or(std::time::Duration::ZERO, |(_, at)| at.elapsed());
-                holder(&seat.device, &self.you, &self.devices, gone)
-            }
+            Some(seat) if seat.ticket.host && self.live_now => self.party_holder(seat) == Some(self.you.as_str()),
             _ => true,
         }
+    }
+
+    fn party_holder<'a>(&'a self, seat: &'a Seat) -> Option<&'a str> {
+        let since = self.seat_gone.as_ref().filter(|(id, _)| *id == seat.device);
+        let gone = since.map_or(std::time::Duration::ZERO, |(_, at)| at.elapsed());
+        holder(&seat.device, &self.you, &self.devices, gone)
     }
 
     /// Asks the device playing the hosted Party to change `setting`. False
@@ -973,9 +973,9 @@ impl Link {
         if self.holds_party() {
             return false;
         }
-        let device = self.remote.as_ref().map(|r| r.id.clone()).or_else(|| self.party.as_ref().map(|seat| seat.device.clone()));
-        if let Some(device) = device {
-            self.live.command(&device, "volume", args);
+        let playing = self.remote.as_ref().map(|r| r.id.as_str());
+        if let Some(device) = playing.or_else(|| self.party_holder(self.party.as_ref()?)) {
+            self.live.command(device, "volume", args);
         }
         true
     }
@@ -1834,18 +1834,18 @@ mod tests {
         // The one that played it last, while it is online.
         let moment = std::time::Duration::from_secs(1);
         for gone in [moment, SEAT_WAIT] {
-            assert!(holder("c", "c", &online, gone));
-            assert!(!holder("c", "b", &online, gone));
+            assert_eq!(holder("c", "c", &online, gone), Some("c"));
+            assert_eq!(holder("c", "b", &online, gone), Some("c"));
         }
         // Gone a moment: nobody takes over yet.
-        assert!(!holder("gone", "b", &online, moment));
-        // Gone for good: the lowest id of those that can play, and no other.
-        assert!(holder("gone", "b", &online, SEAT_WAIT));
-        assert!(!holder("gone", "c", &online, SEAT_WAIT));
-        assert!(!holder("gone", "a", &online, SEAT_WAIT));
+        assert_eq!(holder("gone", "b", &online, moment), None);
+        // Gone for good: the lowest id of those that can play, and every
+        // device names the same one, so what they ask of it arrives.
+        for you in ["a", "b", "c"] {
+            assert_eq!(holder("gone", you, &online, SEAT_WAIT), Some("b"));
+        }
         // No device known to have played it: none to wait for.
-        assert!(holder("", "b", &online, moment));
-        assert!(!holder("", "c", &online, moment));
+        assert_eq!(holder("", "c", &online, moment), Some("b"));
     }
 
     #[test]
