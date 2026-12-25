@@ -133,6 +133,14 @@ pub struct PartyAsk {
     pub options: Vec<String>,
 }
 
+/// "Sam's turn • Up next: Eli", its names apart from the words between them.
+#[derive(uniffi::Record, Clone)]
+pub struct PartyRoomLine {
+    pub now: String,
+    pub between: String,
+    pub next: String,
+}
+
 /// The modes a Party has, for the picker.
 #[derive(uniffi::Record, Clone)]
 pub struct PartyModes {
@@ -466,8 +474,10 @@ impl Tonearm {
 
     /// Whose turn it is to sing, over the lyrics to everyone in the room:
     /// empty for a song nobody sings, None when the Party isn't Karaoke.
-    pub fn party_room_line(&self) -> Option<String> {
-        PARTY.lock().unwrap().as_ref().filter(|h| h.mode == Mode::Karaoke).map(|h| h.karaoke.room_line())
+    pub fn party_room_line(&self) -> Option<PartyRoomLine> {
+        let party = PARTY.lock().unwrap();
+        let [now, between, next] = party.as_ref().filter(|h| h.mode == Mode::Karaoke)?.karaoke.room_parts();
+        Some(PartyRoomLine { now, between, next })
     }
 
     /// Whether Karaoke wants the lyrics opened now. True once.

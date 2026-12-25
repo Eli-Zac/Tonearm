@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import uniffi.tonearm_android.LyricLine
 import uniffi.tonearm_android.Lyrics
+import uniffi.tonearm_android.PartyRoomLine
 import uniffi.tonearm_android.Syllable
 import kotlin.math.pow
 
@@ -187,7 +188,7 @@ fun LyricsPane(
     Box(modifier) {
         Column(Modifier.fillMaxSize()) {
             // Its room stays while a song nobody sings plays, so the lyrics never move.
-            if (room != null) Title(room, size = 18.sp, weight = FontWeight.Bold, modifier = Modifier.height(32.dp))
+            if (room != null) RoomLine(room, Modifier.fillMaxWidth().height(32.dp))
             LyricsViews(state, controller, time, share, Modifier.weight(1f).fillMaxWidth())
         }
         val shareSung = lyrics?.let { { share(if (it.synced) lineAt(it, time.longValue) else 0) } }
@@ -205,10 +206,37 @@ fun LyricsPane(
     }
 }
 
+/** Who sings now and who is next, on one line. A name too long for it is cut
+ *  short, into the room the other leaves, so both always show. */
+@Composable
+private fun RoomLine(line: PartyRoomLine, modifier: Modifier) {
+    androidx.compose.ui.layout.Layout(
+        {
+            Title(line.now, size = 18.sp, weight = FontWeight.Bold)
+            // Spaces that hold, as those at a text's end may not be measured.
+            Title(line.between.replace(' ', '\u00A0'), size = 18.sp, weight = FontWeight.Bold)
+            Title(line.next, size = 18.sp, weight = FontWeight.Bold)
+        },
+        modifier,
+    ) { (now, between, next), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val words = between.measure(loose)
+        val room = (constraints.maxWidth - words.width).coerceAtLeast(0)
+        val wanted = next.maxIntrinsicWidth(constraints.maxHeight)
+        val first = now.measure(loose.copy(maxWidth = maxOf(room / 2, room - wanted)))
+        val last = next.measure(loose.copy(maxWidth = (room - first.width).coerceAtLeast(0)))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            first.placeRelative(0, 0)
+            words.placeRelative(first.width, 0)
+            last.placeRelative(first.width + words.width, 0)
+        }
+    }
+}
+
 /** Whose turn it is to sing in a Party's Karaoke, or null outside it. The
  *  screen stays on meanwhile, to sing from. */
 @Composable
-private fun rememberRoomLine(): String? {
+private fun rememberRoomLine(): PartyRoomLine? {
     val core = androidx.compose.ui.platform.LocalContext.current.tonearmCore
     val view = androidx.compose.ui.platform.LocalView.current
     var line by remember { mutableStateOf(core.partyRoomLine()) }

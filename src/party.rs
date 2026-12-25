@@ -742,7 +742,7 @@ impl App {
             let beat = karaoke.beat(made_here.unwrap_or(state), members, &ticket.member_id, plays);
             if beat.changed {
                 self.ui.set_party_turn(karaoke.line().into());
-                let (name, rest) = karaoke.room_parts();
+                let [name, between, next] = karaoke.room_parts();
                 self.ui.set_party_room_name(name.into());
                 self.ui.set_party_room_rest(rest.into());
             }
