@@ -287,12 +287,17 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
     // "hello" is Adele's, not a song by a band called Hello.
     if let Some(pick) = top.take() {
         let theirs = popularity(&pick);
-        let known = (theirs > 0 && matches!(kind_label(&pick), "Song" | "Video") && !search.fit(&pick).is_some_and(|f| f.1))
+        let named = search.fit(&pick).is_some_and(|f| f.1);
+        // "mariah carey christmas" asks for All I Want for Christmas Is You as
+        // much as for "Christmas (Baby Please Come Home)", which has more to it.
+        let in_part = plain_words(&pick.title) != words(&pick.title);
+        let as_much = |i: &Item| in_part && first_artist(i) == first_artist(&pick) && search.fit(i).is_some_and(|f| f.0 == Reverse(0));
+        let known = (theirs > 0 && matches!(kind_label(&pick), "Song" | "Video") && (!named || in_part))
             .then(|| {
                 rest.iter()
                     .enumerate()
                     .filter(|(_, i)| kind_label(i) == "Song" && !is_variant(&i.title, query) && !other_take(&i.title, query))
-                    .filter(|(_, i)| search.titles(i) && popularity(i) / FAR_BETTER_KNOWN >= theirs)
+                    .filter(|(_, i)| (!named && search.titles(i) || as_much(i)) && popularity(i) / FAR_BETTER_KNOWN >= theirs)
                     .max_by_key(|(n, i)| (popularity(i), Reverse(*n)))
                     .map(|(n, _)| n)
             })
@@ -1260,6 +1265,12 @@ mod tests {
             by("I Gotta Feeling", "Song • The Black Eyed Peas • 1.8B plays", "The Black Eyed Peas"),
         ];
         assert_eq!(top(&songs, "i got a feeling"), songs[1].title);
+        let songs = [
+            by("Christmas (Baby Please Come Home)", "Song • Mariah Carey • 68M plays", "Mariah Carey"),
+            by("All I Want for Christmas Is You", "Song • Mariah Carey • 2.6B plays", "Mariah Carey"),
+        ];
+        assert_eq!(top(&songs, "mariah carey christmas"), songs[1].title);
+        assert_eq!(top(&songs, "mariah carey christmas baby please come home"), songs[0].title);
         // One named with its artist stays, however little known.
         let songs = [by("Hello", "Song • Oasis • 15M plays", "Oasis"), by("Hello", "Song • Adele • 3.5B plays", "Adele")];
         assert_eq!(top_and_rest(vec![Shelf { title: TOP.into(), items: songs.to_vec(), ..Default::default() }], "hello oasis").0.unwrap().subtitle, songs[0].subtitle);
