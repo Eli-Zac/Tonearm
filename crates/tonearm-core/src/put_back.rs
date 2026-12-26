@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 /// How long a queue can be put back.
 pub const LASTS: Duration = Duration::from_secs(30 * 60);
 /// A queue replaced before it played this long was one of several quick
-/// picks: the way back stays to the queue before them.
+/// picks: the way back stays to the queue before them, unless songs were
+/// queued by hand since.
 const QUICK: Duration = Duration::from_secs(30);
 
 /// A queue as it was left.
@@ -50,13 +51,15 @@ fn worth<T>(queue: &Queue<T>) -> bool {
 
 impl<T, F> PutBack<T, F> {
     /// The user replaced `left`, `again` with the list it came from. Whether
-    /// there is a queue to put back now, for the app to say so.
+    /// that dropped songs queued by hand, for the app to say so: any other
+    /// queue is offered back without a word.
     pub fn replaced(&mut self, left: Left<T, F>, again: bool, now: Instant) -> bool {
         // Another song of the same list: nothing is lost.
-        if again && left.queue.queued() == 0 {
+        let by_hand = left.queue.queued() > 0;
+        if again && !by_hand {
             return false;
         }
-        let quick = self.played < QUICK && self.offered(now);
+        let quick = !by_hand && self.played < QUICK && self.offered(now);
         self.played = Duration::ZERO;
         self.ticked = None;
         if !quick {
@@ -64,7 +67,7 @@ impl<T, F> PutBack<T, F> {
         } else if let Some((_, at)) = &mut self.left {
             *at = now;
         }
-        self.left.is_some()
+        by_hand
     }
 
     /// Told a few times a second whether the queue in the player is playing.
@@ -141,7 +144,11 @@ mod tests {
 
     #[test]
     fn only_a_queue_with_something_to_lose_is_kept() {
-        let kept = |queue| PutBack::default().replaced(left(queue), false, Instant::now());
+        let kept = |queue| {
+            let (mut back, now) = (PutBack::default(), Instant::now());
+            back.replaced(left(queue), false, now);
+            back.offered(now)
+        };
         assert!(!kept(Queue::default()));
         assert!(!kept(queue(0..1, 0)));
         assert!(!kept(queue(0..2, 0)));
@@ -152,6 +159,20 @@ mod tests {
         let mut by_hand = queue(0..1, 0);
         by_hand.add(9, |&s| s == 9);
         assert!(kept(by_hand));
+    }
+
+    #[test]
+    fn only_songs_queued_by_hand_are_told_of() {
+        let now = Instant::now();
+        let mut back = PutBack::default();
+        assert!(!back.replaced(left(queue(0..9, 0)), false, now));
+        assert!(back.offered(now));
+        // They are what comes back, however soon they were replaced.
+        let mut by_hand = queue(100..109, 0);
+        by_hand.add(50, |s| *s == 50);
+        assert!(back.replaced(left(by_hand), false, now));
+        assert!(!back.replaced(left(queue(200..209, 0)), false, now));
+        assert_eq!(first(&mut back, now), Some(100));
     }
 
     #[test]
@@ -225,12 +246,12 @@ mod tests {
     fn several_quick_picks_keep_the_first_queue() {
         let mut back = PutBack::default();
         let mut now = Instant::now();
-        assert!(back.replaced(left(queue(0..9, 0)), false, now));
+        back.replaced(left(queue(0..9, 0)), false, now);
         now = play(&mut back, now, 29);
-        assert!(back.replaced(left(queue(100..109, 0)), false, now));
+        back.replaced(left(queue(100..109, 0)), false, now);
         // Each is counted from its own start.
         now = play(&mut back, now, 29);
-        assert!(back.replaced(left(queue(200..209, 0)), false, now));
+        back.replaced(left(queue(200..209, 0)), false, now);
         assert_eq!(first(&mut back, now), Some(0));
     }
 
@@ -240,13 +261,13 @@ mod tests {
         let start = Instant::now();
         back.replaced(left(queue(0..9, 0)), false, start);
         let now = play(&mut back, start, 30);
-        assert!(back.replaced(left(queue(100..109, 0)), false, now));
+        back.replaced(left(queue(100..109, 0)), false, now);
         assert_eq!(first(&mut back, now), Some(100));
 
         // One not worth keeping leaves nothing to put back.
         back.replaced(left(queue(0..9, 0)), false, start);
         let now = play(&mut back, start, 30);
-        assert!(!back.replaced(left(queue(100..101, 0)), false, now));
+        back.replaced(left(queue(100..101, 0)), false, now);
         assert!(!back.offered(now));
     }
 
@@ -281,7 +302,7 @@ mod tests {
 
         // Too old to go back to, so the queue replaced now is the one kept.
         back.replaced(left(queue(0..9, 0)), false, start);
-        assert!(back.replaced(left(queue(100..109, 0)), false, start + LASTS));
+        back.replaced(left(queue(100..109, 0)), false, start + LASTS);
         assert_eq!(first(&mut back, start + LASTS), Some(100));
     }
 

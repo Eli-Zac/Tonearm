@@ -23,14 +23,14 @@ pub(crate) struct Came {
 
 pub(crate) type PutBack = tonearm_core::put_back::PutBack<Song, Came>;
 
-/// When a queue was last replaced, until the app says so.
+/// When songs queued by hand were last replaced, until the app says so.
 static NOTE: Mutex<Option<Instant>> = Mutex::new(None);
 /// Later than this it is no news: the app was closed meanwhile.
 const NEWS: Duration = Duration::from_secs(10);
 
 #[uniffi::export]
 impl Tonearm {
-    /// Whether a queue was just replaced that can be put back. Once.
+    /// Whether songs queued by hand were just replaced, to say so. Once.
     pub fn take_queue_replaced(&self) -> bool {
         NOTE.lock().unwrap().take().is_some_and(|at| at.elapsed() < NEWS)
     }

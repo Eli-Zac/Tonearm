@@ -36,8 +36,8 @@ impl App {
             }
         };
         let again = !next.key.is_empty() && left.from.key == next.key;
-        let kept = self.put_back.borrow_mut().replaced(left, again, Instant::now());
-        if kept {
+        let tell = self.put_back.borrow_mut().replaced(left, again, Instant::now());
+        if tell {
             self.toast_with("Queue replaced", "Undo", |app| app.put_queue_back());
         }
     }
