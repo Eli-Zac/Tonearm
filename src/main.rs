@@ -4978,7 +4978,7 @@ impl App {
         if preview {
             self.hold_queue();
         } else {
-            self.queue_replaced(set_aside.as_ref());
+            self.queue_replaced(set_aside.as_ref(), &from);
         }
         let dj = from.key == live::ID;
         self.keep_playing_from(from);

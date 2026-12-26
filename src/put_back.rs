@@ -15,8 +15,8 @@ pub(crate) type PutBack = tonearm_core::put_back::PutBack<Item, PlayingFrom>;
 
 impl App {
     /// The user is about to replace the queue here, or the one `set_aside`
-    /// for a preview.
-    pub(crate) fn queue_replaced(self: &Rc<Self>, set_aside: Option<&Held>) {
+    /// for a preview, with a list from `next`.
+    pub(crate) fn queue_replaced(self: &Rc<Self>, set_aside: Option<&Held>, next: &PlayingFrom) {
         // A Party has its own rules.
         if self.party.borrow().is_some() {
             self.put_back.borrow_mut().forget();
@@ -35,7 +35,8 @@ impl App {
                 Left { queue, position_ms, playing, from }
             }
         };
-        let kept = self.put_back.borrow_mut().replaced(left, Instant::now());
+        let again = !next.key.is_empty() && left.from.key == next.key;
+        let kept = self.put_back.borrow_mut().replaced(left, again, Instant::now());
         if kept {
             self.toast_with("Queue replaced", "Undo", |app| app.put_queue_back());
         }

@@ -94,7 +94,10 @@ impl Tonearm {
                 Left { queue, position_ms, playing, from }
             }
         };
-        if self.put_back.lock().unwrap().replaced(left, Instant::now()) {
+        let key = |from: &Option<PlayingFrom>| from.as_ref().map(|f| f.key.clone()).filter(|k| !k.is_empty());
+        let next = key(&self.from_next.lock().unwrap());
+        let again = next.is_some() && next == key(&left.from.line);
+        if self.put_back.lock().unwrap().replaced(left, again, Instant::now()) {
             *NOTE.lock().unwrap() = Some(Instant::now());
         }
     }
