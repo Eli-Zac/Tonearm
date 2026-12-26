@@ -596,6 +596,13 @@ pub fn playlists_cached(http: &ureq::Agent, cookie: &str) -> Result<Vec<Playlist
     Ok(lists)
 }
 
+/// Forgets what was read, when Spotify is signed in to or out of.
+pub fn account_changed() {
+    crate::spotify_token::forget_token();
+    forget_playlists();
+    crate::liked_by::forget();
+}
+
 /// Drops the kept playlists, when the account signed in changes.
 pub fn forget_playlists() {
     *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = None;

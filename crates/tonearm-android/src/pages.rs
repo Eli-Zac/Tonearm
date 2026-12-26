@@ -182,6 +182,11 @@ pub struct Header {
     /// Some when the album or playlist can be saved to the library: whether
     /// it is.
     pub saved: Option<bool>,
+    /// On an artist's page, the page of the listener's liked songs by them
+    /// (`liked_by::page_id`). None where there are none, or signed out.
+    pub liked_page: Option<String>,
+    /// How many are on it. None while they haven't been read.
+    pub liked_count: Option<u32>,
     /// An artist page's channel, and whether it is followed, when it can be.
     pub channel_id: Option<String>,
     pub followed: Option<bool>,
@@ -428,6 +433,8 @@ pub fn page(p: &model::Page) -> Page {
             radio: h.radio.as_ref().map(item),
             playlist_id: h.playlist_id.clone(),
             saved: h.liked,
+            liked_page: None,
+            liked_count: None,
             channel_id: h.channel_id.clone(),
             followed: h.subscribed,
             members: h.members.iter().map(|a| art(a, 88)).collect(),

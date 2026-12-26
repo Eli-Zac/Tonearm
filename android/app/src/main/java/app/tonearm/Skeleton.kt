@@ -334,7 +334,7 @@ private val LIGHT = Color(0x16FFFFFF)
 /** A line of text's bone: as tall as the letters, in a box as tall as the
  *  line, so the lines under it sit where the text's will. */
 @Composable
-private fun TextBone(width: Dp, line: Dp, modifier: Modifier = Modifier) {
+internal fun TextBone(width: Dp, line: Dp, modifier: Modifier = Modifier) {
     Box(modifier.height(line), contentAlignment = Alignment.CenterStart) {
         Bone(Modifier.widthIn(max = width).fillMaxWidth().height(line * 0.62f))
     }

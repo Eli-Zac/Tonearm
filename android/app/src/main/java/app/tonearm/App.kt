@@ -528,6 +528,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             stacks.getValue(tab).add(Route(id, params, title))
         }
         override fun browse(id: String, params: String?) = runCatching { core.browse(id, params) }.getOrNull()
+        override fun likedCount(page: String) = runCatching { core.likedCount(page) }.getOrNull()
         // A song tapped opens Now Playing; it fills in as the song loads.
         override fun playList(items: List<Item>, index: Int, all: Boolean) {
             val waits = core.partyPicksWait()
@@ -1937,7 +1938,7 @@ internal const val PERSON = "artist-named:"
 /** The skeleton that fits a page, from what its id says it is. */
 private fun skeletonOf(id: String) = when {
     id.startsWith("UC") || id.startsWith("MPLAUC") || id.startsWith(PERSON) || id.startsWith("spotify:artist:") -> PageSkeleton.Artist
-    id.startsWith("spotify:album:") || id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") || id.startsWith("upcoming:") -> PageSkeleton.Detail
+    id.startsWith("spotify:album:") || id.startsWith("MPREb") || id.startsWith("VL") || id.startsWith("OLAK") || id.startsWith("upcoming:") || id.startsWith("tonearm:liked-by:") -> PageSkeleton.Detail
     id.startsWith("spotify:") -> PageSkeleton.Spotify
     else -> PageSkeleton.Shelves
 }

@@ -153,7 +153,7 @@ impl Tonearm {
     /// Forgets what was read, when the account signed in changes.
     pub(crate) fn forget_spotify(&self) {
         *self.spotify.lock().unwrap() = Spotify::default();
-        spotify::forget_playlists();
+        spotify::account_changed();
     }
 
     /// Something else is playing now: nothing more goes in the queue.

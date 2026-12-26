@@ -78,6 +78,7 @@ mod waiting_page;
 mod wheel;
 mod you;
 
+use tonearm_core::liked_by;
 use tonearm_core::now_panel;
 use tonearm_core::sleep;
 use tonearm_core::settings::{
@@ -87,7 +88,7 @@ use tonearm_core::settings::{
 };
 use tonearm_core::{
     analysis, animated_art, audio, cast, decode, history, home, innertube, library, lyrics, mix, next_song,
-    offline, pool, quick_access, releases, resolver, search_results, season, services, session, spotify, spotify_token,
+    offline, pool, quick_access, releases, resolver, search_results, season, services, session, spotify,
     store, suggest, syncing, transition,
 };
 
@@ -125,7 +126,7 @@ fn page_of_key(key: &str) -> Option<String> {
     let starts = |with: &[&str]| with.iter().any(|start| key.starts_with(start));
     // Tonearm DJ has no list to open.
     let dj = tonearm_core::dj::is_dj(key) && key != live::ID;
-    let own = key == DOWNLOADS_KEY || dj || starts(&[spotify::PREFIX, list_page::LIKED_BY]);
+    let own = key == DOWNLOADS_KEY || dj || starts(&[spotify::PREFIX, liked_by::PREFIX]);
     if own || is_page_key(key) {
         Some(key.to_string())
     } else if !is_song_key(key) && (key == "LM" || starts(&["PL", "RD", "OLAK"])) {
@@ -814,7 +815,7 @@ fn load_close_to_tray() -> bool {
 fn service_of(browse_id: Option<&str>, playlist: bool) -> i32 {
     match browse_id {
         Some(id) if spotify::is_playlist(id) => 2,
-        Some(id) if id.starts_with(spotify::PREFIX) || id.starts_with(syncing::PREFIX) || id.starts_with(list_page::LIKED_BY) || tonearm_core::dj::is_dj(id) => 0,
+        Some(id) if id.starts_with(spotify::PREFIX) || id.starts_with(syncing::PREFIX) || id.starts_with(liked_by::PREFIX) || tonearm_core::dj::is_dj(id) => 0,
         Some(id) if playlist || id.starts_with("VL") => 1,
         _ => 0,
     }
@@ -2007,7 +2008,7 @@ impl App {
             kind: guess,
             banner: guess == 1,
             round: guess == 1,
-            slim: matches!(&route, Route::Browse { id, .. } if id.starts_with(list_page::LIKED_BY)),
+            slim: matches!(&route, Route::Browse { id, .. } if id.starts_with(liked_by::PREFIX)),
             ..PageHeader::default()
         });
         self.ui.set_page_tint(slint::Color::from_rgb_u8(0x2b, 0x24, 0x40));
@@ -2066,9 +2067,16 @@ impl App {
                 return;
             }
             // The user's liked songs by one artist, from Liked Music as read.
-            if id.starts_with(list_page::LIKED_BY) {
-                let page = list_page::liked_by_page(id).ok_or_else(|| "Your liked songs haven't been read yet.".to_string());
-                self.show(generation, page);
+            if id.starts_with(liked_by::PREFIX) {
+                if let Some(page) = liked_by::page(id) {
+                    self.show(generation, Ok(page));
+                    return;
+                }
+                let (client, id) = (self.client.clone(), id.clone());
+                self.api.run(move || {
+                    let page = liked_by::open(&client, &id);
+                    on_ui(move |app| app.show(generation, page));
+                });
                 return;
             }
             // A synced pair's own pages, read from disk.
@@ -3153,7 +3161,7 @@ impl App {
         let mut data = detail::header_data(&header, self.client.signed_in());
         if let Some(Route::Browse { id, .. }) = self.history.borrow().last() {
             data.service = service_of(Some(id), header.kind == PageKind::Playlist);
-            data.slim = id.starts_with(list_page::LIKED_BY);
+            data.slim = id.starts_with(liked_by::PREFIX);
         }
         if header.kind == PageKind::Artist && !header.banner {
             data.round = true;
@@ -8847,7 +8855,7 @@ impl App {
             s.spotify_cookie = cookie.strip_prefix("sp_dc=").unwrap_or(cookie).trim_end_matches(';').to_string();
         }
         self.apply_services("Saved");
-        spotify_token::forget_token();
+        spotify::account_changed();
     }
 
     /// Spotify's sign in window found its sp_dc cookie: kept as if pasted,
@@ -8856,7 +8864,7 @@ impl App {
         self.settings.borrow_mut().spotify_cookie = sp_dc.to_string();
         self.ui.set_svc_spotify_cookie(sp_dc.into());
         self.ui.set_spotify_paste_open(false);
-        spotify_token::forget_token();
+        spotify::account_changed();
         self.apply_services("Signed in to Spotify");
         forget_pages();
         if matches!(self.history.borrow().last(), Some(Route::Library)) {
@@ -8867,7 +8875,7 @@ impl App {
     /// Forgets the Spotify cookie, which turns Canvas off.
     fn canvas_unlink(self: &Rc<Self>) {
         self.settings.borrow_mut().spotify_cookie.clear();
-        spotify_token::forget_token();
+        spotify::account_changed();
         forget_pages();
         self.stop_canvas();
         self.apply_services("Canvas is off");

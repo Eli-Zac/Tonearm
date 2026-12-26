@@ -224,6 +224,7 @@ pub fn left() {
 /// Drops what is kept here of the account's library and suggestions.
 fn forget_things() {
     crate::your_songs::forget();
+    crate::liked_by::forget();
     crate::my_playlists::forget();
     crate::now_panel::forget_artists();
     crate::innertube::forget_held();

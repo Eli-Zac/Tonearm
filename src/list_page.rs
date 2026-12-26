@@ -3,55 +3,19 @@
 //! sorts and views. Also the header's chips on a playlist of the user's own,
 //! and an artist page's column of the listener's own.
 
-use crate::innertube::model::{Item, PageKind};
+use crate::innertube::model::PageKind;
 use tonearm_core::liked_by;
-use tonearm_core::spotify::Track;
 use crate::{on_ui, App, ArtistAside, PageState, Place};
 use slint::{ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
-/// The user's liked songs on YouTube Music, and on Spotify when it is
-/// linked.
-struct Liked {
-    youtube: Vec<Item>,
-    spotify: Vec<Track>,
-}
-
-/// How long the liked songs read for an artist's column are trusted.
-const LIKED_FRESH: Duration = Duration::from_secs(30 * 60);
 
 thread_local! {
-    /// The user's liked songs, as last read for an artist's column, and when.
-    static LIKED: RefCell<Option<(Instant, Rc<Liked>)>> = const { RefCell::new(None) };
     /// Spotify likes of the artist on the page are being looked for on
     /// YouTube Music.
     static FINDING: Cell<bool> = const { Cell::new(false) };
-    /// A read of them is under way.
+    /// A read of the user's liked songs is under way.
     static LIKED_READING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The id of a page of the user's liked songs by one artist, then the
-/// artist's name and channel, tab between.
-pub(crate) const LIKED_BY: &str = "tonearm:liked-by:";
-
-/// The page for `LIKED_BY`: the liked songs by one artist, from the Liked
-/// Music read for their artist page. None before it was read.
-pub(crate) fn liked_by_page(id: &str) -> Option<crate::innertube::model::Page> {
-    use crate::innertube::model::{Header, Page, Shelf};
-    let (name, channel) = id.strip_prefix(LIKED_BY)?.split_once('\t')?;
-    let liked = LIKED.with(|liked| liked.borrow().as_ref().map(|(_, liked)| liked.clone()))?;
-    let items = liked_by::songs(&liked.youtube, &liked.spotify, name, Some(channel).filter(|c| !c.is_empty()));
-    let title = format!("Liked songs by {name}");
-    let header = Header {
-        kind: PageKind::Playlist,
-        label: "Liked songs".into(),
-        title: title.clone(),
-        meta: format!("{} {}", items.len(), if items.len() == 1 { "song" } else { "songs" }),
-        ..Header::default()
-    };
-    Some(Page { title, shelves: vec![Shelf { items, ..Shelf::default() }], header: Some(header), ..Page::default() })
 }
 
 /// An item on the page, to the search in the page.
@@ -218,10 +182,10 @@ impl App {
     }
 
     /// The listener's own songs by the artist on the page, as a page of
-    /// their own (`liked_by_page`).
+    /// their own (`liked_by::page`).
     pub(crate) fn your_songs(self: &Rc<Self>) {
-        let Some((name, channel)) = self.page.borrow().header.as_ref().map(|h| (h.title.clone(), h.channel_id.clone())) else { return };
-        self.open_browse(&format!("{LIKED_BY}{name}\t{}", channel.unwrap_or_default()));
+        let Some(id) = self.page.borrow().header.as_ref().map(|h| liked_by::page_id(&h.title, h.channel_id.as_deref())) else { return };
+        self.open_browse(&id);
     }
 
     /// Fills an artist page's column. Its latest release, by its browse id
@@ -251,16 +215,14 @@ impl App {
         if !self.client.signed_in() {
             return;
         }
-        let fresh = LIKED.with(|liked| {
-            liked.borrow().as_ref().filter(|(at, _)| at.elapsed() < LIKED_FRESH).map(|(_, liked)| liked.clone())
-        });
-        let Some(liked) = fresh else {
+        if !liked_by::fresh() {
             self.read_liked();
             return;
-        };
+        }
         let Some(header) = self.page.borrow().header.clone().filter(|h| h.kind == PageKind::Artist) else { return };
-        let count = liked_by::count(&liked.youtube, &liked.spotify, &header.title, header.channel_id.as_deref());
-        self.find_liked_on_spotify(liked, header.title.clone(), header.channel_id.clone());
+        let id = liked_by::page_id(&header.title, header.channel_id.as_deref());
+        let count = liked_by::counted(&id).unwrap_or(0);
+        self.find_liked_on_spotify(id);
         let mut aside = self.ui.get_artist_aside();
         if count > 0 {
             aside.songs = format!("{count} {}", if count == 1 { "song" } else { "songs" }).into();
@@ -275,14 +237,13 @@ impl App {
     /// Looks in the background for the YouTube Music songs of the artist's
     /// Spotify likes not looked for yet, so their page can play them, then
     /// counts again.
-    fn find_liked_on_spotify(self: &Rc<Self>, liked: Rc<Liked>, name: String, channel: Option<String>) {
-        if liked.spotify.is_empty() || FINDING.with(|finding| finding.replace(true)) {
+    fn find_liked_on_spotify(self: &Rc<Self>, id: String) {
+        if FINDING.with(|finding| finding.replace(true)) {
             return;
         }
         let client = self.client.clone();
-        let (youtube, spotify) = (liked.youtube.clone(), liked.spotify.clone());
         self.api.run(move || {
-            let looked = liked_by::find_missing(&client, &youtube, &spotify, &name, channel.as_deref());
+            let looked = liked_by::find(&client, &id);
             on_ui(move |app| {
                 FINDING.with(|finding| finding.set(false));
                 if looked {
@@ -300,14 +261,11 @@ impl App {
             return;
         }
         let client = self.client.clone();
-        let (http, cookie) = (self.http.clone(), self.settings.borrow().spotify_cookie.clone());
         self.api.run(move || {
-            let spotify = if cookie.is_empty() { Vec::new() } else { tonearm_core::spotify::liked(&http, &cookie).unwrap_or_default() };
-            let songs = client.liked_songs();
+            let read = liked_by::read(&client);
             on_ui(move |app| {
                 LIKED_READING.with(|reading| reading.set(false));
-                if let Ok(songs) = songs {
-                    LIKED.with(|liked| *liked.borrow_mut() = Some((Instant::now(), Rc::new(Liked { youtube: songs, spotify }))));
+                if read.is_ok() {
                     app.count_your_songs();
                 }
             });

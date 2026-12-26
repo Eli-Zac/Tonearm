@@ -1341,8 +1341,9 @@ impl Client {
 
     pub fn rate(&self, video_id: &str, like: bool) -> Result<(), String> {
         let endpoint = if like { "like/like" } else { "like/removelike" };
-        self.post(endpoint, json!({"target": {"videoId": video_id}}))
-            .map(|_| ())
+        self.post(endpoint, json!({"target": {"videoId": video_id}}))?;
+        crate::liked_by::changed(video_id, like);
+        Ok(())
     }
 
     /// Saves an album or playlist to the library, or takes it out.

@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tonearm_core::innertube::model::Kind;
+use tonearm_core::innertube::model::{Kind, PageKind};
 use tonearm_core::queue::{Added, Queue, Repeat, Step};
-use tonearm_core::{audio, history, innertube, listen, offline, resolver, services, store, suggest};
+use tonearm_core::{audio, history, innertube, liked_by, listen, offline, resolver, services, store, suggest};
 
 mod account;
 mod app_log;
@@ -619,6 +619,9 @@ impl Tonearm {
         if tonearm_core::dj::is_dj(&id) {
             return Ok(pages::page(&tonearm_core::dj::page(&id)?));
         }
+        if id.starts_with(liked_by::PREFIX) {
+            return Ok(pages::page(&liked_by::open(&self.client, &id)?));
+        }
         // With an artist's next release, and its own page.
         let page = tonearm_core::upcoming::browse(&self.client, &id, params.as_deref())?;
         // What Quick access and the history kept of this page takes its
@@ -642,7 +645,23 @@ impl Tonearm {
                 std::thread::spawn(move || history::History::save(text));
             }
         }
-        Ok(pages::page(&page))
+        let mut shown = pages::page(&page);
+        let artist = page.header.as_ref().filter(|h| h.kind == PageKind::Artist && self.client.signed_in());
+        if let (Some(artist), Some(header)) = (artist, shown.header.as_mut()) {
+            let liked = liked_by::page_id(&artist.title, artist.channel_id.as_deref());
+            header.liked_count = liked_by::counted(&liked).map(|n| n as u32);
+            header.liked_page = Some(liked).filter(|_| header.liked_count != Some(0));
+        }
+        Ok(shown)
+    }
+
+    /// How many songs the page `page_id` of liked songs by an artist has,
+    /// read now where that wasn't lately. None when they can't be read.
+    /// Blocks.
+    pub fn liked_count(&self, page_id: String) -> Option<u32> {
+        liked_by::read(&self.client).ok()?;
+        liked_by::find(&self.client, &page_id);
+        liked_by::counted(&page_id).map(|n| n as u32)
     }
 
     /// The shelves after a page's `continuation`, as it is scrolled.

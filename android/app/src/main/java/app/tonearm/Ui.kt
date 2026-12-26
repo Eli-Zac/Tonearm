@@ -121,6 +121,9 @@ interface Actions {
     /** Reads a page without opening it (an artist's whole list of top
      *  songs, say). Blocks on the network: call off the main thread. */
     fun browse(id: String, params: String?): Page? = null
+    /** How many songs an artist's page of the listener's liked songs has,
+     *  null when they can't be read. Blocks on the network. */
+    fun likedCount(page: String): UInt? = null
     /** A song in a list: plays the list from it. `all` is the list's own Play
      *  button, which asks a Party's guest how much of it to add. */
     fun playList(items: List<Item>, index: Int, all: Boolean = false)
@@ -1827,6 +1830,45 @@ fun PageHeader(
         if (header.about.isNotEmpty() && header.banner) {
             Dim(header.about, 13.sp, lines = 3, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
+        header.likedPage?.let { LikedByRow(header, it, actions) }
+    }
+}
+
+/** On an artist's page, the way to the listener's liked songs by them: the
+ *  artist's picture with a heart on it, how many there are, and an arrow.
+ *  Not there when there are none; where that isn't known yet as the page
+ *  opens, it stays, so nothing under it moves. */
+@Composable
+private fun LikedByRow(header: Header, page: String, actions: Actions) {
+    var count by remember(page) { mutableStateOf(header.likedCount) }
+    var failed by remember(page) { mutableStateOf(false) }
+    LaunchedEffect(page) {
+        val read = withContext(Dispatchers.IO) { actions.likedCount(page) }
+        if (read != null) count = read else failed = count == null
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = count != 0u) { actions.open(page, null, "Liked songs") }
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            Art(uniffi.tonearm_android.artAt(header.thumb, 160u), 56.dp, CircleShape)
+            Box(
+                Modifier.align(Alignment.BottomEnd).offset(x = 4.dp, y = 2.dp).size(24.dp)
+                    .clip(CircleShape).background(Tonearm.bg),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.heart, role = IconRole.Mark, filled = true, tone = IconTone.On) }
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Title("Liked songs")
+            when (val songs = count) {
+                null -> if (failed) Dim("Couldn't load them") else TextBone(width = 130.dp, line = 18.dp)
+                0u -> Dim("None yet")
+                else -> Dim("${if (songs == 1u) "1 song" else "$songs songs"} • ${header.title}")
+            }
+        }
+        if (count != 0u) Icon(Icons.right, role = IconRole.Small, tone = IconTone.Idle)
     }
 }
 

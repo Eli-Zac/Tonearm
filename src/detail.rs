@@ -34,7 +34,7 @@ pub fn guess_kind(route: &Route) -> i32 {
         Route::Browse { id, .. } if id.starts_with("MPSP") => 5,
         // Your Spotify library is a grid; the rest are playlists.
         Route::Browse { id, .. } if id == "spotify:library" => 0,
-        Route::Browse { id, .. } if id.starts_with(crate::spotify::PREFIX) || id.starts_with(crate::list_page::LIKED_BY) => 3,
+        Route::Browse { id, .. } if id.starts_with(crate::spotify::PREFIX) || id.starts_with(tonearm_core::liked_by::PREFIX) => 3,
         _ => 0,
     }
 }

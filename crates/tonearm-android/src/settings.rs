@@ -7,7 +7,7 @@
 use crate::{Tonearm, TonearmError};
 use std::sync::atomic::Ordering;
 use tonearm_core::settings as core;
-use tonearm_core::{history, innertube, offline, season, services, spotify_token, suggest};
+use tonearm_core::{history, innertube, offline, season, services, suggest};
 
 /// A dropdown: what it offers, and which is picked.
 #[derive(uniffi::Record)]
@@ -601,7 +601,6 @@ impl Tonearm {
         let Some(cookie) = found else { return false };
         self.service_settings.lock().unwrap().spotify_cookie = cookie;
         self.apply_services();
-        spotify_token::forget_token();
         self.forget_spotify();
         true
     }
@@ -609,7 +608,6 @@ impl Tonearm {
     /// Forgets the Spotify web sign in.
     pub fn canvas_unlink(&self) {
         self.service_settings.lock().unwrap().spotify_cookie.clear();
-        spotify_token::forget_token();
         self.forget_spotify();
         self.apply_services();
     }
