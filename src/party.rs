@@ -660,10 +660,22 @@ impl App {
 
     /// The host's vote from another of the account's devices.
     pub(crate) fn party_own_vote(self: &Rc<Self>, vote: &Vote) {
-        if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
-            here.votes.take(&party_votes::voter(&here.ticket.member_id), vote);
+        let me = self.party.borrow().as_ref().map(|h| party_votes::voter(&h.ticket.member_id));
+        if let Some(me) = me {
+            self.party_take_vote(&me, vote);
+        }
+    }
+
+    /// As the device playing the Party: `who`'s press, counted and shown. The
+    /// count alone redraws only what it moves, not a press that moves nothing.
+    fn party_take_vote(self: &Rc<Self>, who: &str, vote: &Vote) {
+        match self.party.borrow_mut().as_mut().filter(|h| h.ticket.host && h.mode.by_votes()) {
+            Some(here) => here.votes.take(who, vote),
+            None => return,
         }
         self.party_count_votes();
+        self.party_show_votes();
+        self.sync_up_next();
     }
 
     /// As the device playing the Party: someone (a guest's member id, or None
@@ -2124,10 +2136,7 @@ impl App {
             }
             "vote" => {
                 let Some(vote) = Vote::from_args(args) else { return };
-                if let Some(here) = self.party.borrow_mut().as_mut().filter(|h| h.mode.by_votes()) {
-                    here.votes.take(&party_votes::voter(from), &vote);
-                }
-                self.party_count_votes();
+                self.party_take_vote(&party_votes::voter(from), &vote);
             }
             // A guest in a browser searching for something to add.
             "search" => {
