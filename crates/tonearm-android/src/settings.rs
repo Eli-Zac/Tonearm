@@ -230,6 +230,9 @@ impl Tonearm {
     /// music video that wouldn't show plays as its song.
     pub fn set_metered(&self, metered: bool) {
         tonearm_core::song_version::set_metered(metered);
+        // Only once the connection is known, so older downloads' lyrics
+        // never come over mobile data.
+        tonearm_core::lyrics_saved::begin(&self.client, tonearm_core::song_version::metered);
     }
 
     /// A music video's picture alone (no sound), to show in step with the
