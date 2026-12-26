@@ -312,8 +312,7 @@ pub struct Tonearm {
     saved: Mutex<resume::Saved>,
     /// The last mix into a song, for Now Playing's mix animation.
     mixing: Mutex<Option<MixShown>>,
-    /// The sleep timer, and the choice it came from.
-    sleep: Mutex<(tonearm_core::sleep::Sleep, u32)>,
+    sleep: Mutex<tonearm_core::sleep::Timer>,
     /// How many times the sleep timer has stopped the music.
     sleep_stops: AtomicU64,
     /// Spotify playlists being matched, and the one playing.
@@ -435,7 +434,7 @@ impl Tonearm {
             picked_up: Mutex::new(None),
             saved: Mutex::new(resume::Saved::default()),
             mixing: Mutex::new(None),
-            sleep: Mutex::new((tonearm_core::sleep::Sleep::Off, 0)),
+            sleep: Mutex::default(),
             sleep_stops: AtomicU64::new(0),
             suggested: Mutex::new(std::collections::HashSet::new()),
             desk: Mutex::default(),

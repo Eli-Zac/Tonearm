@@ -78,7 +78,7 @@ mod wheel;
 mod you;
 
 use tonearm_core::now_panel;
-use tonearm_core::sleep::Sleep;
+use tonearm_core::sleep;
 use tonearm_core::settings::{
     cover_choices as load_cover_choices, crossfade as load_crossfade, levelling as load_levelling,
     translate as load_translate, CROSSFADE_CHOICES, PANEL_ANIMATED, PANEL_CANVAS, TRANSLATE_CHOICES,
@@ -1078,7 +1078,7 @@ struct App {
     loudness: RefCell<HashMap<String, f32>>,
     /// Video ids whose loudness is being looked up.
     loudness_asked: RefCell<HashSet<String>>,
-    sleep: Cell<Sleep>,
+    sleep: Cell<sleep::Timer>,
     timer: Timer,
     fast: Cell<bool>,
     /// Moves the playing bars while a song plays and the window is seen.
@@ -6117,7 +6117,7 @@ impl App {
     /// A song played to its end: again under repeat one, the next one
     /// otherwise.
     fn track_ended(self: &Rc<Self>) {
-        if self.sleep.get() == Sleep::EndOfSong {
+        if self.sleeps_after_song() {
             self.sleep_done();
             return;
         }
@@ -6295,27 +6295,51 @@ impl App {
 
     // ------------------------------------------------------ sleep timer
 
-    /// A sleep timer choice from the player: 0 is off, then the minutes in
-    /// `SLEEP_MINUTES`, then the end of the song.
-    fn set_sleep(self: &Rc<Self>, choice: i32) {
-        let sleep = Sleep::from_choice(choice.max(0) as usize);
-        self.sleep.set(sleep);
-        self.ui.set_sleep_choice(if sleep == Sleep::Off { 0 } else { choice });
+    /// A sleep timer choice from the player, as `sleep::OPTIONS` numbers them.
+    fn set_sleep(self: &Rc<Self>, choice: usize) {
+        let mut timer = self.sleep.get();
+        timer.pick(choice, Instant::now());
+        self.set_sleep_timer(timer);
+    }
+
+    /// Starts the timer with the length typed. False when it isn't one.
+    fn set_sleep_length(self: &Rc<Self>, typed: &str) -> bool {
+        let Some(minutes) = sleep::parse_length(typed) else { return false };
+        let mut timer = self.sleep.get();
+        timer.pick_length(minutes, Instant::now());
+        self.set_sleep_timer(timer);
+        true
+    }
+
+    fn set_sleep_timer(self: &Rc<Self>, timer: sleep::Timer) {
+        self.sleep.set(timer);
+        self.ui.set_sleep_choice(timer.choice() as i32);
         // A song armed to follow this one is called off by the next tick.
         self.sleep_tick();
     }
 
+    /// Whether the music stops once the playing song ends.
+    fn sleeps_after_song(&self) -> bool {
+        self.sleep.get().stops_after(&self.player.borrow().queue)
+    }
+
     /// Shows the time left, and pauses once it is up.
     fn sleep_tick(self: &Rc<Self>) {
-        let sleep = self.sleep.get();
-        if sleep.is_due() {
-            self.audio.pause();
+        let mut timer = self.sleep.get();
+        if timer.take_due(Instant::now()) {
+            // A song still being found must not start after all.
+            if self.ui.get_buffering() && !self.party_guest() {
+                self.stop_opening();
+            } else {
+                self.play_hold.set(false);
+                self.audio.pause();
+            }
             // A Party guest listening here would be started again by the Party's next beat.
             self.party_paused_here();
             self.sleep_done();
             return;
         }
-        let text = sleep.text();
+        let text = timer.text(Instant::now());
         if self.ui.get_sleep_text().as_str() != text {
             self.ui.set_sleep_text(text.into());
         }
@@ -6323,11 +6347,11 @@ impl App {
 
     /// The sleep timer ran out. The music has stopped or is pausing.
     fn sleep_done(self: &Rc<Self>) {
-        self.sleep.set(Sleep::Off);
+        self.sleep.set(sleep::Timer::default());
         self.ui.set_sleep_choice(0);
         self.ui.set_sleep_text("".into());
         self.ui.set_playing(false);
-        self.toast(tonearm_core::sleep::STOPPED);
+        self.toast(sleep::STOPPED);
     }
 
     // ------------------------------------------------------ levelling
@@ -6553,11 +6577,11 @@ impl App {
     /// into at its end, when that can be a crossfade. Never under repeat
     /// one, where the song plays again.
     pub(crate) fn crossfade_target(&self) -> Option<(usize, String)> {
-        let player = self.player.borrow();
         // The sleep timer stops after this song, so nothing follows it.
-        if self.sleep.get() == Sleep::EndOfSong {
+        if self.sleeps_after_song() {
             return None;
         }
+        let player = self.player.borrow();
         // The same choice `next` makes, never under repeat one.
         let next = player.queue.follows()?;
         let video_id = player.queue.items().get(next)?.video_id.clone()?;
@@ -10962,7 +10986,7 @@ translate: Cell::new(load_translate()),
         levelling: Cell::new(load_levelling()),
         loudness: RefCell::new(HashMap::new()),
         loudness_asked: RefCell::new(HashSet::new()),
-        sleep: Cell::new(Sleep::Off),
+        sleep: Cell::default(),
         timer: Timer::default(),
         fast: Cell::new(false),
         beat_timer: Timer::default(),

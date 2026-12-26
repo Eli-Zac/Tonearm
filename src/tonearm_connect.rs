@@ -581,7 +581,7 @@ impl App {
 
     /// Lets go of a song still being opened, so it doesn't start here after
     /// playback has moved away. It waits at the place it was to start.
-    fn stop_opening(&self) {
+    pub(crate) fn stop_opening(&self) {
         let seconds = self.seek_hold.apply(0, false) as f32 / 1000.0;
         self.play_hold.set(false);
         self.audio.stop();

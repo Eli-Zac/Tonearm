@@ -1,6 +1,8 @@
 package app.tonearm
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,16 +15,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import uniffi.tonearm_android.SleepLine
 import uniffi.tonearm_android.SleepTimer
 
 /**
- * The sleep timer's choices, as the desktop's menu: Off, the lengths and
- * the end of the song, the running one in the accent with the time left
- * above.
+ * The sleep timer's choices, as the desktop's menu: more time and Turn off
+ * while one runs, the lengths, and the end of the song or the queue, the
+ * running one in the accent with the time left above.
  */
 @Composable
-fun SleepSheet(options: List<String>, timer: SleepTimer?, onPick: (Int) -> Unit) {
-    ChoiceSheet("Sleep timer", timer?.text.orEmpty(), options, timer?.choice?.toInt() ?: 0, onPick = onPick)
+fun SleepSheet(timer: SleepTimer?, onPick: (SleepLine) -> Unit) {
+    val lines = timer?.lines.orEmpty()
+    ChoiceSheet("Sleep timer", timer?.text.orEmpty(), lines.map { it.name }, lines.indexOfFirst { it.choice == timer?.choice }) {
+        lines.getOrNull(it)?.let(onPick)
+    }
+}
+
+/** Asks how long the sleep timer runs, for its Custom length. */
+@Composable
+fun SleepLengthSheet(hint: String, onCancel: () -> Unit, onStart: (String) -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    SheetFrame {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Title("Custom length", size = 20.sp, weight = FontWeight.Bold)
+            Field(typed, { typed = it }, hint)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                PillButton("Cancel", onClick = onCancel)
+                PillButton("Start", primary = true) { onStart(typed) }
+            }
+        }
+    }
 }
 
 /** A pick-one list in a sheet, asked for from anywhere (Library's Sort by)

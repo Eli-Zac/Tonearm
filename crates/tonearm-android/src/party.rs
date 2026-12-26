@@ -1138,7 +1138,7 @@ impl Tonearm {
             )
         };
         // Not with the sleep timer set to the song's end, which stops here instead.
-        let mix = mix.filter(|_| !self.sleeps_after_song());
+        let mix = mix.filter(|_| !self.sleeps_after_host_song());
         let status = &self.audio.status;
         let state = status.state.load(Ordering::SeqCst);
         let (Some(song), Some(clock)) = (song, clock) else {
@@ -1157,7 +1157,7 @@ impl Tonearm {
         let song_over = loaded
             .as_ref()
             .is_some_and(|l| !l.failed && (l.video_id != song.video_id || state == audio::ENDED));
-        if song_over && !muted && self.sleeps_after_song() {
+        if song_over && !muted && self.sleeps_after_host_song() {
             if state == audio::PLAYING {
                 self.audio.pause();
             }
