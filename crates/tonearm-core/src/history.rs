@@ -3,7 +3,8 @@
 //! Every song, artist, album and playlist carries an affinity score. Each
 //! listen or visit adds to it and the score halves every few weeks, so
 //! what you play now counts for more than what you played last year.
-//! Artists also get a score from the songs of theirs you play.
+//! Artists also get a score from the songs of theirs you play. What the
+//! Tonearm account's other devices play and open counts too ([`elsewhere`]).
 //!
 //! The file is encrypted with your Windows account, like the sign in.
 
@@ -36,6 +37,13 @@ fn now() -> u64 {
 fn decayed(score: f64, at: u64, now: u64) -> f64 {
     let days = now.saturating_sub(at) as f64 / 86_400.0;
     score * 0.5f64.powf(days / HALF_LIFE_DAYS)
+}
+
+/// Adds `weight` from `when`, which may be before the score's own time.
+fn bump(score: &mut f64, at: &mut u64, weight: f64, when: u64) {
+    let latest = when.max(*at);
+    *score = decayed(*score, *at, latest) + decayed(weight, when, latest);
+    *at = latest;
 }
 
 /// An item as it was kept, with a cover that is still there. One kept as a
@@ -102,6 +110,103 @@ struct Entry {
     /// The name, cover and song count came from the page itself this run
     /// (`freshen`): a card recorded after keeps them, as it may be older.
     from_page: bool,
+}
+
+/// In the account's settings, `opened/<device id>` holds the pages a device
+/// opened last, newest first, as JSON.
+pub(crate) const SYNCED: &str = "opened/";
+/// The other devices', and how far each is taken in.
+const PAGES: &str = "opened-elsewhere";
+/// How many pages a device tells of.
+const TOLD: usize = 12;
+/// The server takes 16 KB a setting.
+const TOLD_BYTES: usize = 15_000;
+
+/// What the account's other devices played and opened, not yet taken in.
+pub struct Elsewhere {
+    /// One of them cleared the history then.
+    cleared: Option<u64>,
+    plays: Vec<(Item, u64)>,
+    pages: Vec<(Item, u64)>,
+}
+
+/// Each comes once, so what this gives has to be kept (`History::take_in`,
+/// then saved). None when there is nothing. Blocks.
+pub fn elsewhere() -> Option<Elsewhere> {
+    crate::account::current()?;
+    let (cleared, plays) = crate::listening::news();
+    let mut pages = Vec::new();
+    told(|devices| {
+        for (device, theirs) in devices {
+            let taken = theirs["taken"].as_u64().unwrap_or(0);
+            let new: Vec<(Item, u64)> = pages_from(&theirs["pages"]).into_iter().filter(|(_, at)| *at > taken).collect();
+            if let Some(last) = new.iter().map(|(_, at)| *at).max() {
+                theirs["taken"] = json!(last);
+            }
+            // Another Google account's playlists may be private to it.
+            let shared = crate::youtube_account::shared_with(device);
+            pages.extend(new.into_iter().filter(|(item, _)| shared || !item.browse_id.as_deref().is_some_and(|id| id.starts_with("VL"))));
+        }
+    });
+    let any = cleared.is_some() || !plays.is_empty() || !pages.is_empty();
+    any.then_some(Elsewhere { cleared, plays, pages })
+}
+
+/// Runs `work` on what the other devices told, by device id, saving what it
+/// changes.
+fn told<T>(work: impl FnOnce(&mut serde_json::Map<String, Value>) -> T) -> T {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let kept: Option<Value> = crate::store::load(PAGES).and_then(|text| serde_json::from_str(&text).ok());
+    let mut devices = kept.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+    let before = devices.clone();
+    let out = work(&mut devices);
+    if devices != before {
+        crate::store::save_soon(PAGES, &Value::Object(devices).to_string());
+    }
+    out
+}
+
+fn pages_from(list: &Value) -> Vec<(Item, u64)> {
+    list.as_array().into_iter().flatten().filter_map(|page| Some((Item::from_json(&page[0]), page[1].as_u64()?))).collect()
+}
+
+/// The other devices', as the account's settings hold them.
+pub(crate) fn synced() -> Vec<(String, String)> {
+    told(|devices| devices.iter().map(|(id, theirs)| (format!("{SYNCED}{id}"), theirs["pages"].to_string())).collect())
+}
+
+/// Takes another device's from the account's settings.
+pub(crate) fn take_synced(device: &str, value: Option<&str>) {
+    if crate::account::current().is_some_and(|account| account.device_id == device) {
+        return;
+    }
+    let pages = value.and_then(|v| serde_json::from_str::<Value>(v).ok());
+    told(|devices| match pages {
+        Some(pages) => {
+            let taken = devices.get(device).map_or(Value::Null, |theirs| theirs["taken"].clone());
+            devices.insert(device.to_string(), json!({ "pages": pages, "taken": taken }));
+        }
+        None => {
+            devices.remove(device);
+        }
+    });
+}
+
+/// Drops those of devices no longer in the account.
+pub(crate) fn keep_devices(ids: &[&str]) {
+    told(|devices| devices.retain(|id, _| ids.contains(&id.as_str())));
+}
+
+/// This device left the Tonearm account.
+pub(crate) fn forget_devices() {
+    crate::store::clear(PAGES);
+}
+
+/// This device's own, for the account's settings.
+pub(crate) fn opened_here() -> Option<(String, String)> {
+    let device = crate::account::current()?.device_id;
+    Some((format!("{SYNCED}{device}"), History::load().told()?))
 }
 
 #[derive(Default)]
@@ -180,16 +285,47 @@ impl History {
     /// Adds `weight` to an item and to its artist. A listen is worth 1, the
     /// start of a song a little, opening a page a little more.
     pub fn record(&mut self, item: &Item, weight: f64) {
+        self.add(item, weight, now());
+        self.prune(now());
+    }
+
+    /// Takes in what the account's other devices played and opened.
+    pub fn take_in(&mut self, news: Elsewhere) {
+        if let Some(cleared) = news.cleared {
+            self.entries.retain(|_, e| e.at > cleared);
+            self.artists.retain(|_, (_, at)| *at > cleared);
+        }
+        for (item, at) in &news.plays {
+            self.add(item, 1.0, *at);
+        }
+        for (item, at) in &news.pages {
+            // A page this device opened since, or took in before.
+            let known = key_of(item).and_then(|key| self.entries.get(&key)).is_some_and(|e| e.at >= *at);
+            if !known {
+                self.add(item, 0.5, *at);
+            }
+        }
+        self.prune(now());
+    }
+
+    fn add(&mut self, item: &Item, weight: f64, now: u64) {
         let Some(key) = key_of(item) else { return };
-        let now = now();
         let entry = self.entries.entry(key).or_insert_with(|| Entry {
             item: item.clone(),
             score: 0.0,
             at: now,
             from_page: false,
         });
-        entry.score = decayed(entry.score, entry.at, now) + weight;
-        entry.at = now;
+        let latest = now >= entry.at;
+        bump(&mut entry.score, &mut entry.at, weight, now);
+        let artist = fold(&artist_of(item));
+        if !artist.is_empty() {
+            let (score, at) = self.artists.entry(artist).or_insert((0.0, now));
+            bump(score, at, weight, now);
+        }
+        if !latest {
+            return;
+        }
         // Keep the freshest details, but never lose art we had: what the
         // page itself showed beats a card's.
         let kept = std::mem::take(&mut entry.item);
@@ -201,13 +337,6 @@ impl History {
         } else if entry.item.thumb.is_empty() {
             entry.item.thumb = kept.thumb;
         }
-        let artist = fold(&artist_of(item));
-        if !artist.is_empty() {
-            let (score, at) = self.artists.entry(artist).or_insert((0.0, now));
-            *score = decayed(*score, *at, now) + weight;
-            *at = now;
-        }
-        self.prune(now);
     }
 
     /// Forgets a page that is gone, as a playlist deleted. `id` may be the
@@ -287,6 +416,32 @@ impl History {
             .collect();
         entries.sort_by(|a, b| b.at.cmp(&a.at));
         entries.into_iter().take(limit).map(|e| with_cover(e.item.clone())).collect()
+    }
+
+    /// The pages opened last, as another device takes them. Not those only
+    /// this one has, or that need a service linked. None without any.
+    fn told(&self) -> Option<String> {
+        let mut pages: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(|e| e.item.video_id.is_none() && e.item.browse_id.as_deref().is_some_and(|id| !id.contains(':')))
+            .collect();
+        pages.sort_by(|a, b| b.at.cmp(&a.at));
+        let mut pages: Vec<Value> = pages
+            .into_iter()
+            .take(TOLD)
+            .map(|e| {
+                let mut item = e.item.clone();
+                if item.thumb.starts_with("file:") {
+                    item.thumb.clear();
+                }
+                json!([crate::listening::slim(&item.to_json().to_string()), e.at])
+            })
+            .collect();
+        while Value::from(pages.clone()).to_string().len() > TOLD_BYTES {
+            pages.pop();
+        }
+        (!pages.is_empty()).then(|| Value::from(pages).to_string())
     }
 
     /// Each playlist, album and artist page's id, and when it was last
@@ -563,6 +718,45 @@ mod tests {
     #[test]
     fn artist_skips_labels_and_counts() {
         assert_eq!(artist_of(&song("a", "One", "Daft Punk")), "Daft Punk");
+    }
+
+    fn album(id: &str) -> Item {
+        Item { kind: Kind::Album, title: id.into(), browse_id: Some(id.into()), ..Item::default() }
+    }
+
+    #[test]
+    fn plays_elsewhere_count_as_if_made_here() {
+        let day = 86_400;
+        let mut h = History::default();
+        h.record(&song("a", "One", "Daft Punk"), 1.0);
+        let plays = vec![(song("a", "Older name", "Daft Punk"), now() - 21 * day), (song("b", "Tibet", "Wisp"), now() - day)];
+        h.take_in(Elsewhere { cleared: None, plays, pages: Vec::new() });
+        // An older play adds what is left of it, and changes nothing else.
+        assert!((h.entries["a"].score - 1.5).abs() < 0.01);
+        assert_eq!(h.recent(true, 5).iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["One", "Tibet"]);
+        assert_eq!(h.top_artists(5), ["daft punk", "wisp"]);
+    }
+
+    #[test]
+    fn a_page_opened_elsewhere_comes_back_once() {
+        let mut h = History::default();
+        let mut opened = |at| h.take_in(Elsewhere { cleared: None, plays: Vec::new(), pages: vec![(album("MPRE1"), at)] });
+        opened(100);
+        opened(100);
+        let before = h.entries["MPRE1"].score;
+        assert_eq!((before, h.entries["MPRE1"].at), (0.5, 100));
+        // And what this device tells is what another takes.
+        let told = h.told().unwrap();
+        assert_eq!(pages_from(&serde_json::from_str(&told).unwrap())[0].0.browse_id.as_deref(), Some("MPRE1"));
+    }
+
+    #[test]
+    fn a_history_cleared_elsewhere_goes_here_up_to_then() {
+        let mut h = History::default();
+        let pages = vec![(album("old"), 100), (album("new"), 300)];
+        h.take_in(Elsewhere { cleared: None, plays: Vec::new(), pages });
+        h.take_in(Elsewhere { cleared: Some(200), plays: Vec::new(), pages: Vec::new() });
+        assert_eq!(h.entries.keys().collect::<Vec<_>>(), ["new"]);
     }
 
     #[test]

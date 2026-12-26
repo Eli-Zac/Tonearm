@@ -333,6 +333,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                     if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
             }
+            YouTubeAsk.check(core)
             if (runCatching { core.refreshQuickAccess() }.getOrDefault(false)) {
                 QuickAccess.changed()
                 Prefs.syncSoon(core)
@@ -1253,6 +1254,19 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 onJoin = { here, onError -> partyUi.join(core, context, look, here, onError) },
                 onCancel = { partyUi.asking = null },
             )
+        }
+        YouTubeAsk.question?.let { asked ->
+            ConfirmDialog(
+                title = asked.title,
+                text = asked.about,
+                cancel = "Use this one here",
+                confirm = "Switch to that one",
+                onDismiss = { YouTubeAsk.answered(core) },
+            ) {
+                YouTubeAsk.answered(core)
+                nowPlayingOpen = false
+                stacks.getValue(tab).add(Route(SettingsPages.signIn, null, "Sign in"))
+            }
         }
         if (needsSignIn) {
             SignInDialog(onDismiss = { needsSignIn = false; answeredFor = failed }) {

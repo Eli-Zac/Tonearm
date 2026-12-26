@@ -65,6 +65,7 @@ import uniffi.tonearm_android.Account
 import uniffi.tonearm_android.Choices
 import uniffi.tonearm_android.ConnectedAssistant
 import uniffi.tonearm_android.Connections
+import uniffi.tonearm_android.FriendsView
 import uniffi.tonearm_android.Tonearm as Core
 import uniffi.tonearm_android.equaliserView
 import uniffi.tonearm_android.waitingLine
@@ -95,6 +96,7 @@ object Prefs {
                     if (QuickAccess.syncedIn(keys)) QuickAccess.changed()
                 }
             }
+            YouTubeAsk.check(core)
         }
     }
 
@@ -495,23 +497,59 @@ internal fun AccountPhoto(account: AccountState, size: androidx.compose.ui.unit.
     }
 }
 
-/** Who is signed in. Asked again when the sign in changes. Starts from
- *  the last answer, so a header drawn again (every tab has its own) keeps
- *  the picture up instead of loading it again. */
+/** Who is signed in to YouTube Music. Asked again when the sign in changes. */
 @Composable
-internal fun rememberAccount(core: Core): AccountState {
-    val state by produceState(AccountKept.last ?: AccountState.Loading, Prefs.version) {
-        value = withContext(Dispatchers.IO) {
-            if (!core.signedIn()) AccountState.SignedOut
-            else core.account()?.let { AccountState.SignedIn(it) } ?: AccountState.SignedOut
-        }.also { AccountKept.last = it }
+internal fun rememberAccount(core: Core): AccountState =
+    rememberKept(AccountKept.youtube) { if (core.signedIn()) core.account() else null }
+
+/** You: the Tonearm profile, else the YouTube Music account. Asked again
+ *  when either changes; [friends] says when the profile did. */
+@Composable
+internal fun rememberYou(core: Core, friends: FriendsView?): AccountState =
+    rememberKept(AccountKept.you, friends?.me?.person) { core.you() }
+
+/** Starts from the last answer, so a header drawn again (every tab has its
+ *  own) keeps the picture up instead of loading it again. */
+@Composable
+private fun rememberKept(kept: AccountKept, key: Any? = null, ask: () -> Account?): AccountState {
+    val state by produceState(kept.last ?: AccountState.Loading, Prefs.version, key) {
+        value = withContext(Dispatchers.IO) { ask()?.let { AccountState.SignedIn(it) } ?: AccountState.SignedOut }
+            .also { kept.last = it }
     }
     return state
 }
 
-/** The last answer to who is signed in, while the app runs. */
-private object AccountKept {
+/** The last answer, while the app runs. */
+private class AccountKept {
     @Volatile var last: AccountState? = null
+
+    companion object {
+        val youtube = AccountKept()
+        val you = AccountKept()
+    }
+}
+
+/** "Your other devices use Eli (@eli).", while this phone doesn't. Else empty. */
+@Composable
+internal fun rememberYouTubeNote(core: Core): String {
+    val note by produceState("", Prefs.version) { value = withContext(Dispatchers.IO) { core.youtubeNote() } }
+    return note
+}
+
+/** The question which Google account to use here, once the core has one. */
+object YouTubeAsk {
+    var question by mutableStateOf<uniffi.tonearm_android.YouTubeQuestion?>(null)
+        private set
+
+    /** Blocks on the network now and then. */
+    fun check(core: Core) {
+        question = runCatching { core.youtubeQuestion() }.getOrNull()
+    }
+
+    fun answered(core: Core) {
+        question = null
+        Prefs.scope.launch { core.youtubeAnswered() }
+    }
 }
 
 @Composable
@@ -546,6 +584,11 @@ private fun AccountPage(core: Core, onOpen: (String) -> Unit) {
                     }
                 }
             }
+        }
+        val note = rememberYouTubeNote(core)
+        if (note.isNotEmpty()) {
+            Dim(note, 14.sp, lines = 3)
+            if (signedIn) PillButton("Switch account") { Prefs.accountNote = ""; onOpen(SettingsPages.signIn) }
         }
         AccountRow(
             linked = signedIn,

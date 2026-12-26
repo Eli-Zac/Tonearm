@@ -485,6 +485,7 @@ impl Tonearm {
         if !self.apply(&cookie, true) {
             return Ok(false);
         }
+        tonearm_core::youtube_account::arriving();
         // YouTube Music has to know the account, else the cookie is no good.
         *self.account.lock().unwrap() = None;
         if self.account().is_none() {
@@ -494,6 +495,7 @@ impl Tonearm {
                 Some(old) => {
                     let _ = store::save("session", &old);
                     self.apply(&old, old_own);
+                    tonearm_core::youtube_account::stayed();
                 }
                 None => store::clear("session"),
             }
@@ -506,20 +508,20 @@ impl Tonearm {
         // the session is Tonearm's alone and may be rotated.
         let _ = store::save(OWN_SESSION, "1");
         self.liked.lock().unwrap().clear();
-        tonearm_core::now_panel::forget_artists();
+        account::want_sync();
         Ok(true)
     }
 
     pub fn sign_out(&self) {
         *self.account.lock().unwrap() = None;
         self.liked.lock().unwrap().clear();
-        tonearm_core::now_panel::forget_artists();
         // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
-        tonearm_core::your_songs::forget();
+        tonearm_core::youtube_account::left();
         store::clear("session");
         store::clear(OWN_SESSION);
         self.resolver.set_cookie(None);
+        account::want_sync();
     }
 
     pub fn signed_in(&self) -> bool {
@@ -618,6 +620,9 @@ impl Tonearm {
         // A playlist deleted elsewhere opens as nothing at all: forgotten,
         // so Home stops offering it.
         if id.starts_with("VL") && page.header.is_none() && page.shelves.is_empty() {
+            if let Some(why) = tonearm_core::youtube_account::why_empty(&self.client) {
+                return Err(why.to_string().into());
+            }
             self.forget_page(&id);
         }
         if let Some(header) = page.header.as_ref().filter(|_| params.is_none()) {

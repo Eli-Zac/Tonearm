@@ -34,11 +34,11 @@ object CarParty {
         watchers.forEach { it() }
     }
 
-    /** Starts a Party, as this phone's YouTube Music first name. Blocks on
+    /** Starts a Party, under your first name. Blocks on
      *  the network; gives why it failed, or null. */
     fun start(core: Core): String? {
         if (active) return null
-        val name = runCatching { core.account()?.name }.getOrNull()?.trim()?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val name = runCatching { core.you()?.name }.getOrNull()?.trim()?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
             ?: android.os.Build.MODEL
         return runCatching { core.partyStart(name) }.exceptionOrNull()?.let { it.message ?: "Couldn't start a Party" }
             .also { poll(core) }

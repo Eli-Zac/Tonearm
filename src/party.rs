@@ -222,11 +222,10 @@ pub(crate) fn copy_text(text: &str) -> bool {
 }
 
 impl App {
-    /// How this computer shows in a Party: the YouTube Music profile's
-    /// first name, else the Windows user's.
+    /// How this computer shows in a Party: your first name, else the Windows
+    /// user's.
     fn party_display_name(&self) -> String {
-        let profile = self.ui.get_account_name().to_string();
-        let name = profile.split_whitespace().next().map(str::to_string).unwrap_or_default();
+        let name = self.ui.get_you_name().split_whitespace().next().map(str::to_string).unwrap_or_default();
         if !name.is_empty() {
             return name;
         }

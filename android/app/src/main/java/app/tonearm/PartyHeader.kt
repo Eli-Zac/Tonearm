@@ -90,14 +90,14 @@ fun PartyAvatar(name: String, size: Dp, ring: Color? = null) {
     }
 }
 
-/** How this phone shows in a Party: the YouTube Music profile's first name,
+/** How this phone shows in a Party: your first name,
  *  else the phone's own name as set in Settings ("Eli's S22 Ultra"), else
  *  its model. The profile can take a network fetch, so it gets 3 seconds,
  *  not the whole join's patience on a poor connection. */
 private suspend fun myName(core: Core, context: android.content.Context): String {
     // Not a child of the caller: a blocked fetch can't be cancelled, and a
     // child would hold the timeout until it ended anyway.
-    val fetch = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async { runCatching { core.account()?.name }.getOrNull() }
+    val fetch = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async { runCatching { core.you()?.name }.getOrNull() }
     val profile = kotlinx.coroutines.withTimeoutOrNull(3000) { fetch.await() }
     profile?.trim()?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
     val device = runCatching {

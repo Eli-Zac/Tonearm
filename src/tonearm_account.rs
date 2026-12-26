@@ -43,6 +43,37 @@ pub(crate) fn check_discord_link(services: &services::Services) {
     }
 }
 
+/// Brings this computer in step with the account: its settings and pins, the
+/// others' part of the listening history, and which Google account they use.
+/// Blocks: call off the event loop, signed in.
+fn sync_account(services: &services::Services) {
+    use tonearm_core::{history, youtube_account};
+    check_discord_link(services);
+    tonearm_core::analysis_share::share_backlog();
+    if let Ok(changed) = tonearm_core::settings_sync::sync() {
+        if !changed.is_empty() {
+            on_ui(move |app| app.show_synced(&changed));
+        }
+    }
+    if let Some(news) = history::elsewhere() {
+        on_ui(move |app| {
+            let text = {
+                let mut taste = app.taste.borrow_mut();
+                taste.take_in(news);
+                taste.serialize()
+            };
+            app.disk.run(move || history::History::save(text));
+        });
+    }
+    let question = youtube_account::to_ask();
+    on_ui(move |app| {
+        app.show_youtube_note();
+        if let Some(question) = question {
+            app.youtube_ask(question);
+        }
+    });
+}
+
 impl App {
     /// Shows who the Tonearm account is signed in as, or that it isn't. Reads
     /// the store only.
@@ -167,13 +198,7 @@ impl App {
         let services = self.services.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
-            check_discord_link(&services);
-            tonearm_core::analysis_share::share_backlog();
-            if let Ok(changed) = tonearm_core::settings_sync::sync() {
-                if !changed.is_empty() {
-                    on_ui(move |app| app.show_synced(&changed));
-                }
-            }
+            sync_account(&services);
         });
     }
 
@@ -187,13 +212,7 @@ impl App {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             if signed_in {
-                check_discord_link(&services);
-                tonearm_core::analysis_share::share_backlog();
-                if let Ok(changed) = tonearm_core::settings_sync::sync() {
-                    if !changed.is_empty() {
-                        on_ui(move |app| app.show_synced(&changed));
-                    }
-                }
+                sync_account(&services);
             }
             if tonearm_core::quick_access::refresh(&client) {
                 on_ui(|app| {
@@ -357,6 +376,7 @@ impl App {
                 app.check_developer();
                 app.connect_end();
                 app.friends_clear();
+                app.show_youtube_note();
             });
         });
     }

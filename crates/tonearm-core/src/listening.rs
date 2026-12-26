@@ -13,7 +13,7 @@ mod account;
 mod scrobbles;
 mod shown;
 
-pub(crate) use account::forget;
+pub(crate) use account::{forget, slim};
 pub use shown::{found, show, Row, Shown, ShownBar, Tile};
 
 use crate::history::fold;
@@ -155,6 +155,46 @@ pub fn catch_up(more: impl Fn()) {
         more();
     }
     scrobbles::fetch(&more);
+}
+
+/// What other devices played that this one's taste hasn't taken in, oldest
+/// first, and when the history was cleared on one of them, if it was since.
+/// Each comes once. Blocks, on the network now and then.
+pub(crate) fn news() -> (Option<u64>, Vec<(Item, u64)>) {
+    if account::is_due() {
+        account::sync();
+    }
+    with(news_in).unwrap_or_default()
+}
+
+fn news_in(db: &Connection) -> rusqlite::Result<(Option<u64>, Vec<(Item, u64)>)> {
+    /// Older plays hardly count towards what you like now.
+    const DAYS: u64 = 90;
+    let cleared = note(db, account::CLEARED_ELSEWHERE)?.and_then(|at| at.parse().ok());
+    db.execute("DELETE FROM notes WHERE name = ?1", [account::CLEARED_ELSEWHERE])?;
+    let logs: Vec<(String, i64)> = db
+        .prepare("SELECT log, MAX(at) FROM plays WHERE log NOT IN (?1, ?2, ?3) GROUP BY log")?
+        .query_map([HERE, BEFORE, LASTFM], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut plays: Vec<(Item, u64)> = Vec::new();
+    for (log, last) in logs {
+        let taken = format!("taste/{log}");
+        let from = note(db, &taken)?.and_then(|at| at.parse().ok()).unwrap_or(now().saturating_sub(DAYS * 24 * 3600) as i64);
+        if last <= from {
+            continue;
+        }
+        let mut rows = db.prepare("SELECT s.item, p.at FROM plays p JOIN songs s ON s.id = p.song WHERE p.log = ?1 AND p.at > ?2")?;
+        let found = rows.query_map(params![log, from], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        for row in found {
+            let (item, at) = row?;
+            if let Ok(item) = serde_json::from_str(&item) {
+                plays.push((Item::from_json(&item), at.max(0) as u64));
+            }
+        }
+        set_note(db, &taken, &last.to_string())?;
+    }
+    plays.sort_by_key(|(_, at)| *at);
+    Ok((cleared, plays))
 }
 
 /// One bar of the chart: a day, a month or a year.
@@ -552,6 +592,31 @@ mod tests {
         assert_eq!((year.bars.len(), year.bars[0].name.as_str(), year.plays), (12, "January 2026", 3));
         let all = add_up(plays(), &songs, Period::AllTime, today);
         assert_eq!((all.bars.len(), all.bars[0].label.as_str(), all.plays), (23, "Feb", 4));
+    }
+
+    #[test]
+    fn each_play_elsewhere_is_news_once() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let (_, item) = song(Some("a"), "Tibet", "Wisp", "3:00");
+        let id = put_song(&db, &item).unwrap();
+        let today = now() as i64;
+        let played = |play: &str, at: i64, log: &str| {
+            db.execute("INSERT INTO plays (id, at, song, heard, log) VALUES (?1, ?2, ?3, 60, ?4)", params![play, at, id, log]).unwrap();
+        };
+        played("here", today - 5, HERE);
+        played("last.fm", today - 5, LASTFM);
+        played("phone", today - 100, "phone");
+        played("pc", today - 200, "pc");
+        played("last year", today - 365 * 86_400, "pc");
+        let at = |(_, plays): (Option<u64>, Vec<(Item, u64)>)| plays.iter().map(|(_, at)| *at as i64).collect::<Vec<_>>();
+        assert_eq!(at(news_in(&db).unwrap()), [today - 200, today - 100]);
+        assert!(at(news_in(&db).unwrap()).is_empty());
+        played("phone again", today - 10, "phone");
+        assert_eq!(at(news_in(&db).unwrap()), [today - 10]);
+        set_note(&db, account::CLEARED_ELSEWHERE, "7").unwrap();
+        assert_eq!(news_in(&db).unwrap().0, Some(7));
+        assert_eq!(news_in(&db).unwrap().0, None);
     }
 
     #[test]

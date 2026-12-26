@@ -272,7 +272,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
     follow_move();
     let answer = call("GET", "/v1/devices", Some(&token), None)?;
     let current = answer["current"].as_str().unwrap_or_default().to_string();
-    Ok(answer["devices"]
+    let devices: Vec<Device> = answer["devices"]
         .as_array()
         .map(|list| {
             list.iter()
@@ -290,7 +290,13 @@ pub fn devices() -> Result<Vec<Device>, String> {
                 })
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default();
+    if !devices.is_empty() {
+        let ids: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+        crate::youtube_account::keep_devices(&ids);
+        crate::history::keep_devices(&ids);
+    }
+    Ok(devices)
 }
 
 /// Signs another device out of the account. Removing this one signs it out.
@@ -401,6 +407,9 @@ fn forget() {
     store::clear("account-token");
     store::clear("account");
     crate::settings_sync::forget();
+    crate::youtube_account::forget_devices();
+    crate::history::forget_devices();
+    crate::friends::forget_you();
     crate::listening::forget();
     crate::discord_link::forget();
 }

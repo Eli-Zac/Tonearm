@@ -16,6 +16,8 @@ use std::sync::Mutex;
 /// The history was cleared at this time, here or on the account: nothing
 /// older comes back.
 pub(super) const CLEARED: &str = "cleared";
+/// Set when another device cleared it, until this one's taste has too.
+pub(super) const CLEARED_ELSEWHERE: &str = "cleared-elsewhere";
 /// Set until the account has been told of a clearing here.
 pub(super) const TELL_CLEARED: &str = "tell-cleared";
 /// This device's log on the server, how far the others' are read, and when
@@ -27,10 +29,15 @@ const WEEK: u64 = 7 * 24 * 3600;
 /// Between syncs nothing asked for, in seconds.
 const EVERY: u64 = 2 * 3600;
 
-/// `sync`, on a thread of its own, when the last was a while ago.
-pub(super) fn sync_when_due() {
+/// Whether the last sync was a while ago.
+pub(super) fn is_due() -> bool {
     let tried = with(|db| note(db, TRIED)).flatten().and_then(|at| at.parse::<u64>().ok()).unwrap_or(0);
-    if super::now().saturating_sub(tried) >= EVERY {
+    super::now().saturating_sub(tried) >= EVERY
+}
+
+/// `sync`, on a thread of its own, when it is due.
+pub(super) fn sync_when_due() {
+    if is_due() {
         std::thread::spawn(sync);
     }
 }
@@ -96,6 +103,10 @@ fn pull(token: &str, changed: &mut bool) -> Result<(), String> {
                 changes += db.execute("DELETE FROM plays WHERE at <= ?1", [cleared as i64])?;
                 super::drop_unplayed(db)?;
                 set_note(db, CLEARED, &cleared.to_string())?;
+                // Not a clearing from before this device joined the account.
+                if since > 0 {
+                    set_note(db, CLEARED_ELSEWHERE, &cleared.to_string())?;
+                }
             }
             for part in parts {
                 changes += part["log"].as_str().map_or(Ok(0), |log| take(db, log, &part["data"], cleared.max(known)))?;
@@ -199,7 +210,7 @@ fn part(plays: &[Sent]) -> Value {
 }
 
 /// A song without the fields it has nothing in.
-fn slim(item: &str) -> Value {
+pub(crate) fn slim(item: &str) -> Value {
     let mut item: Value = serde_json::from_str(item).unwrap_or_default();
     if let Some(fields) = item.as_object_mut() {
         fields.retain(|_, v| !v.is_null() && v.as_str() != Some("") && *v != json!(false) && *v != json!([]));

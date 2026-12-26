@@ -24,6 +24,11 @@ pub(crate) fn remember_own(browse_id: &str) {
     OWN.with(|own| own.borrow_mut().insert(browse_id.to_string()));
 }
 
+/// Another account's playlists aren't the user's own.
+pub(crate) fn forget_own() {
+    OWN.with(|own| own.borrow_mut().clear());
+}
+
 /// What to do with the songs of an album or playlist once they are fetched.
 #[derive(Clone, Copy)]
 pub enum Then {

@@ -340,7 +340,31 @@ fn sentence(message: String) -> String {
 /// This account's profile. None when it hasn't picked a username yet.
 pub fn me() -> Result<Option<Me>, String> {
     let answer = call("GET", "/v1/profile", None).map_err(sentence)?;
-    Ok(me_from(&answer))
+    if me_from(&answer).is_none() {
+        forget_you();
+        return Ok(None);
+    }
+    keep_you(&answer).map(Some)
+}
+
+const YOU: &str = "profile";
+
+/// This account's profile as the server last gave it, so the apps show who
+/// "you" are at once and offline. None signed out, or with no username yet.
+pub fn you() -> Option<Profile> {
+    account::current()?;
+    profile(&serde_json::from_str(&crate::store::load(YOU)?).ok()?)
+}
+
+/// Reads the server's answer about this account's profile, keeping it.
+fn keep_you(answer: &Value) -> Result<Me, String> {
+    let me = me_from(answer).ok_or("The server's answer had no profile")?;
+    crate::store::save_soon(YOU, &answer.to_string());
+    Ok(me)
+}
+
+pub(crate) fn forget_you() {
+    crate::store::clear(YOU);
 }
 
 /// Makes this account's profile, the first time: a username and the name
@@ -355,8 +379,7 @@ pub fn create(username: &str, display_name: &str) -> Result<Me, String> {
 /// Changes any of the profile's settings: `username`, `display_name`,
 /// `sharing` (bool) and `private_until` (ms, or null to end a private session).
 pub fn change(changes: Value) -> Result<Me, String> {
-    let answer = call("PUT", "/v1/profile", Some(changes)).map_err(sentence)?;
-    me_from(&answer).ok_or_else(|| "The server's answer had no profile".to_string())
+    keep_you(&call("PUT", "/v1/profile", Some(changes)).map_err(sentence)?)
 }
 
 /// Sets the picture: a JPEG or WebP of at most [`MAX_PICTURE`] bytes (the
@@ -386,13 +409,12 @@ pub fn set_picture(bytes: &[u8]) -> Result<Me, String> {
         }
         Err(e) => return Err(format!("Couldn't reach the Tonearm server: {e}")),
     };
-    me_from(&answer).ok_or_else(|| "The server's answer had no profile".to_string())
+    keep_you(&answer)
 }
 
 /// Takes the picture away.
 pub fn clear_picture() -> Result<Me, String> {
-    let answer = call("DELETE", "/v1/profile/picture", None).map_err(sentence)?;
-    me_from(&answer).ok_or_else(|| "The server's answer had no profile".to_string())
+    keep_you(&call("DELETE", "/v1/profile/picture", None).map_err(sentence)?)
 }
 
 /// Someone by username (as typed, or from [`username_from`]).

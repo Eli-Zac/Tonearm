@@ -75,6 +75,7 @@ mod save_to;
 mod sound_sync_page;
 mod waiting_page;
 mod wheel;
+mod you;
 
 use tonearm_core::now_panel;
 use tonearm_core::sleep::Sleep;
@@ -340,7 +341,7 @@ fn forget_pages() {
     HOME_PAGES.with(|pages| pages.borrow_mut().clear());
     forget_library_page();
     page_keep::forget_all();
-    tonearm_core::now_panel::forget_artists();
+    menu::forget_own();
 }
 
 fn keep_home_page(key: String, page: &Page) {
@@ -371,9 +372,9 @@ enum Target {
     /// The art at the top of a detail page.
     Hero { generation: u64 },
     /// The signed in account's picture.
-    Account,
+    Account { picture: u64 },
     /// The account's picture at the top of the profile page.
-    ProfilePhoto,
+    ProfilePhoto { picture: u64 },
     /// A row on Listening stats, by its place in all the lists together.
     Listening { generation: u64, id: usize },
     /// A song's cover in Tonearm Lab, by its place among all its lists.
@@ -900,6 +901,10 @@ struct App {
     song_drag: RefCell<song_drag::SongDrags>,
     /// The link to the signed in account's picture.
     account_photo: RefCell<String>,
+    /// Who the account button and the profile page show (`you`).
+    you: RefCell<you::You>,
+    /// Counts its pictures, so one that comes in late isn't shown.
+    you_picture: Cell<u64>,
     /// One thread, so history saves land in the order they were made.
     disk: pool::Pool,
     /// When the playback session was last saved while a song played.
@@ -1670,8 +1675,8 @@ impl App {
             }
             Target::FixCover { video_id } => self.show_fix_cover(std::str::from_utf8(&video_id).unwrap_or_default(), image),
             Target::EditorCover { to, video_id } => self.show_editor_cover(to, std::str::from_utf8(&video_id).unwrap_or_default(), image),
-            Target::Account => {
-                if self.ui.get_signed_in() {
+            Target::Account { picture } => {
+                if self.you_picture.get() == picture {
                     self.ui.set_account_art(image);
                     self.ui.set_account_has_art(true);
                 }
@@ -1680,8 +1685,8 @@ impl App {
             Target::LabCover { generation, id } => self.lab_cover(generation, id, image),
             Target::StudioSong { shown, side } => self.studio_song_cover(shown, side, image),
             Target::StudioFound { generation, id } => self.studio_found_cover(generation, id, image),
-            Target::ProfilePhoto => {
-                if self.ui.get_signed_in() {
+            Target::ProfilePhoto { picture } => {
+                if self.you_picture.get() == picture {
                     self.ui.set_profile_art(image);
                     self.ui.set_profile_has_art(true);
                 }
@@ -3046,6 +3051,8 @@ impl App {
                         search_results::tidy_tab(&mut page, &query);
                     }
                 }
+                // Why a playlist came with nothing in it, when that is known.
+                let mut nothing = None;
                 // Only the first page of a detail page has the header.
                 if first {
                     match page.header.take() {
@@ -3084,7 +3091,10 @@ impl App {
                                 _ => None,
                             };
                             if let Some(id) = gone {
-                                self.forget_page(&id);
+                                nothing = tonearm_core::youtube_account::why_empty(&self.client);
+                                if nothing.is_none() {
+                                    self.forget_page(&id);
+                                }
                             }
                         }
                     }
@@ -3110,7 +3120,7 @@ impl App {
                             page.shelves.clear();
                             self.ui.set_page_empty(format!("No results for \u{201c}{query}\u{201d}").into());
                         }
-                        None if page.shelves.is_empty() => self.toast("Nothing here yet"),
+                        None if page.shelves.is_empty() => self.toast(nothing.unwrap_or("Nothing here yet")),
                         None => {}
                     }
                 }
@@ -9046,18 +9056,17 @@ impl App {
         let fresh = self.ui.get_settings_note() == "Checking";
         self.api.run(move || {
             let result = client.account();
+            let news = matches!(&result, Ok(Some(account)) if tonearm_core::youtube_account::arrived(account));
             on_ui(move |app| match result {
                 Ok(Some(account)) => {
                     app.ui.set_signed_in(true);
                     app.ui.set_account_name(account.name.into());
                     app.ui.set_account_handle(account.handle.into());
-                    if let Some(image) = app.thumb(&account.photo, 48, Target::Account) {
-                        app.ui.set_account_art(image);
-                        app.ui.set_account_has_art(true);
-                    }
                     *app.account_photo.borrow_mut() = account.photo;
-                    if app.ui.get_nav() == 5 {
-                        app.show_profile_photo();
+                    app.show_you();
+                    app.show_youtube_note();
+                    if news {
+                        app.sync_settings_soon();
                     }
                     app.ui.set_settings_note("".into());
                     let current = app.history.borrow().last().cloned();
@@ -9118,6 +9127,7 @@ impl App {
     /// sign in window, so Tonearm holds the session's only copy and the
     /// core may rotate it. A pasted cookie is shared with the browser.
     fn sign_in_with(self: &Rc<Self>, cookie: &str, own: bool) {
+        tonearm_core::youtube_account::arriving();
         self.client.set_session(Some(cookie), own);
         forget_pages();
         // Signed in, the lookup can also ask as YouTube Music's web client.
@@ -9261,7 +9271,7 @@ impl App {
         // Signed out first, so a refresh under way cannot save it again.
         self.client.set_cookie(None);
         forget_pages();
-        tonearm_core::your_songs::forget();
+        tonearm_core::youtube_account::left();
         store::clear("session");
         store::clear(OWN_SESSION);
         if let Some(resolver) = &self.resolver {
@@ -9270,9 +9280,10 @@ impl App {
         self.ui.set_signed_in(false);
         self.ui.set_account_name("".into());
         self.ui.set_account_handle("".into());
-        self.ui.set_account_has_art(false);
-        self.ui.set_profile_has_art(false);
         self.account_photo.borrow_mut().clear();
+        self.show_you();
+        self.show_youtube_note();
+        self.sync_settings_soon();
     }
 
     /// Opens the profile page over the current page, as Settings does: who
@@ -9337,8 +9348,11 @@ impl App {
     }
 
     fn show_profile_photo(self: &Rc<Self>) {
-        let photo = self.account_photo.borrow().clone();
-        if let Some(image) = self.thumb(&photo, 112, Target::ProfilePhoto) {
+        let photo = self.you.borrow().photo.clone();
+        if photo.is_empty() {
+            return;
+        }
+        if let Some(image) = self.thumb(&photo, 112, Target::ProfilePhoto { picture: self.you_picture.get() }) {
             self.ui.set_profile_art(image);
             self.ui.set_profile_has_art(true);
         }
@@ -10871,6 +10885,8 @@ fn main() -> Result<(), slint::PlatformError> {
         studio: RefCell::default(),
         song_drag: RefCell::default(),
         account_photo: RefCell::default(),
+        you: RefCell::default(),
+        you_picture: Cell::default(),
         disk: pool::Pool::new("disk", 1),
         session_saved: Cell::new(Instant::now()),
         warm: pool::Pool::new("warm", WARM_AT_ONCE),
@@ -11239,6 +11255,7 @@ translate: Cell::new(load_translate()),
     on!(on_save_cookie, |app, text| app.save_cookie(&text));
     on!(on_open_sign_in, |app| app.open_sign_in());
     on!(on_sign_out, |app| app.sign_out());
+    on!(on_youtube_ask_answer, |app, switch| app.youtube_ask_answer(switch));
     on!(on_save_services, |app| app.save_services());
     on!(on_lastfm_connect, |app| app.lastfm_connect());
     on!(on_tonearm_open, |app| app.tonearm_open());
@@ -11280,6 +11297,8 @@ translate: Cell::new(load_translate()),
     });
     on!(on_tonearm_remove_device, |app, index| app.tonearm_remove_device(index.max(0) as usize));
     app.show_tonearm_account();
+    app.show_you();
+    app.show_youtube_note();
     app.check_developer();
     on!(on_open_spotify_web, |_app| services::open_browser("https://open.spotify.com/"));
     on!(on_onboarding_next, |app| app.onboarding_next());

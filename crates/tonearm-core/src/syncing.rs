@@ -95,6 +95,9 @@ pub struct Pair {
     /// Music's. One that differs now means that side changed, and the pair
     /// syncs again without waiting for the quarter hour.
     pub prints: (String, String),
+    /// Whose Google account it is with (`youtube_account::place`). None for
+    /// a pair from before this was kept, until [`adopt`].
+    pub google: Option<usize>,
 }
 
 impl Pair {
@@ -184,6 +187,7 @@ fn pair_json(p: &Pair) -> Value {
         "youtube_title": p.youtube_title,
         "youtube_thumb": p.youtube_thumb,
         "prints": [p.prints.0, p.prints.1],
+        "google": p.google,
     })
 }
 
@@ -213,6 +217,7 @@ fn pair_from(v: &Value) -> Option<Pair> {
             v["prints"][0].as_str().unwrap_or_default().to_string(),
             v["prints"][1].as_str().unwrap_or_default().to_string(),
         ),
+        google: v["google"].as_u64().map(|n| n as usize),
     })
 }
 
@@ -248,20 +253,40 @@ fn save(pairs: &[Pair]) {
     }
 }
 
-/// Every pair.
+/// Whether a pair is with the Google account used here. Another's stays on
+/// disk, untouched, until that account is back.
+fn is_ours() -> impl Fn(&Pair) -> bool {
+    let place = crate::youtube_account::place();
+    move |pair| pair.google.is_none() || pair.google == place
+}
+
+/// Pairs that don't say whose they are become this account's.
+pub(crate) fn adopt(google: usize) {
+    with_pairs(|pairs| {
+        if pairs.iter().any(|p| p.google.is_none()) {
+            pairs.iter_mut().for_each(|p| p.google = p.google.or(Some(google)));
+            save(pairs);
+        }
+    });
+}
+
+/// Every pair with the Google account used here.
 pub fn pairs() -> Vec<Pair> {
-    with_pairs(|p| p.clone())
+    let ours = is_ours();
+    with_pairs(|pairs| pairs.iter().filter(|p| ours(p)).cloned().collect())
 }
 
 /// The pair `id` belongs to: a Spotify browse id, or a YouTube Music
 /// playlist or browse id.
 pub fn pair_of(id: &str) -> Option<Pair> {
-    with_pairs(|pairs| pairs.iter().find(|p| p.has(id)).cloned())
+    let ours = is_ours();
+    with_pairs(|pairs| pairs.iter().find(|p| ours(p) && p.has(id)).cloned())
 }
 
 fn update(spotify_id: &str, f: impl FnOnce(&mut Pair)) {
+    let ours = is_ours();
     with_pairs(|pairs| {
-        if let Some(p) = pairs.iter_mut().find(|p| p.spotify == spotify_id) {
+        if let Some(p) = pairs.iter_mut().find(|p| ours(p) && p.spotify == spotify_id) {
             f(p);
         }
         save(pairs);
@@ -270,16 +295,18 @@ fn update(spotify_id: &str, f: impl FnOnce(&mut Pair)) {
 
 /// Stops syncing a pair. Both playlists stay as they are.
 pub fn unpair(spotify_id: &str) {
+    let ours = is_ours();
     with_pairs(|pairs| {
-        pairs.retain(|p| p.spotify != spotify_id);
+        pairs.retain(|p| !ours(p) || p.spotify != spotify_id);
         save(pairs);
     });
 }
 
 fn add_pair(pair: Pair) {
+    let ours = is_ours();
     with_pairs(|pairs| {
-        pairs.retain(|p| p.spotify != pair.spotify && p.youtube != pair.youtube);
-        pairs.push(pair);
+        pairs.retain(|p| !ours(p) || (p.spotify != pair.spotify && p.youtube != pair.youtube));
+        pairs.push(Pair { google: crate::youtube_account::place(), ..pair });
         save(pairs);
     });
 }
@@ -397,6 +424,9 @@ fn prints(client: &Client, http: &ureq::Agent, cookie: &str, pair: &Pair) -> Res
 /// last synced. A pair that cannot be checked now is left for the
 /// quarter-hourly sync.
 pub fn changed(client: &Client, http: &ureq::Agent, cookie: &str) -> Vec<String> {
+    if !crate::youtube_account::settle(client) {
+        return Vec::new();
+    }
     pairs()
         .into_iter()
         .filter(|p| prints(client, http, cookie, p).is_ok_and(|now| now != p.prints))
@@ -599,9 +629,18 @@ pub struct Report {
     pub missing: usize,
 }
 
+/// The pair `run` and the like change the playlists of, once it is known
+/// whose YouTube Music that is.
+fn pair_here(client: &Client, spotify_id: &str) -> Result<Pair, String> {
+    if !crate::youtube_account::settle(client) {
+        return Err("YouTube Music hasn't said which account is signed in".into());
+    }
+    pair_of(spotify_id).ok_or_else(|| "That playlist is not synced".into())
+}
+
 /// Syncs one pair, by its Spotify browse id.
 pub fn run(client: &Client, http: &ureq::Agent, cookie: &str, spotify_id: &str) -> Result<Report, String> {
-    let pair = pair_of(spotify_id).ok_or("That playlist is not synced")?;
+    let pair = pair_here(client, spotify_id)?;
     let k = read(client, http, cookie, &pair)?;
     let a = Side { songs: &k.spotify, writable: k.spotify_writable, only_here: &k.only_spotify };
     let b = Side { songs: &k.youtube, writable: k.youtube_writable, only_here: &k.only_youtube };
@@ -697,7 +736,7 @@ fn keys(list: &[Song]) -> Vec<String> {
 
 /// Makes the removals held for the user. Gives how many songs went.
 pub fn remove_held(client: &Client, http: &ureq::Agent, cookie: &str, spotify_id: &str) -> Result<usize, String> {
-    let pair = pair_of(spotify_id).ok_or("That playlist is not synced")?;
+    let pair = pair_here(client, spotify_id)?;
     let k = read(client, http, cookie, &pair)?;
     let (from_a, from_b) = (keys(&pair.held.0), keys(&pair.held.1));
     let plan = Plan {
@@ -732,7 +771,7 @@ pub fn keep_held(spotify_id: &str) {
 /// Undoes a pair's latest sync: takes out what it added and puts back
 /// what it removed, at the end. Gives how many songs changed.
 pub fn undo(client: &Client, http: &ureq::Agent, cookie: &str, spotify_id: &str) -> Result<usize, String> {
-    let pair = pair_of(spotify_id).ok_or("That playlist is not synced")?;
+    let pair = pair_here(client, spotify_id)?;
     let last = pair.log.last().cloned().ok_or("Nothing to undo")?;
     let mut k = read(client, http, cookie, &pair)?;
     // What was removed is not in either list now: name it from the log.
@@ -905,6 +944,7 @@ mod tests {
             youtube_title: "Mine".into(),
             youtube_thumb: "y".into(),
             prints: ("a".into(), "b".into()),
+            google: Some(1),
         };
         assert_eq!(pair_from(&pair_json(&pair)), Some(pair));
     }

@@ -48,6 +48,7 @@ fun ProfileScreen(
     onBack: () -> Unit,
 ) {
     val account = rememberAccount(core)
+    val you = rememberYou(core, rememberFriends(core))
     val loaded by produceState<Pair<Profile, Connections>?>(null, Prefs.version) {
         value = withContext(Dispatchers.IO) { core.profile() to core.connections() }
     }
@@ -64,7 +65,7 @@ fun ProfileScreen(
                 .padding(top = 56.dp, bottom = 24.dp + LocalUnderPlayer.current),
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
-            ProfileHeader(account, core, onOpenSettings)
+            ProfileHeader(account, you, core, onOpenSettings)
 
             // What the history holds, in three tiles.
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -154,14 +155,14 @@ fun ProfileScreen(
 
 /** The picture, who it is, and the buttons for the account. */
 @Composable
-private fun ProfileHeader(account: AccountState, core: Core, onOpenSettings: (String) -> Unit) {
+private fun ProfileHeader(account: AccountState, you: AccountState, core: Core, onOpenSettings: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     Column(Modifier.padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AccountPhoto(account, 96.dp)
+            AccountPhoto(you, 96.dp)
             Column(Modifier.weight(1f).padding(start = 16.dp)) {
                 Dim("Profile", 13.sp)
-                when (account) {
+                when (you) {
                     AccountState.Loading -> {
                         Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
                             Bone(Modifier.fillMaxWidth(0.6f).height(26.dp))
@@ -171,8 +172,8 @@ private fun ProfileHeader(account: AccountState, core: Core, onOpenSettings: (St
                         }
                     }
                     is AccountState.SignedIn -> {
-                        Title(account.account.name, size = 28.sp, weight = FontWeight.ExtraBold)
-                        if (account.account.handle.isNotEmpty()) Dim(account.account.handle, 14.sp)
+                        Title(you.account.name, size = 28.sp, weight = FontWeight.ExtraBold)
+                        if (you.account.handle.isNotEmpty()) Dim(you.account.handle, 14.sp)
                     }
                     AccountState.SignedOut -> {
                         Title("Not signed in", size = 28.sp, weight = FontWeight.ExtraBold)

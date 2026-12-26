@@ -13207,12 +13207,16 @@ export component AppWindow inherits Window {
     // 2 a problem, 3 liked, 4 in the queue, 5 plays next, 6 downloads,
     // 7 removed, 8 a link copied, 9 mix mode, 10 undone, 11 a playlist.
     in property <int> toast-icon;
+    // Signed in to YouTube Music, and as whom.
     in property <bool> signed-in;
     in property <string> account-name;
+    in property <string> account-handle;
+    // You, as the account button and the profile page show you: the Tonearm
+    // profile, else the YouTube Music one.
+    in property <string> you-name;
+    in property <string> you-handle;
     in property <image> account-art;
     in property <bool> account-has-art;
-    // The profile page, opened from the account box under the nav.
-    in property <string> account-handle;
     in property <image> profile-art;
     in property <bool> profile-has-art;
     in property <[ItemData]> profile-played;
@@ -13678,7 +13682,7 @@ export component AppWindow inherits Window {
     // Escape, so the app leaves it there rather than handing it back to
     // the shortcuts, and scrolls go to it, not to stretching the page under
     // it. The UI crate's build refuses an Overlay missing from this.
-    out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open
+    out property <bool> overlay-open: root.prompt-open || root.profile-edit-open || root.party-ask-open || root.discard-open || root.youtube-ask-open
         || root.new-open || root.nav-menu-open || root.save-menu-open || root.collab-open || root.people-open || root.collab-confirm-open || root.invite-open || Choice.open
         || root.np-open || root.ep-open || root.artist-mix-open || root.share-open || root.report-open || root.save-open
         || root.party-end-open || root.local-unmatched-shown || root.friend-lastfm-open || root.update-dialog-open
@@ -13736,6 +13740,13 @@ export component AppWindow inherits Window {
     // The account page shows the cookie box, the fallback to signing in.
     in-out property <bool> cookie-paste-open;
     callback sign-out();
+    // "Your other devices use Eli (@eli)." while this one doesn't.
+    in property <string> youtube-note;
+    // Asked once when it uses another account than they do.
+    in-out property <bool> youtube-ask-open;
+    in property <string> youtube-ask-title;
+    in property <string> youtube-ask-about;
+    callback youtube-ask-answer(/* switch */ bool);
 
     // connections
     in-out property <string> svc-discord;
@@ -16088,14 +16099,14 @@ export component AppWindow inherits Window {
                         Rectangle {
                             width: 112px;
                             height: 112px;
-                            if root.signed-in && root.profile-has-art: Art {
+                            if root.profile-has-art: Art {
                                 width: 100%;
                                 height: 100%;
                                 source: root.profile-art;
                                 has: true;
                                 round: true;
                             }
-                            if !(root.signed-in && root.profile-has-art): Rectangle {
+                            if !root.profile-has-art: Rectangle {
                                 border-radius: self.width / 2;
                                 background: #ffffff14;
                                 ArtGlyph {
@@ -16115,14 +16126,14 @@ export component AppWindow inherits Window {
                                 font-weight: 600;
                             }
                             Text {
-                                text: root.signed-in ? root.account-name : "Not signed in";
+                                text: root.you-name != "" ? root.you-name : "Not signed in";
                                 color: Theme.text;
                                 font-size: 36px;
                                 font-weight: 800;
                                 overflow: elide;
                             }
-                            if root.signed-in && root.account-handle != "": Text {
-                                text: root.account-handle;
+                            if root.you-handle != "": Text {
+                                text: root.you-handle;
                                 color: Theme.dim;
                                 font-size: 14px;
                                 overflow: elide;
@@ -17865,10 +17876,16 @@ export component AppWindow inherits Window {
                         about: root.signed-in
                             ? "Your library, playlists and recommendations come from this account. The sign in is encrypted with your Windows account and sent only to music.youtube.com."
                             : "Sign in with your Google account in a Tonearm window. Tonearm keeps the sign in encrypted with your Windows account and sends it only to YouTube Music.";
-                        if !root.signed-in: HorizontalLayout {
+                        if root.youtube-note != "": Text {
+                            text: root.youtube-note;
+                            color: Theme.text;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        if !root.signed-in || root.youtube-note != "": HorizontalLayout {
                             alignment: start;
                             PillButton {
-                                text: "Sign in";
+                                text: root.signed-in ? "Switch account" : "Sign in";
                                 primary: true;
                                 clicked => { root.open-sign-in(); }
                             }
@@ -17916,6 +17933,7 @@ export component AppWindow inherits Window {
                         if root.signed-in: AccountRow {
                             linked: true;
                             title: "Signed in as " + root.account-name;
+                            subtitle: root.account-handle;
                             unlink-text: "Sign out";
                             unlink => { root.sign-out(); }
                         }
@@ -22997,6 +23015,28 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.youtube-ask-open: Overlay {
+        width: root.width;
+        height: root.height;
+        title: root.youtube-ask-title;
+        about: root.youtube-ask-about;
+        closed => { root.youtube-ask-answer(false); }
+        HorizontalLayout {
+            height: 36px;
+            alignment: end;
+            spacing: 10px;
+            PillButton {
+                text: "Use this one here";
+                clicked => { root.youtube-ask-answer(false); }
+            }
+            PillButton {
+                text: "Switch to that one";
+                primary: true;
+                clicked => { root.youtube-ask-answer(true); }
+            }
+        }
+    }
+
     // Asked on leaving the transition editor with changes not saved.
     if root.discard-open: Overlay {
         width: root.width;
@@ -23126,7 +23166,7 @@ export component AppWindow inherits Window {
         border-radius: self.height / 4;
         background: (account-touch.has-hover && !Scroll.active) || root.nav == 5 ? #ffffff1c : #ffffff10;
         animate background { duration: Fade.hover; }
-        if root.signed-in && root.account-has-art: Art {
+        if root.account-has-art: Art {
             x: 8px;
             y: 8px;
             width: 32px;
@@ -23135,7 +23175,7 @@ export component AppWindow inherits Window {
             has: true;
             corner: 8px; // a rounded square, as the hover square round it
         }
-        if !(root.signed-in && root.account-has-art): Icon {
+        if !root.account-has-art: Icon {
             text: Icons.artist;
             tone: (account-touch.has-hover && !Scroll.active) ? IconTone.strong : IconTone.idle;
             role: IconRole.nav;
@@ -24718,6 +24758,12 @@ export component AppWindow inherits Window {
                                             text: root.settings-note;
                                             color: Theme.accent;
                                             font-size: 14px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.onboarding-step == 2 && root.youtube-note != "": Text {
+                                            text: root.youtube-note;
+                                            color: Theme.text;
+                                            font-size: 15px;
                                             wrap: word-wrap;
                                         }
                                         if root.onboarding-step == 2: HorizontalLayout {

@@ -5,10 +5,15 @@
 //! app calls them off the main thread.
 
 use crate::{Tonearm, TonearmError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tonearm_core::{account, youtube_account};
 
-/// Another device changed synced settings: the app syncs now.
-pub(crate) static SYNC_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-use tonearm_core::account;
+static SYNC_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Synced settings changed, on another device or here: the app syncs now.
+pub(crate) fn want_sync() {
+    SYNC_WANTED.store(true, Ordering::SeqCst);
+}
 
 /// The Tonearm account this phone is signed in to.
 #[derive(uniffi::Record, Clone)]
@@ -31,7 +36,14 @@ pub struct AccountDevice {
     pub current: bool,
 }
 
-/// A code for another device to join with, `XXXX-XXXX`.
+/// Asked when this phone uses another Google account than the account's
+/// other devices.
+#[derive(uniffi::Record, Clone)]
+pub struct YouTubeQuestion {
+    pub title: String,
+    pub about: String,
+}
+
 /// An AI assistant connected to the account through the cloud.
 #[derive(uniffi::Record, Clone)]
 pub struct ConnectedAssistant {
@@ -42,6 +54,7 @@ pub struct ConnectedAssistant {
     pub about: String,
 }
 
+/// A code for another device to join with, `XXXX-XXXX`.
 #[derive(uniffi::Record, Clone)]
 pub struct Pairing {
     pub code: String,
@@ -168,7 +181,7 @@ impl Tonearm {
     /// True once after another device changed synced settings, so the app
     /// syncs now (`Prefs.syncSoon`).
     pub fn take_sync_wanted(&self) -> bool {
-        SYNC_WANTED.swap(false, std::sync::atomic::Ordering::SeqCst)
+        SYNC_WANTED.swap(false, Ordering::SeqCst)
     }
 
     /// The ones the engine holds are taken up at once. Blocks.
@@ -218,7 +231,34 @@ impl Tonearm {
             self.forget_fade();
             self.analyze_when_needed();
         }
+        // What the account's other devices played and opened counts here too.
+        if let Some(news) = tonearm_core::history::elsewhere() {
+            let text = {
+                let mut taste = self.taste.lock().unwrap();
+                taste.take_in(news);
+                taste.serialize()
+            };
+            tonearm_core::history::History::save(text);
+        }
         changed
+    }
+
+    /// Which Google account the account's other devices use, when this phone
+    /// uses another or none: "Your other devices use Eli (@eli).". Else empty.
+    pub fn youtube_note(&self) -> String {
+        youtube_account::note()
+    }
+
+    /// The question which of the two to use here, while it is still to be
+    /// asked. Blocks.
+    pub fn youtube_question(&self) -> Option<YouTubeQuestion> {
+        youtube_account::to_ask().map(|q| YouTubeQuestion { title: q.title.into(), about: q.about })
+    }
+
+    /// It was asked, whatever the answer.
+    pub fn youtube_answered(&self) {
+        youtube_account::answered();
+        want_sync();
     }
 
     /// Signs this phone out of the Tonearm account.

@@ -109,13 +109,26 @@ impl Tonearm {
             return Some(known);
         }
         let found = self.client.account().ok().flatten()?;
-        let account = Account {
-            name: found.name,
-            handle: found.handle,
-            photo: if found.photo.starts_with("//") { format!("https:{}", found.photo) } else { found.photo },
-        };
+        if tonearm_core::youtube_account::arrived(&found) {
+            crate::account::want_sync();
+        }
+        let account = Account { name: found.name, handle: found.handle, photo: found.photo };
         *self.account.lock().unwrap() = Some(account.clone());
         Some(account)
+    }
+
+    /// You, as the app shows you: the Tonearm profile, else the YouTube Music
+    /// account, so changing Google accounts doesn't change you. None signed
+    /// out of both. Blocks.
+    pub fn you(&self) -> Option<Account> {
+        match tonearm_core::friends::you() {
+            Some(profile) => Some(Account {
+                name: profile.display_name,
+                handle: format!("@{}", profile.username),
+                photo: profile.picture.unwrap_or_default(),
+            }),
+            None => self.account(),
+        }
     }
 
     /// Whether a cookie (a whole `Cookie:` header, or a web view's cookie

@@ -700,6 +700,12 @@ fn kept_crate() -> Option<(u64, Arc<Crate>)> {
     }
 }
 
+/// The songs gathered hold another account's likes.
+pub(crate) fn forget_songs() {
+    crate::store::clear(Gathered::FILE);
+    *CRATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The crate, its songs gathered in the last few hours and its short scenes
 /// filled. Blocks a few minutes when that is still to be done; a second
 /// asking meanwhile waits for the first.

@@ -145,6 +145,8 @@ fn read_local() -> BTreeMap<String, String> {
     for (id, at) in library::pages_played() {
         all.insert(format!("{PLAYED}{id}"), at.to_string());
     }
+    all.extend(crate::youtube_account::synced());
+    all.extend(crate::history::synced());
     all
 }
 
@@ -192,6 +194,10 @@ fn write_local(key: &str, value: Option<&str>) {
             }
             None => library::forget_page_played(id),
         }
+    } else if let Some(device) = key.strip_prefix(crate::youtube_account::SYNCED) {
+        crate::youtube_account::take_synced(device, value);
+    } else if let Some(device) = key.strip_prefix(crate::history::SYNCED) {
+        crate::history::take_synced(device, value);
     } else if let Some((_, field)) = SERVICE_KEYS.iter().find(|(k, _)| *k == key) {
         let mut services = crate::services::Settings::load();
         if let Some(slot) = service_field(&mut services, field) {
@@ -315,7 +321,8 @@ fn sync_once() -> Result<Vec<String>, String> {
     state.since = answer["now"].as_i64().unwrap_or(state.since);
 
     // Push what changed here.
-    let local = read_local();
+    let mut local = read_local();
+    local.extend(crate::history::opened_here());
     let now = now_ms();
     let mut sent: BTreeMap<String, Option<String>> = BTreeMap::new();
     for key in local.keys().chain(state.base.keys()) {

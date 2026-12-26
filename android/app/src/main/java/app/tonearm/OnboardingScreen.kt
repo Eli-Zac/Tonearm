@@ -137,7 +137,11 @@ fun OnboardingScreen(core: Core, onReady: () -> Unit) {
                     if (note.isNotEmpty()) Dim(note, 14.sp, lines = 4)
                     when (step) {
                         ACCOUNT -> TonearmSignInCards(core, { note = it }) { refresh() }
-                        YOUTUBE -> Row { PillButton("Sign in with Google", primary = true) { signingIn = YOUTUBE } }
+                        YOUTUBE -> {
+                            val theirs = rememberYouTubeNote(core)
+                            if (theirs.isNotEmpty()) Title(theirs, size = 15.sp, lines = 3)
+                            Row { PillButton("Sign in with Google", primary = true) { signingIn = YOUTUBE } }
+                        }
                         SPOTIFY -> if (core.spotifyLinked()) {
                             Title("✓  Spotify added", size = 15.sp)
                         } else {

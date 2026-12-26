@@ -254,6 +254,14 @@ pub fn set_suggested(items: &[Item]) {
     }
 }
 
+/// The picks were another account's.
+pub(crate) fn forget_suggested() {
+    let gone = crate::store::data_dir().is_some_and(|dir| std::fs::remove_file(dir.join(SUGGESTED_FILE)).is_ok());
+    if gone {
+        SUGGESTED_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// True once after the picks changed, so Quick access is read again.
 pub fn take_suggested_change() -> bool {
     SUGGESTED_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed)

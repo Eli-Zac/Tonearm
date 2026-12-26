@@ -1027,6 +1027,8 @@ pub fn suggestions(v: &Value) -> (Vec<String>, Vec<Item>) {
 
 /// The signed in account: its name, picture and handle.
 pub struct Account {
+    /// YouTube's own id for it. Empty when the answer has none.
+    pub id: String,
     pub name: String,
     /// A link to its picture. Empty when it has none.
     pub photo: String,
@@ -1039,8 +1041,10 @@ pub fn account(v: &Value) -> Option<Account> {
     let name = text(header.get("accountName")?);
     // The biggest on offer, as the profile page shows it large.
     let photo = header.get("accountPhoto").map(thumb_best).unwrap_or_default();
+    let photo = if photo.starts_with("//") { format!("https:{photo}") } else { photo };
     let handle = header.get("channelHandle").map(text).unwrap_or_default();
-    Some(Account { name, photo, handle })
+    let id = v.pointer("/responseContext/mainAppWebResponseContext/datasyncId").and_then(Value::as_str).unwrap_or_default().to_string();
+    Some(Account { id, name, photo, handle })
 }
 
 #[cfg(test)]
@@ -1054,6 +1058,21 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_account_has_its_id_name_and_picture() {
+        let v = json!({
+            "responseContext": {"mainAppWebResponseContext": {"datasyncId": "123||"}},
+            "header": {"activeAccountHeaderRenderer": {
+                "accountName": {"runs": [{"text": "Eli"}]},
+                "accountPhoto": {"thumbnails": [{"url": "//yt3.ggpht.com/a=s108", "width": 108, "height": 108}]},
+                "channelHandle": {"runs": [{"text": "@eli"}]}
+            }}
+        });
+        let account = account(&v).expect("an account");
+        assert_eq!((account.id.as_str(), account.name.as_str(), account.handle.as_str()), ("123||", "Eli", "@eli"));
+        assert!(account.photo.starts_with("https://yt3.ggpht.com/"));
+    }
 
     #[test]
     fn parses_mood_buttons_with_their_colour() {

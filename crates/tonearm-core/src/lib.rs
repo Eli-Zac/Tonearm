@@ -113,4 +113,5 @@ pub mod video_sync;
 pub mod vocals;
 pub mod voice;
 pub mod words;
+pub mod youtube_account;
 pub mod youtube_songs;

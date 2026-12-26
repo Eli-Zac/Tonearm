@@ -175,9 +175,18 @@ pub fn play_ended(play: Play) {
     });
 }
 
+/// Lets go of the plays owed to YouTube Music: another account signed in.
+pub(crate) fn forget_plays() {
+    with(|all| all.retain(|o| matches!(o, Owed::Scrobble { .. })));
+}
+
 /// Sends the plays owed to YouTube Music, oldest first, until it can't be
-/// reached. Blocks, so call it from a worker. The songs that went.
+/// reached. None go before it is known whose history they would go in.
+/// Blocks, so call it from a worker. The songs that went.
 pub fn send_plays(client: &crate::innertube::Client) -> Vec<String> {
+    if !crate::youtube_account::settle(client) {
+        return Vec::new();
+    }
     let owed = with(|all| all.iter().filter(|o| matches!(o, Owed::Play { .. })).cloned().collect::<Vec<_>>());
     let mut sent = Vec::new();
     for owed in owed {

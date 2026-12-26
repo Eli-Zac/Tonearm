@@ -53,8 +53,8 @@ object Sidebar {
  */
 @Composable
 fun HeaderButtons(core: Core) {
-    val account = rememberAccount(core)
     val friends = rememberFriends(core)
+    val you = rememberYou(core, friends)
     Box(
         Modifier.size(44.dp).clip(Tonearm.iconShape).clickable {
             Stealth.refresh(core)
@@ -62,7 +62,7 @@ fun HeaderButtons(core: Core) {
         },
         contentAlignment = Alignment.Center,
     ) {
-        AccountPhoto(account, 32.dp, Tonearm.iconShape)
+        AccountPhoto(you, 32.dp, Tonearm.iconShape)
         if (friends?.requests?.isNotEmpty() == true) {
             Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp).size(10.dp).clip(CircleShape).background(Tonearm.accent))
         }
@@ -90,8 +90,8 @@ fun SidebarContent(
     onSettings: () -> Unit,
     onToast: (String) -> Unit,
 ) {
-    val account = rememberAccount(core)
     val friends = rememberFriends(core)
+    val you = rememberYou(core, friends)
     val stealth = Stealth.view
     val haptics = LocalHapticFeedback.current
     val flip = {
@@ -110,11 +110,11 @@ fun SidebarContent(
             Modifier.fillMaxWidth().clickable(onClick = onProfile).padding(horizontal = 22.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AccountPhoto(account, 48.dp)
+            AccountPhoto(you, 48.dp)
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                val signedIn = account as? AccountState.SignedIn
+                val signedIn = you as? AccountState.SignedIn
                 Title(signedIn?.account?.name?.ifEmpty { null } ?: "Your profile", size = 18.sp, weight = FontWeight.Bold)
-                Dim(if (account is AccountState.SignedOut) "Sign in" else "View profile", 13.sp)
+                Dim(if (you is AccountState.SignedOut) "Sign in" else "View profile", 13.sp)
             }
         }
         Spacer(Modifier.height(6.dp))

@@ -481,6 +481,7 @@ impl App {
 
     /// This account's own profile, for the panel's link and Settings.
     fn show_friends_me(self: &Rc<Self>, me: Option<&friends::Me>, generation: u64) {
+        self.show_you();
         let Some(me) = me else {
             self.ui.set_me_username("".into());
             return;

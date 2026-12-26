@@ -2044,6 +2044,11 @@ fn held() -> &'static Mutex<std::collections::HashMap<String, (String, std::coll
     HELD.get_or_init(Default::default)
 }
 
+/// Another account signed in: those playlists are someone else's.
+pub(crate) fn forget_held() {
+    held().lock().unwrap().clear();
+}
+
 /// Every value under `key`, anywhere in the reply.
 fn collect_key<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     match v {
