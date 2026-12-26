@@ -333,7 +333,8 @@ has come:
   queue's upkeep (advancing, saving the session, history) alone meanwhile.
   This phone then holds audio focus like a player, but a call, another app
   or unplugged headphones only silence this phone (`party_mute`), never the
-  host. Leaving puts the guest's own song back, paused at the place it was
+  host, and also while the host is paused, so their next play stays silent
+  here. Leaving puts the guest's own song back, paused at the place it was
   left. When the host doesn't let others change what's playing, a guest's
   play and pause on this phone are this phone's own.
 - **Desktop** does the same. Joining, from the Join box or a link, first

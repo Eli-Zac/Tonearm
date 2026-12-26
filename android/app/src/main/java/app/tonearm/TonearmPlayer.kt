@@ -93,7 +93,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
         // to listen here plays too, so it holds focus like any player, but a
         // call only silences this phone.
         val remote = remote()
-        if (remote && hasFocus) abandonFocus()
+        if (remote && (hasFocus || pausedForFocus)) abandonFocus()
         // Songs also start from the app's own screens, straight through
         // the core. Whoever started it, playing means holding focus.
         if (!remote && now.state == PlayState.PLAYING && !hasFocus && !focus()) {
@@ -464,14 +464,22 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 // A call, or a voice note. Carry on after.
-                if (playback.state == PlayState.PLAYING || playback.state == PlayState.LOADING) {
+                hasFocus = false
+                if (core.partyListeningHere()) {
+                    // Also while the host is paused: their next play would
+                    // sound over the other app.
+                    if (core.partyMute(true)) pausedForFocus = true
+                } else if (playback.state == PlayState.PLAYING || playback.state == PlayState.LOADING) {
                     pausedForFocus = true
                     pauseHere()
                 }
             }
-            AudioManager.AUDIOFOCUS_GAIN -> if (pausedForFocus) {
-                pausedForFocus = false
-                resumeHere()
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasFocus = true
+                if (pausedForFocus) {
+                    pausedForFocus = false
+                    resumeHere()
+                }
             }
             // Navigation prompts and the like: Android lowers the volume
             // itself while they speak.
@@ -499,6 +507,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     private fun abandonFocus() {
         audio.abandonAudioFocusRequest(focusRequest)
         hasFocus = false
+        pausedForFocus = false
     }
 
     // ------------------------------------------------ headphones unplugged

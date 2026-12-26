@@ -646,22 +646,18 @@ impl Tonearm {
     }
 
     /// Silences or brings back the sound on this phone alone (a call, another
-    /// app), leaving the Party where it is.
-    pub fn party_mute(&self, on: bool) {
-        let listening = {
+    /// app), leaving the Party where it is. Whether that changed anything:
+    /// false for a phone its user had silenced already.
+    pub fn party_mute(&self, on: bool) -> bool {
+        let was = {
             let mut party = PARTY.lock().unwrap();
-            match party.as_mut().filter(|h| !h.ticket.host && h.local) {
-                Some(here) => {
-                    here.muted = on;
-                    true
-                }
-                None => false,
-            }
+            party.as_mut().filter(|h| !h.ticket.host && h.local).map(|here| std::mem::replace(&mut here.muted, on))
         };
-        if on && listening {
+        if on && was.is_some() {
             self.pause_here();
         }
         bump();
+        was.is_some_and(|was| was != on)
     }
 
     pub fn party_set_others(&self, on: bool) {
