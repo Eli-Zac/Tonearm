@@ -1376,6 +1376,15 @@ impl Tonearm {
         self.pause_here();
     }
 
+    /// Pauses this phone's own player for a call, another app's sound or
+    /// unplugged headphones. A song still being found waits too: a plain
+    /// pause has nothing to pause yet, and it would start over the other app.
+    pub fn give_way(&self) {
+        if self.remote_view().is_none() {
+            self.stand_down();
+        }
+    }
+
     /// The phone's audio outputs changed: a car, earbuds or headphones
     /// connected or left. The song moves onto the output in use now.
     pub fn audio_devices_changed(&self) {

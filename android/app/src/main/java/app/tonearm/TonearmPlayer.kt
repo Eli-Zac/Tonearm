@@ -149,7 +149,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
     /** Pauses what plays on this phone: for a guest listening here, only
      *  this phone's sound, never the host's. */
     private fun pauseHere() {
-        if (core.partyListeningHere()) core.partyMute(true) else core.pause()
+        if (core.partyListeningHere()) core.partyMute(true) else core.giveWay()
     }
 
     private fun resumeHere() {
@@ -464,7 +464,7 @@ class TonearmPlayer(private val context: Context, private val core: Tonearm) :
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 // A call, or a voice note. Carry on after.
-                if (playback.state == PlayState.PLAYING) {
+                if (playback.state == PlayState.PLAYING || playback.state == PlayState.LOADING) {
                     pausedForFocus = true
                     pauseHere()
                 }
