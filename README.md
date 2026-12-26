@@ -193,6 +193,8 @@ one that has the track.
 4. The captions a video's uploader wrote, line timed
 5. YouTube Music's own lyrics, plain text
 
+A downloaded song's lyrics are saved with it, so they show offline too.
+
 ## Discord, Last.fm and Spotify
 
 Open Settings, then Connections. Each service has its own card.
@@ -364,7 +366,7 @@ app at the top and the phone app in `android/` (through
 | `crates/tonearm-core/src/audio.rs`, `decode.rs` | Streaming download, decode and output |
 | `crates/tonearm-core/src/mix.rs`, `transition.rs`, `analysis.rs` | Mixes, and the tempo and key analyzer |
 | `crates/tonearm-core/src/resolver.rs` | Turns a song into an audio stream link |
-| `crates/tonearm-core/src/lyrics.rs` | Lyric services |
+| `crates/tonearm-core/src/lyrics.rs`, `lyrics_saved.rs` | Lyric services, and the lyrics kept with downloads |
 | `crates/tonearm-core/src/services.rs`, `spotify.rs`, `syncing.rs` | Discord, Last.fm, Spotify and playlist sync |
 | `crates/tonearm-core/src/offline.rs` | Offline songs and the song cache |
 | `crates/tonearm-core/src/cast/` | Finding Cast devices and streaming to them |
