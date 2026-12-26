@@ -283,8 +283,34 @@ pub fn top_and_rest(shelves: Vec<Shelf>, query: &str) -> (Option<Item>, Vec<Item
             None => pick,
         });
     }
+    // A song makes way for a far better known one of the title typed:
+    // "hello" is Adele's, not a song by a band called Hello.
+    if let Some(pick) = top.take() {
+        let theirs = popularity(&pick);
+        let known = (theirs > 0 && matches!(kind_label(&pick), "Song" | "Video") && !search.fit(&pick).is_some_and(|f| f.1))
+            .then(|| {
+                rest.iter()
+                    .enumerate()
+                    .filter(|(_, i)| kind_label(i) == "Song" && !is_variant(&i.title, query) && !other_take(&i.title, query))
+                    .filter(|(_, i)| search.titles(i) && popularity(i) / FAR_BETTER_KNOWN >= theirs)
+                    .max_by_key(|(n, i)| (popularity(i), Reverse(*n)))
+                    .map(|(n, _)| n)
+            })
+            .flatten();
+        top = Some(match known {
+            Some(n) => {
+                let song = rest.remove(n);
+                rest.insert(0, pick);
+                song
+            }
+            None => pick,
+        });
+    }
     (top, rest)
 }
+
+/// How many times more a song is played to be the one meant by a title.
+const FAR_BETTER_KNOWN: u64 = 10;
 
 /// A tab of results other than All (Songs, Videos and the rest): what fits
 /// the search best first, whatever your history put above it, the main
@@ -483,6 +509,13 @@ impl Search {
         let raw = self.query.trim().to_lowercase();
         // A name of symbols alone, as "÷", has no words.
         !typed.is_empty() && words(&item.title).concat() == typed || !raw.is_empty() && item.title.trim().to_lowercase() == raw
+    }
+
+    /// Whether the title alone is what was typed, a long one give or take a
+    /// slip: "i got a feeling" is I Gotta Feeling.
+    fn titles(&self, item: &Item) -> bool {
+        let (typed, title) = (self.typed.concat(), core_words(&item.title).concat());
+        typed == title || typed.chars().count() >= 8 && near(&typed, &title)
     }
 
     fn fit(&self, item: &Item) -> Fit {
@@ -1166,6 +1199,24 @@ mod tests {
         // A name typed once is not both the title and the artist.
         let songs = [by("Something", "Song • A", "A"), by("Herbs", "Song • Herbs", "Herbs")];
         assert_eq!(tab(&songs, "growing herbs indoors")[0], "Something");
+    }
+
+    #[test]
+    fn a_title_typed_is_the_far_better_known_song() {
+        let songs = [
+            by("Biarkan Berlalu", "Song • Hello • 19M plays", "Hello"),
+            by("Hello", "Song • Hawk Nelson • 1.8M plays", "Hawk Nelson"),
+            by("Hello", "Song • Adele • 3.5B plays", "Adele"),
+        ];
+        assert_eq!(top_and_rest(vec![Shelf { title: TOP.into(), items: songs.to_vec(), ..Default::default() }], "hello").0.unwrap().subtitle, songs[2].subtitle);
+        let songs = [
+            by("I've Got a Feeling", "Song • Elenco • 149M plays", "Elenco"),
+            by("I Gotta Feeling", "Song • The Black Eyed Peas • 1.8B plays", "The Black Eyed Peas"),
+        ];
+        assert_eq!(top(&songs, "i got a feeling"), songs[1].title);
+        // One named with its artist stays, however little known.
+        let songs = [by("Hello", "Song • Oasis • 15M plays", "Oasis"), by("Hello", "Song • Adele • 3.5B plays", "Adele")];
+        assert_eq!(top_and_rest(vec![Shelf { title: TOP.into(), items: songs.to_vec(), ..Default::default() }], "hello oasis").0.unwrap().subtitle, songs[0].subtitle);
     }
 
     #[test]
