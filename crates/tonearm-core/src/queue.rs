@@ -761,6 +761,12 @@ impl<T> Queue<T> {
         queued || (!self.dj && at < self.autoplay.unwrap_or(self.items.len()))
     }
 
+    /// Whether nothing the user chose is still to come: what follows is
+    /// autoplay's, Tonearm DJ's or the queue over again.
+    pub fn on_last_chosen(&self) -> bool {
+        self.repeat == Repeat::One || (self.queued() == 0 && !self.chosen(self.index + 1))
+    }
+
     /// Whether autoplay should add the last song's radio now: repeat is off
     /// and fewer than [`AUTOPLAY_AHEAD`] songs are still to come.
     pub fn wants_autoplay(&self) -> bool {

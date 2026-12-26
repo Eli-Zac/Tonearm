@@ -151,6 +151,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // the core has it: read every second with the cast, saying once when
     // it has stopped the music.
     var sleepOpen by remember { mutableStateOf(false) }
+    var sleepLengthOpen by remember { mutableStateOf(false) }
     // A song waiting for the playlist New playlist is making, from Add to
     // playlist (the sheet's song is SaveTo.open).
     var saveIntoNew by remember { mutableStateOf<Item?>(null) }
@@ -167,7 +168,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // once. Left focused while the sheet slid away, Android kept the
     // cursor's handle on screen after the box was gone, until the app was
     // left and opened again.
-    val typing = editOpen != null || newOpen
+    val typing = editOpen != null || newOpen || sleepLengthOpen
     LaunchedEffect(typing) {
         if (!typing) focus.clearFocus(force = true)
     }
@@ -181,7 +182,6 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     var invite by remember { mutableStateOf<Pair<CollabInvite, InviteOpened>?>(null) }
     var inviteBusy by remember { mutableStateOf(false) }
     var sleep by remember { mutableStateOf<SleepTimer?>(null) }
-    val sleepOptions = remember(core) { core.sleepOptions() }
     var mixEdit by remember { mutableStateOf<Pair<Item, Item>?>(null) }
     val context = LocalContext.current
     // The user's own playlists, for their pages' pen while they load: the
@@ -1104,15 +1104,30 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
         Sheet(SoundSync.open, { SoundSync.open = false }) { SoundSyncSheet() }
         // The sleep timer's sheet, the same way.
         Sheet(sleepOpen, { sleepOpen = false }) {
-                SleepSheet(sleepOptions, sleep) { choice ->
+                SleepSheet(sleep) { line ->
                     sleepOpen = false
-                    scope.launch {
+                    if (line.asks) {
+                        sleepLengthOpen = true
+                    } else scope.launch {
                         withContext(Dispatchers.IO) {
-                            core.setSleep(choice.toUInt())
+                            core.setSleep(line.choice)
                             runCatching { core.sleepTimer() }.getOrNull()?.let { sleep = it }
                         }
                     }
                 }
+        }
+        Sheet(sleepLengthOpen, { sleepLengthOpen = false }) {
+            SleepLengthSheet(remember(core) { core.sleepLengthHint() }, { sleepLengthOpen = false }) { typed ->
+                scope.launch {
+                    val wrong = withContext(Dispatchers.IO) { core.setSleepLength(typed) }
+                    if (wrong != null) {
+                        toast = wrong
+                    } else {
+                        sleepLengthOpen = false
+                        sleep = withContext(Dispatchers.IO) { core.sleepTimer() }
+                    }
+                }
+            }
         }
         // Report last mix, from the playing song's menu. What was opened
         // stays drawn while the sheet slides away.

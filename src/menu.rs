@@ -126,7 +126,7 @@ pub enum Action {
     /// Shows list pages in the Compact view (true) or the List.
     View(bool),
     /// A sleep timer choice, as `tonearm_core::sleep::OPTIONS` numbers them.
-    Sleep(i32),
+    Sleep(usize),
     /// A heading or a greyed line, which does nothing.
     Inert,
 }
@@ -139,6 +139,8 @@ pub enum Prompt {
     NewFolder(Item),
     /// A new name for this Quick access folder.
     RenameFolder(String),
+    /// A length of its own for the sleep timer.
+    SleepLength,
 }
 
 /// Where a right click came from, as the window numbers it.
@@ -577,18 +579,15 @@ impl App {
     /// The sleep timer's choices, the one running marked, under the time
     /// it has left.
     fn sleep_lines(&self, lines: &mut Lines) {
-        let left = self.ui.get_sleep_text();
-        let chosen = self.ui.get_sleep_choice();
+        let timer = self.sleep.get();
         // "End of song" says itself in its own line.
-        let timed = chosen > 0 && chosen as usize != tonearm_core::sleep::END_OF_SONG;
-        if timed {
-            lines.heading(&format!("Sleep timer \u{b7} {left}"));
+        if timer.stops_at().is_some() {
+            lines.heading(&format!("Sleep timer • {}", timer.text(std::time::Instant::now())));
         } else {
             lines.heading("Sleep timer");
         }
-        for (choice, name) in tonearm_core::sleep::OPTIONS.iter().enumerate() {
-            let choice = choice as i32;
-            lines.choice(name, "".into(), choice == chosen, false, Action::Sleep(choice));
+        for (choice, name) in timer.lines(self.party_guest()) {
+            lines.choice(name, "".into(), choice == timer.choice(), false, Action::Sleep(choice));
         }
     }
 
@@ -778,6 +777,7 @@ impl App {
             Action::EditPlaylist => self.edit_playlist_show(),
             Action::Sort(column) => self.pick_sort(column),
             Action::View(compact) => self.set_list_view(compact),
+            Action::Sleep(tonearm_core::sleep::CUSTOM) => self.ask_sleep_length(""),
             Action::Sleep(choice) => self.set_sleep(choice),
             Action::Inert => {}
             Action::EditPlaylistOf(id) => self.edit_playlist_of(id),
@@ -835,8 +835,14 @@ impl App {
         self.ask(Prompt::Delete(playlist, title), &question, "Delete", "", true);
     }
 
+    fn ask_sleep_length(&self, typed: &str) {
+        self.ask(Prompt::SleepLength, "Custom length", "Start", typed, false);
+    }
+
     /// Opens the name prompt for `prompt`, filled with `text`.
     fn ask(&self, prompt: Prompt, title: &str, action: &str, text: &str, confirm: bool) {
+        let hint = if matches!(prompt, Prompt::SleepLength) { tonearm_core::sleep::LENGTH_HINT } else { "Name" };
+        self.ui.set_prompt_hint(hint.into());
         *self.prompt.borrow_mut() = Some(prompt);
         self.ui.set_prompt_title(title.into());
         self.ui.set_prompt_action(action.into());
@@ -877,6 +883,12 @@ impl App {
                 }
             }
             Prompt::RenameFolder(from) => self.rename_pin_folder(&from, &text),
+            Prompt::SleepLength => {
+                if !self.set_sleep_length(&text) {
+                    self.toast_problem(tonearm_core::sleep::LENGTH_WRONG);
+                    self.ask_sleep_length(&text);
+                }
+            }
         }
     }
 

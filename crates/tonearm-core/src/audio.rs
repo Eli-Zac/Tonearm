@@ -101,6 +101,8 @@ enum Command {
     /// to another device's place. A new song starts at normal.
     Speed(f32),
     Volume(f32),
+    /// When the sleep timer stops the music, faded out by then.
+    SleepAt(Option<Instant>),
     /// Plays into a Cast device's stream from now on, or with None, back
     /// on this computer.
     Route(Option<Arc<Pipe>>),
@@ -389,6 +391,12 @@ impl Audio {
     pub fn volume(&self, volume: f32) {
         let _ = self.tx.send(Command::Volume(volume));
     }
+    /// Fades the music out to silence `at` this time (`sleep::fade`),
+    /// whatever plays by then; the app pauses it there. With None, or a later
+    /// time, it comes back within a second.
+    pub fn sleep_at(&self, at: Option<Instant>) {
+        let _ = self.tx.send(Command::SleepAt(at));
+    }
     /// Plays into `pipe` for a Cast device, or with None, here again. The
     /// song playing carries on where it was.
     pub fn route(&self, pipe: Option<Arc<Pipe>>) {
@@ -557,6 +565,7 @@ struct Mixer {
     /// Pause, play, a skip and a seek fade, so none of them clicks. Kept
     /// here so a move to another output carries on from it.
     fader: Fader,
+    sleep: Arc<SleepFade>,
     /// Only the handoff that pulls ever takes the lock.
     equaliser: Mutex<crate::equaliser::Equaliser>,
 }
@@ -623,6 +632,58 @@ impl Fader {
             }
         }
         self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The sleep timer's fade. One for the engine, shared by every song's mixer,
+/// so a skip carries on fading. It scales the sound after everything else, a
+/// Cast device's stream too, and leaves the volume set as it is.
+struct SleepFade {
+    /// When the music is to be silent. None with no timer.
+    at: Mutex<Option<Instant>>,
+    /// The gain now (an f32's bits), which follows the timer's a step a frame.
+    level: AtomicU32,
+}
+
+/// How long the sound takes to come all the way back when the timer is
+/// turned off, or given more time, as it fades.
+const SLEEP_BACK_MS: f32 = 1000.0;
+
+impl SleepFade {
+    fn new() -> SleepFade {
+        SleepFade { at: Mutex::new(None), level: AtomicU32::new(1f32.to_bits()) }
+    }
+
+    fn set(&self, at: Option<Instant>) {
+        *self.at.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+
+    fn target(&self) -> f32 {
+        let at = *self.at.lock().unwrap_or_else(|e| e.into_inner());
+        at.map_or(1.0, |at| crate::sleep::fade(at.saturating_duration_since(Instant::now())))
+    }
+
+    /// Straight to where the timer has it, for sound about to start.
+    fn snap(&self) {
+        self.level.store(self.target().to_bits(), Ordering::Relaxed);
+    }
+
+    fn shape(&self, chunk: &mut [f32], rate: u32) {
+        let level = f32::from_bits(self.level.load(Ordering::Relaxed));
+        let target = self.target();
+        if chunk.is_empty() || (level == 1.0 && target == 1.0) {
+            return;
+        }
+        let frames = chunk.len().div_ceil(2) as f32;
+        let most = frames * 1000.0 / (rate as f32 * SLEEP_BACK_MS);
+        let end = target.clamp(level - most, level + most);
+        for (n, frame) in chunk.chunks_mut(2).enumerate() {
+            let gain = level + (end - level) * (n + 1) as f32 / frames;
+            for sample in frame {
+                *sample *= gain;
+            }
+        }
+        self.level.store(end.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -696,6 +757,7 @@ impl Iterator for Handoff {
             }
             self.mixer.equaliser.lock().unwrap_or_else(|e| e.into_inner()).shape(&mut chunk, self.rate);
             self.mixer.fader.shape(&mut chunk, self.rate);
+            self.mixer.sleep.shape(&mut chunk, self.rate);
             self.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
             self.mixer.pulling.store(false, Ordering::Relaxed);
             self.ended = chunk.len() < HANDOFF;
@@ -770,6 +832,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
     // Songs the mixer is done with, freed here rather than in the callback.
     let (done_tx, done_rx) = mpsc::channel::<mix::Deck>();
     let mut volume = 1.0f32;
+    let sleep = Arc::new(SleepFade::new());
     // The Cast device's stream, while casting. Songs play into it in place
     // of the sound card, at its rate.
     let mut cast: Option<Arc<Pipe>> = None;
@@ -810,7 +873,8 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                 };
                 let opened = open_track(input, rate).and_then(|track| {
                     status.duration_ms.store(length_ms(&track), Ordering::SeqCst);
-                    start(target, rate, track, volume, done_tx.clone(), cut)
+                    sleep.snap();
+                    start(target, rate, track, volume, done_tx.clone(), cut, sleep.clone())
                 });
                 match opened {
                     Ok(started) => {
@@ -888,6 +952,9 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     }
                 }
                 if let Some(p) = &playing {
+                    if p.out.is_paused() {
+                        sleep.snap();
+                    }
                     // Paused, nothing pulled; that wasn't a dead output.
                     p.mixer.pulled_ms.store(clock_ms(), Ordering::Relaxed);
                     p.mixer.fader.fade(true, PAUSE_FADE_MS, false);
@@ -999,6 +1066,7 @@ fn run(rx: mpsc::Receiver<Command>, status: Arc<Status>) {
                     p.out.set_volume(volume);
                 }
             }
+            Ok(Command::SleepAt(at)) => sleep.set(at),
             // Unopened, the next play opens the default as it is then; while
             // casting, the phone's own output isn't in use.
             Ok(Command::Reopen) if output.is_some() && cast.is_none() => match open_output() {
@@ -1287,6 +1355,7 @@ fn start(
     volume: f32,
     done: Sender<mix::Deck>,
     fade_in: bool,
+    sleep: Arc<SleepFade>,
 ) -> Result<Playing, String> {
     let (tx, rx) = mpsc::channel();
     let monitor = Arc::new(mix::Monitor::default());
@@ -1299,6 +1368,7 @@ fn start(
         pulled_ms: AtomicU64::new(clock_ms()),
         pulling: AtomicBool::new(false),
         fader: Fader::new(if fade_in { 0.0 } else { 1.0 }),
+        sleep,
         equaliser: Mutex::default(),
     });
     let out = Out::attach(&mixer, rate, target, volume, false)?;
@@ -2636,4 +2706,37 @@ fn a_fade_out_ends_silent_and_a_fade_in_comes_back() {
     chunk.fill(1.0);
     fader.shape(&mut chunk, 48_000);
     assert!(chunk[0] < 0.01 && chunk[2047] > chunk[0], "comes back gradually");
+}
+
+#[cfg(test)]
+#[test]
+fn a_sleep_fade_called_off_comes_back_within_a_second_without_a_step() {
+    let sleep = SleepFade::new();
+    let mut chunk = vec![1.0f32; HANDOFF];
+    sleep.set(Some(Instant::now() + Duration::from_secs(60)));
+    sleep.shape(&mut chunk, 48_000);
+    assert!(chunk.iter().all(|s| *s == 1.0), "not fading yet");
+    // Its end passed: silent, as a song skipped to then starts.
+    sleep.set(Some(Instant::now()));
+    sleep.snap();
+    sleep.shape(&mut chunk, 48_000);
+    assert!(chunk.iter().all(|s| *s == 0.0));
+    sleep.set(None);
+    let mut heard = Vec::new();
+    // A second at 48 kHz, 256 frames at a time.
+    for _ in 0..48_000 / 256 + 1 {
+        chunk.fill(1.0);
+        sleep.shape(&mut chunk, 48_000);
+        heard.extend_from_slice(&chunk);
+    }
+    assert_eq!(heard.last(), Some(&1.0));
+    assert!(heard[0] < 0.001 && heard.windows(2).all(|w| (0.0..0.001).contains(&(w[1] - w[0]))));
+    // Paused by the timer, the next play starts whole.
+    sleep.set(Some(Instant::now()));
+    sleep.snap();
+    sleep.set(None);
+    sleep.snap();
+    chunk.fill(1.0);
+    sleep.shape(&mut chunk, 48_000);
+    assert!(chunk.iter().all(|s| *s == 1.0));
 }

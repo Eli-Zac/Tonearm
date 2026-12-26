@@ -12974,6 +12974,8 @@ export component AppWindow inherits Window {
     // A question with no name to type, such as deleting a playlist.
     in property <bool> prompt-confirm;
     in-out property <string> prompt-text;
+    // What to type, shown while its box is empty.
+    in property <string> prompt-hint: "Name";
     callback prompt-done(string);
     // Report last mix (docs/mix-reports.md): the pair it was, when, the
     // reasons and the Other line.
@@ -13724,8 +13726,6 @@ export component AppWindow inherits Window {
     // The sleep timer: which choice is running (0 is off), and the time
     // left as text.
     in property <int> sleep-choice;
-    // The sleep timer's choices, as tonearm_core::sleep::OPTIONS, for its tip.
-    property <[string]> sleep-options: ["Off", "5 minutes", "15 minutes", "30 minutes", "45 minutes", "1 hour", "End of song"];
     in property <string> sleep-text;
     callback cycle-repeat();
     callback next();
@@ -22448,7 +22448,7 @@ export component AppWindow inherits Window {
             role: IconRole.secondary;
             tone: root.sleep-choice != 0 ? IconTone.on : IconTone.idle;
             dot: root.sleep-choice != 0;
-            tip: root.sleep-choice != 0 ? "Sleep timer: " + root.sleep-options[root.sleep-choice] : "Sleep timer";
+            tip: root.sleep-choice != 0 ? "Sleep timer: " + root.sleep-text : "Sleep timer";
             // Over the button, its right edge on the button's.
             clicked => {
                 root.show-menu(8, 0, self.absolute-position.x + self.width - Menu.width, self.absolute-position.y - 8px);
@@ -22779,7 +22779,7 @@ export component AppWindow inherits Window {
         spacing: 20px;
         closed => { root.prompt-open = false; }
         if !root.prompt-confirm: name := OverlayField {
-            placeholder: "Name";
+            placeholder: root.prompt-hint;
             text <=> root.prompt-text;
             init => { self.take-focus(); }
             accepted(text) => {
