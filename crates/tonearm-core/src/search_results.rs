@@ -434,12 +434,16 @@ pub(crate) struct Search {
     /// The last word is taken as half typed with a slip in it, as nothing
     /// answers the search otherwise and something does this way.
     half_slip: bool,
+    /// Nothing has everything typed, but something its whole title and its
+    /// artist, so the words left over say more about it: "slice of heaven
+    /// dave dobbyn footrot flats".
+    left_over: bool,
 }
 
 impl Search {
     pub(crate) fn new<'a>(query: &str, items: impl IntoIterator<Item = &'a Item>) -> Search {
         let items: Vec<&Item> = items.into_iter().collect();
-        let mut search = Search { query: query.to_string(), typed: typed_words(query), titled: false, answered: false, half_slip: false };
+        let mut search = Search { query: query.to_string(), typed: typed_words(query), titled: false, answered: false, half_slip: false, left_over: false };
         for item in &items {
             search.answered |= search.whole(item) || search.found(&names_of(item)).is_some();
             search.titled |= matches!(kind_label(item), "Song" | "Album" | "Single" | "EP" | "Artist")
@@ -450,7 +454,23 @@ impl Search {
             search.answered = items.iter().any(|i| search.found(&names_of(i)).is_some());
             search.half_slip = search.answered;
         }
+        if !search.answered {
+            search.left_over = items.iter().any(|i| search.title_and_artist(i));
+            search.answered = search.left_over;
+        }
         search
+    }
+
+    /// Whether the whole title and artist of a song or video were typed, each
+    /// in one piece.
+    fn title_and_artist(&self, item: &Item) -> bool {
+        let places = |name: &[String]| -> Vec<std::ops::Range<usize>> {
+            let count = name.len().max(1);
+            self.typed.windows(count).enumerate().filter(|(_, typed)| *typed == name).map(|(at, _)| at..at + count).collect()
+        };
+        let titles = places(&core_words(&item.title));
+        item.video_id.is_some()
+            && artists_of(item).iter().flat_map(|artist| places(artist)).any(|a| titles.iter().any(|t| t.end <= a.start || a.end <= t.start))
     }
 
     fn found(&self, names: &[Vec<String>]) -> Option<usize> {
@@ -466,6 +486,9 @@ impl Search {
     }
 
     fn fit(&self, item: &Item) -> Fit {
+        if self.left_over {
+            return self.title_and_artist(item).then_some((Reverse(0), true));
+        }
         let slips = self.found(&names_of(item))?;
         let title = core_words(&item.title);
         // Neither the title nor the artists alone are all that was typed.
@@ -482,6 +505,7 @@ impl Search {
         let (joined, count) = (title.concat(), typed.len());
         !title.is_empty()
             && (title.iter().all(|t| JOINERS.contains(&t.as_str()) || typed.iter().any(|w| w == t || near(w, t)))
+                && title.iter().any(|t| typed.iter().any(|w| w == t || near(w, t)))
                 || (0..count).any(|from| (from + 1..=count).any(|to| typed[from..to].concat() == joined)))
     }
 
@@ -516,10 +540,13 @@ fn names_of(item: &Item) -> Vec<Vec<String>> {
 
 /// Words a search joins names with, which the result may write otherwise
 /// ("&") or not at all.
-const JOINERS: [&str; 7] = ["and", "x", "vs", "feat", "ft", "featuring", "by"];
+const JOINERS: [&str; 8] = ["and", "x", "vs", "feat", "ft", "featuring", "by", "with"];
+/// Words often typed around a name that may be in none of the result's. One
+/// that has them fits better: "video games" is not "Games".
+const FILLERS: [&str; 9] = ["the", "from", "song", "music", "official", "video", "audio", "lyrics", "lyric"];
 
 /// Whether all the searched words are in `names`, and if so how many only by
-/// a near spelling. A word counts when it starts one of a name: "levitat"
+/// a near spelling, or left out as `FILLERS`. A word counts when it starts one of a name: "levitat"
 /// matches Levitating, not Unstoppable. Words written together on one side
 /// match too: "after party" and AFTERPARTY. With `half_slip` the last word
 /// also counts when it starts one by a near spelling: "levtat".
@@ -540,6 +567,8 @@ fn found(typed: &[String], names: &[Vec<String>], half_slip: bool) -> Option<usi
             any = true;
         } else if names.iter().flatten().any(|w| near(&typed[at], w) || half(at, w)) {
             any = true;
+            slips += 1;
+        } else if FILLERS.contains(&typed[at].as_str()) {
             slips += 1;
         } else if !JOINERS.contains(&typed[at].as_str()) {
             return None;
@@ -686,7 +715,9 @@ fn first_artist(item: &Item) -> Option<String> {
 /// Words that mark an upload as a remake of a song rather than the song.
 const VARIANTS: [&str; 7] = ["slowed", "reverb", "sped up", "speed up", "nightcore", "8d", "bass boosted"];
 /// More of them, which a song's own name can start with: "Cover Me Up".
-const LATER_VARIANTS: [&str; 5] = ["lyrics", "karaoke", "instrumental", "cover", "remix"];
+const LATER_VARIANTS: [&str; 9] = [
+    "lyrics", "karaoke", "instrumental", "cover", "remix", "tribute", "made famous", "in the style of", "originally performed",
+];
 /// The artist's own other takes of a song.
 const TAKES: [&str; 2] = ["live", "acoustic"];
 
@@ -1114,6 +1145,37 @@ mod tests {
         assert!(answers("halo by beyonce", &by("Halo", "", "Beyoncé")));
         assert!(answers("timeless weeknd x carti", &by("Timeless", "Song • The Weeknd & Playboi Carti", "The Weeknd")));
         assert!(!answers("and", &by("Halo", "", "Beyoncé")));
+    }
+
+    #[test]
+    fn words_around_a_name_dont_hide_the_song() {
+        let songs = [
+            by("Dave Dobbyn VS Dom Dolla", "Video • DJ2045 • 14K views", "DJ2045"),
+            by("Love You Like I Should", "Song • Dave Dobbyn", "Dave Dobbyn"),
+            by("Nuclear Waste", "Song • Herbs", "Herbs"),
+            by("Slice of Heaven (feat. Herbs)", "Song • Dave Dobbyn", "Dave Dobbyn"),
+        ];
+        for around in ["with herbs", "official audio", "song", "footrot flats", "from the movie footrot flats"] {
+            let typed = format!("slice of heaven dave dobbyn {around}");
+            assert_eq!(top(&songs, &typed), songs[3].title, "{typed}");
+            assert_eq!(tab(&songs, &typed)[0], songs[3].title, "{typed}");
+        }
+        // The words count where a result has them.
+        let songs = [by("Games", "Song • A • 900M plays", "A"), by("Video Games", "Song • Lana Del Rey • 1M plays", "Lana Del Rey")];
+        assert_eq!(tab(&songs, "video games")[0], "Video Games");
+        // A name typed once is not both the title and the artist.
+        let songs = [by("Something", "Song • A", "A"), by("Herbs", "Song • Herbs", "Herbs")];
+        assert_eq!(tab(&songs, "growing herbs indoors")[0], "Something");
+    }
+
+    #[test]
+    fn a_tribute_goes_after_the_song() {
+        let songs = [
+            by("Sweet Child O' Mine (Made Famous by Guns N' Roses)", "Song • The Rock Stars • 353K plays", "The Rock Stars"),
+            by("Sweet Child O' Mine", "Song • Guns N' Roses • 3.2B plays", "Guns N' Roses"),
+        ];
+        assert_eq!(top(&songs, "sweet child o mine guns n roses"), songs[1].title);
+        assert!(!is_variant("Tribute", ""));
     }
 
     #[test]
