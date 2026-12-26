@@ -205,6 +205,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
     // Only the Party's host takes songs out (or anyone, with no Party).
     var canRemove by remember { mutableStateOf(core.party()?.host ?: true) }
     var clears by remember { mutableStateOf(core.partyClears()) }
+    var putBack by remember { mutableStateOf(core.canPutQueueBack()) }
     val list = rememberLazyListState()
 
     // The queue as the core has it, read again whenever it changes. Not
@@ -225,6 +226,7 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                     read.third?.let { songs = it.first; parts = it.second; seen = read.first }
                     index = read.second
                 }
+                putBack = withContext(Dispatchers.IO) { core.canPutQueueBack() }
                 // Tempos follow the queue, and each analysis as it arrives.
                 val analysed = core.analysisVersion()
                 if (read.third != null || analysed != seenAnalysis) {
@@ -302,6 +304,15 @@ private fun QueuePane(core: Core, party: PartyUi, onAsk: (PartyAsk?) -> Unit, on
                             // The heading's own height, so the list stays where it is.
                             Box(Modifier.height(28.dp).wrapContentHeight(unbounded = true)) {
                                 PillButton("Vote to skip • ${v.skip}", primary = v.skipMine, small = true) { vote(songs[index].videoId, true) }
+                            }
+                        }
+                        // Never in a Party, so never beside the vote.
+                        if (putBack) {
+                            Box(Modifier.height(28.dp).wrapContentHeight(unbounded = true)) {
+                                PillButton("Put my queue back", small = true) {
+                                    putBack = false
+                                    scope.launch(Dispatchers.IO) { core.putQueueBack() }
+                                }
                             }
                         }
                     }

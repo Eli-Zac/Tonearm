@@ -38,6 +38,7 @@ mod party;
 mod playing;
 mod playing_from;
 mod profile;
+mod put_back;
 mod quick;
 mod reorder;
 mod resume;
@@ -255,6 +256,8 @@ pub struct Tonearm {
     preview_mix: Mutex<Option<PreviewMix>>,
     /// The queue set aside while the editor's preview plays its pair alone.
     held: Mutex<Option<mix::Held>>,
+    /// The queue the last play replaced, to put back.
+    put_back: Mutex<put_back::PutBack>,
     /// The next `start_list` is the editor's preview (see `held`).
     preview_start: AtomicBool,
     /// The editor's preview plays on the device this one controls.
@@ -410,6 +413,7 @@ impl Tonearm {
             mix_mode: AtomicBool::new(false),
             preview_mix: Mutex::new(None),
             held: Mutex::new(None),
+            put_back: Mutex::default(),
             preview_start: AtomicBool::new(false),
             preview_on_remote: AtomicBool::new(false),
             plans: Mutex::new(Default::default()),
@@ -871,9 +875,12 @@ impl Tonearm {
         // Anything else played ends a preview, here or on a remote's device,
         // and a queue set aside for one: what was picked wins.
         self.preview_mix.lock().unwrap().take();
+        let mut set_aside = None;
         if !preview {
             let keeps = party::hosts_here();
-            if let Some(held) = self.held.lock().unwrap().take() {
+            let mut held = self.held.lock().unwrap();
+            set_aside = held.take();
+            if let Some(held) = &set_aside {
                 let mut queue = self.queue.lock().unwrap();
                 if keeps {
                     // The songs people queued in it stay next (`start_keeping`).
@@ -889,6 +896,8 @@ impl Tonearm {
         }
         if preview {
             self.hold_queue();
+        } else {
+            self.queue_replaced(set_aside);
         }
         self.take_playing_from();
         self.plans.lock().unwrap().forget();

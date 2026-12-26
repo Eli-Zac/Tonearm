@@ -452,6 +452,7 @@ impl Tonearm {
         self.audio.stop();
         let mut session = hand.session;
         session.position = start_ms as f32 / 1000.0;
+        self.put_back.lock().unwrap().forget();
         self.apply_session(session);
         if let Some(link) = LINK.lock().unwrap().as_mut() {
             link.took_over(hand.playing);

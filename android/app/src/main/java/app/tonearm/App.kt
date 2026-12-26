@@ -137,6 +137,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     val partyUi = remember(core) { PartyUi() }
     LaunchedEffect(nowPlayingOpen) { if (!nowPlayingOpen) queueOpen = false }
     var toast by remember { mutableStateOf<String?>(null) }
+    var toastAction by remember { mutableStateOf<ToastAction?>(null) }
     // The item whose menu is open, from a long press.
     var menuItem by remember { mutableStateOf<MenuRequest?>(null) }
     // The Devices sheet, from Now Playing's cast button, and what the core
@@ -295,6 +296,14 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
                 }
                 Stealth.refresh(core)
                 runCatching { core.takeStealthNote() }.getOrNull()?.let { toast = it }
+                if (runCatching { core.takeQueueReplaced() }.getOrDefault(false)) {
+                    val said = "Queue replaced"
+                    toastAction = ToastAction(said, "Undo") {
+                        toast = null
+                        scope.launch(Dispatchers.IO) { core.putQueueBack() }
+                    }
+                    toast = said
+                }
                 rateMix = runCatching { core.mixAsking() }.getOrNull()
                 // Another device changed Quick access or other synced settings.
                 if (runCatching { core.takeSyncWanted() }.getOrDefault(false)) Prefs.syncSoon(core, 0)
@@ -430,7 +439,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
     // what finishes or fails shows as a toast.
     val downloads = rememberDownloads(core) { toast = it }
 
-    LaunchedEffect(toast) {
+    LaunchedEffect(toast, toastAction) {
         // A failure for want of a connection says so in plain words,
         // never as the network library's own message.
         toast?.let {
@@ -443,7 +452,8 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             }
         }
         if (toast != null) {
-            delay(3500)
+            // Longer with a button, so there is time to press it.
+            delay(if (toast == toastAction?.text) 6000L else 3500L)
             toast = null
         }
     }
@@ -1244,7 +1254,7 @@ fun App(core: Core, controller: MediaController?, onNetworkNeeded: () -> Unit) {
             ) { it / 2 } + fadeIn(tween(160)),
             exit = slideOutVertically(tween(160)) { it / 3 } + fadeOut(tween(160)),
         ) {
-            Toast(lastToast)
+            Toast(lastToast, toastAction?.takeIf { it.text == lastToast })
         }
         // Asked before joining a Party, however the code came; Not now joins nothing.
         partyUi.asking?.let { look ->
@@ -1414,10 +1424,14 @@ private fun toastIcon(text: String): Pair<String, IconTone>? {
     }
 }
 
+/** A button on the toast saying [text], such as Undo. */
+class ToastAction(val text: String, val label: String, val onClick: () -> Unit)
+
 /** A light card over the player, as Spotify's and the desktop's: an icon
- *  for what happened, then the words. */
+ *  for what happened, then the words, and a button where there is something
+ *  to do about it. */
 @Composable
-fun Toast(text: String, modifier: Modifier = Modifier) {
+fun Toast(text: String, action: ToastAction? = null, modifier: Modifier = Modifier) {
     val icon = toastIcon(text)
     Row(
         modifier.padding(horizontal = 24.dp)
@@ -1425,14 +1439,21 @@ fun Toast(text: String, modifier: Modifier = Modifier) {
             .clip(Tonearm.iconShape)
             .background(Color(0xFFF2F2F5))
             .heightIn(min = 48.dp)
-            .padding(start = if (icon != null) 14.dp else 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = if (icon != null) 14.dp else 18.dp, end = if (action != null) 6.dp else 18.dp)
+            .padding(vertical = if (action != null) 6.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
             Icon(icon.first, role = IconRole.Control, filled = icon.first == Icons.heart, tone = icon.second)
             Spacer(Modifier.width(10.dp))
         }
-        Title(text, size = 14.sp, weight = FontWeight.SemiBold, lines = 3, color = Color(0xFF08080A))
+        Title(text, size = 14.sp, weight = FontWeight.SemiBold, lines = 3, color = Color(0xFF08080A), modifier = Modifier.weight(1f, fill = false))
+        if (action != null) {
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.clip(Tonearm.iconShape).clickable(onClick = action.onClick).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                Title(action.label, size = 14.sp, weight = FontWeight.Bold, color = Color(0xFF08080A))
+            }
+        }
     }
 }
 
