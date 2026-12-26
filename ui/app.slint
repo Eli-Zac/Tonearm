@@ -22705,6 +22705,8 @@ export component AppWindow inherits Window {
     // icon for what happened, a few words, and a button where there is
     // something to do about it. It rises in and fades away.
     toast-card := Rectangle {
+        // Over an open box too, which dims what is under it.
+        z: 1;
         property <bool> shown: root.toast-shown && root.toast != "";
         property <bool> has-icon: root.toast-icon > 0;
         property <length> button: root.toast-action != "" ? action-measure.preferred-width + 24px : 0px;
