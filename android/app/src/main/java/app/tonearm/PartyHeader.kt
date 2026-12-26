@@ -380,7 +380,7 @@ fun PartySheet(core: Core, ui: PartyUi, onAsk: (PartyAsk?) -> Unit) {
                     Modifier.padding(horizontal = 20.dp, vertical = 10.dp), modes.abouts, enabled = p.host,
                 ) { scope.launch(Dispatchers.IO) { if (!core.partySetMode(it.toUInt())) refused++ } }
             }
-            PartyLabel("Members • ${partyLine(p)}", top = 8.dp)
+            PartyLabel("Members", top = 8.dp)
             p.members.forEach { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),

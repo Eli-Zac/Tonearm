@@ -19608,11 +19608,7 @@ export component AppWindow inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 0px;
-                                PartyViewLabel {
-                                    text: "Members • " + (!root.party-host && root.party-playing != "" ? root.party-playing
-                                        : root.party-members.length <= 1 ? "Just you so far"
-                                        : root.party-members.length + " people");
-                                }
+                                PartyViewLabel { text: "Members"; }
                                 for member in root.party-members: ArtRow {
                                     height: 56px;
                                     small: true;
